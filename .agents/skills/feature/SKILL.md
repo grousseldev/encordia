@@ -22,18 +22,22 @@ PRs stay in English.
 
 ## Orchestration: one agent per task
 
-A **task** is one phase, except phase 5 where each ticket is its own task.
-Every task runs in a **new subagent**, so tasks never share a context. The
-main conversation only orchestrates: it may read state (`gh`, `git`) to pick
-the next task, but it never does task work itself, and it never reuses an
+A **task** is one phase, except phase 5 where each ticket is its own task,
+and phase 1 (Grill), which is never delegated: it runs inline in the main
+conversation (see phase 1 below). Every other task runs in a **new
+subagent**, so tasks never share a context. The main conversation only
+orchestrates: it may read state (`gh`, `git`) to pick the next task, but
+outside phase 1 it never does task work itself, and it never reuses an
 agent for a second task.
 
 | Task | Agent (`.claude/agents/`, also seen as `.omp/agents/`) | Model, effort |
 |---|---|---|
-| 1 Grill, 2 Spec, 6 Review | `feature-opus` | `claude-opus-5-5`, `high` |
-| 0 Preflight, 3 Tickets, 4 Branch, 5 one per ticket, 7 PR, 8 Wrap-up | `feature-sonnet` | `claude-sonnet-5`, `high` |
+| 0 Preflight | `feature-sonnet` | `claude-sonnet-5`, `high` |
+| 1 Grill | — (main conversation) | `claude-opus-5-5`, `high` |
+| 2 Spec, 6 Review | `feature-opus` | `claude-opus-5-5`, `high` |
+| 3 Tickets, 4 Branch, 5 one per ticket, 7 PR, 8 Wrap-up | `feature-sonnet` | `claude-sonnet-5`, `high` |
 
-For each task:
+For each task other than phase 1:
 
 1. **Spawn** the agent by its name (`feature-opus` / `feature-sonnet`), with a
    task message holding only: the phase (and ticket) to run, the feature idea
@@ -91,6 +95,14 @@ No gate: if every check passes, return `TASK DONE` with the report.
 
 ## Phase 1: Grill
 
+Runs **inline in the main conversation**: no subagent, so it never returns
+`TASK DONE`.
+
+**Model check first.** This phase needs `claude-opus-5-5` at `high` effort.
+If this conversation is not already on that model/effort, stop and ask the
+maintainer in French to switch before continuing; resume the grill only
+after confirmation.
+
 Call `grilling` then `domain-modeling` (this is what `grill-with-docs` does).
 Also read `docs/besoin-fonctionnel.md` and `docs/architecture.md`: the
 feature must fit a milestone or explicitly say it changes the plan.
@@ -104,8 +116,9 @@ Grill until these are settled:
 
 Record new terms in `CONTEXT.md`, decisions in `docs/adr/`.
 
-**Gate 1:** summarise decisions, ask "on passe à la spec ?". The handoff is
-the full list of decisions: the spec agent never sees this grill.
+**Gate 1:** summarise decisions, ask "on passe à la spec ?". Once approved,
+spawn `feature-opus` for phase 2 directly (per the table above), with the
+full list of decisions as handoff: the spec agent never sees this grill.
 
 ## Phase 2: Spec
 

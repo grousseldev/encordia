@@ -2,12 +2,13 @@
 
 Une nouvelle feature se développe avec la skill `/feature` (`.agents/skills/feature/SKILL.md`).
 Elle enchaîne les skills existantes et s'arrête à chaque étape pour validation.
-Chaque tâche (une étape, ou un ticket à l'étape 5) tourne dans un nouveau sous-agent.
+Chaque tâche (une étape, ou un ticket à l'étape 5) tourne dans un nouveau sous-agent,
+sauf l'étape 1 (Grill) qui reste dans la conversation principale.
 
 ```
 /feature <idée>                                                            agent (effort high)
   0. Preflight      état du repo, tests verts sur main                      feature-sonnet
-  1. Grill          grilling + domain-modeling → CONTEXT.md, docs/adr/      feature-opus   ⏸ validation
+  1. Grill          grilling + domain-modeling → CONTEXT.md, docs/adr/      conversation principale ⏸ validation
   2. Spec           to-spec → issue GitHub (enhancement, ready-for-agent)   feature-opus   ⏸ relecture sur GitHub
   3. Tickets        to-tickets → sous-issues, 1 concept Rust max / ticket   feature-sonnet ⏸ validation du découpage
   4. Branche        feat/<n°spec>-<slug>                                    feature-sonnet
@@ -21,13 +22,19 @@ Chaque tâche (une étape, ou un ticket à l'étape 5) tourne dans un nouveau so
 
 ## Un agent par tâche
 
-La conversation principale ne fait qu'orchestrer. Pour chaque tâche, elle lance
-un nouveau sous-agent. Les définitions vivent dans `.claude/agents/` ;
-`.omp/agents` est un lien symbolique vers ce dossier, pour qu'omp lise les mêmes
-fichiers :
+La conversation principale ne fait qu'orchestrer. Pour chaque tâche sauf le
+Grill, elle lance un nouveau sous-agent. Les définitions vivent dans
+`.claude/agents/` ; `.omp/agents` est un lien symbolique vers ce dossier, pour
+qu'omp lise les mêmes fichiers :
 
-- `feature-opus` : `claude-opus-5-5`, effort `high` (Grill, Spec, Review) ;
-- `feature-sonnet` : `claude-sonnet-5`, effort `high` (toutes les autres tâches).
+- `feature-opus` : `claude-opus-5-5`, effort `high` (Spec, Review) ;
+- `feature-sonnet` : `claude-sonnet-5`, effort `high` (Preflight, Tickets, Branche, Implémentation, PR, Clôture).
+
+Le Grill (étape 1) tourne dans la conversation principale elle-même, sur
+`claude-opus-5-5` à l'effort `high` : c'est la seule étape avec une vraie
+discussion à mener, donc elle doit être sur ce modèle avant de commencer. Si
+ce n'est pas déjà le cas, la conversation principale te le demande avant de
+lancer le grill.
 
 L'effort est écrit deux fois dans le frontmatter : `effort` pour Claude Code,
 `thinking-level` pour omp. Chaque outil ignore la clé de l'autre.
