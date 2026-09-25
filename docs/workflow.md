@@ -2,21 +2,52 @@
 
 Une nouvelle feature se développe avec la skill `/feature` (`.agents/skills/feature/SKILL.md`).
 Elle enchaîne les skills existantes et s'arrête à chaque étape pour validation.
+Chaque tâche (une étape, ou un ticket à l'étape 5) tourne dans un nouveau sous-agent.
 
 ```
-/feature <idée>
-  0. Preflight      état du repo, tests verts sur main
-  1. Grill          grilling + domain-modeling → CONTEXT.md, docs/adr/     ⏸ validation
-  2. Spec           to-spec → issue GitHub (enhancement, ready-for-agent)  ⏸ relecture sur GitHub
-  3. Tickets        to-tickets → sous-issues, 1 concept Rust max / ticket  ⏸ validation du découpage
-  4. Branche        feat/<n°spec>-<slug>
-  5. Implémentation ticket par ticket, en binôme :
+/feature <idée>                                                            agent (effort high)
+  0. Preflight      état du repo, tests verts sur main                      feature-sonnet
+  1. Grill          grilling + domain-modeling → CONTEXT.md, docs/adr/      feature-opus   ⏸ validation
+  2. Spec           to-spec → issue GitHub (enhancement, ready-for-agent)   feature-opus   ⏸ relecture sur GitHub
+  3. Tickets        to-tickets → sous-issues, 1 concept Rust max / ticket   feature-sonnet ⏸ validation du découpage
+  4. Branche        feat/<n°spec>-<slug>                                    feature-sonnet
+  5. Implémentation un agent par ticket, en binôme :                        feature-sonnet
        annonce du concept → "je code ou tu codes ?" → test rouge → vert
-       → fmt / clippy / test → commit (Refs #ticket)                       ⏸ "suivant"
-  6. Review         mpck-code-review (axes Standards + Spec)               ⏸ "on ouvre la PR ?"
-  7. PR             push + gh pr create (Closes #tickets, Refs #spec), CI
-  8. Clôture        mise à jour des jalons dans docs/architecture.md
+       → fmt / clippy / test → commit (Refs #ticket)                                      ⏸ "suivant"
+  6. Review         code-review (axes Standards + Spec)                     feature-opus   ⏸ "on ouvre la PR ?"
+  7. PR             push + gh pr create (Closes #tickets, Refs #spec), CI   feature-sonnet
+  8. Clôture        mise à jour des jalons dans docs/architecture.md        feature-sonnet
 ```
+
+## Un agent par tâche
+
+La conversation principale ne fait qu'orchestrer. Pour chaque tâche, elle lance
+un nouveau sous-agent. Les définitions vivent dans `.claude/agents/` ;
+`.omp/agents` est un lien symbolique vers ce dossier, pour qu'omp lise les mêmes
+fichiers :
+
+- `feature-opus` : `claude-opus-5-5`, effort `high` (Grill, Spec, Review) ;
+- `feature-sonnet` : `claude-sonnet-5`, effort `high` (toutes les autres tâches).
+
+L'effort est écrit deux fois dans le frontmatter : `effort` pour Claude Code,
+`thinking-level` pour omp. Chaque outil ignore la clé de l'autre.
+
+Un sous-agent ne peut pas te poser de question directement : il termine son tour
+avec son message, la conversation principale te l'affiche tel quel, puis lui
+renvoie ta réponse (Claude Code : `SendMessage` ; omp : écriture dans
+`agent://<id>`). Tu peux aussi lui écrire directement depuis sa transcription
+(panneau des sous-agents dans Claude Code, Agent Hub `Alt+A` dans omp). Quand sa
+tâche est validée, il rend un bloc `TASK DONE` : c'est la seule chose transmise à
+la tâche suivante, avec le repo et GitHub. Le bilan du Grill doit donc contenir
+toutes les décisions, car l'agent de la Spec ne voit pas la discussion.
+
+Les agents lisent les skills directement dans `.agents/skills/<nom>/SKILL.md`,
+ce qui marche dans les deux outils.
+
+Les skills gardent aussi `model` / `effort` dans leur frontmatter, pour quand tu
+les lances seules (`/to-spec`, `/tdd`...). Les skills venues de mattpocock/skills
+sont écrasées par `npx skills add` : après une mise à jour, remettre ces lignes.
+La copie globale `~/.claude/skills/mpck-code-review` les porte aussi.
 
 Reprendre une feature en cours : `/feature resume #<n°spec>`.
 
@@ -28,7 +59,7 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 | `anonymise-trace` | ce repo (`.agents/skills/`, hors `skills-lock.json`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
 | `grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `triage` | mattpocock/skills (`.agents/skills/`) | étapes |
 | `grilling`, `domain-modeling`, `tdd`, `codebase-design` | mattpocock/skills | appelées par les étapes |
-| `mpck-code-review` | globale (`~/.claude/skills/`) | review ; même contenu que `.agents/skills/code-review`, renommée pour ne pas masquer le `/code-review` intégré à Claude Code |
+| `mpck-code-review` | globale (`~/.claude/skills/`) | review lancée à la main dans Claude Code ; même contenu que `.agents/skills/code-review`, renommée pour ne pas masquer le `/code-review` intégré. `/feature` lit directement `.agents/skills/code-review` |
 
 ## Installation (une fois)
 

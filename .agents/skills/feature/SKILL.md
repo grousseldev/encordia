@@ -17,18 +17,63 @@ PRs stay in English.
 
 - `/feature <free-text idea>`: start at phase 0.
 - `/feature resume #<N>`: read spec issue #N, its sub-issues and the current
-  branch, tell the maintainer which phase and ticket you are at, then continue.
+  branch, tell the maintainer which phase and ticket you are at, then start
+  that task with a new agent.
 
-## How to reuse the other skills
+## Orchestration: one agent per task
 
-Some skills are user-only (`disable-model-invocation`): `to-spec`,
-`to-tickets`, `implement`, `grill-with-docs`. You cannot call them with the
-Skill tool. **Read their `SKILL.md` under `.agents/skills/<name>/` and follow
-it inline**, with the overrides listed below. `grilling`, `domain-modeling`,
-`tdd` and `codebase-design` can be called with the Skill tool.
+A **task** is one phase, except phase 5 where each ticket is its own task.
+Every task runs in a **new subagent**, so tasks never share a context. The
+main conversation only orchestrates: it may read state (`gh`, `git`) to pick
+the next task, but it never does task work itself, and it never reuses an
+agent for a second task.
 
-For review, use the `mpck-code-review` skill (same content as
-`.agents/skills/code-review`), NOT the built-in `/code-review`.
+| Task | Agent (`.claude/agents/`, also seen as `.omp/agents/`) | Model, effort |
+|---|---|---|
+| 1 Grill, 2 Spec, 6 Review | `feature-opus` | `claude-opus-5-5`, `high` |
+| 0 Preflight, 3 Tickets, 4 Branch, 5 one per ticket, 7 PR, 8 Wrap-up | `feature-sonnet` | `claude-sonnet-5`, `high` |
+
+For each task:
+
+1. **Spawn** the agent by its name (`feature-opus` / `feature-sonnet`), with a
+   task message holding only: the phase (and ticket) to run, the feature idea
+   or the issue numbers, the branch, and the handoff block of the previous
+   task. Nothing else from this conversation.
+2. **Relay.** Subagents cannot talk to the maintainer. When the agent ends its
+   run with a message for the maintainer, show it verbatim and wait. Send the
+   maintainer's answer back unchanged to that same agent, so it resumes with
+   its history (Claude Code: `SendMessage`; omp: write to `agent://<id>`).
+   Repeat until the agent returns `TASK DONE`.
+3. **Next.** Keep the handoff block, then spawn a new agent for the next task.
+   Phase 5 tickets run in the order given by the phase 3 handoff.
+
+## Rules for task agents
+
+This section is for the `feature-opus` / `feature-sonnet` agents.
+
+- Run only the task in your task message. You have no memory of earlier
+  tasks: what you need is in the handoff, the repo and GitHub.
+- To use a skill, read its `SKILL.md` under `.agents/skills/<name>/` and
+  follow it inline, with the overrides of your phase. This works in every
+  harness, including for user-only skills (`disable-model-invocation`). For
+  review, read `.agents/skills/code-review/SKILL.md`, not a built-in
+  `/code-review` command.
+- **Talking to the maintainer**: you cannot ask him directly. Whenever your
+  phase says ask, gate or wait, end your run with the message for the
+  maintainer, in French, and nothing after it. His answer comes back as a new
+  message to you.
+- When a skill makes you spawn sub-agents (grilling fact-finding, the two
+  review axes), run them on your own model (`claude-opus-5-5` or
+  `claude-sonnet-5`) if the harness lets you choose; otherwise they inherit.
+- Return `TASK DONE` only after the maintainer approved your gate, in this
+  shape:
+
+  ```
+  TASK DONE
+  phase: <n> [ticket: #<n>]
+  artifacts: <issues, branch, commits, files>
+  handoff: <everything the next task needs and cannot find in the repo or on GitHub>
+  ```
 
 ## Phase 0: Preflight
 
@@ -36,10 +81,13 @@ Check and report in one short list:
 
 - `docs/agents/issue-tracker.md` exists. If not: stop and tell the maintainer
   the skills configuration is missing (see `docs/workflow.md`).
-- `grilling`, `domain-modeling`, `tdd` skills are available. If not: stop and
-  give the install command from `docs/workflow.md`.
+- `.agents/skills/` holds `grilling`, `domain-modeling`, `tdd` and
+  `code-review`. If not: stop and give the install command from
+  `docs/workflow.md`.
 - Working tree clean, on `main`, up to date with `origin/main`.
 - `cargo test` passes on `main` (so later failures are ours).
+
+No gate: if every check passes, return `TASK DONE` with the report.
 
 ## Phase 1: Grill
 
@@ -56,11 +104,14 @@ Grill until these are settled:
 
 Record new terms in `CONTEXT.md`, decisions in `docs/adr/`.
 
-**Gate 1:** summarise decisions, ask "on passe à la spec ?"
+**Gate 1:** summarise decisions, ask "on passe à la spec ?". The handoff is
+the full list of decisions: the spec agent never sees this grill.
 
 ## Phase 2: Spec
 
 Follow `.agents/skills/to-spec/SKILL.md`. Overrides:
+- There is no conversation to synthesise: work from the Grill handoff,
+  `CONTEXT.md` and `docs/adr/`.
 - Add a section `## Rust concepts introduced` listing each new concept or
   crate and why it is needed.
 - Label the issue `enhancement` + `ready-for-agent`.
@@ -76,16 +127,17 @@ Follow `.agents/skills/to-tickets/SKILL.md` on the spec issue. Overrides:
 - Each ticket must keep `cargo fmt`, clippy and tests green on its own.
 - Create tickets as GitHub sub-issues of the spec when possible.
 
-The skill's own quiz step is **Gate 3**.
+The skill's own quiz step is **Gate 3**. The handoff lists the ticket numbers
+in dependency order.
 
 ## Phase 4: Branch
 
 `git switch -c feat/<spec-number>-<slug>` from an up-to-date `main`.
 
-## Phase 5: Implement, one ticket at a time (pair mode)
+## Phase 5: Implement, one ticket per task (pair mode)
 
 Follow `.agents/skills/implement/SKILL.md` + the `tdd` skill, with these
-overrides. For each frontier ticket (all blockers closed), in order:
+overrides, for the one ticket of your task:
 
 1. **Announce**: ticket title, what it delivers, the new Rust concept (if any)
    explained in 3-5 plain French sentences with a tiny example.
@@ -103,12 +155,13 @@ overrides. For each frontier ticket (all blockers closed), in order:
 6. **Commit** on the feature branch (Conventional Commits, `Refs #<ticket>`).
 7. **Gate 5.n**: recap in French: what changed (files, key functions), the
    concept learned, one question to check understanding (optional to
-   answer). Wait for "suivant" before the next ticket.
+   answer). Return `TASK DONE` once the maintainer says "suivant".
 
 ## Phase 6: Review
 
-Run `mpck-code-review` with fixed point `main` and the spec issue as spec
-source. Present both axes. For each finding, propose a fix and ask; apply
+Follow `.agents/skills/code-review/SKILL.md` with fixed point `main` and the
+spec issue as spec source. Present both axes. For each finding, propose a fix
+and ask; apply
 only accepted ones, each as its own commit, checks re-run.
 
 **Gate 6:** "on ouvre la PR ?"
