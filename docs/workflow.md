@@ -25,6 +25,7 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 | Skill | Source | Rôle |
 |---|---|---|
 | `feature` | ce repo (`.agents/skills/`, hors `skills-lock.json`) | orchestrateur |
+| `anonymise-trace` | ce repo (`.agents/skills/`, hors `skills-lock.json`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
 | `grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `triage` | mattpocock/skills (`.agents/skills/`) | étapes |
 | `grilling`, `domain-modeling`, `tdd`, `codebase-design` | mattpocock/skills | appelées par les étapes |
 | `mpck-code-review` | globale (`~/.claude/skills/`) | review ; même contenu que `.agents/skills/code-review`, renommée pour ne pas masquer le `/code-review` intégré à Claude Code |
