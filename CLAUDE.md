@@ -50,6 +50,9 @@ Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/do
 - Session formats are NOT stable APIs. Parsing must stay tolerant: optional
   fields, `#[serde(other)]` for unknown variants, broken lines recorded as
   `ParseIssue` and never fatal.
-- Never hard-code model prices: they come from the LiteLLM table.
+- vibetrace's own code never hard-codes a model price: estimates always come
+  from the LiteLLM table loaded at runtime. A recorded cost read verbatim
+  from a session file (e.g. oh-my-pi) is data, not a hard-coded price, and
+  is shown as-is (ADR 0002).
 - Fixtures in `fixtures/` must be synthetic or anonymized (no real paths,
   prompts, code or secrets).

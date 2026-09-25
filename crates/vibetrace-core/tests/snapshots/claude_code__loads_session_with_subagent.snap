@@ -12,6 +12,7 @@ agents:
     agent_type: ~
     description: ~
     model: claude-sonnet-4-5-20250929
+    provider: anthropic
     started_at: "2026-09-20T10:00:00Z"
     ended_at: "2026-09-20T10:01:20Z"
     llm_calls: 3
@@ -20,6 +21,7 @@ agents:
       output: 270
       cache_read: 53300
       cache_write: 4300
+    recorded_cost: ~
     tool_calls:
       - id: toolu_task1
         name: Task
@@ -35,6 +37,7 @@ agents:
     agent_type: Explore
     description: Find config loading
     model: claude-haiku-4-5-20251001
+    provider: anthropic
     started_at: "2026-09-20T10:00:06Z"
     ended_at: "2026-09-20T10:01:08Z"
     llm_calls: 4
@@ -43,6 +46,7 @@ agents:
       output: 295
       cache_read: 4800
       cache_write: 0
+    recorded_cost: ~
     tool_calls:
       - id: toolu_grep1
         name: Grep
@@ -62,6 +66,7 @@ agents:
     agent_type: Explore
     description: Check config tests
     model: claude-haiku-4-5-20251001
+    provider: anthropic
     started_at: "2026-09-20T10:00:36Z"
     ended_at: "2026-09-20T10:00:50Z"
     llm_calls: 1
@@ -70,5 +75,6 @@ agents:
       output: 40
       cache_read: 0
       cache_write: 0
+    recorded_cost: ~
     tool_calls: []
 issues: []

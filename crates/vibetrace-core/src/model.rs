@@ -66,11 +66,18 @@ pub struct Agent {
     /// Short task description given by the parent, when known.
     pub description: Option<String>,
     pub model: Option<String>,
+    /// Model vendor as named by the source (e.g. "anthropic"), used to look
+    /// up its price with the right `<provider>/<model>` key.
+    pub provider: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     /// Number of LLM calls (API requests) made by this agent.
     pub llm_calls: u32,
     pub usage: Usage,
+    /// Cost the source itself billed for this agent, when it writes one for
+    /// every LLM call (ADR 0002). `None` for sources that never record a
+    /// cost, like Claude Code.
+    pub recorded_cost: Option<f64>,
     pub tool_calls: Vec<ToolCall>,
 }
 
