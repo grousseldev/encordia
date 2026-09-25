@@ -10,15 +10,23 @@ Code's on-disk layout, see ``crates/vibetrace-core/src/claude_code/mod.rs``),
 and writes an anonymized copy under
 ``<projects-dir>/-Users-demo-code-real-session/``, same filenames.
 
-Anonymization is an allowlist: every string is replaced by
-``"<redacted N chars>"`` (N = its length) unless its key is on the allowlist
-for the file it is found in, in which case it is kept verbatim. The ``cwd``
-key is the one exception: kept but rewritten to a fixed anonymous path,
-never verbatim. Numbers, booleans, ``null`` and object keys are always kept;
-array lengths are always kept. Nothing here is Claude Code specific except
-the constants below and the file layout in `main`: `redact` walks any JSON
-value, so a second allowlist + layout (e.g. for oh-my-pi) can be added later
-without touching it.
+Anonymization is an allowlist, matched by **exact structural position**, not
+by key name alone: a string is kept verbatim only at one of the specific
+paths listed below (line type, `message.id`, a `tool_use` block's `name`,
+`toolUseResult.agentId`, ...). Everywhere else, *every* string is replaced by
+`"<redacted N chars>"` (N = its length), including inside tool inputs and
+`toolUseResult`, even when it sits under a key like `name` or `id` that is
+allowlisted elsewhere: the same key name means something else depending on
+where it appears, so allowlisting by name alone would leak tool arguments
+and tool results. The `cwd` key is the one exception kept-but-rewritten:
+never verbatim, always replaced by a fixed anonymous path.
+
+Numbers, booleans, `null` and object keys are always kept; array lengths are
+always kept. `deep_redact` is the only Claude-Code-agnostic part: it walks
+any JSON value and redacts every string in it, with no exceptions. Every
+other function here encodes where Claude Code's format allows an exception
+to that default, so a second file layout + set of exceptions (e.g. for
+oh-my-pi) can be added later without touching `deep_redact`.
 
 Python stdlib only (python3 >= 3.9). No automated tests: validate by running
 it once on a real session and reading the output before committing it.
@@ -31,75 +39,150 @@ import json
 import sys
 from pathlib import Path
 
-# --- Claude Code specific: allowlists -------------------------------------
+ANONYMOUS_PROJECT_DIR = "-Users-demo-code-real-session"
+ANONYMOUS_CWD = "/Users/demo/code/real-session"
 
-# Session transcript lines (main agent and subagents): kept verbatim if the
-# string sits directly under one of these keys, at any depth.
-SESSION_ALLOWLIST = frozenset(
-    {
-        "type",
-        "subtype",
-        "uuid",
-        "parentUuid",
-        "sessionId",
-        "agentId",
-        "isSidechain",
-        "timestamp",
-        "id",
-        "role",
-        "model",
-        "name",
-        "tool_use_id",
-        "is_error",
-    }
+# Kept verbatim at the root of every transcript line (main or subagent).
+# See `RawEntry` in raw.rs.
+ROOT_KEEP = frozenset(
+    {"type", "subtype", "uuid", "parentUuid", "sessionId", "agentId", "isSidechain", "timestamp"}
 )
 
-# Keys whose whole value is kept as-is, without recursing into it (so any
-# string inside, e.g. usage.service_tier, is kept too).
-SESSION_DEEP_KEEP = frozenset({"usage"})
+# Kept verbatim directly under `message`. See `RawMessage` in raw.rs.
+# `usage` is handled separately: its whole subtree is kept, not just a
+# string directly under that key.
+MESSAGE_KEEP = frozenset({"id", "role", "model"})
 
-# Keys whose string value is always replaced, never redacted-by-length nor
-# kept verbatim: this is the real absolute path, so it gets a fixed
-# placeholder instead.
-SESSION_PATH_REWRITE = {"cwd": "/Users/demo/code/real-session"}
+# `message.content[]` blocks tagged `tool_use`: `input` is arbitrary tool
+# arguments and is never on any allowlist. See `RawBlock` in raw.rs.
+TOOL_USE_KEEP = frozenset({"type", "id", "name"})
+
+# `message.content[]` blocks tagged `tool_result`. `is_error` is a bool,
+# already kept regardless of key.
+TOOL_RESULT_KEEP = frozenset({"type", "tool_use_id"})
+
+# Every other content block (text, thinking, image, ...): only the tag
+# itself is structural.
+OTHER_BLOCK_KEEP = frozenset({"type"})
 
 # `agent-<id>.meta.json`: written when a subagent starts, holds its type and
-# the link to its parent. See `RawSubagentMeta` in raw.rs.
-META_ALLOWLIST = frozenset({"agentType", "toolUseId", "parentAgentId", "spawnDepth"})
-
-ANONYMOUS_PROJECT_DIR = "-Users-demo-code-real-session"
-
-
-# --- Generic: redact any JSON value ----------------------------------------
-
-
-def redact(value, allowlist, deep_keep=frozenset(), path_rewrite=None, key=None):
-    """Return `value` with every string not on `allowlist` replaced by a
-    length-only placeholder, keeping numbers/booleans/null/keys/array
-    lengths untouched. `key` is the dict key `value` was found under, if
-    any (None for list elements and the top-level value)."""
-    path_rewrite = path_rewrite or {}
-    if isinstance(value, dict):
-        result = {}
-        for k, v in value.items():
-            if k in deep_keep:
-                result[k] = v
-            else:
-                result[k] = redact(v, allowlist, deep_keep, path_rewrite, key=k)
-        return result
-    if isinstance(value, list):
-        return [redact(v, allowlist, deep_keep, path_rewrite) for v in value]
-    if isinstance(value, str):
-        if key in path_rewrite:
-            return path_rewrite[key]
-        if key in allowlist:
-            return value
-        return f"<redacted {len(value)} chars>"
-    return value
+# the link to its parent. See `RawSubagentMeta` in raw.rs. Flat file, no
+# nesting to worry about.
+META_KEEP = frozenset({"agentType", "toolUseId", "parentAgentId", "spawnDepth"})
 
 
 class NotAClaudeCodeSession(Exception):
     """Raised when the input does not look like a Claude Code transcript."""
+
+
+# --- Generic: redact any JSON value, no exceptions -------------------------
+
+
+def deep_redact(value):
+    """Replace every string anywhere in `value` by a length-only
+    placeholder. Numbers/booleans/null, object keys and array lengths are
+    untouched. Claude-Code-agnostic: knows nothing about field names."""
+    if isinstance(value, dict):
+        return {k: deep_redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [deep_redact(v) for v in value]
+    if isinstance(value, str):
+        return f"<redacted {len(value)} chars>"
+    return value
+
+
+def keep_only(value, keep_keys):
+    """Like `deep_redact`, except a string directly under a key in
+    `keep_keys` is kept verbatim instead. Only looks at this dict's own
+    keys, not deeper: callers recurse explicitly where a nested structure
+    needs its own rules."""
+    if not isinstance(value, dict):
+        return deep_redact(value)
+    result = {}
+    for k, v in value.items():
+        if k in keep_keys and isinstance(v, str):
+            result[k] = v
+        else:
+            result[k] = deep_redact(v)
+    return result
+
+
+# --- Claude Code specific: where the allowlist applies ----------------------
+
+
+def redact_content_block(block):
+    if not isinstance(block, dict):
+        return deep_redact(block)
+    block_type = block.get("type")
+    if block_type == "tool_use":
+        result = keep_only(block, TOOL_USE_KEEP)
+        if "input" in block:
+            result["input"] = deep_redact(block["input"])
+        return result
+    if block_type == "tool_result":
+        return keep_only(block, TOOL_RESULT_KEEP)
+    return keep_only(block, OTHER_BLOCK_KEEP)
+
+
+def redact_content(content):
+    if isinstance(content, list):
+        return [redact_content_block(block) for block in content]
+    return deep_redact(content)
+
+
+def redact_message(message):
+    if not isinstance(message, dict):
+        return deep_redact(message)
+    result = {}
+    for k, v in message.items():
+        if k == "usage":
+            result[k] = v  # whole subtree kept verbatim, incl. its strings.
+        elif k == "content":
+            result[k] = redact_content(v)
+        elif k in MESSAGE_KEEP and isinstance(v, str):
+            result[k] = v
+        else:
+            result[k] = deep_redact(v)
+    return result
+
+
+def redact_tool_use_result(tool_use_result):
+    """Only `agentId` (the subagent it spawned) is kept; everything else in
+    here (prompt, transcript excerpt, resolved model, ...) is real content."""
+    return keep_only(tool_use_result, frozenset({"agentId"}))
+
+
+def redact_line(line: dict) -> dict:
+    result = {}
+    for k, v in line.items():
+        if k == "cwd" and isinstance(v, str):
+            result[k] = ANONYMOUS_CWD
+        elif k == "message":
+            result[k] = redact_message(v)
+        elif k == "toolUseResult":
+            result[k] = redact_tool_use_result(v)
+        elif k in ROOT_KEEP and isinstance(v, str):
+            result[k] = v
+        else:
+            result[k] = deep_redact(v)
+    return result
+
+
+def redact_meta(meta: dict) -> dict:
+    return keep_only(meta, META_KEEP)
+
+
+# --- File-level: JSONL lines, validation, layout ----------------------------
+
+
+def split_jsonl(text: str) -> list[str]:
+    """Split on literal `\\n` only (never `str.splitlines`, which also cuts
+    on U+2028/U+2029/U+0085 and other unicode separators that can appear
+    inside a JSON string value and would wrongly split it in two)."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # trailing newline, not an extra blank line.
+    return lines
 
 
 def anonymise_jsonl_lines(text: str) -> str:
@@ -107,7 +190,7 @@ def anonymise_jsonl_lines(text: str) -> str:
     as-is so the line count never changes; every other line must be a JSON
     object."""
     out_lines = []
-    for line in text.splitlines():
+    for line in split_jsonl(text):
         if line.strip() == "":
             out_lines.append("")
             continue
@@ -117,9 +200,7 @@ def anonymise_jsonl_lines(text: str) -> str:
             raise NotAClaudeCodeSession(f"line is not valid JSON: {err}") from err
         if not isinstance(obj, dict):
             raise NotAClaudeCodeSession("line is not a JSON object")
-        anonymised = redact(
-            obj, SESSION_ALLOWLIST, SESSION_DEEP_KEEP, SESSION_PATH_REWRITE
-        )
+        anonymised = redact_line(obj)
         out_lines.append(json.dumps(anonymised, sort_keys=True, ensure_ascii=False))
     return "\n".join(out_lines) + "\n"
 
@@ -133,7 +214,7 @@ def anonymise_meta_json(text: str) -> str:
         raise NotAClaudeCodeSession(f"meta file is not valid JSON: {err}") from err
     if not isinstance(obj, dict):
         raise NotAClaudeCodeSession("meta file is not a JSON object")
-    anonymised = redact(obj, META_ALLOWLIST)
+    anonymised = redact_meta(obj)
     return json.dumps(anonymised, sort_keys=True, ensure_ascii=False) + "\n"
 
 
@@ -141,7 +222,7 @@ def looks_like_claude_code_session(text: str) -> bool:
     """At least one non-blank line must be a JSON object with a string
     `type` and a string `sessionId`: the two fields every Claude Code line
     carries."""
-    for line in text.splitlines():
+    for line in split_jsonl(text):
         if line.strip() == "":
             continue
         try:
