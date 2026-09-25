@@ -3,6 +3,8 @@
 //! First run or intended change: `cargo insta review` to accept the new
 //! snapshot (install once with `cargo install cargo-insta`).
 
+use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 
 use vibetrace_core::SourceAdapter;
@@ -29,4 +31,53 @@ fn loads_session_with_subagent() {
     let session = ClaudeCodeAdapter.load_session(&path).unwrap();
 
     insta::assert_yaml_snapshot!(session);
+}
+/// Every file under `dir`, at any depth (subagents live one level deeper
+/// than session files, hence the recursion instead of `discover`'s two
+/// fixed levels).
+fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_files(&path, files);
+        } else {
+            files.push(path);
+        }
+    }
+}
+
+/// A fixture must never contain a real home directory: only `demo` is
+/// allowed as the user name under `/Users/…` or `/home/…`.
+fn find_leaked_home_path(text: &str) -> Option<&str> {
+    for prefix in ["/Users/", "/home/"] {
+        let mut rest = text;
+        while let Some(pos) = rest.find(prefix) {
+            let after = &rest[pos + prefix.len()..];
+            let name_len = after
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+                .unwrap_or(after.len());
+            let name = &after[..name_len];
+            if !name.is_empty() && name != "demo" {
+                let end = pos + prefix.len() + name_len;
+                return Some(&rest[pos..end]);
+            }
+            rest = &rest[pos + prefix.len()..];
+        }
+    }
+    None
+}
+
+#[test]
+fn fixtures_never_leak_a_real_home_path() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut files = Vec::new();
+    collect_files(&root, &mut files);
+    assert!(!files.is_empty(), "expected fixture files under {root:?}");
+
+    for file in files {
+        let content = fs::read_to_string(&file).unwrap();
+        if let Some(leaked) = find_leaked_home_path(&content) {
+            panic!("{} leaks a real home path: {leaked:?}", file.display());
+        }
+    }
 }
