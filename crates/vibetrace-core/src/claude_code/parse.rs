@@ -69,10 +69,14 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         agent_type: None,
         description: None,
         model: None,
+        // Claude Code only ever talks to Anthropic.
+        provider: Some("anthropic".to_string()),
         started_at: None,
         ended_at: None,
         llm_calls: 0,
         usage: Usage::default(),
+        // Claude Code never writes a cost in its transcript.
+        recorded_cost: None,
         tool_calls: Vec::new(),
     };
     let mut spawns = Spawns::default();

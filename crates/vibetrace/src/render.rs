@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use vibetrace_core::pricing::PriceTable;
+use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost};
 use vibetrace_core::{Agent, Session, Usage};
 
 pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
@@ -17,15 +17,32 @@ pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
 
     let total = session.total_usage();
     let _ = write!(out, "\ntotal · {}", usage(&total));
-    if let Some(prices) = prices {
-        // Agents can use different models, so the total cost is the sum of
-        // each agent's cost (agents with an unknown model count as 0).
-        let cost: f64 = session
-            .agents
-            .iter()
-            .filter_map(|a| prices.cost(a.model.as_deref()?, &a.usage))
-            .sum();
-        let _ = write!(out, " · ${cost:.4}");
+    // Agents can use different models, so the total is the sum of each
+    // agent's resolved cost (ADR 0002): an unknown-cost agent counts as 0.
+    let resolutions: Vec<CostResolution> = session
+        .agents
+        .iter()
+        .map(|a| resolve_cost(a, prices))
+        .collect();
+    let total_cost: f64 = resolutions
+        .iter()
+        .map(|r| match r {
+            CostResolution::Recorded(cost) | CostResolution::Estimated(cost) => *cost,
+            CostResolution::Unknown => 0.0,
+        })
+        .sum();
+    let any_estimated = resolutions
+        .iter()
+        .any(|r| matches!(r, CostResolution::Estimated(_)));
+    let any_known = resolutions
+        .iter()
+        .any(|r| !matches!(r, CostResolution::Unknown));
+    if !any_known {
+        out.push_str(" · $?");
+    } else if any_estimated {
+        let _ = write!(out, " · ~${total_cost:.4}");
+    } else {
+        let _ = write!(out, " · ${total_cost:.4}");
     }
     out.push('\n');
 
@@ -83,17 +100,14 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
         let _ = write!(line, " ({errors} failed)");
     }
     let _ = write!(line, " · {duration} · {}", usage(&agent.usage));
-    if let Some(prices) = prices {
-        match agent
-            .model
-            .as_deref()
-            .and_then(|m| prices.cost(m, &agent.usage))
-        {
-            Some(cost) => {
-                let _ = write!(line, " · ${cost:.4}");
-            }
-            None => line.push_str(" · $? (model not in price table)"),
+    match resolve_cost(agent, prices) {
+        CostResolution::Recorded(cost) => {
+            let _ = write!(line, " · ${cost:.4}");
         }
+        CostResolution::Estimated(cost) => {
+            let _ = write!(line, " · ~${cost:.4}");
+        }
+        CostResolution::Unknown => line.push_str(" · $?"),
     }
     line
 }

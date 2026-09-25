@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::model::Usage;
+use crate::model::{Agent, Usage};
 
 /// Prices in USD per token, as in the LiteLLM file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -52,15 +52,18 @@ impl PriceTable {
         Ok(Self { prices })
     }
 
-    /// Looks a model up by its exact name, then with the `anthropic/` prefix.
-    pub fn get(&self, model: &str) -> Option<&ModelPrice> {
-        self.prices
-            .get(model)
-            .or_else(|| self.prices.get(&format!("anthropic/{model}")))
+    /// Looks a model up by its exact name, then, when a provider is known,
+    /// by `<provider>/<model>` (e.g. "openai/gpt-4"). The provider comes
+    /// from the agent, never hard-coded here.
+    pub fn get(&self, model: &str, provider: Option<&str>) -> Option<&ModelPrice> {
+        self.prices.get(model).or_else(|| {
+            let provider = provider?;
+            self.prices.get(&format!("{provider}/{model}"))
+        })
     }
 
-    pub fn cost(&self, model: &str, usage: &Usage) -> Option<f64> {
-        self.get(model).map(|price| price.cost(usage))
+    pub fn cost(&self, model: &str, provider: Option<&str>, usage: &Usage) -> Option<f64> {
+        self.get(model, provider).map(|price| price.cost(usage))
     }
 
     pub fn len(&self) -> usize {
@@ -69,6 +72,35 @@ impl PriceTable {
 
     pub fn is_empty(&self) -> bool {
         self.prices.is_empty()
+    }
+}
+
+/// The one cost shown for an agent (ADR 0002): the source's own recorded
+/// cost, an estimate from a `PriceTable`, or nothing when neither applies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CostResolution {
+    /// Cost as recorded by the source itself (e.g. oh-my-pi), verbatim.
+    Recorded(f64),
+    /// Cost estimated from a `PriceTable`, used only when there is no
+    /// recorded cost.
+    Estimated(f64),
+    /// Neither a recorded cost nor a price table match: no cost to show.
+    Unknown,
+}
+
+/// Resolves the one cost to show for an agent: the recorded cost wins when
+/// present, otherwise the price table estimate when a table is given and
+/// the model is found in it, otherwise unknown.
+pub fn resolve_cost(agent: &Agent, prices: Option<&PriceTable>) -> CostResolution {
+    if let Some(cost) = agent.recorded_cost {
+        return CostResolution::Recorded(cost);
+    }
+    let estimated = agent.model.as_deref().and_then(|model| {
+        prices.and_then(|table| table.cost(model, agent.provider.as_deref(), &agent.usage))
+    });
+    match estimated {
+        Some(cost) => CostResolution::Estimated(cost),
+        None => CostResolution::Unknown,
     }
 }
 
@@ -98,9 +130,85 @@ mod tests {
             cache_read: 10_000,
             cache_write: 500,
         };
-        let cost = table.cost("fake-model", &usage).unwrap();
+        let cost = table.cost("fake-model", None, &usage).unwrap();
         // 0.001 + 0.001 + 0.001 + 0.001
         assert!((cost - 0.004).abs() < 1e-9);
-        assert!(table.cost("unknown", &usage).is_none());
+        assert!(table.cost("unknown", None, &usage).is_none());
+    }
+
+    #[test]
+    fn looks_up_price_with_provider_prefix_when_bare_key_missing() {
+        let table = PriceTable::from_litellm_json(TABLE).unwrap();
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
+        // "fake-model" only exists under the bare key: no provider needed.
+        assert!(table.cost("fake-model", Some("acme"), &usage).is_some());
+        // No key at all, bare or prefixed: still unknown.
+        assert!(table.cost("unknown", Some("acme"), &usage).is_none());
+    }
+
+    // Minimal agent for the `resolve_cost` tests below: only the fields the
+    // cost rule reads are set, the rest are the same for every case.
+    fn agent(model: Option<&str>, provider: Option<&str>, recorded_cost: Option<f64>) -> Agent {
+        Agent {
+            id: "a1".to_string(),
+            parent_id: None,
+            spawned_by_tool_call: None,
+            agent_type: None,
+            description: None,
+            model: model.map(str::to_string),
+            provider: provider.map(str::to_string),
+            started_at: None,
+            ended_at: None,
+            llm_calls: 1,
+            usage: Usage {
+                input: 1_000,
+                ..Usage::default()
+            },
+            recorded_cost,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_cost_prefers_the_recorded_cost_even_with_a_price_table() {
+        let table = PriceTable::from_litellm_json(TABLE).unwrap();
+        let agent = agent(Some("fake-model"), None, Some(1.23));
+        assert_eq!(
+            resolve_cost(&agent, Some(&table)),
+            CostResolution::Recorded(1.23)
+        );
+    }
+
+    #[test]
+    fn resolve_cost_estimates_from_the_table_when_no_recorded_cost() {
+        let table = PriceTable::from_litellm_json(TABLE).unwrap();
+        let agent = agent(Some("fake-model"), None, None);
+        // 1_000 input tokens * 0.000001 $/token = 0.001 $.
+        assert_eq!(
+            resolve_cost(&agent, Some(&table)),
+            CostResolution::Estimated(0.001)
+        );
+    }
+
+    #[test]
+    fn resolve_cost_is_unknown_without_a_recorded_cost_or_a_price_table() {
+        let agent = agent(Some("fake-model"), None, None);
+        assert_eq!(resolve_cost(&agent, None), CostResolution::Unknown);
+    }
+
+    #[test]
+    fn resolve_cost_estimates_via_the_provider_prefixed_model_key() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"acme/fake-model": {"input_cost_per_token": 0.000001}}"#,
+        )
+        .unwrap();
+        let agent = agent(Some("fake-model"), Some("acme"), None);
+        assert_eq!(
+            resolve_cost(&agent, Some(&table)),
+            CostResolution::Estimated(0.001)
+        );
     }
 }
