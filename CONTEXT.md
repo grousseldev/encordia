@@ -5,6 +5,24 @@ written by coding agents and shows agents/subagents with tokens, duration and co
 
 ## Language
 
+### Sources and cost
+
+**Source**:
+A coding agent whose session files vibetrace reads: Claude Code or oh-my-pi.
+_Avoid_: provider (that is the model vendor), harness, tool
+
+**LLM call**:
+One request to a model and its response. Every LLM call a session made counts, including those later hidden from the agent's context (abandoned branch, compacted history).
+_Avoid_: turn, message, API response
+
+**Recorded cost**:
+The cost of an LLM call as written in the session file by the source itself, when the source computes it.
+_Avoid_: real cost, actual cost
+
+**Estimated cost**:
+The API-equivalent cost vibetrace computes from token usage and the LiteLLM price table.
+_Avoid_: computed cost, API cost
+
 ### Fixtures
 
 **Real fixture**:
