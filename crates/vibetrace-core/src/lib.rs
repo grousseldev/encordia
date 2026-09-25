@@ -1,0 +1,15 @@
+//! Core of vibetrace: turns the session files written by AI coding agents
+//! (Claude Code, oh-my-pi, ...) into one common data model.
+//!
+//! - [`model`]: the normalized model (session → agents → tool calls).
+//! - [`source`]: the [`source::SourceAdapter`] trait every source implements.
+//! - [`claude_code`]: the Claude Code adapter.
+//! - [`pricing`]: API-equivalent cost from a price table.
+
+pub mod claude_code;
+pub mod model;
+pub mod pricing;
+pub mod source;
+
+pub use model::{Agent, Session, SourceKind, ToolCall, Usage};
+pub use source::SourceAdapter;

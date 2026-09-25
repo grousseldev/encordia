@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Local observability for AI-assisted dev workflows: watch your coding agents and subagents as a live graph."
+keywords = ["ai", "agents", "observability", "claude-code", "tracing"]
+
+[workspace.dependencies]
+vibetrace-core = { path = "crates/vibetrace-core" }
+
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# dev
+insta = { version = "1", features = ["yaml"] }
+
+[profile.dev.package]
+# Faster snapshot diffs, as recommended by insta.
+insta.opt-level = 3
+similar.opt-level = 3

@@ -1,0 +1,58 @@
+# vibetrace : architecture et choix techniques
+
+_Décidé le 25/09/2026. Le mainteneur découvre Rust et l'apprend sur ce projet._
+
+## Principe
+- Un seul binaire Rust : il indexe les sessions, les stocke, sert l'API et embarque l'interface web.
+- Interface en React/TypeScript.
+- Inspiration fonctionnelle pour la partie lecture seule : [tracetree](https://github.com/viktoravelino/tracetree) (Bun/React, MIT).
+
+## Organisation du dépôt
+```
+crates/
+  vibetrace-core/   bibliothèque : modèle commun, trait SourceAdapter, adaptateurs, prix
+  vibetrace/        binaire CLI (clap) ; plus tard serveur axum + front embarqué
+web/                interface React + Vite + TypeScript
+fixtures/           sessions synthétiques/anonymisées pour les tests
+docs/               besoin fonctionnel, architecture
+```
+
+## Serveur (Rust)
+| Besoin | Crate | Arrive au jalon |
+|---|---|---|
+| CLI | clap | 0 ✅ |
+| Parsing JSONL | serde / serde_json : enums taggés + variante `#[serde(other)] Unknown` | 0 ✅ |
+| Erreurs | anyhow (appli), thiserror (lib) | 0 ✅ |
+| Logs / debug | tracing + tracing-subscriber | 0 ✅ |
+| Tests | insta (snapshots sur les fixtures) | 0 ✅ |
+| Stockage | rusqlite (feature `bundled`), mode WAL, un thread écrivain unique qui reçoit les événements par channel. Lignes brutes conservées pour pouvoir re-parser | 1 |
+| Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2 |
+| Surveillance des fichiers | notify + notify-debouncer-full | 2 |
+| Types partagés avec le front | ts-rs | 3 |
+| Front embarqué | rust-embed | 3 |
+| Distribution | cargo-dist (Homebrew, installateur shell) | release |
+
+## Interface (TypeScript)
+React + Vite, Tailwind + shadcn/ui, TanStack Query, React Flow (`@xyflow/react`) + ELK.js pour le graph, SVG maison pour la timeline / le chemin critique, ECharts ou Recharts pour le tableau de bord.
+
+## Règles pour débuter en Rust
+- Structures qui possèdent leurs données (`String`, `Vec`), cloner sans complexe, pas de lifetimes dans les structs.
+- Threads + channels plutôt qu'état partagé (`Arc<Mutex<…>>` seulement si nécessaire).
+- Un seul trait, `SourceAdapter`, pour les sources (claude-code, omp). Pas de généricité avancée au début.
+- `RUST_BACKTRACE=1`, `RUST_LOG=debug`, rust-analyzer + CodeLLDB dans l'éditeur.
+
+## Jalons
+0. **Spike d'apprentissage** : CLI qui lit une session Claude Code (y compris `<sessionId>/subagents/`) et affiche l'arbre des agents avec tokens, durée et coût. Pas de serveur, pas de base.
+   - ✅ `vibetrace sessions`, `vibetrace inspect [--prices] [--json]`
+   - ✅ lecture tolérante, dédoublonnage des tokens par réponse API, erreurs d'outils, coût via la table LiteLLM
+   - ✅ vérifié sur de vraies sessions : `toolUseResult.agentId` relie bien un sous-agent à l'appel qui l'a lancé
+   - ✅ lire `agent-<id>.meta.json` (type, description, appel parent ; prioritaire sur le lien via `toolUseResult`)
+   - ✅ sous-agents imbriqués : un sous-agent peut en lancer un autre. Tous les fichiers restent à plat dans `subagents/` ; seul `parentAgentId` du `.meta.json` donne le parent (le transcript d'un sous-agent n'a pas de `toolUseResult`)
+   - ⬜ ajouter une vraie session anonymisée aux fixtures
+1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix.
+2. Surveillance live + API axum + SSE (`vibetrace serve`).
+3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
+4. Adaptateur oh-my-pi (`~/.omp/agent/sessions/`).
+5. Tableau de bord multi-sessions + chemin critique.
+
+V2 : pilotage via `claude -p --output-format stream-json` et le protocole RPC NDJSON d'oh-my-pi.

@@ -1,0 +1,39 @@
+# CLAUDE.md
+
+Guidance for AI coding agents working on vibetrace.
+
+## Project
+vibetrace is a local, open-source observability tool for AI-assisted dev
+workflows: it reads the session files written by coding agents (Claude Code,
+then oh-my-pi) and shows agents/subagents as a graph with tokens, duration and
+cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
+`docs/architecture.md` (includes the milestones and their status).
+
+## The maintainer is learning Rust
+- Talk to him in French. Code, comments, commit messages and README stay in English.
+- When the compiler or clippy complains, explain the error in plain words
+  before fixing it. Prefer a fix he can understand over a clever one.
+- Keep the Rust simple: owned data (`String`, `Vec`), `.clone()` is fine,
+  no lifetimes in structs, no advanced generics or macros, threads + channels
+  rather than shared state.
+- Introduce one new concept or crate at a time, and say which one.
+
+## Commands
+- `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
+- `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
+- `cargo run -- inspect <session.jsonl> [--prices prices.json] [--json]`
+- `cargo run -- sessions [--root <dir>]`
+- Web: `cd web && npm run dev | build | lint`.
+- Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
+
+## Architecture rules
+- `crates/vibetrace-core`: library, no I/O besides reading session files.
+  Errors with `thiserror`. Every source implements `SourceAdapter`
+  (`src/source.rs`) and maps to the common model (`src/model.rs`).
+- `crates/vibetrace`: binary. Errors with `anyhow`.
+- Session formats are NOT stable APIs. Parsing must stay tolerant: optional
+  fields, `#[serde(other)]` for unknown variants, broken lines recorded as
+  `ParseIssue` and never fatal.
+- Never hard-code model prices: they come from the LiteLLM table.
+- Fixtures in `fixtures/` must be synthetic or anonymized (no real paths,
+  prompts, code or secrets).
