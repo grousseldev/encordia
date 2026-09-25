@@ -48,7 +48,7 @@ React + Vite, Tailwind + shadcn/ui, TanStack Query, React Flow (`@xyflow/react`)
    - ✅ vérifié sur de vraies sessions : `toolUseResult.agentId` relie bien un sous-agent à l'appel qui l'a lancé
    - ✅ lire `agent-<id>.meta.json` (type, description, appel parent ; prioritaire sur le lien via `toolUseResult`)
    - ✅ sous-agents imbriqués : un sous-agent peut en lancer un autre. Tous les fichiers restent à plat dans `subagents/` ; seul `parentAgentId` du `.meta.json` donne le parent (le transcript d'un sous-agent n'a pas de `toolUseResult`)
-   - ⬜ ajouter une vraie session anonymisée aux fixtures
+   - ✅ ajouter une vraie session anonymisée aux fixtures
 1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix.
 2. Surveillance live + API axum + SSE (`vibetrace serve`).
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
