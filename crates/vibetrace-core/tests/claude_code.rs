@@ -21,7 +21,13 @@ fn discovers_sessions_but_not_subagent_files() {
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, ["0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl"]);
+    assert_eq!(
+        names,
+        [
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+            "91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl",
+        ]
+    );
 }
 
 #[test]
@@ -32,6 +38,21 @@ fn loads_session_with_subagent() {
 
     insta::assert_yaml_snapshot!(session);
 }
+
+#[test]
+fn loads_real_anonymized_session() {
+    let path = fixtures_root()
+        .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl");
+    let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+
+    assert!(
+        session.issues.is_empty(),
+        "expected no ParseIssue on the real fixture, got {:?}",
+        session.issues
+    );
+    insta::assert_yaml_snapshot!(session);
+}
+
 /// Every file under `dir`, at any depth (subagents live one level deeper
 /// than session files, hence the recursion instead of `discover`'s two
 /// fixed levels).
