@@ -32,6 +32,11 @@ fichiers :
 L'effort est écrit deux fois dans le frontmatter : `effort` pour Claude Code,
 `thinking-level` pour omp. Chaque outil ignore la clé de l'autre.
 
+Le lien exige `core.symlinks=true` dans le clone. Sinon git écrit `.omp/agents`
+comme un simple fichier texte : omp ne trouve pas les agents et chaque tâche
+tourne sur le modèle de la conversation principale. Pour réparer :
+`git config core.symlinks true && rm .omp/agents && git checkout -- .omp/agents`.
+
 Un sous-agent ne peut pas te poser de question directement : il termine son tour
 avec son message, la conversation principale te l'affiche tel quel, puis lui
 renvoie ta réponse (Claude Code : `SendMessage` ; omp : écriture dans
