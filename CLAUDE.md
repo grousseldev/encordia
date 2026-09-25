@@ -26,6 +26,22 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 - Web: `cd web && npm run dev | build | lint`.
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
 
+## Workflow
+New features go through `/feature` (see `docs/workflow.md`): grill, spec issue,
+tickets, pair-mode implementation ticket by ticket, review, PR. Stop at every
+gate and wait for the maintainer.
+
+## Agent skills
+
+### Issue tracker
+GitHub Issues on grousseldev/vibetrace, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+Default vocabulary (needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
 ## Architecture rules
 - `crates/vibetrace-core`: library, no I/O besides reading session files.
   Errors with `thiserror`. Every source implements `SourceAdapter`
