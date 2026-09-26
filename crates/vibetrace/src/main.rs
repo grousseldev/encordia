@@ -62,6 +62,7 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Source::Omp)]
         source: Source,
     },
+    /// Show the agent tree of one session, with tokens, duration and cost.
     Inspect {
         /// Path to a session's main `.jsonl` file.
         session: PathBuf,
