@@ -62,12 +62,13 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Source::Omp)]
         source: Source,
     },
-    /// Show the agent tree of one session, with tokens, duration and cost.
     Inspect {
         /// Path to a session's main `.jsonl` file.
         session: PathBuf,
         /// LiteLLM price table (model_prices_and_context_window.json).
-        /// Used to estimate the cost of agents with no recorded cost.
+        /// Overrides the cached price table: given, it is used as is, no
+        /// cache or network access. Omitted, the cached table is used (or
+        /// refreshed automatically if missing or stale).
         #[arg(long)]
         prices: Option<PathBuf>,
         /// Print the parsed session as JSON instead of a tree.
@@ -132,7 +133,7 @@ fn main() -> Result<()> {
             } else {
                 let prices = match prices {
                     Some(path) => Some(load_prices(&path)?),
-                    None => None,
+                    None => prices::load_or_refresh(),
                 };
                 print!("{}", render::tree(&session, prices.as_ref()));
             }
