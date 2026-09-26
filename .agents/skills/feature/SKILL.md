@@ -183,8 +183,8 @@ only accepted ones, each as its own commit, checks re-run.
 
 Ask before pushing. Then `git push -u origin HEAD` and `gh pr create` with:
 title in Conventional Commits style, body = summary, `Closes #<ticket>` for
-each ticket, `Refs #<spec>`, test plan. Bind the PR with the ccd_pr tools and
-report CI. The maintainer merges; never enable auto-merge.
+each ticket, `Refs #<spec>`, test plan. Report CI status. The maintainer
+merges; never enable auto-merge.
 
 ## Phase 8: Wrap-up
 
