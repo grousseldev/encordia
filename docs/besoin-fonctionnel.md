@@ -28,7 +28,7 @@ Alertes/budgets, recherche plein texte, comparaison de runs (sauf via le replay 
 
 ## Points à vérifier / risques
 1. **Quota d'abonnement en zéro config** : les transcripts contiennent les tokens mais pas forcément l'état des limites du plan. Il faudra trouver une source fiable ou une estimation.
-2. **Format des sessions oh-my-pi** : JSONL dans `~/.omp/agent/sessions/<cwd-encodé>/`, arbre `id`/`parentId`, `usage` et coût par message. Représentation des sous-agents (outil `task`) à étudier.
+2. ~~**Format des sessions oh-my-pi**~~ : résolu (voir #7) — JSONL dans `~/.omp/agent/sessions/<cwd-encodé>/`, arbre `id`/`parentId`, `usage` et coût par message ; sous-agents (outil `task`) identifiés par leurs noms de fichiers, adaptateur `OmpAdapter` livré et sélectionnable via `--source omp` (défaut).
 3. **Sous-agents Claude Code** : transcripts dans `<sessionId>/subagents/agent-<id>.jsonl`, à relier à l'appel d'outil parent pour construire les arêtes du graph.
 4. **Diffs** : à reconstruire à partir des appels d'outils Edit/Write (pas de snapshot git), avec les limites que ça implique pour les modifications faites via Bash.
 5. **Tarifs des modèles** : table de prix LiteLLM (cache compris) pour le coût équivalent API.

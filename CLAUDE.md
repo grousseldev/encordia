@@ -21,8 +21,9 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 ## Commands
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
-- `cargo run -- inspect <session.jsonl> [--prices prices.json] [--json]`
-- `cargo run -- sessions [--root <dir>]`
+- `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
+  (default source is `omp`; use `--source claude-code` for Claude Code sessions)
+- `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
 - Web: `cd web && npm run dev | build | lint`.
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
 

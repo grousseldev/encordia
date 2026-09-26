@@ -49,10 +49,14 @@ React + Vite, Tailwind + shadcn/ui, TanStack Query, React Flow (`@xyflow/react`)
    - ✅ lire `agent-<id>.meta.json` (type, description, appel parent ; prioritaire sur le lien via `toolUseResult`)
    - ✅ sous-agents imbriqués : un sous-agent peut en lancer un autre. Tous les fichiers restent à plat dans `subagents/` ; seul `parentAgentId` du `.meta.json` donne le parent (le transcript d'un sous-agent n'a pas de `toolUseResult`)
    - ✅ ajouter une vraie session anonymisée aux fixtures
+0 bis. **Adaptateur oh-my-pi, CLI seulement** (`~/.omp/agent/sessions/`), avancé avant l'indexation SQLite pour ne pas figer son schéma sur les seules hypothèses de Claude Code.
+   - ✅ `OmpAdapter` (`SourceAdapter`) : parsing tolérant, validation de fichier (`NotASession`), coût enregistré (`recorded_cost`) prioritaire sur le coût estimé LiteLLM (ADR 0002), affichage `$`/`~$`/`$?`
+   - ✅ arbre de sous-agents reconstruit à partir des noms de fichiers (spawn par lot, imbrication, tombstones)
+   - ✅ `--source omp|claude-code` (défaut `omp`) sur `sessions`/`inspect`, adaptateur choisi une fois comme objet trait `&dyn SourceAdapter`
+   - ⬜ fixture omp réelle anonymisée (`anonymise-trace`)
 1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix.
 2. Surveillance live + API axum + SSE (`vibetrace serve`).
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
-4. Adaptateur oh-my-pi (`~/.omp/agent/sessions/`).
-5. Tableau de bord multi-sessions + chemin critique.
+4. Tableau de bord multi-sessions + chemin critique.
 
 V2 : pilotage via `claude -p --output-format stream-json` et le protocole RPC NDJSON d'oh-my-pi.

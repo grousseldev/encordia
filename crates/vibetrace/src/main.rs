@@ -6,11 +6,46 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
+use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::PriceTable;
+use vibetrace_core::source::SourceError;
+
+/// Which tool's sessions to read. Picked once in `main` as `&dyn
+/// SourceAdapter`, so the rest of the CLI stays source-agnostic.
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum Source {
+    Omp,
+    ClaudeCode,
+}
+
+impl Source {
+    fn adapter(self) -> &'static dyn SourceAdapter {
+        match self {
+            Source::Omp => &OmpAdapter,
+            Source::ClaudeCode => &ClaudeCodeAdapter,
+        }
+    }
+
+    /// The other value, suggested when `--source` doesn't match the file.
+    fn other(self) -> &'static str {
+        match self {
+            Source::Omp => "claude-code",
+            Source::ClaudeCode => "omp",
+        }
+    }
+
+    /// "a" or "an", to read naturally in front of `adapter().name()`.
+    fn article(self) -> &'static str {
+        match self {
+            Source::Omp => "an",
+            Source::ClaudeCode => "a",
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -21,11 +56,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List the Claude Code sessions found on this machine.
+    /// List the sessions found on this machine for the selected source.
     Sessions {
-        /// Folder to scan (default: ~/.claude/projects).
+        /// Folder to scan (default: the source's own default location).
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Which tool's sessions to read.
+        #[arg(long, value_enum, default_value_t = Source::Omp)]
+        source: Source,
     },
     /// Show the agent tree of one session, with tokens, duration and cost.
     Inspect {
@@ -38,6 +76,9 @@ enum Command {
         /// Print the parsed session as JSON instead of a tree.
         #[arg(long)]
         json: bool,
+        /// Which tool wrote this session.
+        #[arg(long, value_enum, default_value_t = Source::Omp)]
+        source: Source,
     },
     /// Start the local web UI (milestone 2, not implemented yet).
     Serve {
@@ -54,10 +95,10 @@ fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let adapter = ClaudeCodeAdapter;
 
     match cli.command {
-        Command::Sessions { root } => {
+        Command::Sessions { root, source } => {
+            let adapter = source.adapter();
             let root = match root {
                 Some(root) => root,
                 None => {
@@ -77,10 +118,19 @@ fn main() -> Result<()> {
             session,
             prices,
             json,
+            source,
         } => {
-            let session = adapter
-                .load_session(&session)
-                .with_context(|| format!("cannot load {}", session.display()))?;
+            let adapter = source.adapter();
+            let session = adapter.load_session(&session).map_err(|err| match err {
+                SourceError::NotASession(path) => anyhow::anyhow!(
+                    "{} is not {} {} session; try --source {}",
+                    path.display(),
+                    source.article(),
+                    adapter.name(),
+                    source.other()
+                ),
+                other => anyhow::Error::from(other),
+            })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&session)?);
             } else {
