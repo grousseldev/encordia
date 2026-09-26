@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
 
+use crate::fs_util::{file_stem, read_dir};
 use crate::model::{ParseIssue, Session, SourceKind};
 use crate::source::{SourceAdapter, SourceError};
 
@@ -170,18 +171,6 @@ fn is_type(value: &serde_json::Value, expected: &str) -> bool {
     value.get("type").and_then(serde_json::Value::as_str) == Some(expected)
 }
 
-fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
-    let io_error = |source| SourceError::Io {
-        path: dir.to_path_buf(),
-        source,
-    };
-    let mut paths = Vec::new();
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        paths.push(entry.map_err(io_error)?.path());
-    }
-    Ok(paths)
-}
-
 fn read_transcript(path: &Path) -> Result<ParsedFile, SourceError> {
     let file = File::open(path).map_err(|source| SourceError::Io {
         path: path.to_path_buf(),
@@ -218,13 +207,6 @@ fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), Sourc
         }
     }
     Ok(())
-}
-
-fn file_stem(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// A subagent's dotted id (its file stem, e.g. `DemoSubagent.NestedChild`)
