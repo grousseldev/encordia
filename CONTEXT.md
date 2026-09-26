@@ -23,6 +23,20 @@ _Avoid_: real cost, actual cost
 The API-equivalent cost vibetrace computes from token usage and the LiteLLM price table.
 _Avoid_: computed cost, API cost
 
+**Price table**:
+The LiteLLM table of per-token model prices, downloaded and kept locally by vibetrace; the only input of the estimated cost.
+_Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
+
+### Storage
+
+**Archive**:
+vibetrace's local copy of every session it has read, kept even after the source deletes the session file.
+_Avoid_: index, cache, database
+
+**Indexing**:
+Adding sessions found on disk to the archive, or updating those whose files changed.
+_Avoid_: import, sync, ingestion
+
 ### Agents
 
 **Main agent**:
