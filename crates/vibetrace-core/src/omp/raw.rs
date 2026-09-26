@@ -87,7 +87,6 @@ pub struct RawAssistantMessage {
 pub struct RawToolResultMessage {
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
-    #[serde(default)]
     pub is_error: Option<bool>,
     /// On a `toolName == "task"` result: `{"progress":[{"id","agent",...}]}`.
     /// Kept as a raw `Value` (like Claude Code's `tool_use_result`) instead
