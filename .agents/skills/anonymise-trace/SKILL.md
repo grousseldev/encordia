@@ -1,14 +1,14 @@
 ---
 name: anonymise-trace
-description: Turn a real Claude Code session under ~/.claude/projects/ into an anonymized real fixture in fixtures/claude-code/projects/. Use when asked to add or refresh a real fixture.
+description: Turn a real Claude Code session under ~/.claude/projects/ or a real oh-my-pi session under ~/.omp/agent/sessions/ into an anonymized real fixture (fixtures/claude-code/projects/ or fixtures/omp/sessions/). Use when asked to add or refresh a real fixture.
 disable-model-invocation: true
 ---
 
 # anonymise-trace
 
 Produces a **real fixture** (see `CONTEXT.md`) from a session actually
-written by Claude Code, so vibetrace's tests run against the format Claude
-Code really writes, not just a hand-written approximation.
+written by Claude Code or oh-my-pi, so vibetrace's tests run against the
+format each tool really writes, not just a hand-written approximation.
 
 ## Only personal sessions
 
@@ -18,6 +18,11 @@ fixtures. If in doubt which project a session belongs to, ask before running
 the script.
 
 ## Command
+
+The format (Claude Code or oh-my-pi) is auto-detected from the session
+file's own header; there is no mode flag.
+
+### Claude Code
 
 ```bash
 python3 .agents/skills/anonymise-trace/anonymise.py <session.jsonl> --out fixtures/claude-code/projects
@@ -30,14 +35,32 @@ picks up its sibling `<sessionId>/subagents/agent-*.jsonl` and
 `fixtures/claude-code/projects/-Users-demo-code-real-session/`, same
 filenames as the input.
 
-The script fails with a clear message and writes nothing if the input does
-not look like a Claude Code session (wrong extension, a line that is not
-JSON, or no line carrying both `type` and `sessionId`).
+### oh-my-pi
 
-Only Claude Code is supported today. Its file layout and allowlist are
-isolated in `anonymise.py` from the generic JSON-redaction code, so an
-oh-my-pi mode can be added later (milestone 4) without touching the generic
-part.
+```bash
+python3 .agents/skills/anonymise-trace/anonymise.py <session.jsonl> --out fixtures/omp/sessions
+```
+
+`<session.jsonl>` is the main transcript, e.g.
+`~/.omp/agent/sessions/-you-code-your-app/2026-…_01a0d900-….jsonl`. The
+script picks up every subagent `.jsonl` file found recursively under
+`<sessionId>/` (any depth, dotted ids, e.g.
+`<sessionId>/DemoSubagent/DemoSubagent.NestedChild.jsonl`) on its own; every
+non-`.jsonl` file (`.md`, `.json`, `.log`, `.tombstone`, `.lock.os`) is
+skipped. Output goes to
+`fixtures/omp/sessions/-Users-demo-code-real-omp-session/`, same relative
+paths as the input — a fresh bucket, kept separate from the existing
+synthetic `-Users-demo-code-omp-app/` fixture.
+
+The script fails with a clear message and writes nothing if the input does
+not look like a session of either format (wrong extension, a line that is
+not JSON, or no line carrying the header each format requires: `type` +
+`sessionId` for Claude Code, `{"type":"session","version":<int>,...}` for
+oh-my-pi).
+
+Both formats' file layouts and allowlists are isolated in `anonymise.py`
+from the generic JSON-redaction code (`deep_redact`/`keep_only`), which
+neither format's section touches.
 
 ## Manual review before committing
 
@@ -46,10 +69,12 @@ every time you re-run it. Before committing its output:
 
 1. Read the anonymized files. No prompt, code, file content or real path
    should remain; only structural fields (ids, timestamps, model, usage,
-   tool names, `type`/`role`) are kept verbatim, and `cwd` is rewritten to
-   `/Users/demo/code/real-session`. Everything else must read as
-   `"<redacted N chars>"`.
+   tool names, `type`/`role`) are kept verbatim, and `cwd` (both formats)
+   plus oh-my-pi's `parentSession` are rewritten to fixed demo paths.
+   Everything else must read as `"<redacted N chars>"`.
 2. Run `cargo test`: the leak test in
-   `crates/vibetrace-core/tests/claude_code.rs` fails if any real home path
-   slipped through, and the snapshot test shows what vibetrace makes of the
-   session.
+   `crates/vibetrace-core/tests/claude_code.rs` (it walks the whole
+   `fixtures/` tree, so it covers both formats) fails if any real home path
+   slipped through, and the relevant snapshot test shows what vibetrace
+   makes of the session.
+

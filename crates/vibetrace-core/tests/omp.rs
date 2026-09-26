@@ -24,7 +24,10 @@ fn discovers_the_top_level_session_but_not_the_subagent_directory() {
         .collect();
     assert_eq!(
         names,
-        ["2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl"]
+        [
+            "2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+            "2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+        ]
     );
 }
 
@@ -35,6 +38,21 @@ fn loads_session_with_subagent_tree() {
     );
     let session = OmpAdapter.load_session(&path).unwrap();
 
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_real_anonymized_session() {
+    let path = fixtures_root().join(
+        "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+    );
+    let session = OmpAdapter.load_session(&path).unwrap();
+
+    assert!(
+        session.issues.is_empty(),
+        "expected no ParseIssue on the real fixture, got {:?}",
+        session.issues
+    );
     insta::assert_yaml_snapshot!(session);
 }
 
