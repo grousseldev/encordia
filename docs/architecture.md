@@ -53,7 +53,7 @@ React + Vite, Tailwind + shadcn/ui, TanStack Query, React Flow (`@xyflow/react`)
    - ✅ `OmpAdapter` (`SourceAdapter`) : parsing tolérant, validation de fichier (`NotASession`), coût enregistré (`recorded_cost`) prioritaire sur le coût estimé LiteLLM (ADR 0002), affichage `$`/`~$`/`$?`
    - ✅ arbre de sous-agents reconstruit à partir des noms de fichiers (spawn par lot, imbrication, tombstones)
    - ✅ `--source omp|claude-code` (défaut `omp`) sur `sessions`/`inspect`, adaptateur choisi une fois comme objet trait `&dyn SourceAdapter`
-   - ⬜ fixture omp réelle anonymisée (`anonymise-trace`)
+   - ✅ fixture omp réelle anonymisée (`anonymise-trace`)
 1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix.
 2. Surveillance live + API axum + SSE (`vibetrace serve`).
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
