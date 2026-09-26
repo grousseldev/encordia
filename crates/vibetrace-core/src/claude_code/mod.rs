@@ -62,11 +62,19 @@ impl SourceAdapter for ClaudeCodeAdapter {
         if path.extension().is_none_or(|ext| ext != "jsonl") {
             return Err(SourceError::NotASession(path.to_path_buf()));
         }
+        let text = fs::read_to_string(path).map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if !looks_like_claude_code_session(&text) {
+            return Err(SourceError::NotASession(path.to_path_buf()));
+        }
         let session_id = file_stem(path);
         let mut issues = Vec::new();
 
         // Main agent. Its id is the session id.
-        let main = read_transcript(path)?;
+        let label = path.file_name().unwrap_or_default().to_string_lossy();
+        let main = parse_lines(text.as_bytes(), &label);
         issues.extend(main.issues);
         let (main_agent, spawns) = build_agent(&session_id, None, &main.lines);
         let cwd = first_cwd(&main.lines);
@@ -192,4 +200,44 @@ fn first_cwd(lines: &[RawLine]) -> Option<String> {
         RawLine::User(entry) | RawLine::Assistant(entry) => entry.cwd.clone(),
         RawLine::Unknown => None,
     })
+}
+
+/// Mirrors `looks_like_claude_code_session` in
+/// `.agents/skills/anonymise-trace/anonymise.py`: at least one non-blank
+/// line must be a JSON object with a string `type` and a string
+/// `sessionId`, the two fields every Claude Code line carries. This is what
+/// tells a Claude Code transcript apart from an omp one.
+fn looks_like_claude_code_session(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        if line.is_empty() {
+            return false;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        value.get("type").is_some_and(serde_json::Value::is_string)
+            && value
+                .get("sessionId")
+                .is_some_and(serde_json::Value::is_string)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_a_claude_code_session_by_a_session_id_field() {
+        let text = "{\"type\":\"user\",\"sessionId\":\"abc-123\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}";
+        assert!(looks_like_claude_code_session(text));
+    }
+
+    #[test]
+    fn rejects_a_file_with_no_session_id_anywhere() {
+        // Shape of an omp file: a JSON object on every line, but never a
+        // `sessionId` field.
+        let text = "{\"type\":\"session\",\"version\":3,\"id\":\"s1\"}\n{\"type\":\"message\",\"id\":\"a1\"}";
+        assert!(!looks_like_claude_code_session(text));
+    }
 }
