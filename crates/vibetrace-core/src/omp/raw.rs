@@ -12,6 +12,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use serde_json::Value;
 
 /// One line of a transcript. The `type` field picks the variant.
 #[derive(Debug, Deserialize)]
@@ -88,6 +89,12 @@ pub struct RawToolResultMessage {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub is_error: Option<bool>,
+    /// On a `toolName == "task"` result: `{"progress":[{"id","agent",...}]}`.
+    /// Kept as a raw `Value` (like Claude Code's `tool_use_result`) instead
+    /// of a typed struct so a missing or reshaped `details`/`progress` never
+    /// fails the whole line, it just yields no spawn data.
+    #[serde(default)]
+    pub details: Value,
 }
 
 /// One block of an assistant message's `content[]`.

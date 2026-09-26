@@ -9,22 +9,31 @@
 //!     <timestamp>_<id>/
 //!       <AgentName>.jsonl                        one transcript per subagent
 //!       <AgentName>.jsonl.tombstone               marks a cancelled/retried run
+//!       <ParentAgentId>/
+//!         <ParentAgentId>.<ChildId>.jsonl         a subagent spawned by a subagent
 //! ```
 //!
 //! `<bucket>` is the session's `cwd`, dash-encoded the same way as Claude
-//! Code's project directory. Subagent directories are read by
-//! `load_session` (ticket #10, not yet implemented): `discover` only lists
-//! the top-level `.jsonl` files, never descending into them.
+//! Code's project directory. `discover` only lists the top-level `.jsonl`
+//! files; `load_session` walks the subagent directory recursively, at any
+//! depth, to rebuild the delegation tree oh-my-pi wrote: a subagent's id is
+//! its file's dotted stem (e.g. `AgentName.ChildId`), its parent is that id
+//! minus its last `.`-segment (see `parent_from_dotted_id`), and
+//! `spawned_by_tool_call`/`agent_type` come from the spawning parent's
+//! `task` tool result, collected across every loaded file
+//! (`parse::Spawns`).
 
 mod parse;
 pub mod raw;
 
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
 
-use crate::model::{Session, SourceKind};
+use crate::model::{ParseIssue, Session, SourceKind};
 use crate::source::{SourceAdapter, SourceError};
 
 use raw::RawSession;
@@ -73,16 +82,66 @@ impl SourceAdapter for OmpAdapter {
         let parsed = parse_lines(text.as_bytes(), &label);
 
         let session_id = header.id.unwrap_or_default();
-        // Subagent directories (ticket #10) are not read yet: a single main
-        // agent for now.
-        let main_agent = build_agent(&session_id, None, &parsed.lines);
+        let mut issues = parsed.issues;
+        let (main_agent, mut spawns) = build_agent(&session_id, None, &parsed.lines);
+
+        // Subagents: every `*.jsonl` found recursively under the directory
+        // named after this file's stem, at any depth (nested subagents live
+        // in `<stem>/<ParentId>/<ParentId>.<ChildId>.jsonl`). Identity and
+        // parent linkage are resolved only once every file is read, so an
+        // orphan check below can see every id that actually got loaded.
+        let mut pending = Vec::new();
+        for file in subagent_files(path)? {
+            let dotted_id = file_stem(&file);
+            let file_label = file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let transcript = read_transcript(&file)?;
+            issues.extend(transcript.issues);
+            let (agent, child_spawns) = build_agent(&dotted_id, None, &transcript.lines);
+            // Collected across every file, so a subagent's own `task`
+            // result links its own children too (nested spawns).
+            spawns.by_child_id.extend(child_spawns.by_child_id);
+            pending.push((dotted_id, file_label, agent));
+        }
+
+        let mut loaded_ids: HashSet<String> = pending.iter().map(|(id, ..)| id.clone()).collect();
+        loaded_ids.insert(session_id.clone());
+
+        let mut agents = vec![main_agent];
+        for (dotted_id, file_label, mut agent) in pending {
+            let description = description_from_dotted_id(&dotted_id).to_string();
+            let parent_id = match parent_from_dotted_id(&dotted_id) {
+                Some(parent) if loaded_ids.contains(parent) => parent.to_string(),
+                Some(parent) => {
+                    issues.push(ParseIssue {
+                        file: file_label,
+                        line: 0,
+                        message: format!(
+                            "subagent `{dotted_id}` refers to parent `{parent}`, which was never loaded; attached to the main agent instead"
+                        ),
+                    });
+                    session_id.clone()
+                }
+                None => session_id.clone(),
+            };
+            agent.parent_id = Some(parent_id);
+            agent.description = Some(description);
+            if let Some((tool_call_id, agent_type)) = spawns.by_child_id.get(&dotted_id) {
+                agent.spawned_by_tool_call = Some(tool_call_id.clone());
+                agent.agent_type = Some(agent_type.clone());
+            }
+            agents.push(agent);
+        }
 
         Ok(Session {
             id: session_id,
             source: SourceKind::OhMyPi,
             cwd: header.cwd,
-            agents: vec![main_agent],
-            issues: parsed.issues,
+            agents,
+            issues,
         })
     }
 }
@@ -121,4 +180,63 @@ fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
         paths.push(entry.map_err(io_error)?.path());
     }
     Ok(paths)
+}
+
+fn read_transcript(path: &Path) -> Result<ParsedFile, SourceError> {
+    let file = File::open(path).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let label = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(parse_lines(BufReader::new(file), &label))
+}
+
+/// `<sessionDir>/<stem>.jsonl` → every `*.jsonl` found recursively under
+/// `<sessionDir>/<stem>/`, at any depth (nested subagents live in
+/// `<stem>/<ParentId>/<ParentId>.<ChildId>.jsonl`). Every other file
+/// (`.md`, `.json`, `.log`, `.tombstone`, `.lock.os`, including hidden
+/// dotfiles like `.<name>.jsonl.lock.os`) is skipped: `Path::extension`
+/// only matches a real trailing `.jsonl`, never a `.jsonl` sitting in the
+/// middle of a longer file name.
+fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    let dir = session_path.with_extension("");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    collect_jsonl_files(&dir, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), SourceError> {
+    for entry in read_dir(dir)? {
+        if entry.is_dir() {
+            collect_jsonl_files(&entry, files)?;
+        } else if entry.extension().is_some_and(|ext| ext == "jsonl") {
+            files.push(entry);
+        }
+    }
+    Ok(())
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A subagent's dotted id (its file stem, e.g. `DemoSubagent.NestedChild`)
+/// minus its last `.`-segment, or `None` when there is no dot: a top-level
+/// subagent, spawned directly by the main agent.
+fn parent_from_dotted_id(dotted_id: &str) -> Option<&str> {
+    dotted_id.rsplit_once('.').map(|(parent, _)| parent)
+}
+
+/// The last `.`-segment of a dotted id, or the whole id when there is no dot.
+fn description_from_dotted_id(dotted_id: &str) -> &str {
+    dotted_id
+        .rsplit_once('.')
+        .map_or(dotted_id, |(_, description)| description)
 }
