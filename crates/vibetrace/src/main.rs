@@ -37,14 +37,6 @@ impl Source {
             Source::ClaudeCode => "omp",
         }
     }
-
-    /// "a" or "an", to read naturally in front of `adapter().name()`.
-    fn article(self) -> &'static str {
-        match self {
-            Source::Omp => "an",
-            Source::ClaudeCode => "a",
-        }
-    }
 }
 
 #[derive(Parser)]
@@ -123,9 +115,8 @@ fn main() -> Result<()> {
             let adapter = source.adapter();
             let session = adapter.load_session(&session).map_err(|err| match err {
                 SourceError::NotASession(path) => anyhow::anyhow!(
-                    "{} is not {} {} session; try --source {}",
+                    "{} is not a session for --source {}; try --source {}",
                     path.display(),
-                    source.article(),
                     adapter.name(),
                     source.other()
                 ),
