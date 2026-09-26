@@ -120,6 +120,11 @@ impl SourceAdapter for OmpAdapter {
             spawns.by_child_id.extend(child_spawns.by_child_id);
             pending.push((dotted_id, file_label, agent));
         }
+        // Files come sorted by path, which puts a nested child's directory
+        // (`Parent/`) before its parent's file (`Parent.jsonl`). Sorting by
+        // dotted id instead always lists a parent before its children: `P`
+        // is a prefix of `P.Child`, so it sorts first.
+        pending.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut loaded_ids: HashSet<String> = pending.iter().map(|(id, ..)| id.clone()).collect();
         loaded_ids.insert(session_id.clone());

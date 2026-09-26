@@ -781,27 +781,6 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:39:32.155Z"
-  - id: NestedProbe.NestedChild
-    parent_id: NestedProbe
-    spawned_by_tool_call: toolu_01Y55mNJCjBZT4C3CyiBLMdw
-    agent_type: sonic
-    description: NestedChild
-    model: claude-sonnet-5
-    provider: anthropic
-    started_at: "2026-09-25T15:56:49.183Z"
-    ended_at: "2026-09-25T15:56:50.485Z"
-    llm_calls: 1
-    usage:
-      input: 2
-      output: 59
-      cache_read: 0
-      cache_write: 11704
-    recorded_cost: 0.047409999999999994
-    tool_calls:
-      - id: toolu_01F2WmYnN3xFK9X9M6KAsChb
-        name: yield
-        is_error: false
-        started_at: "2026-09-25T15:56:50.483Z"
   - id: NestedProbe
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01Cm1gvQ4P3yZMhYL3LS8XX9
@@ -847,6 +826,27 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:57:39.733Z"
+  - id: NestedProbe.NestedChild
+    parent_id: NestedProbe
+    spawned_by_tool_call: toolu_01Y55mNJCjBZT4C3CyiBLMdw
+    agent_type: sonic
+    description: NestedChild
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:56:49.183Z"
+    ended_at: "2026-09-25T15:56:50.485Z"
+    llm_calls: 1
+    usage:
+      input: 2
+      output: 59
+      cache_read: 0
+      cache_write: 11704
+    recorded_cost: 0.047409999999999994
+    tool_calls:
+      - id: toolu_01F2WmYnN3xFK9X9M6KAsChb
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:56:50.483Z"
   - id: OmpFormat
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
