@@ -104,8 +104,9 @@ maintainer in French to switch before continuing; resume the grill only
 after confirmation.
 
 Call `grilling` then `domain-modeling` (this is what `grill-with-docs` does).
-Also read `docs/besoin-fonctionnel.md` and `docs/architecture.md`: the
-feature must fit a milestone or explicitly say it changes the plan.
+Also read `docs/besoin-fonctionnel.md`, `docs/architecture.md` and
+`docs/roadmap.md`: the feature must fit a milestone or explicitly say it
+changes the plan.
 
 Grill until these are settled:
 - which milestone it belongs to, and what is out of scope
@@ -189,5 +190,5 @@ merges; never enable auto-merge.
 ## Phase 8: Wrap-up
 
 After merge: if the feature completes a milestone item, propose the
-checkbox update in `docs/architecture.md`. Close the spec issue only when all
+checkbox update in `docs/roadmap.md`. Close the spec issue only when all
 its tickets are closed, and only after asking.

@@ -17,7 +17,7 @@ sauf l'étape 1 (Grill) qui reste dans la conversation principale.
        → fmt / clippy / test → commit (Refs #ticket)                                      ⏸ "suivant"
   6. Review         code-review (axes Standards + Spec)                     feature-opus   ⏸ "on ouvre la PR ?"
   7. PR             push + gh pr create (Closes #tickets, Refs #spec), CI   feature-sonnet
-  8. Clôture        mise à jour des jalons dans docs/architecture.md        feature-sonnet
+  8. Clôture        mise à jour des jalons dans docs/roadmap.md             feature-sonnet
 ```
 
 ## Un agent par tâche
@@ -57,8 +57,9 @@ Les agents lisent les skills directement dans `.agents/skills/<nom>/SKILL.md`,
 ce qui marche dans les deux outils.
 
 Les skills gardent aussi `model` / `effort` dans leur frontmatter, pour quand tu
-les lances seules (`/to-spec`, `/tdd`...). Les skills venues de mattpocock/skills
-sont écrasées par `npx skills add` : après une mise à jour, remettre ces lignes.
+les lances seules (`/to-spec`, `/tdd`...). Ces lignes et les autres
+personnalisations des skills venues de mattpocock/skills sont versionnées dans
+le repo ; voir « Installation » pour ne pas les perdre.
 La copie globale `~/.claude/skills/mpck-code-review` les porte aussi.
 
 Reprendre une feature en cours : `/feature resume #<n°spec>`.
@@ -67,23 +68,34 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 
 | Skill | Source | Rôle |
 |---|---|---|
-| `feature` | ce repo (`.agents/skills/`, hors `skills-lock.json`) | orchestrateur |
-| `anonymise-trace` | ce repo (`.agents/skills/`, hors `skills-lock.json`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
+| `feature` | ce repo (`.agents/skills/`) | orchestrateur |
+| `anonymise-trace` | ce repo (`.agents/skills/`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
+| `roadmap-idea` | ce repo (`.agents/skills/`) | affine une idée floue en besoin (via `grill-me`), la reformule et propose sa place dans `docs/roadmap.md` |
 | `grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `triage` | mattpocock/skills (`.agents/skills/`) | étapes |
-| `grilling`, `domain-modeling`, `tdd`, `codebase-design` | mattpocock/skills | appelées par les étapes |
+| `grill-me`, `grilling`, `domain-modeling`, `tdd`, `codebase-design` | mattpocock/skills | appelées par les étapes |
 | `mpck-code-review` | globale (`~/.claude/skills/`) | review lancée à la main dans Claude Code ; même contenu que `.agents/skills/code-review`, renommée pour ne pas masquer le `/code-review` intégré. `/feature` lit directement `.agents/skills/code-review` |
 
-## Installation (une fois)
+## Installation
+
+Les skills sont versionnées dans `.agents/skills/` : un clone suffit. Il n'y a
+volontairement pas de `skills-lock.json`, pour que `npx skills update` et
+`npx skills install` ne réécrivent pas les skills personnalisées.
+
+Pour ajouter une skill de mattpocock/skills :
 
 ```bash
 npx skills add mattpocock/skills
 ```
 
-Choisir `grilling`, `domain-modeling`, `tdd`, `codebase-design`, et cocher Claude Code comme agent.
+Ne cocher que la nouvelle skill (celles déjà présentes seraient écrasées), et
+Claude Code comme agent. La commande recrée `skills-lock.json` (ignoré par
+git) : le supprimer ensuite, puis vérifier `git diff .agents/skills/`.
+
 La configuration des skills (tracker GitHub, labels de triage, docs de domaine) est déjà faite dans `docs/agents/*.md`.
 Pour la refaire (changer de tracker par exemple), réinstaller temporairement `setup-matt-pocock-skills`.
 
 ## Hors feature
 
+- Nouvelle idée pour plus tard : `/roadmap-idea <idée>` (ou « ajoute cette idée aux jalons »), qui propose une formulation et une place dans `docs/roadmap.md`.
 - Bug ou idée à trier : `/triage`.
 - Petite correction évidente : pas besoin de `/feature`, une branche + PR suffit.

@@ -158,7 +158,7 @@ fn main() -> Result<()> {
             }
         },
         Command::Serve { port } => {
-            bail!("`serve` (port {port}) comes with milestone 2, see docs/architecture.md");
+            bail!("`serve` (port {port}) comes with milestone 2, see docs/roadmap.md");
         }
     }
     Ok(())

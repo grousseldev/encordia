@@ -7,7 +7,7 @@ vibetrace is a local, open-source observability tool for AI-assisted dev
 workflows: it reads the session files written by coding agents (Claude Code,
 then oh-my-pi) and shows agents/subagents as a graph with tokens, duration and
 cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
-`docs/architecture.md` (includes the milestones and their status).
+`docs/architecture.md`; milestones and their status: `docs/roadmap.md`.
 
 ## The maintainer is learning Rust
 - Talk to him in French. Code, comments, commit messages and README stay in English.

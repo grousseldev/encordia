@@ -6,3 +6,6 @@
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Recreated by `npx skills add`; kept out so `skills update` never overwrites customized skills (see docs/workflow.md)
+/skills-lock.json

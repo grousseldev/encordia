@@ -1,5 +1,5 @@
 // Placeholder UI. Milestone 3 brings the session list, the agent graph
-// (React Flow + ELK.js) and the detail panel. See docs/architecture.md.
+// (React Flow + ELK.js) and the detail panel. See docs/roadmap.md.
 function App() {
   return (
     <main className="app">
