@@ -137,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn looks_up_price_with_provider_prefix_when_bare_key_missing() {
+    fn bare_model_key_wins_and_unknown_model_stays_unknown() {
         let table = PriceTable::from_litellm_json(TABLE).unwrap();
         let usage = Usage {
             input: 1_000,
