@@ -127,6 +127,7 @@ fn short_id(id: &str) -> &str {
     // are long and unreadable in full. Other ids (e.g. omp's dotted
     // subagent ids like `DemoSubagent.NestedChild`) carry meaning in every
     // character, so they are always shown in full.
+    // A hex-like id is pure ASCII, so slicing its first 8 bytes is safe.
     let is_hex_like = id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
     if id.len() > 8 && is_hex_like {
         &id[..8]
