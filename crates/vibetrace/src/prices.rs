@@ -1,19 +1,37 @@
 //! Local cache of the LiteLLM **Price table**
 //! (`model_prices_and_context_window.json`).
 //!
-//! This module owns everything about the price table on disk. Downloading
-//! it with `ureq` and wiring the result into `inspect` land in a later
-//! ticket; until then, [`refresh_decision`], [`cache_mtime`],
-//! [`read_cache`] and [`write_cache`] are only exercised by this module's
-//! own tests.
-#![allow(dead_code)]
+//! This module owns everything about the price table on disk and on the
+//! network: cache location, refresh decision, download, validation,
+//! atomic write and `inspect`'s loading policy. `vibetrace-core` does no
+//! I/O besides reading session files (see `CLAUDE.md`); `download` and
+//! [`load_or_refresh`] are the only place that touches the network.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use ureq::Agent;
 use vibetrace_core::pricing::PriceTable;
+
+/// Where the LiteLLM price table is downloaded from. Configuration, not a
+/// price: changing it is a one-line change.
+const PRICE_TABLE_URL: &str =
+    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+
+/// Name of the cache file, inside `dirs::cache_dir()/vibetrace/`. The file
+/// holds the downloaded body verbatim, so it stays a valid `--prices` input.
+const CACHE_FILE_NAME: &str = "model_prices_and_context_window.json";
+
+/// Bounds the whole download; `ureq` has no timeout by default, and
+/// `inspect` must never hang on a slow or dead network.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Well above the price table's current ~2.9 MB; `ureq`'s own default read
+/// limit (10 MB) would otherwise make every refresh fail once the table
+/// grows past it.
+const DOWNLOAD_BODY_LIMIT: u64 = 50 * 1024 * 1024;
 
 /// How long a cached price table stays fresh before a refresh is due.
 /// Configuration, not a price: changing it is a one-line change.
@@ -126,6 +144,86 @@ pub fn write_cache(path: &Path, body: &str) -> Result<PriceTable> {
     }
 
     Ok(table)
+}
+
+/// Path to the price table cache file, or `None` when this system has no
+/// standard cache directory (`dirs::cache_dir()` returns `None`, e.g. on
+/// an unsupported platform, or `$HOME` unset on Linux).
+pub fn cache_path() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("vibetrace").join(CACHE_FILE_NAME))
+}
+
+/// Downloads the LiteLLM price table body, verbatim, with one blocking
+/// `GET`. A non-2xx HTTP status is reported as an error, same as a network
+/// or timeout error (`ureq`'s default: `http_status_as_error` is `true`).
+///
+/// No request body, no headers beyond `ureq`'s own defaults: nothing about
+/// the user's sessions is sent, only a plain download of the public
+/// LiteLLM table.
+pub fn download() -> Result<String> {
+    let agent: Agent = Agent::config_builder()
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .build()
+        .into();
+    agent
+        .get(PRICE_TABLE_URL)
+        .call()
+        .context("cannot download the price table")?
+        .body_mut()
+        .with_config()
+        .limit(DOWNLOAD_BODY_LIMIT)
+        .read_to_string()
+        .context("cannot read the downloaded price table")
+}
+
+/// `inspect`'s price table loading policy when `--prices` is not given.
+///
+/// - No cache directory on this system: warn, no table.
+/// - Fresh cache: use it (falling back to a refresh if it turns out to be
+///   unreadable, e.g. damaged by hand without its mtime changing).
+/// - Missing or stale cache: print a one-line notice, then refresh.
+///
+/// Never returns an error: a download or validation failure only prints a
+/// warning on stderr and falls back to the previous cached table if it is
+/// still readable, otherwise `None` (agents without a recorded cost show
+/// `$?`).
+pub fn load_or_refresh() -> Option<PriceTable> {
+    let Some(path) = cache_path() else {
+        eprintln!(
+            "vibetrace: no cache directory on this system, costs will show as $? \
+             (pass --prices to use a price table anyway)"
+        );
+        return None;
+    };
+
+    match refresh_decision(SystemTime::now(), cache_mtime(&path)) {
+        RefreshDecision::Fresh => {
+            read_cache(&path).or_else(|| refresh(&path, "the cached price table is damaged"))
+        }
+        RefreshDecision::Missing => refresh(&path, "no cached price table yet"),
+        RefreshDecision::Stale => refresh(&path, "the cached price table is more than 7 days old"),
+    }
+}
+
+/// Downloads a fresh price table, having already decided one is needed:
+/// prints the notice, downloads, validates and writes atomically. On
+/// failure, warns naming what failed and what is used instead, then falls
+/// back to the previous cache if it is still readable.
+fn refresh(path: &Path, reason: &str) -> Option<PriceTable> {
+    eprintln!("vibetrace: {reason}, downloading a fresh price table…");
+    match download().and_then(|body| write_cache(path, &body)) {
+        Ok(table) => Some(table),
+        Err(err) => {
+            let fallback = read_cache(path);
+            let used = if fallback.is_some() {
+                "the previous cached table"
+            } else {
+                "no price table, costs will show as $?"
+            };
+            eprintln!("vibetrace: {err:#}, using {used}");
+            fallback
+        }
+    }
 }
 
 #[cfg(test)]

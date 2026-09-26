@@ -7,7 +7,8 @@ of them.
 > Status: early work in progress (milestone 0 bis). Only a CLI is available for now.
 
 - **Zero config**: reads the session files your tools already write on disk.
-- **Local only**: nothing leaves your machine.
+- **Local only**: your session data never leaves your machine; the only network access
+  is downloading the public LiteLLM price table (see below).
 - **Sources**: Claude Code and oh-my-pi, picked with `--source` (`omp` by default).
 
 ## Try it
@@ -21,14 +22,12 @@ cargo run -- sessions
 # ... or your Claude Code sessions
 cargo run -- sessions --source claude-code
 
-# Show the agent tree of one session
+# Show the agent tree of one session — costs are shown by default: `$` when
+# the source recorded one itself (oh-my-pi), `~$` when it is estimated from
+# the LiteLLM price table (Claude Code, or an omp agent with no recorded
+# cost). vibetrace downloads and caches that table itself, see below.
 cargo run -- inspect --source omp ~/.omp/agent/sessions/<bucket>/<timestamp>_<session-id>.jsonl
 cargo run -- inspect --source claude-code ~/.claude/projects/<project>/<session-id>.jsonl
-
-# ... with API-equivalent costs for Claude Code, using the LiteLLM price table
-# (an omp session already carries its own recorded cost, no table needed)
-curl -L -o prices.json https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
-cargo run -- inspect --source claude-code --prices prices.json <session.jsonl>
 
 # Try it on the bundled fixtures
 cargo run -- inspect --source omp fixtures/omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl
@@ -48,8 +47,9 @@ session 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f · OhMyPi · /Users/demo/code/omp-a
 total · in 89 · out 310 · cache read 29.5k · cache write 300 · $0.0015
 ```
 
-Example output, `--source claude-code --prices prices.json`: costs are estimated from the
-LiteLLM table, marked `~$`:
+Example output, `--source claude-code`: Claude Code never records a cost itself, so
+every cost is estimated from the LiteLLM price table, marked `~$`. This is the default
+`inspect` output, no `--prices` needed:
 
 ```text
 session 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f · ClaudeCode · /Users/demo/code/demo-app
@@ -59,6 +59,16 @@ session 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f · ClaudeCode · /Users/demo/code/d
 
 total · in 6.5k · out 605 · cache read 58.1k · cache write 4.3k · ~$0.0432
 ```
+
+**The price table.** The first time `inspect` needs one, it downloads the LiteLLM
+`model_prices_and_context_window.json` and keeps it in your system cache directory
+(`~/Library/Caches/vibetrace/` on macOS, `~/.cache/vibetrace/` on Linux), with a
+one-line notice on stderr; it refreshes that copy automatically once it is more than
+7 days old. Offline, or if a refresh fails, `inspect` warns on stderr and keeps
+printing the tree with the previous cached table, or `$?` if there never was one — it
+never fails because of the price table. Pass `--prices <file>` to use your own table
+instead: it overrides the cache, and `inspect` then touches neither the cache nor the
+network.
 
 ## Roadmap
 
