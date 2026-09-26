@@ -27,8 +27,7 @@ mod parse;
 pub mod raw;
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
@@ -99,7 +98,21 @@ impl SourceAdapter for OmpAdapter {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let transcript = read_transcript(&file)?;
+            let text = fs::read_to_string(&file).map_err(|source| SourceError::Io {
+                path: file.clone(),
+                source,
+            })?;
+            // Only the file given to `inspect` can fail as `NotASession`;
+            // a subagent file without a valid header is reported but still
+            // loaded, so no agent is ever dropped.
+            if session_header(&text).is_none() {
+                issues.push(ParseIssue {
+                    file: file_label.clone(),
+                    line: 0,
+                    message: "no oh-my-pi session header (`{\"type\":\"session\",\"version\":<int>}`); loaded anyway".to_string(),
+                });
+            }
+            let transcript = parse_lines(text.as_bytes(), &file_label);
             issues.extend(transcript.issues);
             let (agent, child_spawns) = build_agent(&dotted_id, None, &transcript.lines);
             // Collected across every file, so a subagent's own `task`
@@ -169,15 +182,6 @@ fn session_header(text: &str) -> Option<RawSession> {
 
 fn is_type(value: &serde_json::Value, expected: &str) -> bool {
     value.get("type").and_then(serde_json::Value::as_str) == Some(expected)
-}
-
-fn read_transcript(path: &Path) -> Result<ParsedFile, SourceError> {
-    let file = File::open(path).map_err(|source| SourceError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let label = path.file_name().unwrap_or_default().to_string_lossy();
-    Ok(parse_lines(BufReader::new(file), &label))
 }
 
 /// `<sessionDir>/<stem>.jsonl` → every `*.jsonl` found recursively under

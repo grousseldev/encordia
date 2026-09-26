@@ -115,3 +115,39 @@ fn orphaned_subagent_attaches_to_the_main_agent_and_records_a_parse_issue() {
     assert_eq!(session.issues.len(), 1);
     assert!(session.issues[0].message.contains("Ghost"));
 }
+
+#[test]
+fn subagent_without_a_session_header_is_loaded_and_records_a_parse_issue() {
+    let dir = std::env::temp_dir().join("vibetrace-omp-headerless-test");
+    let _ = fs::remove_dir_all(&dir);
+    let stem = "2026-09-21T11-00-00-000Z_headerless-test";
+    let subagent_dir = dir.join(stem);
+    fs::create_dir_all(&subagent_dir).unwrap();
+
+    let main_path = dir.join(format!("{stem}.jsonl"));
+    fs::write(
+        &main_path,
+        "{\"type\":\"session\",\"version\":3,\"id\":\"main-agent\",\"cwd\":\"/tmp\"}\n",
+    )
+    .unwrap();
+
+    // A subagent file with a message but no `{"type":"session",...}` line.
+    fs::write(
+        subagent_dir.join("NoHeader.jsonl"),
+        "{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-09-21T11:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+    )
+    .unwrap();
+
+    let session = OmpAdapter.load_session(&main_path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+
+    let agent = session
+        .agents
+        .iter()
+        .find(|a| a.id == "NoHeader")
+        .expect("a headerless subagent must still be loaded");
+    assert_eq!(agent.parent_id.as_deref(), Some("main-agent"));
+    assert_eq!(agent.llm_calls, 1);
+    assert_eq!(session.issues.len(), 1);
+    assert_eq!(session.issues[0].file, "NoHeader.jsonl");
+}
