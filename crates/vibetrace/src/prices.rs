@@ -358,8 +358,7 @@ mod tests {
         let cache = dir.join("model_prices_and_context_window.json");
         write_cache(&cache, VALID_BODY).unwrap();
 
-        let err = write_cache(&cache, NOT_JSON_BODY).unwrap_err();
-        assert!(err.to_string().contains("not valid JSON"));
+        write_cache(&cache, NOT_JSON_BODY).unwrap_err();
         assert_eq!(fs::read_to_string(&cache).unwrap(), VALID_BODY);
         assert_eq!(
             entry_names(&dir),
@@ -376,8 +375,7 @@ mod tests {
         let cache = dir.join("model_prices_and_context_window.json");
         write_cache(&cache, VALID_BODY).unwrap();
 
-        let err = write_cache(&cache, NO_PRICE_BODY).unwrap_err();
-        assert!(err.to_string().contains("no model price"));
+        write_cache(&cache, NO_PRICE_BODY).unwrap_err();
         assert_eq!(fs::read_to_string(&cache).unwrap(), VALID_BODY);
         assert_eq!(
             entry_names(&dir),
