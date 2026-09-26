@@ -3,6 +3,7 @@
 //! First run or intended change: `cargo insta review` to accept the new
 //! snapshot (install once with `cargo install cargo-insta`).
 
+use std::fs;
 use std::path::PathBuf;
 
 use vibetrace_core::SourceAdapter;
@@ -28,7 +29,7 @@ fn discovers_the_top_level_session_but_not_the_subagent_directory() {
 }
 
 #[test]
-fn loads_a_single_agent_session() {
+fn loads_session_with_subagent_tree() {
     let path = fixtures_root().join(
         "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
     );
@@ -57,4 +58,42 @@ fn claude_code_adapter_rejects_an_omp_file() {
     let err = ClaudeCodeAdapter.load_session(&path).unwrap_err();
 
     assert!(matches!(err, SourceError::NotASession(rejected) if rejected == path));
+}
+
+#[test]
+fn orphaned_subagent_attaches_to_the_main_agent_and_records_a_parse_issue() {
+    let dir = std::env::temp_dir().join("vibetrace-omp-orphan-test");
+    let _ = fs::remove_dir_all(&dir);
+    let stem = "2026-09-21T10-00-00-000Z_orphan-test";
+    let subagent_dir = dir.join(stem);
+    fs::create_dir_all(&subagent_dir).unwrap();
+
+    let main_path = dir.join(format!("{stem}.jsonl"));
+    fs::write(
+        &main_path,
+        "{\"type\":\"session\",\"version\":3,\"id\":\"main-agent\",\"cwd\":\"/tmp\"}\n",
+    )
+    .unwrap();
+
+    // "Ghost.Child" is a top-level file (directly under `<stem>/`) whose
+    // computed parent, "Ghost", was never loaded: no `Ghost.jsonl` exists.
+    fs::write(
+        subagent_dir.join("Ghost.Child.jsonl"),
+        "{\"type\":\"session\",\"version\":3,\"id\":\"whatever\"}\n\
+         {\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-09-21T10:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+    )
+    .unwrap();
+
+    let session = OmpAdapter.load_session(&main_path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+
+    let orphan = session
+        .agents
+        .iter()
+        .find(|a| a.id == "Ghost.Child")
+        .expect("orphaned subagent must still be loaded");
+    assert_eq!(orphan.parent_id.as_deref(), Some("main-agent"));
+    assert_eq!(orphan.description.as_deref(), Some("Child"));
+    assert_eq!(session.issues.len(), 1);
+    assert!(session.issues[0].message.contains("Ghost"));
 }

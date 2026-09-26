@@ -49,6 +49,36 @@ fn issue(file: &str, line: usize, message: String) -> ParseIssue {
     }
 }
 
+/// What we learn about the subagents spawned by an agent's `task` tool
+/// calls: a `toolName == "task"` result's `details.progress[]` gives, in
+/// one shot, a spawned child's dotted id and its agent type, both tied to
+/// that result's `toolCallId`. Mirrors Claude Code's `Spawns`
+/// (`claude_code/parse.rs`), simpler here since omp gives both facts
+/// together instead of across two separate places (a tool call's input and
+/// its result).
+#[derive(Debug, Default)]
+pub struct Spawns {
+    /// spawned subagent's dotted id → (id of the spawning tool call, agent type).
+    pub by_child_id: HashMap<String, (String, String)>,
+}
+
+/// Every `{"id","agent"}` entry of a `task` result's `details.progress[]`.
+/// Tolerant of a missing or reshaped `details`/`progress`: they just yield
+/// no entries, never a parse failure (`details` is a raw `Value`, see
+/// `raw::RawToolResultMessage`).
+fn progress_entries(details: &serde_json::Value) -> impl Iterator<Item = (&str, &str)> {
+    details
+        .get("progress")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?;
+            let agent = entry.get("agent")?.as_str()?;
+            Some((id, agent))
+        })
+}
+
 /// Builds the main agent from a session's transcript lines.
 ///
 /// Only `"type":"message"` entries feed the agent; the header, the title
@@ -59,10 +89,12 @@ fn issue(file: &str, line: usize, message: String) -> ParseIssue {
 /// No tree walk (ADR 0001): every entry in the file counts, whatever branch
 /// it sits on.
 ///
-/// Subagent discovery and linking (batch-spawn tool calls, nested subagent
-/// trees, tombstones) is ticket #10: this function only aggregates the
-/// entries of the one file it is given.
-pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> Agent {
+/// Subagent identity and parent linkage (dotted filename ids, orphan
+/// fallback) are resolved by the caller (`OmpAdapter::load_session`), which
+/// knows every loaded file. This function only aggregates the entries of
+/// the one file it is given, and returns the `Spawns` it learned from any
+/// `task` tool result so the caller can link across files.
+pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Agent, Spawns) {
     let mut agent = Agent {
         id: id.to_string(),
         parent_id: parent_id.map(str::to_string),
@@ -78,6 +110,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> Agen
         recorded_cost: None,
         tool_calls: Vec::new(),
     };
+    let mut spawns = Spawns::default();
 
     // All-or-nothing recorded cost (ADR 0002): summed while every billed
     // assistant message carries a `cost`; forced to `None` for good as soon
@@ -138,6 +171,14 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> Agen
                     if let Some(&index) = tool_index.get(tool_call_id) {
                         agent.tool_calls[index].is_error = result.is_error.unwrap_or(false);
                     }
+                    if result.tool_name.as_deref() == Some("task") {
+                        for (child_id, agent_type) in progress_entries(&result.details) {
+                            spawns.by_child_id.insert(
+                                child_id.to_string(),
+                                (tool_call_id.clone(), agent_type.to_string()),
+                            );
+                        }
+                    }
                 }
             }
             RawMessage::Other => {}
@@ -150,7 +191,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> Agen
         None
     };
 
-    agent
+    (agent, spawns)
 }
 
 #[cfg(test)]
@@ -179,7 +220,7 @@ mod tests {
 {"type":"message","id":"a2","timestamp":"2026-09-20T10:00:01Z","message":{"role":"assistant","provider":"anthropic","model":"m","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"stopReason":"error"}}"#;
 
         let parsed = parse_lines(input.as_bytes(), "test.jsonl");
-        let agent = build_agent("main", None, &parsed.lines);
+        let (agent, _) = build_agent("main", None, &parsed.lines);
 
         assert_eq!(agent.llm_calls, 2);
         assert_eq!(agent.usage.input, 10);
@@ -192,7 +233,7 @@ mod tests {
 {"type":"message","id":"a2","message":{"role":"assistant","model":"m","usage":{"input":4,"output":2,"cacheRead":0,"cacheWrite":0}}}"#;
 
         let parsed = parse_lines(input.as_bytes(), "test.jsonl");
-        let agent = build_agent("main", None, &parsed.lines);
+        let (agent, _) = build_agent("main", None, &parsed.lines);
 
         assert_eq!(agent.recorded_cost, None);
     }
@@ -203,7 +244,7 @@ mod tests {
 {"type":"message","id":"a2","message":{"role":"assistant","model":"m","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"stopReason":"error"}}"#;
 
         let parsed = parse_lines(input.as_bytes(), "test.jsonl");
-        let agent = build_agent("main", None, &parsed.lines);
+        let (agent, _) = build_agent("main", None, &parsed.lines);
 
         assert_eq!(agent.recorded_cost, Some(0.01));
     }
@@ -214,9 +255,38 @@ mod tests {
 {"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","isError":true}}"#;
 
         let parsed = parse_lines(input.as_bytes(), "test.jsonl");
-        let agent = build_agent("main", None, &parsed.lines);
+        let (agent, _) = build_agent("main", None, &parsed.lines);
 
         assert_eq!(agent.tool_calls.len(), 1);
         assert!(agent.tool_calls[0].is_error);
+    }
+
+    #[test]
+    fn task_tool_result_links_batch_spawned_subagents_to_their_tool_call() {
+        let input = r#"{"type":"message","id":"a1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"assistant","model":"m","content":[{"type":"toolCall","id":"toolu_task1","name":"task"}]}}
+{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"toolu_task1","toolName":"task","details":{"progress":[{"id":"Child1","agent":"explore"},{"id":"Child2","agent":"smoke"}]}}}"#;
+
+        let parsed = parse_lines(input.as_bytes(), "test.jsonl");
+        let (_, spawns) = build_agent("main", None, &parsed.lines);
+
+        assert_eq!(
+            spawns.by_child_id.get("Child1"),
+            Some(&("toolu_task1".to_string(), "explore".to_string()))
+        );
+        assert_eq!(
+            spawns.by_child_id.get("Child2"),
+            Some(&("toolu_task1".to_string(), "smoke".to_string()))
+        );
+    }
+
+    #[test]
+    fn non_task_tool_result_details_are_ignored() {
+        let input = r#"{"type":"message","id":"a1","message":{"role":"assistant","model":"m","content":[{"type":"toolCall","id":"t1","name":"bash"}]}}
+{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","details":{"progress":[{"id":"NotASubagent","agent":"whatever"}]}}}"#;
+
+        let parsed = parse_lines(input.as_bytes(), "test.jsonl");
+        let (_, spawns) = build_agent("main", None, &parsed.lines);
+
+        assert!(spawns.by_child_id.is_empty());
     }
 }
