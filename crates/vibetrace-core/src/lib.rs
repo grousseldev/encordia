@@ -4,10 +4,12 @@
 //! - [`model`]: the normalized model (session → agents → tool calls).
 //! - [`source`]: the [`source::SourceAdapter`] trait every source implements.
 //! - [`claude_code`]: the Claude Code adapter.
+//! - [`omp`]: the oh-my-pi adapter.
 //! - [`pricing`]: API-equivalent cost from a price table.
 
 pub mod claude_code;
 pub mod model;
+pub mod omp;
 pub mod pricing;
 pub mod source;
 
