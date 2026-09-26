@@ -55,7 +55,7 @@ React + Vite, Tailwind + shadcn/ui, TanStack Query, React Flow (`@xyflow/react`)
    - ✅ `--source omp|claude-code` (défaut `omp`) sur `sessions`/`inspect`, adaptateur choisi une fois comme objet trait `&dyn SourceAdapter`
    - ✅ fixture omp réelle anonymisée (`anonymise-trace`)
 1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix. Deux features successives, la table de prix d'abord.
-   - [ ] table de prix : téléchargement automatique depuis LiteLLM (`ureq`) si le cache est absent ou a plus de 7 jours, `vibetrace prices update` pour forcer, cache dans `dirs::cache_dir()/vibetrace/`, jamais fatal hors ligne, `--prices` reste une surcharge
+   - [x] table de prix : téléchargement automatique depuis LiteLLM (`ureq`) si le cache est absent ou a plus de 7 jours, `vibetrace prices update` pour forcer, cache dans `dirs::cache_dir()/vibetrace/`, jamais fatal hors ligne, `--prices` reste une surcharge
    - [ ] archive SQLite (ADR 0003) : lignes brutes = vérité, tables normalisées dérivées (modèle actuel, usage par agent), coût estimé jamais stocké
    - [ ] `vibetrace index` : les deux sources par défaut, `--source` pour restreindre ; réindexation d'une session entière si taille ou mtime a changé (l'incrémental par offset vient au jalon 2)
    - [ ] écritures séquentielles, une transaction par session ; le thread écrivain + channel arrive au jalon 2 avec le watcher
