@@ -8,6 +8,7 @@
 //! - [`pricing`]: API-equivalent cost from a price table.
 
 pub mod claude_code;
+mod fs_util;
 pub mod model;
 pub mod omp;
 pub mod pricing;

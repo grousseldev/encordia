@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
 
+use crate::fs_util::{file_stem, read_dir};
 use crate::model::{ParseIssue, Session, SourceKind};
 use crate::source::{SourceAdapter, SourceError};
 
@@ -174,25 +175,6 @@ fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SourceError> {
         .collect();
     files.sort();
     Ok(files)
-}
-
-fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
-    let io_error = |source| SourceError::Io {
-        path: dir.to_path_buf(),
-        source,
-    };
-    let mut paths = Vec::new();
-    for entry in fs::read_dir(dir).map_err(io_error)? {
-        paths.push(entry.map_err(io_error)?.path());
-    }
-    Ok(paths)
-}
-
-fn file_stem(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn first_cwd(lines: &[RawLine]) -> Option<String> {
