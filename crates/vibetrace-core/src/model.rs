@@ -112,11 +112,28 @@ impl Session {
         self.agents.iter().find(|a| a.parent_id.is_none())
     }
 
+    /// Direct subagents of `agent_id`, sorted most recently started first;
+    /// siblings with no `started_at` come last; ties (equal `started_at`,
+    /// or both `None`) are broken by `id`, ascending.
     pub fn children_of(&self, agent_id: &str) -> Vec<&Agent> {
-        self.agents
+        let mut children: Vec<&Agent> = self
+            .agents
             .iter()
             .filter(|a| a.parent_id.as_deref() == Some(agent_id))
-            .collect()
+            .collect();
+        // `Option<DateTime<Utc>>`'s default order puts `None` *before* every
+        // `Some`, and compares two `Some`s from oldest to newest. `.reverse()`
+        // flips that whole order at once: newest `Some` first, `None` last.
+        // `.then_with` only runs the id comparison when the dates tied
+        // (equal timestamps, or both `None`), so it never overrides the
+        // date order, only breaks ties.
+        children.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .reverse()
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        children
     }
 
     pub fn total_usage(&self) -> Usage {
@@ -125,5 +142,61 @@ impl Session {
             total += agent.usage;
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Minimal agent for the `children_of` tests below: only `id`,
+    // `parent_id` and `started_at` matter for ordering.
+    fn agent(id: &str, parent_id: Option<&str>, started_at: Option<i64>) -> Agent {
+        Agent {
+            id: id.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            spawned_by_tool_call: None,
+            agent_type: None,
+            description: None,
+            model: None,
+            provider: None,
+            started_at: started_at.map(|secs| DateTime::from_timestamp(secs, 0).unwrap()),
+            ended_at: None,
+            llm_calls: 0,
+            usage: Usage::default(),
+            recorded_cost: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn children_of_sorts_newest_first_ties_by_id_and_none_last() {
+        let session = Session {
+            id: "s1".to_string(),
+            source: SourceKind::OhMyPi,
+            cwd: None,
+            // Deliberately out of the order we expect back: oldest first,
+            // the `None` sibling in the middle, and a nested grandchild
+            // (child of "b") thrown in to make sure it never leaks into
+            // the top-level result.
+            agents: vec![
+                agent("main", None, Some(0)),
+                agent("a", Some("main"), Some(100)),
+                agent("no-start", Some("main"), None),
+                agent("tie-2", Some("main"), Some(200)),
+                agent("tie-1", Some("main"), Some(200)),
+                agent("b", Some("main"), Some(300)),
+                agent("grandchild", Some("b"), Some(400)),
+            ],
+            issues: Vec::new(),
+        };
+
+        let ids: Vec<&str> = session
+            .children_of("main")
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+
+        assert_eq!(ids, vec!["b", "tie-1", "tie-2", "a", "no-start"]);
     }
 }
