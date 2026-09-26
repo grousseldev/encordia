@@ -344,6 +344,7 @@ mod tests {
 
         let read_back = read_cache(&cache).unwrap();
         assert_eq!(read_back.len(), 1);
+        assert!(read_back.get("fake-model", None).is_some());
 
         fs::remove_dir_all(&dir).unwrap();
     }
