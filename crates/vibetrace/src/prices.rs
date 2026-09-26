@@ -235,7 +235,10 @@ fn refresh(path: &Path, reason: &str) -> Option<PriceTable> {
             } else {
                 "no price table, costs will show as $?"
             };
-            eprintln!("vibetrace: {err:#}, using {used}");
+            eprintln!(
+                "vibetrace: {err:#}, using {used} \
+                 (run `vibetrace prices update` once online, or pass --prices <file>)"
+            );
             fallback
         }
     }
