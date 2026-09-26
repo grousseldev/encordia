@@ -123,8 +123,12 @@ fn usage(u: &Usage) -> String {
 }
 
 fn short_id(id: &str) -> &str {
-    // Ids are ASCII (uuids / hex), so slicing on bytes is safe here.
-    if id.len() > 8 && id.is_ascii() {
+    // Only hex/UUID-style ids (hex digits and dashes) are shortened: they
+    // are long and unreadable in full. Other ids (e.g. omp's dotted
+    // subagent ids like `DemoSubagent.NestedChild`) carry meaning in every
+    // character, so they are always shown in full.
+    let is_hex_like = id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+    if id.len() > 8 && is_hex_like {
         &id[..8]
     } else {
         id
@@ -144,5 +148,36 @@ fn format_duration(seconds: i64) -> String {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m{:02}s", s / 60, s % 60),
         s => format!("{}h{:02}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use vibetrace_core::SourceAdapter;
+    use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::omp::OmpAdapter;
+
+    use super::tree;
+
+    #[test]
+    fn renders_the_omp_fixture_tree() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+        );
+        let session = OmpAdapter.load_session(&path).unwrap();
+
+        insta::assert_snapshot!(tree(&session, None));
+    }
+
+    #[test]
+    fn renders_the_claude_code_fixture_tree() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        );
+        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+
+        insta::assert_snapshot!(tree(&session, None));
     }
 }

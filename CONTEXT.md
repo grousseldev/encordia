@@ -23,6 +23,24 @@ _Avoid_: real cost, actual cost
 The API-equivalent cost vibetrace computes from token usage and the LiteLLM price table.
 _Avoid_: computed cost, API cost
 
+### Agents
+
+**Main agent**:
+The agent the user talks to; the root of a session's agent tree. A session has exactly one.
+_Avoid_: root agent, parent session
+
+**Subagent**:
+An agent spawned by another agent (the main agent or another subagent) to run a delegated task.
+_Avoid_: child session, worker
+
+**Sibling subagents**:
+Subagents spawned by the same parent agent. Siblings are listed most recently started first; a parent is always listed before its own subagents.
+_Avoid_: peers, batch (a batch is one spawn call, siblings may come from several)
+
+**Agent id**:
+The identifier a source gives an agent, unique within a session. Hex and UUID ids are shortened when displayed; other ids (oh-my-pi dotted ids) are displayed in full.
+_Avoid_: agent name (that is the description)
+
 ### Fixtures
 
 **Real fixture**:
