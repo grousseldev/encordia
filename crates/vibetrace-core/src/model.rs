@@ -176,13 +176,14 @@ mod tests {
             source: SourceKind::OhMyPi,
             cwd: None,
             // Deliberately out of the order we expect back: oldest first,
-            // the `None` sibling in the middle, and a nested grandchild
-            // (child of "b") thrown in to make sure it never leaks into
-            // the top-level result.
+            // the two `None` siblings in the middle in reverse id order,
+            // and a nested grandchild (child of "b") thrown in to make sure
+            // it never leaks into the top-level result.
             agents: vec![
                 agent("main", None, Some(0)),
                 agent("a", Some("main"), Some(100)),
-                agent("no-start", Some("main"), None),
+                agent("no-start-2", Some("main"), None),
+                agent("no-start-1", Some("main"), None),
                 agent("tie-2", Some("main"), Some(200)),
                 agent("tie-1", Some("main"), Some(200)),
                 agent("b", Some("main"), Some(300)),
@@ -197,6 +198,9 @@ mod tests {
             .map(|a| a.id.as_str())
             .collect();
 
-        assert_eq!(ids, vec!["b", "tie-1", "tie-2", "a", "no-start"]);
+        assert_eq!(
+            ids,
+            vec!["b", "tie-1", "tie-2", "a", "no-start-1", "no-start-2"]
+        );
     }
 }
