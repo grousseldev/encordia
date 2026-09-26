@@ -23,6 +23,10 @@ enum Source {
 }
 
 impl Source {
+    /// `'static` means "this reference is valid for the whole program":
+    /// `OmpAdapter` and `ClaudeCodeAdapter` are empty structs written as
+    /// constants, so `&OmpAdapter` points to a value that never goes away
+    /// and can be returned from this function without an owner to keep.
     fn adapter(self) -> &'static dyn SourceAdapter {
         match self {
             Source::Omp => &OmpAdapter,
