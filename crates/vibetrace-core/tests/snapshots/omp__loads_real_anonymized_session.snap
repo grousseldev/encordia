@@ -1,0 +1,3074 @@
+---
+source: crates/vibetrace-core/tests/omp.rs
+expression: session
+---
+id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+source: oh-my-pi
+cwd: /Users/demo/code/real-omp-session
+agents:
+  - id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: claude-opus-5-5
+    provider: anthropic
+    started_at: "2026-09-25T15:32:31.374Z"
+    ended_at: "2026-09-26T14:45:53.139Z"
+    llm_calls: 120
+    usage:
+      input: 250
+      output: 92980
+      cache_read: 10396592
+      cache_write: 975849
+    recorded_cost: 7.7602644
+    tool_calls:
+      - id: toolu_01MrmznQfA5rEDXxK3f4D5Ac
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:32:31.374Z"
+      - id: toolu_0128QfVQs9XT1RtCoU2C33hP
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:32:32.605Z"
+      - id: toolu_01R9jbPRfys255QT5vFVjWtM
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:33:08.111Z"
+      - id: toolu_01Vsrx9kYW2m6GpibywxJ6Vp
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:33:38.644Z"
+      - id: toolu_01URZ5YYHZQpVCgKYE7EyLCZ
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:33:47.608Z"
+      - id: toolu_01XLosbB6G25NL3gwuqCrjBE
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:33:50.255Z"
+      - id: toolu_01A3iZ3aaozbHUTokhDqxCjY
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:39:34.805Z"
+      - id: toolu_017FdnRdKopEdomm1up2zuye
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:39:36.884Z"
+      - id: toolu_01PJkZY26LGpyrk1MoVENgXv
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:45:18.406Z"
+      - id: toolu_01DHXzwoqTsAjMjD2sBDoGmp
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:45:28.301Z"
+      - id: toolu_01Ly2unU52Ji1TAF3ASTEMvd
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T15:46:15.652Z"
+      - id: toolu_01X2JB7ir9obLXdTBkaTXxqM
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:46:18.504Z"
+      - id: toolu_01WdtokoU7kixRn2whq9maTr
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:46:22.539Z"
+      - id: toolu_01Dwz9DTeGUnAcChP5eDUri4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:46:24.495Z"
+      - id: toolu_01TViaY1vHJ9Nn7L8FGHRKU1
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T15:46:29.936Z"
+      - id: toolu_01M7iQw4cmCGxMoVrGjvNJeh
+        name: read
+        is_error: true
+        started_at: "2026-09-25T15:46:32.090Z"
+      - id: toolu_017s1hFLx71u1JwDkRCcZFM1
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:46:33.873Z"
+      - id: toolu_01AJBfXwQNBKuQ4xJyRPGd7M
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:46:37.288Z"
+      - id: toolu_013Fu8nc26wKhY5uE3ARr7Wo
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:47:26.229Z"
+      - id: toolu_01JnzyRb4pZZvcHEhD1ZNDjr
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T15:48:03.357Z"
+      - id: toolu_01KR34rZTg39ktGdZ6P6PFVy
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:48:06.226Z"
+      - id: toolu_014adbQtzuGHMykL6mUPmS1P
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T15:48:11.163Z"
+      - id: toolu_01WKrx35vPUmikmn4QshLifW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:48:13.589Z"
+      - id: toolu_01NVgdZ5Gr179pp2J3Q7cna4
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:48:16.293Z"
+      - id: toolu_01Q9b5BNwUQiKcvpJj3EsB7T
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T15:49:29.909Z"
+      - id: toolu_012VPpPdXv8xHTtNTnB2mLaN
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:49:34.253Z"
+      - id: toolu_016ihufBruVZNUB3yo91RaF7
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:49:35.393Z"
+      - id: toolu_013XNmdh5DqMLvYDgbnrLbz4
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:50:01.907Z"
+      - id: toolu_017pV9BsUYyLcffEBuo595zP
+        name: ask
+        is_error: false
+        started_at: "2026-09-25T15:50:10.142Z"
+      - id: toolu_018xdC2LEXqcWxyBMgBfgMv7
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:50:59.080Z"
+      - id: toolu_01M65SQUsE1PgzB2EmQUwiGn
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:51:05.608Z"
+      - id: toolu_01Ec8jggBfENU1CtBDDysj28
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:51:06.783Z"
+      - id: toolu_012WP8L9QozXdctfWQXYKkQ5
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:51:26.967Z"
+      - id: toolu_01GH3DXWEuutdyWq88umCGvA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:07.118Z"
+      - id: toolu_01EHqpnVDzocjc7wWSRnK9oT
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:07.118Z"
+      - id: toolu_01DEGtUVLJfpWyoxcm1hThUp
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:07.118Z"
+      - id: toolu_01XWhVpPX3MLfffxis5bojpM
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:07.118Z"
+      - id: toolu_01SYYjfqXc3vtPJEEH1xvFHK
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:07.118Z"
+      - id: toolu_01VzsH5YJ6ke3m3ExcmfToxS
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:52:31.634Z"
+      - id: toolu_011dhTiGhtGdgKHxfvqQZXPi
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:52:34.491Z"
+      - id: toolu_015sBXirYmRwcXD4cyx3JYmc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:54:37.068Z"
+      - id: toolu_01THDnxK5SjHT8RqNFpGnrix
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:54:39.001Z"
+      - id: toolu_01Kaa4DA9xuUVVUvdmZKavt3
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T15:54:40.573Z"
+      - id: toolu_01JLYGf696Ptsi6v9bZzW51E
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:55:58.263Z"
+      - id: toolu_01Cm1gvQ4P3yZMhYL3LS8XX9
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:56:46.383Z"
+      - id: toolu_018pc1PVqJvhsxJLELYtxnJd
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:56:46.383Z"
+      - id: toolu_01WeA7g3fxD776xYpWKkgvAi
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:56:46.383Z"
+      - id: toolu_01UvdPb4a3kdpinK6fDw4oV9
+        name: read
+        is_error: false
+        started_at: "2026-09-25T19:35:33.430Z"
+      - id: toolu_01XP8G1tZwen1a2K8w73TRpW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T19:35:33.430Z"
+      - id: toolu_01K8nrPyDJXX6cBa7gqP13YL
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T19:35:41.732Z"
+      - id: toolu_01XXnhnhuoVpAPYs4ViNWC4u
+        name: write
+        is_error: false
+        started_at: "2026-09-25T19:35:41.732Z"
+      - id: toolu_01XFFbEXMr5VFFmanN3QSYp6
+        name: write
+        is_error: false
+        started_at: "2026-09-25T19:53:56.080Z"
+      - id: toolu_019dc3J4zcdvLF3iAqkA8F85
+        name: task
+        is_error: false
+        started_at: "2026-09-25T20:08:50.825Z"
+      - id: toolu_011efqfRmoUGe4NUFKtUDt45
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:08:52.249Z"
+      - id: toolu_01JezzzZ5hbPaLAYR3tbSgxv
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:12:09.656Z"
+      - id: toolu_01KHM8Hgk8TYivS5eFUHptkN
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:26:00.220Z"
+      - id: toolu_01G3vs4NLAjv67gokrr8Se2R
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:26:03.649Z"
+      - id: toolu_01RrvhvYL1sV1UhpH3tzAeNT
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:26:06.571Z"
+      - id: toolu_016RN9rKXQehd5QKz3QqQZnp
+        name: task
+        is_error: false
+        started_at: "2026-09-25T20:26:34.821Z"
+      - id: toolu_01V7U3KRbAXqgZYr6bKdXhJE
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:26:36.293Z"
+      - id: toolu_013fLxc78tVKRCVsUBmvVQCR
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:31:36.020Z"
+      - id: toolu_01LBLjSfKN49LF5hima2qh7X
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:31:41.358Z"
+      - id: toolu_01CyHYZMitHb2r5kd2sH4THS
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:31:41.358Z"
+      - id: toolu_01JRZPFCSkit6FgeBBCVoef8
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:31:52.563Z"
+      - id: toolu_01KpHGEWfNdvWDXuQ995PDyt
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:31:54.222Z"
+      - id: toolu_01HXRCaxkjejqFTKUKHU98xM
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:36:11.878Z"
+      - id: toolu_01Xr4oY6zt1b8KPt7dK12eLa
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:36:13.350Z"
+      - id: toolu_01CvzYQ4tzxCnEnoomgnMZfG
+        name: task
+        is_error: false
+        started_at: "2026-09-25T20:36:44.327Z"
+      - id: toolu_01H5936bR9wP31B7V4UwkM6V
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:36:46.890Z"
+      - id: toolu_01UzFiaDEWBhiE6mdXkvfn1w
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:37:14.185Z"
+      - id: toolu_01UzoVNkSN22dRmSQe1CMZfW
+        name: task
+        is_error: false
+        started_at: "2026-09-25T20:37:36.506Z"
+      - id: toolu_016vQaiHqmt5Wj4UihcxvLNd
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:37:39.228Z"
+      - id: toolu_016SfBsCQNAwPpjjz4ceSnqw
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:41:19.722Z"
+      - id: toolu_01Hgg7dvzFCGSXm2YKtLQbmD
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:41:22.175Z"
+      - id: toolu_013brg55a6coouuefmsms1fw
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:46:08.170Z"
+      - id: toolu_01NLxMAiykaNZSnps5U9DfWc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:46:14.162Z"
+      - id: toolu_01JErWdE9BHFNWqsc95UdDka
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:59:51.910Z"
+      - id: toolu_01SnAKzd7Q9VgLuCUPPE1W9n
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T20:59:53.309Z"
+      - id: toolu_01BAWyuSdxfSU5Pf3V2eotDb
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:00:11.581Z"
+      - id: toolu_019nmNtT4hBjqrFzxscFTDAn
+        name: task
+        is_error: false
+        started_at: "2026-09-25T21:00:58.064Z"
+      - id: toolu_01V9qyheMghE9ZEZGn9b2sSM
+        name: wait
+        is_error: false
+        started_at: "2026-09-25T21:01:00.737Z"
+      - id: toolu_018GVmvD2nLuNyN824imcuQR
+        name: write
+        is_error: false
+        started_at: "2026-09-26T13:57:46.439Z"
+      - id: toolu_019sJiqRL4Cx5Cn5M55Hkqos
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T13:57:48.198Z"
+      - id: toolu_01NW8D4CAH4UA6qdxYq8RY3s
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:02:52.761Z"
+      - id: toolu_013xSaHsx2dgTgdGedLwhwGZ
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:02:55.705Z"
+      - id: toolu_013zLgUBaxmRafJX1joJ47sf
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:05:46.174Z"
+      - id: toolu_01NE5SzarNQLCKKWRgn4wu4X
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:05:47.276Z"
+      - id: toolu_01UFzNKtvf4wbt22mS1V1zXw
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:06:37.291Z"
+      - id: toolu_01Uyqw4ex5TRDW1QPmwQzyPi
+        name: task
+        is_error: false
+        started_at: "2026-09-26T14:07:08.612Z"
+      - id: toolu_01NHaF2c5GC9GtZXHLpA7QeR
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:07:10.014Z"
+      - id: toolu_01NauC7MtbLDGsQXwdNbX9u5
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:15:26.635Z"
+      - id: toolu_01WMfZYhqMWkedACup9JwPYf
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:15:28.429Z"
+      - id: toolu_01Reekd89jAZAW2aYZGB1oq6
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:22:06.795Z"
+      - id: toolu_01JoU2bRJpHAa75A5hpKdhkS
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:22:08.002Z"
+      - id: toolu_01LhED1d3YYqM1mc2ymQEnuK
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:24:30.068Z"
+      - id: toolu_018ZHE2Fhs3nXV6FHvXUMTiq
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:24:31.597Z"
+      - id: toolu_01JkBAFtBY9PXkaEkBvuhVw9
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:24:54.944Z"
+      - id: toolu_01RthYbQETCLnMNpckrr8doa
+        name: task
+        is_error: false
+        started_at: "2026-09-26T14:25:25.536Z"
+      - id: toolu_013FQ34TRWomgFf8kZwQWSY2
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:25:27.936Z"
+      - id: toolu_01RfAA6p2GgsYaMfV7UN1Tjt
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:33:21.731Z"
+      - id: toolu_01KM2Nu4a46fVXm3nu5dFXKS
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:33:30.743Z"
+      - id: toolu_01PpHWP6c8uPuQumbfm754VY
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:33:40.347Z"
+      - id: toolu_016BMEJRiuX1Tie75zo5tCZ1
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:37:26.752Z"
+      - id: toolu_01L2GZ58RAxq7fai1c86xvPF
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:37:28.455Z"
+      - id: toolu_01PiopueGSiih9heS3qWFaGQ
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:37:39.443Z"
+      - id: toolu_01L5DXnqExLMnj1zQ8DzLBPR
+        name: task
+        is_error: false
+        started_at: "2026-09-26T14:38:30.190Z"
+      - id: toolu_014rgA4zNe4jePiUSKNLX83k
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:38:31.524Z"
+      - id: toolu_011Htq8MRNGsK5eLho2BjMUf
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:44:49.967Z"
+      - id: toolu_016pHAE9tHFckDU9snxmBgdk
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:45:51.815Z"
+      - id: toolu_01Yb8RUmYQJ8Cezem7PWUpxC
+        name: wait
+        is_error: false
+        started_at: "2026-09-26T14:45:53.139Z"
+  - id: CodeMap
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
+    agent_type: scout
+    description: CodeMap
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:52:31.797Z"
+    ended_at: "2026-09-25T15:54:35.285Z"
+    llm_calls: 9
+    usage:
+      input: 18
+      output: 13398
+      cache_read: 226418
+      cache_write: 61962
+    recorded_cost: 0.42714760000000007
+    tool_calls:
+      - id: toolu_01KugfZoEEhavucUk4UCbKDs
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:33.886Z"
+      - id: toolu_01FzfrLUcD5ZpjjgEF6hP4Ff
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:33.886Z"
+      - id: toolu_019h7GSsv8xtcGLfUM8f5qHF
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:33.886Z"
+      - id: toolu_01BABMgsU7Bvd65BijEFtSzd
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_01CbtfmQwGq2e7aDXyznRvnx
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_018gefUqTjHQYUNwnxD7Usdu
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_01666dZ8sUCUFjtz1CFL6989
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_01UDor4DEwTRjWt781rS4jza
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_0165BkSrWtRhD2V1aMLbNsoA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:37.747Z"
+      - id: toolu_01T47Nwh6SfopuzrEDh7sbH7
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.599Z"
+      - id: toolu_01RJmiLHU5mHnpZ5a2tTgQsF
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.599Z"
+      - id: toolu_01J9VviQKBJxoZHXf2NEkqVz
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.599Z"
+      - id: toolu_01Rno3ZXW5e6Tdx3z55H5UgA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.599Z"
+      - id: toolu_01GTeyKUSHpcz7X1BRnBJ6xz
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:45.499Z"
+      - id: toolu_01R8gi7wMB7DKVDRCr4cFaxD
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:45.499Z"
+      - id: toolu_01RNh33ptB1howZSuSTGXi5P
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:45.499Z"
+      - id: toolu_013E597t48pNud4h7UDXDFts
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:45.499Z"
+      - id: toolu_01RMpRCqed87jtkdSUZxRt97
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:45.499Z"
+      - id: toolu_015ygKecvafSKYjwQYt8kuCa
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:50.637Z"
+      - id: toolu_01N5QDq7bNjBJj8gkCqnCnqE
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:50.637Z"
+      - id: toolu_015AHjCLrvaXEDiTNd8e7wLm
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:50.637Z"
+      - id: toolu_01Pczc7yTn4EvcZ5MZP7kp92
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:50.637Z"
+      - id: toolu_01VfGcwXVoqvpxGHuEexEVV5
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:50.637Z"
+      - id: toolu_01LhHiGQoojLzX1cqKWNAGfZ
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:52:55.257Z"
+      - id: toolu_015JP3agzpUoqnTSRrYTAeRQ
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:55.257Z"
+      - id: toolu_016GXrhRWu3SAm45TUMUXVkc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:55.257Z"
+      - id: toolu_01V4o429rzm2qehmgpFjXWpA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:55.257Z"
+      - id: toolu_01XSZsseVeYVhiZpdLzgXTYF
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:16.009Z"
+      - id: toolu_01XjFH4V4fJBU1maY8csLQxk
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:16.009Z"
+      - id: toolu_01FkkydAg4BW64FcNdzLJtU7
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T15:53:16.009Z"
+      - id: toolu_01QrNKouEtgEgD3o8c1UNL5F
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:20.683Z"
+      - id: toolu_01A7Ln16AaULjRM58yFrZgrB
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:54:35.280Z"
+  - id: Grill
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01URZ5YYHZQpVCgKYE7EyLCZ
+    agent_type: feature-opus
+    description: Grill
+    model: claude-opus-5-5
+    provider: anthropic
+    started_at: "2026-09-25T15:33:47.768Z"
+    ended_at: "2026-09-25T15:39:32.160Z"
+    llm_calls: 33
+    usage:
+      input: 68
+      output: 32658
+      cache_read: 2511370
+      cache_write: 113032
+    recorded_cost: 2.059962
+    tool_calls:
+      - id: toolu_01DC4DwS22L1zF5QR4dfxovE
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:33:50.850Z"
+      - id: toolu_01AnUr6WDMwL6KV6HKmABSDr
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:33:50.850Z"
+      - id: toolu_01G4yYaLxvsrJJUnPGyzZUEh
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:33:50.850Z"
+      - id: toolu_018VV6tYBcExt81A2dsYwpTi
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:33:58.527Z"
+      - id: toolu_016PhNwccWzpxS6jAK4FAZ47
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:33:58.527Z"
+      - id: toolu_01KwEVkcoXvGmFrkNZYwsMLw
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:33:58.527Z"
+      - id: toolu_01FVQbziiA6k5tJpfsQpvSFP
+        name: bash
+        is_error: true
+        started_at: "2026-09-25T15:34:01.691Z"
+      - id: toolu_01BTyN38q5baWYQPFSrV7WMQ
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:34:05.229Z"
+      - id: toolu_01WzQAzy6vfpSgLhq2KGVoaa
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:34:08.803Z"
+      - id: toolu_01KYcZSadqAkmwPyLMaNa3ev
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:34:11.253Z"
+      - id: toolu_01Q3a8quq6C1DbK3NgW3VsWG
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:34:15.907Z"
+      - id: toolu_0128MnMsYu7D9o9tatkTXppG
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:34:21.520Z"
+      - id: toolu_017kdvgihutPUfUhKc7zy5wk
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:34:35.405Z"
+      - id: toolu_01BC68tEdGMMKdNoY2ker6it
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:34:40.197Z"
+      - id: toolu_01De7SpaNzrYWPTRar43KcKd
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:34:44.723Z"
+      - id: toolu_01S2gw8raH7TXfiLt1hPeDaM
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:34:49.205Z"
+      - id: toolu_01EaNTz79szE7oTC7sYPFZos
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:34:52.077Z"
+      - id: toolu_01Ta4wKFJSvEVaimVT2k2uGx
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:34:57.829Z"
+      - id: toolu_01UAJCrhsC7BSYJq1pFbFRBJ
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:35:03.123Z"
+      - id: toolu_014yewWwkrJGRoLWM1boo8Hu
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:35:09.436Z"
+      - id: toolu_01KtA95Rr7bepJRfaSRAfRWe
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:35:13.067Z"
+      - id: toolu_01TVq6DhgCo2t9ZMA1xNk9z2
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:35:16.752Z"
+      - id: toolu_011ko3xEiPgPjvmq2rvKfn1d
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:35:46.355Z"
+      - id: toolu_01Sc9tCXKsz3ykjabaJwigj1
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:35:46.355Z"
+      - id: toolu_0112WrVjGcwKVGprEogkieaD
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:36:39.270Z"
+      - id: toolu_01A9gY6zEos4y7r2obsxzENh
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:36:49.275Z"
+      - id: toolu_01Jd6pHC5mSmkVF22HwPikzH
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:36:52.927Z"
+      - id: toolu_01UgxTbQLk7wahFobETVe9Us
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:37:21.911Z"
+      - id: toolu_01GqFW7cXM8MokdLpxrzBYj8
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:37:25.440Z"
+      - id: toolu_013rLVK4HZNC5dH9mDNrm36K
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:37:28.630Z"
+      - id: toolu_01KXjpkQoFric11n3LCazSzG
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:37:33.517Z"
+      - id: toolu_01Cc7fHuGLS3SRdcaHNWFpyu
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:37:38.660Z"
+      - id: toolu_01Fz72C8kwUr2yD1n1K5dA6X
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:37:43.264Z"
+      - id: toolu_01B5TsDzdVcGcjqNvwcDpzsF
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T15:37:46.876Z"
+      - id: toolu_0115ctS4WscZR7VS9QJWhNdE
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:38:13.953Z"
+      - id: toolu_01Y3mjDcY2WFwzy8DT8wix26
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T15:38:21.249Z"
+      - id: toolu_01TKbuLftH3oesSVHmBX5Ypa
+        name: write
+        is_error: false
+        started_at: "2026-09-25T15:38:31.085Z"
+      - id: toolu_01EVTtiqdjUvEPt1CrURpT8Y
+        name: write
+        is_error: false
+        started_at: "2026-09-25T15:38:31.085Z"
+      - id: toolu_01GFtTCezBkM5d6nYKvZFMpK
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:39:32.155Z"
+  - id: NestedProbe.NestedChild
+    parent_id: NestedProbe
+    spawned_by_tool_call: toolu_01Y55mNJCjBZT4C3CyiBLMdw
+    agent_type: sonic
+    description: NestedChild
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:56:49.183Z"
+    ended_at: "2026-09-25T15:56:50.485Z"
+    llm_calls: 1
+    usage:
+      input: 2
+      output: 59
+      cache_read: 0
+      cache_write: 11704
+    recorded_cost: 0.047409999999999994
+    tool_calls:
+      - id: toolu_01F2WmYnN3xFK9X9M6KAsChb
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:56:50.483Z"
+  - id: NestedProbe
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01Cm1gvQ4P3yZMhYL3LS8XX9
+    agent_type: task
+    description: NestedProbe
+    model: claude-opus-5-5
+    provider: anthropic
+    started_at: "2026-09-25T15:56:46.762Z"
+    ended_at: "2026-09-25T15:57:39.736Z"
+    llm_calls: 7
+    usage:
+      input: 16
+      output: 3369
+      cache_read: 96856
+      cache_write: 19908
+    recorded_cost: 0.2460792
+    tool_calls:
+      - id: toolu_01Y55mNJCjBZT4C3CyiBLMdw
+        name: task
+        is_error: false
+        started_at: "2026-09-25T15:56:49.110Z"
+      - id: toolu_01CiHzsccaRxT6Vnv4v89eL6
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:56:51.924Z"
+      - id: toolu_01JCN38aokQGWP4nd9jskRmn
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:57:13.532Z"
+      - id: toolu_01MryPZE97s1S8BzndjCFyPK
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:57:17.216Z"
+      - id: toolu_01E4UcPGbpM3yRGBjHEtxKYb
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:57:21.831Z"
+      - id: toolu_012amBT9joDgWezQxXW2kG5w
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:57:25.879Z"
+      - id: toolu_01PWw2oG6hSyoZkrq66k3ERJ
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:57:39.733Z"
+  - id: OmpFormat
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
+    agent_type: scout
+    description: OmpFormat
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:52:31.792Z"
+    ended_at: "2026-09-25T15:55:53.631Z"
+    llm_calls: 10
+    usage:
+      input: 20
+      output: 19446
+      cache_read: 753574
+      cache_write: 145371
+    recorded_cost: 0.9266988
+    tool_calls:
+      - id: toolu_01DU6jvHAELX61o52gWb7n3e
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:35.423Z"
+      - id: toolu_01V2RxWzeT9tTECAkCBaouxV
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:35.423Z"
+      - id: toolu_01AoanriUeUGpw135YaKxcfr
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.301Z"
+      - id: toolu_01Pze4hygJ7VSH6JCGjnYBSs
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.301Z"
+      - id: toolu_01MCUcuSHWjCYsWPBx77ckfW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.301Z"
+      - id: toolu_01671Dz37E1WxhHjRT8xugqi
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.301Z"
+      - id: toolu_01Wcy17xFgFbUjcQT72ivSqh
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:40.301Z"
+      - id: toolu_012TdYFUyUMQ1TzumoiRF3PU
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:51.528Z"
+      - id: toolu_0179q3GMLLDrMg94nuxdFVwu
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:52:51.528Z"
+      - id: toolu_01Q2XXpyYNX9MV2RqxwQyFsG
+        name: web_search
+        is_error: false
+        started_at: "2026-09-25T15:52:51.528Z"
+      - id: toolu_01FmTdjQkWrzKWGhznA4dgg4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:03.925Z"
+      - id: toolu_01KfveWGyCXZxr9kNqtWecVf
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:53:03.925Z"
+      - id: toolu_013f2aygXsg4qFuXxHBUa615
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T15:53:25.545Z"
+      - id: toolu_018Dp88dBVHR89cpWMcM24aU
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:25.545Z"
+      - id: toolu_01429JDbWWp1RjdKT9wpBHgG
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T15:53:25.545Z"
+      - id: toolu_01NoeDb11TNx9cSrcNaMKxN8
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T15:53:39.786Z"
+      - id: toolu_018r2ZGAd5oHEHWDq6iLTgys
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:39.786Z"
+      - id: toolu_01NRDwAmUUzzkkrtNJVacksc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:52.517Z"
+      - id: toolu_012FNNU44cEtmxPMS4F9R6oD
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T15:53:52.517Z"
+      - id: toolu_018qUhx3SCuLzjLHYe5FMqpo
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:55.852Z"
+      - id: toolu_01YHvgDdZcSs68zzWEzKVu7Z
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:53:55.852Z"
+      - id: toolu_01Fm59AATUWBp8WmJCdGFYGR
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:54:04.280Z"
+      - id: toolu_014ZNVbFhUviN8GDxzXc3mwj
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:55:53.627Z"
+  - id: Phase0Preflight
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_012VPpPdXv8xHTtNTnB2mLaN
+    agent_type: feature-sonnet
+    description: Phase0Preflight
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:49:34.375Z"
+    ended_at: "2026-09-25T15:49:59.583Z"
+    llm_calls: 5
+    usage:
+      input: 10
+      output: 2161
+      cache_read: 71169
+      cache_write: 12712
+    recorded_cost: 0.08671179999999999
+    tool_calls:
+      - id: toolu_018QoyCxmeiQ5QaUvnPxQ8XM
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:49:36.194Z"
+      - id: toolu_01EDuUnb2CKBGVFQLQQTBkTA
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:49:38.714Z"
+      - id: toolu_01CCavCJ8eD1qWtFiGM4S3EE
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:49:43.058Z"
+      - id: toolu_01SZFmBVAzmfmbTeaRdbqqaG
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:49:50.256Z"
+      - id: toolu_01Kz3oEZAtdrjdCwR8iquCar
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:49:59.576Z"
+  - id: Phase0PreflightRetry
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01M65SQUsE1PgzB2EmQUwiGn
+    agent_type: feature-sonnet
+    description: Phase0PreflightRetry
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:51:05.725Z"
+    ended_at: "2026-09-25T15:51:23.362Z"
+    llm_calls: 4
+    usage:
+      input: 8
+      output: 946
+      cache_read: 53423
+      cache_write: 11904
+    recorded_cost: 0.06777659999999999
+    tool_calls:
+      - id: toolu_012b8kM2Tbk8GUqRnDdmzw4s
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:51:09.309Z"
+      - id: toolu_01JnFLBWvjJaub7m9v2vPaAj
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:51:12.999Z"
+      - id: toolu_015kmJ9GLDRujjZzaxke4xuc
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:51:17.709Z"
+      - id: toolu_013ja3UG8i5PjhXtma7FwZGZ
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:51:23.358Z"
+  - id: Phase2Spec
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_019dc3J4zcdvLF3iAqkA8F85
+    agent_type: feature-opus
+    description: Phase2Spec
+    model: claude-opus-5-5
+    provider: anthropic
+    started_at: "2026-09-25T20:08:50.974Z"
+    ended_at: "2026-09-25T20:26:13.589Z"
+    llm_calls: 20
+    usage:
+      input: 42
+      output: 21075
+      cache_read: 1050579
+      cache_write: 80603
+    recorded_cost: 1.2766078
+    tool_calls:
+      - id: toolu_01FSycHGEFHWDeVwW8azowXf
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:08:54.583Z"
+      - id: toolu_01UHDfXkV6YNSTxhvmVXQ1SN
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:08:54.583Z"
+      - id: toolu_012txgwHDFgsyzs6WRfTjTRw
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:08:54.583Z"
+      - id: toolu_011Wxa9w2H1k6hqGn1Juxhod
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:08:58.583Z"
+      - id: toolu_011aLfzJy1uXZxfyCpzd15sx
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:08:58.583Z"
+      - id: toolu_015cRuXyKdJMmunSzDHdDfXC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_01BYctZbto9UpfQqRdY6W73i
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_01F6GmijroPRvBSD7knwq67g
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_011PG53xkWanZRjfr3UtM9Rj
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_01B6LHDhNKfiTTtakaUjb3t6
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_01LGCyg65UTUg5SMouNDRR2z
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:03.445Z"
+      - id: toolu_01NoFsLt4r2E3xEqe6nWfHZC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:06.638Z"
+      - id: toolu_01YAPVNATgq9pcgYt1kvpvk1
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:06.638Z"
+      - id: toolu_01HniNiJhbjqu2znx8PwaAaS
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:06.638Z"
+      - id: toolu_015PhFBSRDfPoiXSa2S1ep97
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:06.638Z"
+      - id: toolu_01GZgqpc6a1R8ypcyLCczAjt
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:14.913Z"
+      - id: toolu_01PAaZkhehNAuNpuWAqvTsQF
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:09:14.913Z"
+      - id: toolu_015aaEXZB9wbY5X3P4EPdRFa
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_01Mk4syhPjrozHNY3t6SpAcn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_018kSvCA4UJsCZp4gj9qNXFn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_014yPiTMsU2N4BTP1vLnvngc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_014PBZ9stEma34R62e2PBnvo
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_0158rKwKP1BdtQT9ZJukuAzC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:18.878Z"
+      - id: toolu_01QgmiKVr7KtTCgnpqBrPkDA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:21.765Z"
+      - id: toolu_01BrRN2viCH9Vpk6umAULEAH
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:21.765Z"
+      - id: toolu_01Fyr1bt4K5fbziAyzWc2W1P
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:09:21.765Z"
+      - id: toolu_01FGMQGHrm4VeCN1zbTp3NZX
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:47.974Z"
+      - id: toolu_015tp3ASe9Hdfet356AiLvFQ
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:09:47.974Z"
+      - id: toolu_0127SAEcrBQ9p843wavS5Hav
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:49.974Z"
+      - id: toolu_01AbqCxM5ttMkpHQmhtsQzgh
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:09:49.974Z"
+      - id: toolu_01Jfy7Cq98Q8uvP2AjUujndH
+        name: eval
+        is_error: true
+        started_at: "2026-09-25T20:09:56.815Z"
+      - id: toolu_01BFBBFQVvSWzYWGpE3UfQfE
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T20:10:00.281Z"
+      - id: toolu_01JWMJiYoAerGMrMW5ykAt6k
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:10:20.681Z"
+      - id: toolu_01ViADfGXxR8HUTFgViUnhyV
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:10:22.680Z"
+      - id: toolu_01BUoYYNs3N7nkDvseXEPDfQ
+        name: write
+        is_error: false
+        started_at: "2026-09-25T20:11:41.393Z"
+      - id: toolu_0125UTwh5ooNf1ovZPavGV4n
+        name: bash
+        is_error: true
+        started_at: "2026-09-25T20:11:43.995Z"
+      - id: toolu_01JLZqSvKSfWLTc56Y3CTHos
+        name: eval
+        is_error: false
+        started_at: "2026-09-25T20:11:46.208Z"
+      - id: toolu_01GALP5WjDvVcLWTF3k5MLcY
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:11:47.956Z"
+      - id: toolu_01QpkETVN2b7nwWmk9YDiGnH
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:11:52.145Z"
+      - id: toolu_017U6GSn86DiDFfkWsnzY3dn
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:12:07.819Z"
+      - id: toolu_01VmSfHLjxx1zDT8KeYegKJG
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:26:13.586Z"
+  - id: Phase3Tickets
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_016RN9rKXQehd5QKz3QqQZnp
+    agent_type: feature-sonnet
+    description: Phase3Tickets
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T20:26:34.947Z"
+    ended_at: "2026-09-25T20:36:28.046Z"
+    llm_calls: 24
+    usage:
+      input: 48
+      output: 32790
+      cache_read: 1514976
+      cache_write: 89586
+    recorded_cost: 0.9893352000000002
+    tool_calls:
+      - id: toolu_01TJ6vwMqnfmzmbvogxzUf7N
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:37.447Z"
+      - id: toolu_01MZMTxf2RHZUi9nfmDy8HrL
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:37.447Z"
+      - id: toolu_011bxUQvhVT52Ht1ae44bfsj
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:37.447Z"
+      - id: toolu_01MK9YJGS7hXqne6raZGeVp4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:41.891Z"
+      - id: toolu_017uhSNG1GUF8p9HuQ8fcAis
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:41.891Z"
+      - id: toolu_013y4TXc6NWVYoqXbpkScAEZ
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:41.891Z"
+      - id: toolu_01RybPwC6Y9wgaFMwkDuR4pP
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:41.891Z"
+      - id: toolu_014c3dPsJ7FiMA6XNGTFpbHC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:46.571Z"
+      - id: toolu_019fAp58cvyebfWx6ToYWowM
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:46.571Z"
+      - id: toolu_01Mm2ktKj16AFRjk7BKw41FH
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:46.571Z"
+      - id: toolu_0163BuHRjcejgT8ff6UZVdMx
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:46.571Z"
+      - id: toolu_01Vgm7LsdUUTp8wJhdxgPYoH
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:46.571Z"
+      - id: toolu_01JbhPqkoLD4zBA3zN3yi3E8
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:49.877Z"
+      - id: toolu_01Xz8irJE596PM2B6veN8rf6
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:49.877Z"
+      - id: toolu_01Lu3QDAysV2f4ERTiUCq5yG
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:49.877Z"
+      - id: toolu_0182zbPnBH3RNUPYGFp8xuF2
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:49.877Z"
+      - id: toolu_01LTwiuunX96Bas9MA6GHVEw
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:49.877Z"
+      - id: toolu_01VAenBi4PorEs2KwU457nWA
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:53.964Z"
+      - id: toolu_01S4WfuNPRDo5gFCXPNk76qW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:53.964Z"
+      - id: toolu_01CTPwG1ALBFtmk6nSoJzuTr
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:53.964Z"
+      - id: toolu_0118KSX1kvu3Jud6sEvepyns
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:53.964Z"
+      - id: toolu_01EypW62SQkhSL6fWJ2FPMva
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:53.964Z"
+      - id: toolu_019qgsmaeS8eJy9vYzUHADML
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:57.604Z"
+      - id: toolu_01EPEyTGnNK9q4j8g8TYwEJ3
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:57.604Z"
+      - id: toolu_01SnbRKDywGo8jSiJK6ZBV4f
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:57.604Z"
+      - id: toolu_01SE5Dz3MDbvpd1Vrgnt2dgB
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:57.604Z"
+      - id: toolu_014bwQdR29bFUXAWgPdvpcac
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:26:57.604Z"
+      - id: toolu_016rERodKZZ1bRThANtcv4zC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:02.944Z"
+      - id: toolu_017Sjf83kYraq4QrBQNJBFnT
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:02.944Z"
+      - id: toolu_01RFLXvyY67PtP1rBAzkKbzr
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:02.944Z"
+      - id: toolu_01CuUMPCWTKgTbHCvWCajMe8
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:02.944Z"
+      - id: toolu_01YAw67bpUeSUxNqNkK4PLSB
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:02.944Z"
+      - id: toolu_018P1Zwo4isuUng1mGNanwhC
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:06.122Z"
+      - id: toolu_01V7scTp2UmwiCh1ReWdf5Mn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:06.122Z"
+      - id: toolu_01N8nN975QRKfWThGKHomJ6b
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:27:06.122Z"
+      - id: toolu_01MeZnpMExwsRKUmo4rA1XiX
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:28:46.624Z"
+      - id: toolu_01GEygYDweDiM4eBAanc5Wx2
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:28:46.624Z"
+      - id: toolu_017Lywjuc3RWnku2UFT2MQwN
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:30:05.180Z"
+      - id: toolu_017yPqkxiuwpPFzo3Qu4MtER
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:17.243Z"
+      - id: toolu_01V8GvZT3Jt2imSaAnzYAgyb
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:21.710Z"
+      - id: toolu_017XmQqd8YaXLywgNNPYLHKx
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:32.781Z"
+      - id: toolu_017zrsNfGgSyXhZP6sJ3oCqg
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:37.198Z"
+      - id: toolu_01Xfcrg6uqzNL8xsp7GGhh9e
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:47.623Z"
+      - id: toolu_01UfER6NUiQfG8i9phkPid68
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:30:52.177Z"
+      - id: toolu_01FnL2ZiDB7xfZP8ypkaQk1E
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:31:03.049Z"
+      - id: toolu_01W4PmDncHRY4xifu5hmqHXb
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:31:07.618Z"
+      - id: toolu_01DrhxxKhYLQQ5C6h28FgxNG
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:31:17.389Z"
+      - id: toolu_01SaaCARfvQTxhHZAtesYuQq
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:31:21.900Z"
+      - id: toolu_01Xa7hUXYXuUcfirhAkptQrd
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:31:26.924Z"
+      - id: toolu_01Yaq9xNjYpvV3wi54rqB2TM
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:31:31.409Z"
+      - id: toolu_018WqtWSxVpxnsXDDpZH9GTF
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:36:28.042Z"
+  - id: Phase4Branch
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01CvzYQ4tzxCnEnoomgnMZfG
+    agent_type: feature-sonnet
+    description: Phase4Branch
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T20:36:44.441Z"
+    ended_at: "2026-09-25T20:37:06.656Z"
+    llm_calls: 6
+    usage:
+      input: 12
+      output: 1688
+      cache_read: 94275
+      cache_write: 13511
+    recorded_cost: 0.089803
+    tool_calls:
+      - id: toolu_01LD481FeGPsL6Qpg4bce2CU
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:36:48.768Z"
+      - id: toolu_014StdNjvy7CFatMUy3hEQhu
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:36:48.768Z"
+      - id: toolu_01JburJGNBytodmyzKdXw3iq
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:36:53.877Z"
+      - id: toolu_018TaVbtZGi5LcXKWMJwJFdp
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:36:55.924Z"
+      - id: toolu_01SuyotU7ecWq7b39YwNXAdj
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:36:58.513Z"
+      - id: toolu_01W4rG44XmBxHDVUQLmkeCsa
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:37:00.874Z"
+      - id: toolu_011fpfLW9W3g6KoFWwV1XHmz
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:37:06.654Z"
+  - id: Preflight
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01MrmznQfA5rEDXxK3f4D5Ac
+    agent_type: feature-sonnet
+    description: Preflight
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T15:32:31.470Z"
+    ended_at: "2026-09-25T15:33:06.117Z"
+    llm_calls: 7
+    usage:
+      input: 14
+      output: 2826
+      cache_read: 109022
+      cache_write: 14330
+    recorded_cost: 0.10741239999999999
+    tool_calls:
+      - id: toolu_01Ay3XKnL8WU1dSYXYZkzLNP
+        name: read
+        is_error: false
+        started_at: "2026-09-25T15:32:33.114Z"
+      - id: toolu_01PWTaWZ8zKaPzkkqradcMuk
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:32:36.105Z"
+      - id: toolu_012nBRnvVzTHwPyUj1BCxicX
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:32:40.556Z"
+      - id: toolu_01ELa177ssXEn4SEmQ6hPSdR
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T15:32:50.635Z"
+      - id: toolu_011aXL48RXMu1XcChmrkd2vP
+        name: yield
+        is_error: true
+        started_at: "2026-09-25T15:33:02.507Z"
+      - id: toolu_012nTm7c5QeQSFGZUfMYzJdp
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T15:33:06.114Z"
+  - id: Ticket10
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01Uyqw4ex5TRDW1QPmwQzyPi
+    agent_type: feature-sonnet
+    description: Ticket10
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-26T14:07:08.783Z"
+    ended_at: "2026-09-26T14:24:52.727Z"
+    llm_calls: 78
+    usage:
+      input: 169
+      output: 72605
+      cache_read: 9948383
+      cache_write: 290567
+    recorded_cost: 3.8783325999999994
+    tool_calls:
+      - id: toolu_01BZY4Mv3t98v2vaX2Unvsfy
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:12.646Z"
+      - id: toolu_01Wmky8fXTeCH3PzHqsrXy4A
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:12.646Z"
+      - id: toolu_01Hdd5DcEK1NAWoRFBYSM9iP
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:12.646Z"
+      - id: toolu_01MDSjfWoqSUhq2zsf4k6MRZ
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:18.533Z"
+      - id: toolu_019naydB4p9eyNPg4GkjEhSr
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:18.533Z"
+      - id: toolu_01L26nGqbWbJFnNbbJtWV2od
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:18.533Z"
+      - id: toolu_01JQ6RBVwm3UaJEMjzQ7qfLV
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:18.533Z"
+      - id: toolu_01S7urZQTdMq3faVAyEx5R8w
+        name: issue-tracker
+        is_error: true
+        started_at: "2026-09-26T14:07:18.533Z"
+      - id: toolu_01Q6MEqinJ9shDk3De4ABFWg
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:23.626Z"
+      - id: toolu_01E8RXrFFbfMBHrmjuT4aFHg
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:23.626Z"
+      - id: toolu_013vzWvv7NaZoqJac8UPMFag
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:23.626Z"
+      - id: toolu_01V6ddU9qfN4M3J1zVLn9ss6
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:23.626Z"
+      - id: toolu_01JDNKjrN791miy1cXPVV4zG
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:23.626Z"
+      - id: toolu_016nHdeMStVTkQ8xZuV4KNqR
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:28.651Z"
+      - id: toolu_01YQpZcAJABNws7FNFfp17ii
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:28.651Z"
+      - id: toolu_01AWgrsiG6QV7Ni9arDBeyGr
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:07:28.651Z"
+      - id: toolu_01Vc4wPwL9WN9RLbmFGAXBNX
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:32.942Z"
+      - id: toolu_01174fVtx1aPjt6RsHqg9kRf
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:32.942Z"
+      - id: toolu_018w3hsVm1iuiKQqFRyw21QF
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:32.942Z"
+      - id: toolu_015KQDabEXMNeUCULCNjavRd
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:37.642Z"
+      - id: toolu_01CK1vDVFHZPkNHzDQTkZQsU
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:37.642Z"
+      - id: toolu_01BuSHxZQMSANE4Y8BtSJMyL
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:07:37.642Z"
+      - id: toolu_01ELaQjrrkXXLS97Dq2jgivE
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:41.829Z"
+      - id: toolu_017S4E5382deMgeP8m2ymAPV
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:47.095Z"
+      - id: toolu_01Xn2aappcVtrqcP4P9P4TeL
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:47.095Z"
+      - id: toolu_011NZHAbxURjSATwyyZwfc5p
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:07:47.095Z"
+      - id: toolu_01Wk6bZdrFtMpwniid8Lj5KC
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:09:55.623Z"
+      - id: toolu_01SxxS5c1r7B3BVnSmjkvVzZ
+        name: grep
+        is_error: false
+        started_at: "2026-09-26T14:10:14.416Z"
+      - id: toolu_01Hg2wzC6BTXLL3DbLnWqVid
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:11:42.388Z"
+      - id: toolu_011uZMGv6WVTgh6PWwoX8kL9
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:12:58.145Z"
+      - id: toolu_01YUtsFH7XyDt43UQjNchJDx
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:13:25.216Z"
+      - id: toolu_01YE34S7z5szJZnpnQq2GrAE
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:13:31.692Z"
+      - id: toolu_01RF7281Zr8oQoY7tZB5amzz
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:13:39.504Z"
+      - id: toolu_01UjVQpsrSfUUjt23bnjy5tq
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:13:44.379Z"
+      - id: toolu_01F9s71PxkqDi4BDS5jR62fq
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:15:41.020Z"
+      - id: toolu_01ENjh5D93QN3hEbNuMeGpi7
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:15:50.982Z"
+      - id: toolu_01XhTwiHRoNz8cqjYzqif2fe
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:15:54.505Z"
+      - id: toolu_01CcVrDyfRXXS7hrwgrGqwy5
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:16:06.840Z"
+      - id: toolu_01CE9pjxR66BJ6rNdNgPYVGp
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:16:23.788Z"
+      - id: toolu_01TVo6qNerAN3hsx2TDxXrXY
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:16:28.069Z"
+      - id: toolu_01Y7KPm65k6mAU7DwkgZjJu2
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:16:33.553Z"
+      - id: toolu_013bsQtpuo7sokL7HkFX3ecY
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:16:36.835Z"
+      - id: toolu_01KnmRQWzQDGntmndRGgQ7U2
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:16:40.292Z"
+      - id: toolu_01BzVoEmD25sszDnTykGJq1i
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:16:50.354Z"
+      - id: toolu_01EqPKi3n1Y8AzCNK1Peo9Jy
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:16:52.330Z"
+      - id: toolu_013x87J7hdnV74dTrXkRfPN3
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:16:59.539Z"
+      - id: toolu_0188owAfofbDsk2zex5zWhUT
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:17:03.561Z"
+      - id: toolu_019NnKK7Pr7iJep3wWDVfh8W
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:17:09.971Z"
+      - id: toolu_01DaK3rMrEKgSaKnmqULbQ3E
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:17:13.177Z"
+      - id: toolu_012jtF42uwxyrRF5XQ2Q8pHz
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:17:25.319Z"
+      - id: toolu_01RuSB8jF4BDcd19oRh6WQjj
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:17:29.500Z"
+      - id: toolu_01DasqqNNtA8QyvuZv5kAnah
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:17:33.434Z"
+      - id: toolu_019gTggRTyjNsovscCtkMTWk
+        name: edit
+        is_error: true
+        started_at: "2026-09-26T14:18:00.494Z"
+      - id: toolu_01EEzSYgiBEQ4cwSrpDuWh6z
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:18:08.310Z"
+      - id: toolu_01Ct86a3xxLPydNPMyam4gU1
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:18:10.917Z"
+      - id: toolu_01NngnpirQtWJui2KCnVJvLH
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:18:29.115Z"
+      - id: toolu_01UUDNyeBhEY68epec4HiBF2
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:18:32.892Z"
+      - id: toolu_01XN7AatvLpsGTnCsrT3K1v3
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:18:36.965Z"
+      - id: toolu_01FXLZpgLeTMYsTGALBszipt
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:18:40.043Z"
+      - id: toolu_012YYPz5ZXjQsuMoSwkfSqWj
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:18:43.202Z"
+      - id: toolu_01PPVuZgP9KisNDmjS9iDwNx
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:18:47.118Z"
+      - id: toolu_0117Y7NAiZko2EiownRnpjPD
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:18:55.254Z"
+      - id: toolu_01X2VnaWzYSq7F95vdPjZp6K
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:19:01.130Z"
+      - id: toolu_01UdoU5yZVkFWtTpwBpenrQf
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:19:09.467Z"
+      - id: toolu_01NxC4CoKK8sgoigDQHFoF8K
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:19.961Z"
+      - id: toolu_01J3xQuyt99bnRpM56RrfC1A
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:28.623Z"
+      - id: toolu_01Mh6M8M5gvsczhPsrYGLJpz
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:31.960Z"
+      - id: toolu_01DKDe7G488mgbQ2w7669Eps
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:40.930Z"
+      - id: toolu_019BNq99EJiLZJALaCAgmQ8a
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:45.809Z"
+      - id: toolu_01UbDbDPCiLvmF2tdaMsS2Pf
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:49.202Z"
+      - id: toolu_017nbYv7mxPcJPvfusYcVzVK
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:52.212Z"
+      - id: toolu_01FEVRZ6eU3MUqC9g8b4tLCp
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:19:55.565Z"
+      - id: toolu_011V32pLUG3yvJH5e9viRTvQ
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:20:01.026Z"
+      - id: toolu_01779sBSMPPEJBmHTnZqBjhB
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:20:05.701Z"
+      - id: toolu_01MFXM3fvrxzZEdS7DJLrTAA
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:09.501Z"
+      - id: toolu_01VjZ7rRvCxoDGxK1j9g8Maf
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:12.069Z"
+      - id: toolu_01FYyCgbdzEp9hMeFraYeJKF
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:24.394Z"
+      - id: toolu_01FFkE1KPiSBT3oiAWXTrHfp
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:28.709Z"
+      - id: toolu_01XmbGtS6y85dcg1Pb5kjHgo
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:31.493Z"
+      - id: toolu_013BfiwU68MZq9sGpTngH2Lr
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:40.555Z"
+      - id: toolu_01HPYAgd6Lr4vAio9Aze4d42
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:20:43.664Z"
+      - id: toolu_01Pr8RX3tfhoemypXem635eM
+        name: grep
+        is_error: false
+        started_at: "2026-09-26T14:20:50.018Z"
+      - id: toolu_01CeCnKzmKEUJhpybfyRq5Dk
+        name: eval
+        is_error: true
+        started_at: "2026-09-26T14:21:01.182Z"
+      - id: toolu_01EPr51NpMy8e5bEyeYRwU6t
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:21:06.918Z"
+      - id: toolu_01Re3p65gxW3Q8cQhc7UkUBg
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:21:09.908Z"
+      - id: toolu_01LDVtm9BC6GmEvRh8B5VdGK
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:21:27.596Z"
+      - id: toolu_013JyjwejzztEJpDokyR2par
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:21:31.598Z"
+      - id: toolu_01D2R3iWR1E6VA8sxNCjzghe
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:21:36.597Z"
+      - id: toolu_01DJm7zLnntFyNUKKQUGb14W
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:21:45.987Z"
+      - id: toolu_01Ra6kCvS5Tdw5jDfpEfQWFv
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:22:03.539Z"
+      - id: toolu_01SQEn1J5oBMLiANgeAQVehk
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:24:52.722Z"
+  - id: Ticket11
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01RthYbQETCLnMNpckrr8doa
+    agent_type: feature-sonnet
+    description: Ticket11
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-26T14:25:25.692Z"
+    ended_at: "2026-09-26T14:37:37.066Z"
+    llm_calls: 55
+    usage:
+      input: 123
+      output: 37149
+      cache_read: 3549993
+      cache_write: 197239
+    recorded_cost: 1.8706905999999996
+    tool_calls:
+      - id: toolu_01VHBw521CSxzWoPV22VJRXe
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:29.418Z"
+      - id: toolu_019mXn8jw7dCGB9NETngEha6
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:29.418Z"
+      - id: toolu_01QFrk91mc3PSDybV3hV9uWm
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:29.418Z"
+      - id: toolu_01KbLy3ytVHxJ5aYokV5UaHv
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:33.996Z"
+      - id: toolu_01LA1skE3SqMeTK2ZN6S85he
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:33.996Z"
+      - id: toolu_01U7i2vfqcy9GigC5rmLkzjr
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:33.996Z"
+      - id: toolu_01MqW3cNqCvYwNBJ26QpZ8AH
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:33.996Z"
+      - id: toolu_01VQLoVyZhRRQqdLHSjyx7h3
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:37.659Z"
+      - id: toolu_01AqUUCs99RiqdYfE2Zxjwqy
+        name: grep
+        is_error: false
+        started_at: "2026-09-26T14:25:37.659Z"
+      - id: toolu_01P9zWkGirD3Wh3x4e2G2Di8
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:41.642Z"
+      - id: toolu_016kWDMD8oLjQR7wJC6Hartd
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:41.642Z"
+      - id: toolu_01U8koAT34gjEfw85ZhyejWX
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:48.436Z"
+      - id: toolu_01Ppe1JyzjZ4fbpvCUHgvekZ
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:48.436Z"
+      - id: toolu_01RXYACZYuh6QYAvKfXjahPd
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:48.436Z"
+      - id: toolu_01QpHeE1cR8KaordsQNc7KEH
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:48.436Z"
+      - id: toolu_01XrB3VfGnQaZLF4hwT9BxdQ
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:25:54.302Z"
+      - id: toolu_018sqjyGA7v41j6P6pP65k8f
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:25:54.302Z"
+      - id: toolu_01RQJBDVpxfXMhC4GBvq3gRo
+        name: write
+        is_error: true
+        started_at: "2026-09-26T14:25:57.436Z"
+      - id: toolu_01QLcNxT97vptWf8JgtY4AQC
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:26:54.897Z"
+      - id: toolu_01H7Q5NqsNrXarrsnfs8PL7Y
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:27:26.447Z"
+      - id: toolu_01W8mh3QyFbxHGfPNZUqSk5g
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:27:26.447Z"
+      - id: toolu_01JkZPkbLoYuh5y6GNxMEQTe
+        name: edit
+        is_error: true
+        started_at: "2026-09-26T14:27:36.884Z"
+      - id: toolu_01AuHTvMajEsndcYQt5sxgeJ
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:27:41.788Z"
+      - id: toolu_01337hNSqVWvXMNiZRwCgvvo
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:27:52.246Z"
+      - id: toolu_01RWZ3W71csYzAiyQh8iUknS
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:27:56.383Z"
+      - id: toolu_01E7MFPi3wpseww57mELxNbK
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:28:05.399Z"
+      - id: toolu_0156xKR6qhygDKhx2DscM1QU
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:28:13.506Z"
+      - id: toolu_017zbNwKnVxDTBHm49C9ohS3
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:28:18.932Z"
+      - id: toolu_019MHTujYCFu8bSfiJWjQvcB
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:28:22.003Z"
+      - id: toolu_01AZS6q4vM2qFYEQF4mFJp7n
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:28:25.105Z"
+      - id: toolu_01Kes4S8EYkKwDYJWxiLtdg5
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:28.382Z"
+      - id: toolu_014aLov2wGeUXB5DnyjfAdah
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:33.070Z"
+      - id: toolu_0177jFKamfPZ7TUQ9Qm31Lt2
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:28:36.505Z"
+      - id: toolu_01RiiL4Wy28Yj9bQCYK8iuWh
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:39.053Z"
+      - id: toolu_016wrqpELXeMmi5qT5ndhW2c
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:44.308Z"
+      - id: toolu_01UfsP2SzQsRTAFkkDJgNT65
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:49.437Z"
+      - id: toolu_01W9P7jfvH8H2DjYU8U8nDaq
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:28:55.512Z"
+      - id: toolu_01QebqTJTee1YAYpvLPPiuVs
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:29:04.806Z"
+      - id: toolu_01PEtxZ8VAnJzsCnG6DezAH7
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:29:04.806Z"
+      - id: toolu_01BFJcUziETXshngrwSiuagN
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:29:09.424Z"
+      - id: toolu_01G6fuM4CcZB88gGdV2R8nko
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:29:12.981Z"
+      - id: toolu_01V2LGumACbXjPi7YbgGRcyP
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:29:20.485Z"
+      - id: toolu_015qtTq9nRspPmhRbBp3LoXW
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:29:25.886Z"
+      - id: toolu_01DYYmXghggJVr57EV6vrzz3
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:30:05.608Z"
+      - id: toolu_01SYw3VRsesMqTuque783MV2
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:30:12.649Z"
+      - id: toolu_01V4tw6RDetyL3sBttBXGCrX
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:30:16.711Z"
+      - id: toolu_01Cbtp3dfnv9e4idJBTuf2uM
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:30:20.349Z"
+      - id: toolu_011aUoB2u5tedTDLD3fCF5oF
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:30:26.003Z"
+      - id: toolu_0148umXBRhtK5Lj4zSyQjHLf
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:30:29.454Z"
+      - id: toolu_01C9Nd7NFz1zvt8uowc34igR
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:30:34.926Z"
+      - id: toolu_0138NVaXwgT7nUSTvqcCRJaW
+        name: grep
+        is_error: false
+        started_at: "2026-09-26T14:30:39.372Z"
+      - id: toolu_01SrS7LKgpQj8aWiwX6CTH1L
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:31:02.053Z"
+      - id: toolu_01V2ekShdHLuYAiwfLm5KFCf
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:31:31.995Z"
+      - id: toolu_01Cit4SwbLPqZ7avs4WZSFhP
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:31:38.216Z"
+      - id: toolu_01LiCqXDz6jSysGBtieRaNMn
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:31:40.954Z"
+      - id: toolu_01XjCgtsvAyWBsmXphkrffc8
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:31:46.902Z"
+      - id: toolu_01Cgp888gdLEJuMTwEwkdKfV
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:31:49.887Z"
+      - id: toolu_01LKxW14a6BHKJttcAcFkshB
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:31:52.274Z"
+      - id: toolu_01L1jqB3bBXGYDatmBX41Ygj
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:31:57.064Z"
+      - id: toolu_01RS6Jd5nNghsd61GMZeVBH8
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:32:00.743Z"
+      - id: toolu_01Cv8627CZXHhunGBwgUqCGv
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:32:07.342Z"
+      - id: toolu_0175nUkX5DoJxH8rFmQnFtrq
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:32:50.447Z"
+      - id: toolu_019ca2w7KfmFtG2xoQRJfepF
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:33:12.451Z"
+      - id: toolu_01KDT7mLAxdpM1aGe4nxodTe
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:37:37.061Z"
+  - id: Ticket12
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01L5DXnqExLMnj1zQ8DzLBPR
+    agent_type: feature-sonnet
+    description: Ticket12
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-26T14:38:30.346Z"
+    ended_at: "2026-09-26T14:46:23.357Z"
+    llm_calls: 35
+    usage:
+      input: 100
+      output: 39678
+      cache_read: 2814863
+      cache_write: 214669
+    recorded_cost: 1.8186285999999998
+    tool_calls:
+      - id: toolu_01XUnncLFQff1xSxPCFX97nP
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:35.310Z"
+      - id: toolu_01GsUNm9o9SJYj8zysdmo7ZE
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:35.310Z"
+      - id: toolu_011Vn1o5XGyBSuDdGD7y2GrS
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:35.310Z"
+      - id: toolu_01GocPjG4YHcFS77eCUYE742
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:35.310Z"
+      - id: toolu_017eJ4KopjuSmdmbT59znigL
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:35.310Z"
+      - id: toolu_01HfzxQZTmusgN9SqwuGAPJN
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:39.473Z"
+      - id: toolu_01D64h4UsJsG3iCuYw4dcNyY
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:39.473Z"
+      - id: toolu_01J2UHbyY3cfkJtzQnwPxeav
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:39.473Z"
+      - id: toolu_01K3taLxx3byr8mCGt1VBUAK
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:45.198Z"
+      - id: toolu_01RFB3xY17yQsUAejgVVU7on
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:45.198Z"
+      - id: toolu_01Van3tTsAvWUw9hQZu85vkA
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:38:45.198Z"
+      - id: toolu_01V3wL8GQdD5RZXRGMSaNKer
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:45.198Z"
+      - id: toolu_01CdNEgjqx8g599ge6VhCo42
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:38:48.589Z"
+      - id: toolu_01NQLPz9Y2pKbTSur4UkwHJk
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:38:48.589Z"
+      - id: toolu_0183LD8szmmKwat9vM9SFmYN
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:52.588Z"
+      - id: toolu_01SzXmBC5bCZrMWEtimvzUaD
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:52.588Z"
+      - id: toolu_01JQnaR3kU8UVb3oSM6kDZE3
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:52.588Z"
+      - id: toolu_01Q4rK3PCSvaMBewuxv6iadk
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:52.588Z"
+      - id: toolu_01Etr1378akfCiJLLKSw7kv8
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:52.588Z"
+      - id: toolu_01RR97bzUheqRYpXJPFDUdQ1
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:58.778Z"
+      - id: toolu_018xPau2xsiBxH6qJ9YhDVU1
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:58.778Z"
+      - id: toolu_01JbnCRsJz6JdPTzsBLw43d7
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:58.778Z"
+      - id: toolu_01VPo1ASAGhH31gt7cki4ydY
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:58.778Z"
+      - id: toolu_01LuKdPucsNEqeBLjM41MRVy
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:38:58.778Z"
+      - id: toolu_01Gz3tZ5hYGuVy6kUpq9xGya
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:39:03.436Z"
+      - id: toolu_014tmvjsFJftCdZzAFpUXHGX
+        name: glob
+        is_error: false
+        started_at: "2026-09-26T14:39:03.436Z"
+      - id: toolu_011xWJCR8AJV9XG7naaP53xg
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:41:12.289Z"
+      - id: toolu_01TJZmFzg53iX5UYWtC3aNKD
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:42:13.034Z"
+      - id: toolu_01N8sisHVTNxQpVkydMPrNrQ
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:20.420Z"
+      - id: toolu_01DvjdcEQSPETNU4Hc6Pv8hV
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:24.194Z"
+      - id: toolu_01RGryw3iRnydg6R1TbNBAQs
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:36.117Z"
+      - id: toolu_01FshtGFBtsviZJzA63P8CtQ
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:42.645Z"
+      - id: toolu_01SujruwvMnUnygBiw5DGn88
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:48.328Z"
+      - id: toolu_017QgXMoc3AFRekpruivhapH
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:42:51.124Z"
+      - id: toolu_01BuR2PzkpZKFbxWvJWHUtRz
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:43:05.842Z"
+      - id: toolu_017qNypgb8kaRqnkmHcUb2dn
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:43:09.193Z"
+      - id: toolu_01PXvxXfCwWU63muetA1fenb
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:43:12.002Z"
+      - id: toolu_01CTaYNPkNTCNkH5FXoXMdMU
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:43:14.650Z"
+      - id: toolu_01Kr795HKNWPCkYwr9akHxq9
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:43:17.801Z"
+      - id: toolu_01T7BPUNiAW1BMkZ62ELhNRu
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:43:21.538Z"
+      - id: toolu_01HDVFVWa1LMkiJK2STVFeXc
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:43:24.758Z"
+      - id: toolu_0145UgotML9SDGh5NPEVk46f
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:43:27.790Z"
+      - id: toolu_013GUfvGuZKpNXtHQdyedkQ7
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:43:32.465Z"
+      - id: toolu_01B9P37atA3PLAGFmvTFmJUN
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:44:09.236Z"
+      - id: toolu_01CAYNC7nRfiaRzKN5brxCwE
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:44:28.778Z"
+      - id: toolu_01S2EG9YYauPrqnR6NatKR62
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:44:34.240Z"
+      - id: toolu_01LruszN1Lf9wB9aRJXgTptE
+        name: yield
+        is_error: true
+        started_at: "2026-09-26T14:44:42.267Z"
+      - id: toolu_01T9vLSrHWCpmTywVYmwPNwJ
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:44:46.565Z"
+      - id: toolu_016BDrXNq7dcKj1Mp52k4CXw
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:46:03.034Z"
+      - id: toolu_01FhVc9jwjFE5fEjJ4pJHBiD
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:46:18.502Z"
+      - id: toolu_016dnsQ8UNrCjfEVvNXmXbpk
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:46:23.357Z"
+  - id: Ticket8
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_01UzoVNkSN22dRmSQe1CMZfW
+    agent_type: feature-sonnet
+    description: Ticket8
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T20:37:36.625Z"
+    ended_at: "2026-09-25T21:00:07.612Z"
+    llm_calls: 56
+    usage:
+      input: 125
+      output: 29873
+      cache_read: 3300174
+      cache_write: 217513
+    recorded_cost: 1.8290667999999999
+    tool_calls:
+      - id: toolu_01STaLtgQgNwJ4HXSxoryHea
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:41.090Z"
+      - id: toolu_01Fjxgh3j4Lodzhn29968G4y
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:41.090Z"
+      - id: toolu_01H4aPTqkjKE8gwdpea2ts7r
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:41.090Z"
+      - id: toolu_01MPxDH6SsWPAb4ZywKAgAmX
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:45.885Z"
+      - id: toolu_01Snvoo8P4faJFsgEghUTA4f
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:45.885Z"
+      - id: toolu_012ezuJGdkYiX6m34m3Ho7aY
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:45.885Z"
+      - id: toolu_01JXhk1FnLZDzKTFxCFRPyCn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:45.885Z"
+      - id: toolu_01MJNXEuK6B2BJW2AJDShtqL
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:52.803Z"
+      - id: toolu_01LP9Xc6PwaQ1XxU7Tp7TG9T
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:52.803Z"
+      - id: toolu_015U8j17DtjnobwqdUe2Lomb
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:52.803Z"
+      - id: toolu_018Cdvp4RnVqQAdx1gBEQW3X
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:37:56.103Z"
+      - id: toolu_01MHwUKigDRwPyAepVt3V8qN
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T20:38:01.927Z"
+      - id: toolu_015pPerYqseM3xFePvz7Un66
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:38:01.927Z"
+      - id: toolu_0169MXy7rN4VYwwCK1meAXgn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:06.971Z"
+      - id: toolu_01XuyN4otM6qKUVruEvsSekH
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:06.971Z"
+      - id: toolu_01Q71dNwrbnPwLQzBn2d4iz6
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:06.971Z"
+      - id: toolu_01JfbraHa5amvbxnaCUBCAVc
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:12.869Z"
+      - id: toolu_01QrQbNe3N3ofPZd1zEsgoBP
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:12.869Z"
+      - id: toolu_01X4mLSXb9aHGYAsRYzcq9kS
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T20:38:12.869Z"
+      - id: toolu_01D9SZxcSprL1g8zePb9oJYm
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:38:18.110Z"
+      - id: toolu_012whk8CNuzpBKvf7dceMW8e
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:38:18.110Z"
+      - id: toolu_01Egw5kCy4ARvbnFKxeB3D5H
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T20:38:18.110Z"
+      - id: toolu_01Ea7LZH39isVT1VwTm61m7j
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:38:29.459Z"
+      - id: toolu_01N8v8KnSPCK9FS6qWdsgcn4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:38:29.459Z"
+      - id: toolu_01C2H8eZ27hMQsPesMrWAH3p
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:39:18.015Z"
+      - id: toolu_01BiwQ2AAsu7FxZ5bJhWbuQz
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:39:32.353Z"
+      - id: toolu_01P43jcd1xsD1U2swUfeopGo
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:39:42.027Z"
+      - id: toolu_01WGoS5Y8JV3CooDKMEfdpxX
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:42:12.759Z"
+      - id: toolu_01Xi5eW1MuzJndU3WBgJ8VhT
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T20:42:12.759Z"
+      - id: toolu_01Qf6coFvqr5u8B2YaC3p78o
+        name: read
+        is_error: true
+        started_at: "2026-09-25T20:42:19.091Z"
+      - id: toolu_01QDTPdiU2cHpfjSWJkbMCia
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:42:22.033Z"
+      - id: toolu_01RdWuRtcHBiGUA65VAr3gQC
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:42:28.170Z"
+      - id: toolu_01MEr7tWHYiQ4YFxj7TnA6cn
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:42:32.620Z"
+      - id: toolu_011RcQdmbkdvEoQmcgbeiQwm
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:42:37.495Z"
+      - id: toolu_01XwzSiVUGCX3Ncoy69VwmnF
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:42:42.417Z"
+      - id: toolu_012WLfnmBV3ezFXt5FbXVuVp
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:42:46.478Z"
+      - id: toolu_017MKgdDCkEaN1hvT975YPeN
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:42:52.869Z"
+      - id: toolu_01UHA1cQzfFubqqwaoLDqwJM
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:43:06.800Z"
+      - id: toolu_01EGigRjXQg3Cc7vjwMxcB8t
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:43:10.887Z"
+      - id: toolu_01HyxTcuvhK43sd2h5ueBPVB
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:43:19.979Z"
+      - id: toolu_017PSKL5DfLCovkm31ehGE44
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:43:22.987Z"
+      - id: toolu_01KNSjCEfiYcrWW84ohEdNnj
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:43:32.011Z"
+      - id: toolu_01LxbjzRGRS38RaVRD4xcP9n
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:43:34.969Z"
+      - id: toolu_01EmWp1aKNqh6v9PrzDtt5J7
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:43:39.837Z"
+      - id: toolu_01M2p6JW1y2eDGbk4u4kXc8c
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:43:43.357Z"
+      - id: toolu_01UiZyDfC4vPSVCzLkZRTxiW
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:43:53.352Z"
+      - id: toolu_01AViDrzbKRBPo5NoHoHjbc6
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:43:56.547Z"
+      - id: toolu_01UfqX4jxv7uyn9yyXhnZxhn
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:44:00.317Z"
+      - id: toolu_01SSaYKTCeQaKgnER3vbMsed
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:03.684Z"
+      - id: toolu_01VW83XwMkHa4NXzpQRznK6o
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T20:44:10.077Z"
+      - id: toolu_01VtV6BYgsBY4hm99f2jkEQY
+        name: glob
+        is_error: false
+        started_at: "2026-09-25T20:44:10.077Z"
+      - id: toolu_014jE4kiPuqBwSRRTynBSzL9
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:14.846Z"
+      - id: toolu_014Yd5WQuU7tTAiiUtWHmD1W
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:22.058Z"
+      - id: toolu_012GBRcAjprr8iQTpSiu64QG
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:32.443Z"
+      - id: toolu_01GoR3biT1CNpCAzuw6A5smY
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:41.580Z"
+      - id: toolu_01HRFRxX7yh1cBBLPn1ENx1t
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:45.931Z"
+      - id: toolu_016S8kJH9dkMkRCKtt5eQ9DK
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:44:49.426Z"
+      - id: toolu_01QiFu8JeBbxCrGfMP4UTY9j
+        name: bash
+        is_error: true
+        started_at: "2026-09-25T20:44:55.196Z"
+      - id: toolu_014VgsowUZZLP3vZh8Rcvj2X
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:01.298Z"
+      - id: toolu_01DgQLRuG4jDq4VAUz1mKAwT
+        name: read
+        is_error: false
+        started_at: "2026-09-25T20:45:04.607Z"
+      - id: toolu_011eC7bWawCLzFVB3dpNDW6Q
+        name: edit
+        is_error: false
+        started_at: "2026-09-25T20:45:08.777Z"
+      - id: toolu_014U94T4bhAdqjedN86dMK8Q
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:12.771Z"
+      - id: toolu_01BECzdh8bUPPdFm7P5TwvLg
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:16.560Z"
+      - id: toolu_011HNFYqtDPk13jVtDrxEDKq
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:20.512Z"
+      - id: toolu_01JAF1A4MSSY3KPYxiqP8Nyq
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:26.901Z"
+      - id: toolu_01Po3F5ER96EqWqWhk92YbQi
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T20:45:34.491Z"
+      - id: toolu_01Ckp6VpbQf7ahF7wCKE9xnh
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T20:45:59.702Z"
+      - id: toolu_01MYp8c9AqFECd6jVLH5k3cj
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T21:00:07.609Z"
+  - id: Ticket9
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    spawned_by_tool_call: toolu_019nmNtT4hBjqrFzxscFTDAn
+    agent_type: feature-sonnet
+    description: Ticket9
+    model: claude-sonnet-5
+    provider: anthropic
+    started_at: "2026-09-25T21:00:58.196Z"
+    ended_at: "2026-09-26T14:06:32.101Z"
+    llm_calls: 75
+    usage:
+      input: 163
+      output: 74290
+      cache_read: 7554504
+      cache_write: 362454
+    recorded_cost: 3.703942799999999
+    tool_calls:
+      - id: toolu_01Ka6mZuPiuy3wEg62DDwiWG
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:00.790Z"
+      - id: toolu_014EQPnnjCgnLWvZ6A1oGZi4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:00.790Z"
+      - id: toolu_019Q6bQm45eyJcHYwysnUe3m
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:00.790Z"
+      - id: toolu_017dcaDharRstFZoWkzrNsNf
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_017LHnyzQLtSk3S66HztLQ1T
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_01SbX9E4ia7us2QNGnYvpTX4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_01PNCHRKWbPLjvL4AC1FCtHk
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_01Kt4LnX7L2u5fvj97g7goRT
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_0145CYSbX92vPxfmCkbNsWbK
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_01Gdx2NVvcg7M3oxZ19fhqHu
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:05.956Z"
+      - id: toolu_01UqXLjysN581hgnEWFk7Q7u
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:09.653Z"
+      - id: toolu_018cNND4iRSENLR81bxNmEVN
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:09.653Z"
+      - id: toolu_01Y6jAhqBjivjtYrAzJH5m4W
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:09.653Z"
+      - id: toolu_0165V1JwoJf5i2KsiQp2iApL
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:09.653Z"
+      - id: toolu_01DDVFwaPsTyEfyuoDxzykHG
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:13.098Z"
+      - id: toolu_01Brnwm2jeA9pWoibbFHXMgQ
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:13.098Z"
+      - id: toolu_014bddNsz4vs3fMRETxzFHzH
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:13.098Z"
+      - id: toolu_01RUocix1fEEhq1XecMt5HKF
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:13.098Z"
+      - id: toolu_01VmuDYnSzZ6gMPTDKXmCrin
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:15.404Z"
+      - id: toolu_01634GyjvZCSjP2XX9oJsiLU
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:15.404Z"
+      - id: toolu_01YH1DM61zE7mfJLYFEMMkMW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:15.404Z"
+      - id: toolu_01JrKeipDrHC1VSz8jdCfss4
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:18.928Z"
+      - id: toolu_01StUi6EyY5bNtsdTgXdyDAW
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:18.928Z"
+      - id: toolu_011NNiP3dSUccdB87WByTk3j
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:18.928Z"
+      - id: toolu_016p4hijpE8xn2uaBK1NKwKy
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:01:22.018Z"
+      - id: toolu_01Jqa4Yr77XT6zB9bJmBLx6n
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:22.018Z"
+      - id: toolu_0169MrhUNUpDJuPZdAo331ed
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:28.848Z"
+      - id: toolu_01JQy1EKBmKxQidhArYnhGtf
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:33.339Z"
+      - id: toolu_01XkFdovyJ9bCtFbDS86WfsC
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:40.209Z"
+      - id: toolu_01AmywQHJa6fsvGq18Nenwmw
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:43.520Z"
+      - id: toolu_01YEK7GApFjm95cDuWQq9x8q
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:47.191Z"
+      - id: toolu_01VDmLyBsBsd5XgwaLZx98Tm
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:54.070Z"
+      - id: toolu_017zhgvvrssL3uDNWkLDpY9v
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:01:57.241Z"
+      - id: toolu_012ZN5dmDJVES6wFLZmvGquw
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:02:02.324Z"
+      - id: toolu_014WKk1MkrtgEa7GAwTjwPRR
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:05:58.152Z"
+      - id: toolu_018Vecpu2GsKEzFGXPNzjK3E
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:05:58.152Z"
+      - id: toolu_01PaqhCT9JaZ8WfNn9J8gWii
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:05:58.152Z"
+      - id: toolu_016hwynzeLeH4UWMwnEXPzFD
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:05:58.152Z"
+      - id: toolu_01XqiketDFCVQJL8Zak4WwTT
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:06:32.790Z"
+      - id: toolu_01JXFzQkYRDnBiKBrHKqLDLJ
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:06:32.790Z"
+      - id: toolu_01UycA1vXgLYZH2hUsjgwpRu
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T21:06:35.400Z"
+      - id: toolu_01DTEgjEaoZq2AWwLgo784YE
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:06:39.590Z"
+      - id: toolu_012juj2dkNomAzuM2sd8mkBM
+        name: grep
+        is_error: false
+        started_at: "2026-09-25T21:06:39.590Z"
+      - id: toolu_01TMJ7kpkF1XhYhWvhsRcnts
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:06:45.636Z"
+      - id: toolu_01EzbByKzeUuVr8nHRnUNwqM
+        name: read
+        is_error: false
+        started_at: "2026-09-25T21:06:45.636Z"
+      - id: toolu_01AfJ7w3y7DFBTtHgB6ZHnqi
+        name: bash
+        is_error: false
+        started_at: "2026-09-25T21:07:47.041Z"
+      - id: toolu_01YHrpbjj3rQfiqGJh34FCZF
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T21:08:37.913Z"
+      - id: toolu_01JBMVPYz16rn1Z3TMkdK8z4
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T21:09:17.253Z"
+      - id: toolu_01MjL66s6vVmY5xYEFfzCkBs
+        name: yield
+        is_error: false
+        started_at: "2026-09-25T21:09:21.713Z"
+      - id: toolu_011LbUYRKdcNbFtGnY53H6Aq
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:58:02.171Z"
+      - id: toolu_01WBaEaBquMC8f9SCYWVUeGE
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:58:07.439Z"
+      - id: toolu_01WUEVJpgXaXT83SKQfRV3aD
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T13:58:12.593Z"
+      - id: toolu_01KxqrjcEAuAicQFAignivUw
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:58:15.657Z"
+      - id: toolu_01YVwi7dVhyJghpAAWZoFa3U
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:58:19.708Z"
+      - id: toolu_01UtAtU6R1BBRNbTAhrKMEYE
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T13:58:23.606Z"
+      - id: toolu_01GiJ5DrE1eoZJSUGrjqRNe6
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:58:28.947Z"
+      - id: toolu_016ikEbE685PWhiQ1AmYqfKC
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T13:58:32.984Z"
+      - id: toolu_011foU25CzqtuEp87y7xVhVn
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:58:35.713Z"
+      - id: toolu_01Xx3TGePnSv4EmoPffsKWB7
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:58:38.620Z"
+      - id: toolu_0122YjthwfzZFth85cdHifDH
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T13:58:43.108Z"
+      - id: toolu_01YCqnrqPzzqNC8HCsrUSAX6
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:58:46.556Z"
+      - id: toolu_01AGzuHiNQzWTGh2x3XfxR6L
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:58:50.949Z"
+      - id: toolu_01XD12W6zMy14fpScJmqSN9r
+        name: write
+        is_error: false
+        started_at: "2026-09-26T13:59:09.083Z"
+      - id: toolu_01YKZ5DYCXp4r7vCqD8d8YRQ
+        name: write
+        is_error: false
+        started_at: "2026-09-26T13:59:35.330Z"
+      - id: toolu_01WiVyAtLsfHkcXb67RPMw2w
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:59:40.114Z"
+      - id: toolu_01733yMWTgZxHFB9gKVsiKpz
+        name: read
+        is_error: true
+        started_at: "2026-09-26T13:59:45.977Z"
+      - id: toolu_01AjDkiHCixrkJ2WdHsDcbAm
+        name: read
+        is_error: false
+        started_at: "2026-09-26T13:59:48.380Z"
+      - id: toolu_01SLM3qfNewXajXqEuoGmhZh
+        name: edit
+        is_error: true
+        started_at: "2026-09-26T13:59:51.867Z"
+      - id: toolu_013WdGY688KjZ8MCQJa4MP4G
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T13:59:54.972Z"
+      - id: toolu_01XNvN4Piqca5iZ93huWTHc1
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T13:59:59.230Z"
+      - id: toolu_01A5jZczANLCyWYgn7RHyCs1
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:00:14.643Z"
+      - id: toolu_01NMG6yiVEiJxJpYijDFbwko
+        name: edit
+        is_error: false
+        started_at: "2026-09-26T14:00:19.583Z"
+      - id: toolu_01GzgeTNSPpEPx9thvtFQFUJ
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:00:22.119Z"
+      - id: toolu_01LbRkP7SDVJAaY4vzE1JH3j
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:00:26.395Z"
+      - id: toolu_01S72xWTN6FeMnoiYFdLDZkV
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:00:44.546Z"
+      - id: toolu_01YVUcKqwLbhTy4xsfE64Nir
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:00:50.254Z"
+      - id: toolu_011YsAkTkmmfN7VrNFSLNGu6
+        name: write
+        is_error: false
+        started_at: "2026-09-26T14:01:02.700Z"
+      - id: toolu_01FMGjHQK7A8KENYaaqAw5MK
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:08.519Z"
+      - id: toolu_01W1qA8pUnzzXvxb78v82XrA
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:15.272Z"
+      - id: toolu_01FGUE5JZA9aLPt3cpU6hSzs
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:19.813Z"
+      - id: toolu_01PpRCgDyqkVHogukhQ3gzUh
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:25.466Z"
+      - id: toolu_013FaPMsX7prEdiUpiiXnn6n
+        name: read
+        is_error: false
+        started_at: "2026-09-26T14:01:28.652Z"
+      - id: toolu_013RpDXchiyYHENTDm6MiVuP
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:32.324Z"
+      - id: toolu_01VHL1G7uU8C2ctFSebv3vVD
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:38.408Z"
+      - id: toolu_019mwMihfwQvAuWyP311XehS
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:40.790Z"
+      - id: toolu_01QvUYijm5gjMeEfjzWrYwG4
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:43.496Z"
+      - id: toolu_01FKutQiZ7j2qrbGDSEPGDQm
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:46.621Z"
+      - id: toolu_01HzqiaKrtDMqDfRvEDhDJ1m
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:01:56.631Z"
+      - id: toolu_01WkZnXZ6yXnCVMVUo2Tq8Yr
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:02:00.973Z"
+      - id: toolu_013uhJkJALTNBp7bVCNCgsHt
+        name: bash
+        is_error: false
+        started_at: "2026-09-26T14:02:09.328Z"
+      - id: toolu_012r7LcqmWD1TBeuVWxqqJxp
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:02:36.853Z"
+      - id: toolu_01MWkC2sL7AhRWeZkj3usgn6
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:02:47.330Z"
+      - id: toolu_01KGEHtd3iq2B8w9h5XWcU4Z
+        name: yield
+        is_error: true
+        started_at: "2026-09-26T14:05:55.773Z"
+      - id: toolu_01UsyDg7kQapgrEPNeXfN7Se
+        name: yield
+        is_error: false
+        started_at: "2026-09-26T14:06:32.094Z"
+issues: []
