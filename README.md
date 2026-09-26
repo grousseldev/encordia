@@ -68,7 +68,9 @@ one-line notice on stderr; it refreshes that copy automatically once it is more 
 printing the tree with the previous cached table, or `$?` if there never was one — it
 never fails because of the price table. Pass `--prices <file>` to use your own table
 instead: it overrides the cache, and `inspect` then touches neither the cache nor the
-network.
+network. Run `vibetrace prices update` to force a fresh download right now, whatever
+the cached file's age: it reports the model count and cache path on success, and
+exits with an error — leaving the previous cache untouched — on any failure.
 
 ## Roadmap
 

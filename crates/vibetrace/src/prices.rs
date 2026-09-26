@@ -176,6 +176,21 @@ pub fn download() -> Result<String> {
         .context("cannot read the downloaded price table")
 }
 
+/// `vibetrace prices update`: forces a fresh download right now, whatever
+/// the cached file's age, validates it and writes it atomically — same
+/// rules as the automatic refresh in [`load_or_refresh`], but errors
+/// propagate to the caller instead of falling back to a warning, and a
+/// failure never touches the previous cache (see [`write_cache`]).
+///
+/// Returns the freshly written table and the cache path it was written
+/// to, for the caller to report.
+pub fn update() -> Result<(PriceTable, PathBuf)> {
+    let path = cache_path().context("no cache directory on this system")?;
+    let body = download()?;
+    let table = write_cache(&path, &body)?;
+    Ok((table, path))
+}
+
 /// `inspect`'s price table loading policy when `--prices` is not given.
 ///
 /// - No cache directory on this system: warn, no table.

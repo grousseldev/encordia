@@ -24,6 +24,9 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 - `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
   (default source is `omp`; use `--source claude-code` for Claude Code sessions)
 - `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
+- `cargo run -- prices update`: force a fresh download of the price table now,
+  whatever the cached file's age (`inspect` downloads and caches it automatically
+  unless `--prices` is given).
 - Web: `cd web && npm run dev | build | lint`.
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
 

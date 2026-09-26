@@ -78,11 +78,23 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Source::Omp)]
         source: Source,
     },
+    /// Manage the local LiteLLM price table cache.
+    Prices {
+        #[command(subcommand)]
+        command: PricesCommand,
+    },
     /// Start the local web UI (milestone 2, not implemented yet).
     Serve {
         #[arg(long, default_value_t = 4317)]
         port: u16,
     },
+}
+
+#[derive(Subcommand)]
+enum PricesCommand {
+    /// Download a fresh price table now, whatever the cached file's age,
+    /// and report the model count and cache path.
+    Update,
 }
 
 fn main() -> Result<()> {
@@ -138,6 +150,12 @@ fn main() -> Result<()> {
                 print!("{}", render::tree(&session, prices.as_ref()));
             }
         }
+        Command::Prices { command } => match command {
+            PricesCommand::Update => {
+                let (table, path) = prices::update()?;
+                println!("{} model(s) written to {}", table.len(), path.display());
+            }
+        },
         Command::Serve { port } => {
             bail!("`serve` (port {port}) comes with milestone 2, see docs/architecture.md");
         }
