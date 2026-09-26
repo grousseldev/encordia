@@ -216,7 +216,13 @@ pub fn load_or_refresh() -> Option<PriceTable> {
             read_cache(&path).or_else(|| refresh(&path, "the cached price table is damaged"))
         }
         RefreshDecision::Missing => refresh(&path, "no cached price table yet"),
-        RefreshDecision::Stale => refresh(&path, "the cached price table is more than 7 days old"),
+        RefreshDecision::Stale => {
+            let days = REFRESH_PERIOD.as_secs() / (24 * 60 * 60);
+            refresh(
+                &path,
+                &format!("the cached price table is more than {days} days old"),
+            )
+        }
     }
 }
 
