@@ -63,10 +63,10 @@ enum Command {
     },
     /// Show the agent tree of one session, with tokens, duration and cost.
     Inspect {
-        /// Path to a session file (`<sessionId>.jsonl`).
+        /// Path to a session's main `.jsonl` file.
         session: PathBuf,
         /// LiteLLM price table (model_prices_and_context_window.json).
-        /// Without it, costs are not shown.
+        /// Used to estimate the cost of agents with no recorded cost.
         #[arg(long)]
         prices: Option<PathBuf>,
         /// Print the parsed session as JSON instead of a tree.
