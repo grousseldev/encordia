@@ -729,6 +729,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "insta",
  "serde_json",
  "tracing",
  "tracing-subscriber",
