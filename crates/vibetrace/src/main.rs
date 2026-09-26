@@ -1,5 +1,6 @@
 //! `vibetrace` command line.
 
+mod prices;
 mod render;
 
 use std::fs;
