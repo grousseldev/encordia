@@ -35,27 +35,6 @@ agents:
         name: task
         is_error: false
         started_at: "2026-09-20T10:00:20Z"
-  - id: DemoSubagent.NestedChild
-    parent_id: DemoSubagent
-    spawned_by_tool_call: toolu_task2
-    agent_type: review
-    description: NestedChild
-    model: claude-haiku-5
-    provider: anthropic
-    started_at: "2026-09-20T10:00:31Z"
-    ended_at: "2026-09-20T10:00:36Z"
-    llm_calls: 2
-    usage:
-      input: 8
-      output: 21
-      cache_read: 1600
-      cache_write: 0
-    recorded_cost: 0.000013700000000000001
-    tool_calls:
-      - id: toolu_read2
-        name: read
-        is_error: false
-        started_at: "2026-09-20T10:00:33Z"
   - id: DemoSubagent
     parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
     spawned_by_tool_call: toolu_task1
@@ -77,6 +56,27 @@ agents:
         name: task
         is_error: false
         started_at: "2026-09-20T10:00:22Z"
+  - id: DemoSubagent.NestedChild
+    parent_id: DemoSubagent
+    spawned_by_tool_call: toolu_task2
+    agent_type: review
+    description: NestedChild
+    model: claude-haiku-5
+    provider: anthropic
+    started_at: "2026-09-20T10:00:31Z"
+    ended_at: "2026-09-20T10:00:36Z"
+    llm_calls: 2
+    usage:
+      input: 8
+      output: 21
+      cache_read: 1600
+      cache_write: 0
+    recorded_cost: 0.000013700000000000001
+    tool_calls:
+      - id: toolu_read2
+        name: read
+        is_error: false
+        started_at: "2026-09-20T10:00:33Z"
   - id: SmokeOpus
     parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
     spawned_by_tool_call: toolu_task1
