@@ -45,6 +45,14 @@ _Avoid_: index, cache, database
 Adding sessions found on disk to the archive, or updating those whose session files changed.
 _Avoid_: import, sync, ingestion
 
+**Watching**:
+Indexing again every time a Source writes a session file, until the user stops it.
+_Avoid_: live mode, tailing, sync
+
+**Session change**:
+A session that indexing has just added to the archive or updated in it; what watching reports.
+_Avoid_: event, notification (those name the mechanism: file-system events, SSE)
+
 ### Agents
 
 **Main agent**:

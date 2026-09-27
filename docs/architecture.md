@@ -25,9 +25,9 @@ docs/               besoin fonctionnel, architecture
 | Erreurs | anyhow (appli), thiserror (lib) | 0 ✅ |
 | Logs / debug | tracing + tracing-subscriber | 0 ✅ |
 | Tests | insta (snapshots sur les fixtures) | 0 ✅ |
-| Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle depuis le thread principal, une transaction par session. Le thread écrivain unique + channel arrivent au jalon 2. Lignes brutes conservées pour pouvoir re-parser | 1 |
-| Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2 |
-| Surveillance des fichiers | notify + notify-debouncer-full | 2 |
+| Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle depuis le thread principal, une transaction par session. Le thread écrivain unique + channel arrivent au jalon 2b (`vibetrace serve`) ; au jalon 2a, `index --watch` écrit encore depuis le thread principal. Lignes brutes conservées pour pouvoir re-parser | 1 |
+| Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2b |
+| Surveillance des fichiers | notify + notify-debouncer-full | 2a |
 | Types partagés avec le front | ts-rs | 3 |
 | Front embarqué | rust-embed | 3 |
 | Distribution | cargo-dist (Homebrew, installateur shell) | release |
