@@ -732,19 +732,8 @@ mod tests {
         assert_eq!(join_lines(&lines, offset), content);
     }
 
-    // --- open(): a real file in a unique temp subdirectory, cleared first
-    // in case a previous run was interrupted (WAL mode leaves -wal/-shm
-    // companion files behind).
-
-    fn test_archive_path(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join("vibetrace-archive-tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{name}.db"));
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(dir.join(format!("{name}.db-wal")));
-        let _ = std::fs::remove_file(dir.join(format!("{name}.db-shm")));
-        path
-    }
+    // --- open(): a real file in a fresh `TempDir`, deleted with its WAL
+    // companion files (-wal/-shm) when the test ends.
 
     fn table_names(conn: &Connection) -> Vec<String> {
         let mut stmt = conn
@@ -758,7 +747,8 @@ mod tests {
 
     #[test]
     fn opening_a_fresh_archive_creates_the_schema_and_sets_the_version() {
-        let path = test_archive_path("fresh");
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
 
         let conn = open(&path).unwrap();
 
@@ -782,7 +772,8 @@ mod tests {
 
     #[test]
     fn reopening_an_archive_at_the_current_version_leaves_it_as_is() {
-        let path = test_archive_path("reopen");
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
         {
             let conn = open(&path).unwrap();
             conn.execute(
@@ -811,7 +802,8 @@ mod tests {
 
     #[test]
     fn opening_an_archive_at_an_incompatible_version_fails_naming_the_file_and_both_versions() {
-        let path = test_archive_path("incompatible");
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
             conn.pragma_update(None, "user_version", 2).unwrap();
@@ -825,7 +817,8 @@ mod tests {
 
     #[test]
     fn opens_in_wal_mode_with_the_busy_timeout() {
-        let path = test_archive_path("wal");
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
 
         let conn = open(&path).unwrap();
 
@@ -1153,10 +1146,8 @@ mod tests {
 
     #[test]
     fn a_main_file_that_is_not_a_session_is_skipped_and_writes_nothing() {
-        let dir = std::env::temp_dir()
-            .join("vibetrace-archive-tests")
-            .join("skip-not-a-session");
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let bucket = dir.join("-Users-demo-code-bogus-app");
         std::fs::create_dir_all(&bucket).unwrap();
         std::fs::write(
@@ -1166,7 +1157,7 @@ mod tests {
         .unwrap();
 
         let mut conn = in_memory_archive();
-        let counts = index_source(&mut conn, &OmpAdapter, &dir).unwrap();
+        let counts = index_source(&mut conn, &OmpAdapter, dir).unwrap();
 
         assert_eq!(
             counts,
@@ -1179,8 +1170,6 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
             .unwrap();
         assert_eq!(session_count, 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // --- Re-indexing against a mutated, real filesystem (ticket #30):
