@@ -1,9 +1,11 @@
 # vibetrace : besoin fonctionnel
 
-_Affiné le 25/09/2026 par questions-réponses._
+_Affiné le 25/09/2026 par questions-réponses, complété le 27/09/2026 (cap des workflows d'agents)._
 
 ## Vision
 Une web app locale, open source, qui affiche en direct (et en replay) le graph des agents et sous-agents d'une session de dev IA, avec pour chaque agent ses stats (tokens, durée, coût) et le détail de ce qu'il a fait.
+
+**Cap** : vibetrace évolue d'un outil d'observation de sessions vers un outil de workflows d'agents pour une équipe. L'équipe versionne dans son repo un template YAML qui décrit les étapes de son workflow : pour chacune la Source, le modèle, l'effort et les skills, plus les dépendances, le parallélisme, le caractère interactif ou autonome et les entrées/sorties. Chaque étape tourne dans une session indépendante. vibetrace exécute ce workflow, mesure le coût, la durée et les tokens de chaque étape et de chaque exécution, compare deux exécutions du même workflow et suit l'évolution des coûts dans le temps. But : maîtriser les dépenses de l'équipe et avoir des données pour optimiser le workflow (modèle par tâche, skills, fenêtre de contexte). Tout reste local, et le template optionnel : une session sans template reste observable comme aujourd'hui.
 
 ## Périmètre MVP
 - **Sources** : Claude Code (y compris Agent SDK) et oh-my-pi (fork de l'agent pi / pi-mono). Copilot hors périmètre pour l'instant.
@@ -18,13 +20,23 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 - **Stockage** : tout est conservé localement (SQLite), sans limite ni masquage.
 - **Public** : projet open source, donc packaging, doc et architecture par adaptateurs à soigner.
 
+## Après le MVP : workflows d'agents
+Le MVP reste le socle (archive, serveur, interface, tableau de bord). Viennent ensuite, dans `docs/roadmap.md` :
+- **Templates de workflow** (jalon 5) : format YAML versionné dans le repo, graph du workflow prévu, rattachement des sessions existantes aux étapes.
+- **Exécution des workflows** (jalon 6) : vibetrace lance chaque étape dans une session indépendante sur Claude Code ou oh-my-pi, depuis la CLI ou l'interface. Étapes autonomes (lancement non interactif) ou interactives (terminal de la Source, puis validation de l'utilisateur dans vibetrace). Entrées/sorties déclarées, transmises, archivées et visibles.
+- **Analyse des coûts par workflow** (jalon 7) : comparaison de deux exécutions étape par étape, évolution du coût d'un workflow dans le temps.
+- **Terminal de la Source dans l'interface** (jalon 8).
+
 ## V2
 - Pilotage : rejouer un sous-agent (prompt éventuellement modifié) dans un nouveau run isolé et le comparer à l'original.
 - Contrôle du run en cours : pause, stop, réorientation (hooks nécessaires).
+- Alertes et budgets, dont la détection des dérives de coût d'un workflow.
+- Contexte et skills par étape : remplissage de la fenêtre de contexte, compactions, skills réellement chargées et leur poids en tokens.
+- Vue d'équipe : sessions et exécutions de plusieurs développeurs.
 - Autres sources : Copilot, Codex CLI, Cursor…
 
 ## Hors besoin exprimé
-Alertes/budgets, recherche plein texte, comparaison de runs (sauf via le replay de la V2).
+Recherche plein texte, comparaison de sessions hors workflow.
 
 ## Points à vérifier / risques
 1. **Quota d'abonnement en zéro config** : les transcripts contiennent les tokens mais pas forcément l'état des limites du plan. Il faudra trouver une source fiable ou une estimation.
