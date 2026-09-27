@@ -101,32 +101,26 @@ impl SourceAdapter for ClaudeCodeAdapter {
 
         let mut agents = vec![main_agent];
 
-        // The other files, keyed by subagent id: a transcript
+        // The other files, keyed by file stem: a transcript
         // (`agent-<id>.jsonl`) and, when present, its meta file
         // (`agent-<id>.meta.json`). A `BTreeMap` keeps the transcripts in
-        // id order, same as today's sorted file listing (every id shares
-        // the `agent-` prefix, so sorting by id equals sorting by file
-        // name) — independent of the order `files` is given in.
-        let mut transcripts: BTreeMap<String, &SessionFile> = BTreeMap::new();
-        let mut metas: HashMap<String, &SessionFile> = HashMap::new();
+        // file name order, same as the sorted file listing — independent
+        // of the order `files` is given in.
+        let mut transcripts: BTreeMap<&str, &SessionFile> = BTreeMap::new();
+        let mut metas: HashMap<&str, &SessionFile> = HashMap::new();
         for file in &files[1..] {
             let name = relative_file_name(&file.relative_path);
-            if let Some(id) = name
-                .strip_prefix("agent-")
-                .and_then(|rest| rest.strip_suffix(".meta.json"))
-            {
-                metas.insert(id.to_string(), file);
-            } else if let Some(id) = name
-                .strip_prefix("agent-")
-                .and_then(|rest| rest.strip_suffix(".jsonl"))
-            {
-                transcripts.insert(id.to_string(), file);
+            if let Some(stem) = name.strip_suffix(".meta.json") {
+                metas.insert(stem, file);
+            } else if let Some(stem) = name.strip_suffix(".jsonl") {
+                transcripts.insert(stem, file);
             }
         }
 
         // Subagents. All of them sit side by side in `subagents/`, even when
         // a subagent spawned its own: the tree only exists in the meta files.
-        for (agent_id, transcript) in transcripts {
+        for (stem, transcript) in transcripts {
+            let agent_id = stem.trim_start_matches("agent-").to_string();
             let transcript_label = relative_file_name(&transcript.relative_path);
             let parsed = parse_lines(transcript.content.as_slice(), transcript_label);
             issues.extend(parsed.issues);
@@ -136,7 +130,7 @@ impl SourceAdapter for ClaudeCodeAdapter {
             // finished (in the tool result), and a subagent's transcript
             // never does: for nested subagents, the meta file is the only link.
             let meta = metas
-                .get(&agent_id)
+                .get(stem)
                 .map(|file| {
                     parse_meta(
                         &file.content,
@@ -291,5 +285,42 @@ mod tests {
         assert_eq!(main_agent.llm_calls, 2);
         assert_eq!(main_agent.usage.input, 13);
         assert_eq!(main_agent.usage.output, 6);
+    }
+
+    /// A `subagents/` transcript without the `agent-` prefix is still a
+    /// subagent, as with the loader before `parse_session`: its id is its
+    /// file stem, and its meta file is the one with the same stem.
+    #[test]
+    fn parse_session_keeps_a_subagent_transcript_without_the_agent_prefix() {
+        let line = |session: &str| {
+            format!(
+                "{{\"type\":\"assistant\",\"sessionId\":\"{session}\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{{\"model\":\"m\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}}}}\n"
+            )
+            .into_bytes()
+        };
+        let files = [
+            SessionFile {
+                relative_path: "sess.jsonl".to_string(),
+                content: line("sess"),
+            },
+            SessionFile {
+                relative_path: "sess/subagents/helper.jsonl".to_string(),
+                content: line("sess"),
+            },
+            SessionFile {
+                relative_path: "sess/subagents/helper.meta.json".to_string(),
+                content: b"{\"description\":\"Helper task\"}".to_vec(),
+            },
+        ];
+
+        let session = ClaudeCodeAdapter.parse_session(&files).unwrap();
+
+        let ids: Vec<&str> = session.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["sess", "helper"]);
+        assert_eq!(
+            session.agents[1].description.as_deref(),
+            Some("Helper task")
+        );
+        assert!(session.issues.is_empty(), "{:?}", session.issues);
     }
 }
