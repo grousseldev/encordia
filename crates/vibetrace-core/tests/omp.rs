@@ -4,15 +4,67 @@
 //! snapshot (install once with `cargo install cargo-insta`).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
-use vibetrace_core::source::SourceError;
+use vibetrace_core::source::{SessionFile, SourceError};
 
 fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/omp/sessions")
+}
+
+/// Reads every session file of `main` (main file first) into `SessionFile`s,
+/// exactly as the default `load_session` would, so a test can feed them to
+/// `parse_session` in a different order.
+fn read_session_files(main: &Path) -> Vec<SessionFile> {
+    let base = main.parent().unwrap();
+    OmpAdapter
+        .session_files(main)
+        .unwrap()
+        .into_iter()
+        .map(|path| {
+            let content = fs::read(&path).unwrap();
+            let relative_path = path
+                .strip_prefix(base)
+                .unwrap()
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            SessionFile {
+                relative_path,
+                content,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn parse_session_is_independent_of_subagent_file_order() {
+    for main_path in [
+        fixtures_root().join(
+            "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+        ),
+        fixtures_root().join(
+            "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+        ),
+    ] {
+        let expected = OmpAdapter.load_session(&main_path).unwrap();
+
+        let mut files = read_session_files(&main_path);
+        let main_file = files.remove(0);
+        files.reverse();
+        let mut reordered = vec![main_file];
+        reordered.extend(files);
+
+        let actual = OmpAdapter.parse_session(&reordered).unwrap();
+        assert_eq!(
+            actual, expected,
+            "reordering the subagent files must not change the parsed session ({main_path:?})"
+        );
+    }
 }
 
 #[test]

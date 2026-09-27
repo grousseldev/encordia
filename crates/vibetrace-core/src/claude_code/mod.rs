@@ -17,15 +17,14 @@
 mod parse;
 pub mod raw;
 
-use std::fs::{self, File};
-use std::io::{BufReader, ErrorKind};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
 
-use crate::fs_util::{file_stem, read_dir};
+use crate::fs_util::{file_stem, read_dir, relative_file_name, stem_of_relative_path};
 use crate::model::{ParseIssue, Session, SourceKind};
-use crate::source::{SourceAdapter, SourceError};
+use crate::source::{SessionFile, SourceAdapter, SourceError};
 
 use raw::{RawLine, RawSubagentMeta};
 
@@ -59,44 +58,96 @@ impl SourceAdapter for ClaudeCodeAdapter {
         Ok(sessions)
     }
 
-    fn load_session(&self, path: &Path) -> Result<Session, SourceError> {
-        if path.extension().is_none_or(|ext| ext != "jsonl") {
-            return Err(SourceError::NotASession(path.to_path_buf()));
+    fn session_files(&self, main: &Path) -> Result<Vec<PathBuf>, SourceError> {
+        let mut files = vec![main.to_path_buf()];
+        for transcript in subagent_files(main)? {
+            let meta_path = transcript.with_extension("meta.json");
+            let has_meta = meta_path.is_file();
+            files.push(transcript);
+            if has_meta {
+                files.push(meta_path);
+            }
         }
-        let text = fs::read_to_string(path).map_err(|source| SourceError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if !looks_like_claude_code_session(&text) {
-            return Err(SourceError::NotASession(path.to_path_buf()));
+        Ok(files)
+    }
+
+    fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
+        let Some(main) = files.first() else {
+            return Err(SourceError::NotASession(PathBuf::new()));
+        };
+        if Path::new(&main.relative_path)
+            .extension()
+            .is_none_or(|ext| ext != "jsonl")
+        {
+            return Err(SourceError::NotASession(PathBuf::from(
+                main.relative_path.as_str(),
+            )));
         }
-        let session_id = file_stem(path);
+        let sniff = String::from_utf8_lossy(&main.content);
+        if !looks_like_claude_code_session(&sniff) {
+            return Err(SourceError::NotASession(PathBuf::from(
+                main.relative_path.as_str(),
+            )));
+        }
+        let session_id = stem_of_relative_path(&main.relative_path);
         let mut issues = Vec::new();
 
         // Main agent. Its id is the session id.
-        let label = path.file_name().unwrap_or_default().to_string_lossy();
-        let main = parse_lines(text.as_bytes(), &label);
-        issues.extend(main.issues);
-        let (main_agent, spawns) = build_agent(&session_id, None, &main.lines);
-        let cwd = first_cwd(&main.lines);
+        let main_label = relative_file_name(&main.relative_path);
+        let main_parsed = parse_lines(main.content.as_slice(), main_label);
+        issues.extend(main_parsed.issues);
+        let (main_agent, spawns) = build_agent(&session_id, None, &main_parsed.lines);
+        let cwd = first_cwd(&main_parsed.lines);
 
         let mut agents = vec![main_agent];
 
+        // The other files, keyed by subagent id: a transcript
+        // (`agent-<id>.jsonl`) and, when present, its meta file
+        // (`agent-<id>.meta.json`). A `BTreeMap` keeps the transcripts in
+        // id order, same as today's sorted file listing (every id shares
+        // the `agent-` prefix, so sorting by id equals sorting by file
+        // name) — independent of the order `files` is given in.
+        let mut transcripts: BTreeMap<String, &SessionFile> = BTreeMap::new();
+        let mut metas: HashMap<String, &SessionFile> = HashMap::new();
+        for file in &files[1..] {
+            let name = relative_file_name(&file.relative_path);
+            if let Some(id) = name
+                .strip_prefix("agent-")
+                .and_then(|rest| rest.strip_suffix(".meta.json"))
+            {
+                metas.insert(id.to_string(), file);
+            } else if let Some(id) = name
+                .strip_prefix("agent-")
+                .and_then(|rest| rest.strip_suffix(".jsonl"))
+            {
+                transcripts.insert(id.to_string(), file);
+            }
+        }
+
         // Subagents. All of them sit side by side in `subagents/`, even when
         // a subagent spawned its own: the tree only exists in the meta files.
-        for file in subagent_files(path)? {
-            let agent_id = file_stem(&file).trim_start_matches("agent-").to_string();
-            let transcript = read_transcript(&file)?;
-            issues.extend(transcript.issues);
+        for (agent_id, transcript) in transcripts {
+            let transcript_label = relative_file_name(&transcript.relative_path);
+            let parsed = parse_lines(transcript.content.as_slice(), transcript_label);
+            issues.extend(parsed.issues);
 
             // The meta file is written when the subagent starts, so we trust
             // it first. The main transcript only links a subagent once it has
             // finished (in the tool result), and a subagent's transcript
             // never does: for nested subagents, the meta file is the only link.
-            let meta = read_meta(&file, &mut issues);
+            let meta = metas
+                .get(&agent_id)
+                .map(|file| {
+                    parse_meta(
+                        &file.content,
+                        relative_file_name(&file.relative_path),
+                        &mut issues,
+                    )
+                })
+                .unwrap_or_default();
             // No `parentAgentId` means the main agent spawned it.
             let parent_id = meta.parent_agent_id.unwrap_or_else(|| session_id.clone());
-            let (mut agent, _) = build_agent(&agent_id, Some(&parent_id), &transcript.lines);
+            let (mut agent, _) = build_agent(&agent_id, Some(&parent_id), &parsed.lines);
             agent.spawned_by_tool_call = meta
                 .tool_use_id
                 .or_else(|| spawns.tool_call_by_agent.get(&agent_id).cloned());
@@ -121,25 +172,11 @@ impl SourceAdapter for ClaudeCodeAdapter {
     }
 }
 
-fn read_transcript(path: &Path) -> Result<ParsedFile, SourceError> {
-    let file = File::open(path).map_err(|source| SourceError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let label = path.file_name().unwrap_or_default().to_string_lossy();
-    Ok(parse_lines(BufReader::new(file), &label))
-}
-
-/// Reads `agent-<id>.meta.json` next to a subagent transcript. A missing file
-/// gives empty metadata; an unreadable or broken one is recorded as an issue
-/// (never fatal).
-fn read_meta(transcript: &Path, issues: &mut Vec<ParseIssue>) -> RawSubagentMeta {
-    // `agent-x.jsonl` → `agent-x.meta.json`
-    let path = transcript.with_extension("meta.json");
-    let label = path.file_name().unwrap_or_default().to_string_lossy();
-    let text = match fs::read_to_string(&path) {
+/// Parses `agent-<id>.meta.json` content. A file that is not valid UTF-8 or
+/// not valid JSON gives empty metadata and a `ParseIssue`, never a failure.
+fn parse_meta(content: &[u8], label: &str, issues: &mut Vec<ParseIssue>) -> RawSubagentMeta {
+    let text = match std::str::from_utf8(content) {
         Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return RawSubagentMeta::default(),
         Err(err) => {
             issues.push(ParseIssue {
                 file: label.to_string(),
@@ -149,8 +186,7 @@ fn read_meta(transcript: &Path, issues: &mut Vec<ParseIssue>) -> RawSubagentMeta
             return RawSubagentMeta::default();
         }
     };
-    // The whole file is one JSON object (not one object per line).
-    match serde_json::from_str(&text) {
+    match serde_json::from_str(text) {
         Ok(meta) => meta,
         Err(err) => {
             issues.push(ParseIssue {
@@ -221,5 +257,39 @@ mod tests {
         // `sessionId` field.
         let text = "{\"type\":\"session\",\"version\":3,\"id\":\"s1\"}\n{\"type\":\"message\",\"id\":\"a1\"}";
         assert!(!looks_like_claude_code_session(text));
+    }
+
+    /// The second transcript line is not valid UTF-8: it must become one
+    /// `ParseIssue` for that file and line, while the valid lines before
+    /// and after it still feed the agent (ADR 0003 tolerance).
+    #[test]
+    fn parse_session_tolerates_an_invalid_utf8_line_in_the_main_transcript() {
+        let mut content = Vec::new();
+        content.extend_from_slice(
+            b"{\"type\":\"user\",\"sessionId\":\"sess-utf8\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        );
+        content.extend_from_slice(
+            b"{\"type\":\"assistant\",\"sessionId\":\"sess-utf8\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}\n",
+        );
+        content.extend_from_slice(&[b'{', 0xFF, 0xFE, b'}', b'\n']);
+        content.extend_from_slice(
+            b"{\"type\":\"assistant\",\"sessionId\":\"sess-utf8\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0}}}\n",
+        );
+
+        let files = [SessionFile {
+            relative_path: "sess-utf8.jsonl".to_string(),
+            content,
+        }];
+
+        let session = ClaudeCodeAdapter.parse_session(&files).unwrap();
+
+        assert_eq!(session.issues.len(), 1);
+        assert_eq!(session.issues[0].file, "sess-utf8.jsonl");
+        assert_eq!(session.issues[0].line, 3);
+
+        let main_agent = session.main_agent().expect("main agent");
+        assert_eq!(main_agent.llm_calls, 2);
+        assert_eq!(main_agent.usage.input, 13);
+        assert_eq!(main_agent.usage.output, 6);
     }
 }
