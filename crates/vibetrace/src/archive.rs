@@ -1,16 +1,14 @@
 //! The SQLite **Archive** (ADR 0003): opening the file, its schema and
-//! versioning, and the pure byte-level line storage the raw layer relies on.
-//!
-//! Not wired into `main` yet (indexing a Source into the Archive and the
-//! `vibetrace index` command land in later tickets), so nothing here is
-//! called outside this module's own tests yet.
-#![allow(dead_code)]
+//! versioning, the pure byte-level line storage the raw layer relies on,
+//! and indexing one Source's sessions into it.
 
-use std::path::Path;
-use std::time::Duration;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError};
 
 /// Splits a session file's raw bytes into its lines (each without its
 /// terminating `\n`; a `\r` right before it is kept, never stripped) and
@@ -77,6 +75,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// [`SCHEMA_VERSION`] is used as is; any other version is a hard error
 /// naming the file and both versions, instead of reading or writing a
 /// file this build cannot understand.
+#[allow(dead_code)] // called from `main` once #31 wires the CLI
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("opening archive {}", path.display()))?;
@@ -200,8 +199,498 @@ CREATE TABLE parse_issues (
 );
 ";
 
+/// Outcome of indexing every session [`SourceAdapter::discover`] finds
+/// under a root: how many were new, updated, unchanged, or skipped.
+/// Skipped means: warned on stderr, nothing written for that session, the
+/// run went on to the next one (spec #26).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexCounts {
+    pub new: u32,
+    pub updated: u32,
+    pub unchanged: u32,
+    pub skipped: u32,
+}
+
+/// A session file's stats, either as recorded in `raw_files` or as freshly
+/// `stat`ed on disk: everything [`decide_change`] needs to tell an
+/// unchanged file from a changed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStat {
+    relative_path: String,
+    size: i64,
+    mtime_ns: i64,
+}
+
+/// Whether a session must be read and re-parsed, decided by
+/// [`decide_change`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    New,
+    Updated,
+    Unchanged,
+}
+
+/// Pure decision (ticket #29): whether a session is new, updated or
+/// unchanged, from the archived file stats (`None` when no `raw_sessions`
+/// row matches this main file path yet) and the file stats found on disk
+/// right now.
+///
+/// Not archived → [`Change::New`]. Otherwise: any on-disk file missing
+/// from the archive, or archived with a different size or modification
+/// time, → [`Change::Updated`]. A file present only in the archive
+/// (deleted on disk since) is not by itself a change: it stays archived,
+/// untouched. Everything else → [`Change::Unchanged`], and the session is
+/// not read.
+fn decide_change(archived: Option<&[FileStat]>, on_disk: &[FileStat]) -> Change {
+    let Some(archived) = archived else {
+        return Change::New;
+    };
+    let changed = on_disk.iter().any(|file| {
+        !archived.iter().any(|a| {
+            a.relative_path == file.relative_path
+                && a.size == file.size
+                && a.mtime_ns == file.mtime_ns
+        })
+    });
+    if changed {
+        Change::Updated
+    } else {
+        Change::Unchanged
+    }
+}
+
+/// A modification time as nanoseconds since the Unix epoch, `raw_files`'
+/// own unit. A `mtime` before the epoch (a clock oddity, or a copied file
+/// with a bogus timestamp) still yields a comparable, negative value
+/// instead of panicking.
+fn mtime_ns(mtime: SystemTime) -> i64 {
+    match mtime.duration_since(UNIX_EPOCH) {
+        Ok(since_epoch) => since_epoch.as_nanos() as i64,
+        Err(before_epoch) => -(before_epoch.duration().as_nanos() as i64),
+    }
+}
+
+/// `path`'s components past `base`, `/`-separated: the same convention
+/// `SessionFile::relative_path` uses (`vibetrace_core::source` keeps its
+/// own copy of this private, so the Archive has its own).
+fn relative_path_of(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `stat`s every file of a session, relative to `base` (the main file's
+/// parent directory). Any listing or `stat` failure aborts the whole
+/// session (the caller counts it skipped): a half-known set of file stats
+/// would make [`decide_change`] unreliable.
+fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> std::io::Result<Vec<FileStat>> {
+    paths
+        .iter()
+        .map(|path| {
+            let meta = fs::metadata(path)?;
+            Ok(FileStat {
+                relative_path: relative_path_of(path, base),
+                size: meta.len() as i64,
+                mtime_ns: mtime_ns(meta.modified()?),
+            })
+        })
+        .collect()
+}
+
+/// The archived session (its id and its files' stats) whose `raw_sessions`
+/// row has this exact main file path, if any. Looking a session up by its
+/// main file path first, before anything is read or parsed, is what lets
+/// an unchanged session be skipped without reading it.
+fn archived_session_by_main_path(
+    conn: &Connection,
+    source: &str,
+    main_file_path: &str,
+) -> Result<Option<(String, Vec<FileStat>)>> {
+    let session_id: Option<String> = conn
+        .query_row(
+            "SELECT session_id FROM raw_sessions WHERE source = ?1 AND main_file_path = ?2",
+            params![source, main_file_path],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("looking up the archived session by its main file path")?;
+    let Some(session_id) = session_id else {
+        return Ok(None);
+    };
+    let files = archived_file_stats(conn, source, &session_id)?;
+    Ok(Some((session_id, files)))
+}
+
+/// Every archived file's stats for one session, in no particular order
+/// (only [`decide_change`] reads this, which does not care about order).
+fn archived_file_stats(conn: &Connection, source: &str, session_id: &str) -> Result<Vec<FileStat>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT relative_path, size, mtime_ns FROM raw_files \
+             WHERE source = ?1 AND session_id = ?2",
+        )
+        .context("preparing the archived file stats query")?;
+    stmt.query_map(params![source, session_id], |row| {
+        Ok(FileStat {
+            relative_path: row.get(0)?,
+            size: row.get(1)?,
+            mtime_ns: row.get(2)?,
+        })
+    })
+    .context("querying the archived file stats")?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .context("reading the archived file stats")
+}
+
+/// Whether some session of this Source is already archived under this id,
+/// whatever its main file path: tells a session that changed folder
+/// (`updated`) apart from a genuinely new one.
+fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM raw_sessions WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("checking whether the session id is already archived")?;
+    Ok(found.is_some())
+}
+
+/// Indexes every session [`SourceAdapter::discover`] finds under `root`
+/// into an already-open Archive, and returns how many were new, updated,
+/// unchanged or skipped.
+#[allow(dead_code)] // called from `main` once #31 wires the CLI
+pub fn index_source(
+    conn: &mut Connection,
+    adapter: &dyn SourceAdapter,
+    root: &Path,
+) -> Result<IndexCounts> {
+    let main_paths = adapter.discover(root).with_context(|| {
+        format!(
+            "scanning {} sessions under {}",
+            adapter.name(),
+            root.display()
+        )
+    })?;
+
+    let mut counts = IndexCounts::default();
+    for main_path in main_paths {
+        index_one_session(conn, adapter, &main_path, &mut counts)?;
+    }
+    Ok(counts)
+}
+
+/// Indexes one session: `stat`s its files, decides whether it changed,
+/// and, if so, reads it, writes its raw lines and rebuilds its derived
+/// rows in one transaction. A file that cannot be read, or a main file
+/// that is not a session, is skipped: warned on stderr, counted, nothing
+/// written, `Ok(())` so the run goes on to the next session. Only a
+/// genuine Archive error (a failed SQL statement) is returned as `Err`.
+fn index_one_session(
+    conn: &mut Connection,
+    adapter: &dyn SourceAdapter,
+    main_path: &Path,
+    counts: &mut IndexCounts,
+) -> Result<()> {
+    let source = adapter.name();
+    let base = main_path.parent().unwrap_or_else(|| Path::new(""));
+
+    let paths = match adapter.session_files(main_path) {
+        Ok(paths) => paths,
+        Err(err) => return skip(counts, main_path, &err),
+    };
+    let on_disk = match stat_on_disk_files(&paths, base) {
+        Ok(stats) => stats,
+        Err(err) => return skip(counts, main_path, &err),
+    };
+
+    let main_file_path = main_path.to_string_lossy().into_owned();
+    let archived = archived_session_by_main_path(conn, source, &main_file_path)?;
+    if let Some((_, archived_files)) = &archived {
+        if decide_change(Some(archived_files), &on_disk) == Change::Unchanged {
+            counts.unchanged += 1;
+            return Ok(());
+        }
+    }
+
+    // New or updated: read every file once, and parse it to learn the
+    // session id (the archive is keyed by id, not by main file path).
+    let mut files = Vec::with_capacity(paths.len());
+    for path in &paths {
+        match fs::read(path) {
+            Ok(content) => files.push(SessionFile {
+                relative_path: relative_path_of(path, base),
+                content,
+            }),
+            Err(err) => return skip(counts, main_path, &err),
+        }
+    }
+    let session = match adapter.parse_session(&files) {
+        Ok(session) => session,
+        Err(SourceError::NotASession(_)) => return skip(counts, main_path, &"not a session"),
+        Err(err) => return skip(counts, main_path, &err),
+    };
+    let session_id = session.id.clone();
+    let is_new = archived.is_none() && !session_exists(conn, source, &session_id)?;
+
+    let tx = conn
+        .transaction()
+        .context("starting the session's transaction")?;
+    tx.execute(
+        "INSERT INTO raw_sessions (source, session_id, main_file_path) VALUES (?1, ?2, ?3)
+         ON CONFLICT (source, session_id) DO UPDATE SET main_file_path = excluded.main_file_path",
+        params![source, session_id, main_file_path],
+    )
+    .context("upserting the raw session")?;
+    for (stat, file) in on_disk.iter().zip(&files) {
+        write_raw_file(
+            &tx,
+            source,
+            &session_id,
+            &stat.relative_path,
+            &file.content,
+            stat.mtime_ns,
+        )?;
+    }
+    rebuild_derived(&tx, adapter, source, &session_id)?;
+    tx.commit()
+        .context("committing the session's transaction")?;
+
+    if is_new {
+        counts.new += 1;
+    } else {
+        counts.updated += 1;
+    }
+    Ok(())
+}
+
+/// Prints a `warning:` line naming `main_path` and `reason` on stderr
+/// (`eprintln!`, not `tracing`, so it always shows: same choice as the
+/// price table), counts the session skipped, and returns `Ok(())` so
+/// indexing goes on to the next session.
+fn skip(counts: &mut IndexCounts, main_path: &Path, reason: &dyn std::fmt::Display) -> Result<()> {
+    eprintln!("warning: skipping {}: {reason}", main_path.display());
+    counts.skipped += 1;
+    Ok(())
+}
+
+/// Replaces one file's archived raw lines and its `raw_files` row: the
+/// file present on disk always wins over what was archived before.
+fn write_raw_file(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+    content: &[u8],
+    mtime_ns: i64,
+) -> Result<()> {
+    let (lines, offset) = split_lines(content);
+    tx.execute(
+        "DELETE FROM raw_lines WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3",
+        params![source, session_id, relative_path],
+    )
+    .context("clearing the file's previous raw lines")?;
+    tx.execute(
+        "INSERT INTO raw_files (source, session_id, relative_path, size, mtime_ns, offset)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (source, session_id, relative_path)
+         DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns, offset = excluded.offset",
+        params![
+            source,
+            session_id,
+            relative_path,
+            content.len() as i64,
+            mtime_ns,
+            offset as i64
+        ],
+    )
+    .context("upserting the raw file")?;
+    for (index, line) in lines.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO raw_lines (source, session_id, relative_path, line_number, content)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![source, session_id, relative_path, (index + 1) as i64, line],
+        )
+        .context("inserting a raw line")?;
+    }
+    Ok(())
+}
+
+/// Reads every file the raw layer holds for one session back into
+/// `SessionFile`s, main file first (from `raw_sessions.main_file_path`),
+/// exactly [`SourceAdapter::parse_session`]'s contract. This is what makes
+/// the ADR 0003 invariant possible: the derived tables are a pure
+/// function of the raw layer, never of the files on disk.
+fn read_archived_files(
+    conn: &Connection,
+    source: &str,
+    session_id: &str,
+) -> Result<Vec<SessionFile>> {
+    let main_file_path: String = conn
+        .query_row(
+            "SELECT main_file_path FROM raw_sessions WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| row.get(0),
+        )
+        .context("reading the session's main file path")?;
+    let main_relative = Path::new(&main_file_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or(main_file_path);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT relative_path, offset FROM raw_files WHERE source = ?1 AND session_id = ?2",
+        )
+        .context("preparing the archived files query")?;
+    let mut rows: Vec<(String, i64)> = stmt
+        .query_map(params![source, session_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .context("querying the archived files")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the archived files")?;
+    if let Some(position) = rows
+        .iter()
+        .position(|(relative_path, _)| *relative_path == main_relative)
+    {
+        let main_row = rows.remove(position);
+        rows.insert(0, main_row);
+    }
+
+    let mut files = Vec::with_capacity(rows.len());
+    for (relative_path, offset) in rows {
+        let mut line_stmt = conn
+            .prepare(
+                "SELECT content FROM raw_lines
+                 WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3
+                 ORDER BY line_number",
+            )
+            .context("preparing the raw lines query")?;
+        let lines: Vec<Vec<u8>> = line_stmt
+            .query_map(params![source, session_id, relative_path], |row| row.get(0))
+            .context("querying the raw lines")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the raw lines")?;
+        files.push(SessionFile {
+            content: join_lines(&lines, offset as usize),
+            relative_path,
+        });
+    }
+    Ok(files)
+}
+
+/// Deletes one session's derived rows and rebuilds them from its raw
+/// layer alone (never from the files on disk): the ADR 0003 promise that
+/// the derived tables can be dropped and rebuilt from the Archive.
+fn rebuild_derived(
+    tx: &Transaction,
+    adapter: &dyn SourceAdapter,
+    source: &str,
+    session_id: &str,
+) -> Result<()> {
+    let files = read_archived_files(tx, source, session_id)?;
+    let session = adapter
+        .parse_session(&files)
+        .with_context(|| format!("re-parsing archived session {source}/{session_id}"))?;
+
+    for table in ["parse_issues", "tool_calls", "agents", "sessions"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE source = ?1 AND session_id = ?2"),
+            params![source, session_id],
+        )
+        .with_context(|| format!("clearing the previous {table} rows"))?;
+    }
+
+    tx.execute(
+        "INSERT INTO sessions (source, session_id, cwd) VALUES (?1, ?2, ?3)",
+        params![source, session_id, session.cwd],
+    )
+    .context("inserting the derived session row")?;
+
+    for (position, agent) in session.agents.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO agents (
+                 source, session_id, position, id, parent_id, spawned_by_tool_call,
+                 agent_type, description, model, provider, started_at, ended_at,
+                 llm_calls, usage_input, usage_output, usage_cache_read, usage_cache_write,
+                 recorded_cost
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+            params![
+                source,
+                session_id,
+                position as i64,
+                agent.id,
+                agent.parent_id,
+                agent.spawned_by_tool_call,
+                agent.agent_type,
+                agent.description,
+                agent.model,
+                agent.provider,
+                agent.started_at.map(|t| t.to_rfc3339()),
+                agent.ended_at.map(|t| t.to_rfc3339()),
+                agent.llm_calls,
+                agent.usage.input as i64,
+                agent.usage.output as i64,
+                agent.usage.cache_read as i64,
+                agent.usage.cache_write as i64,
+                agent.recorded_cost,
+            ],
+        )
+        .context("inserting a derived agent row")?;
+
+        for (position, tool_call) in agent.tool_calls.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO tool_calls (
+                     source, session_id, agent_id, position, tool_call_id, name, is_error, started_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    source,
+                    session_id,
+                    agent.id,
+                    position as i64,
+                    tool_call.id,
+                    tool_call.name,
+                    tool_call.is_error,
+                    tool_call.started_at.map(|t| t.to_rfc3339()),
+                ],
+            )
+            .context("inserting a derived tool call row")?;
+        }
+    }
+
+    for (position, issue) in session.issues.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO parse_issues (source, session_id, position, file, line, message)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                source,
+                session_id,
+                position as i64,
+                issue.file,
+                issue.line as i64,
+                issue.message
+            ],
+        )
+        .context("inserting a derived parse issue row")?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+    use vibetrace_core::SourceAdapter;
+    use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::omp::OmpAdapter;
+
     use super::*;
 
     #[test]
@@ -362,5 +851,349 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
             .unwrap();
         assert_eq!(busy_timeout_ms, BUSY_TIMEOUT.as_millis() as i64);
+    }
+
+    // --- decide_change: pure, no disk, no SQLite.
+
+    fn file_stat(relative_path: &str, size: i64, mtime_ns: i64) -> FileStat {
+        FileStat {
+            relative_path: relative_path.to_string(),
+            size,
+            mtime_ns,
+        }
+    }
+
+    #[test]
+    fn a_session_not_archived_yet_is_new() {
+        let on_disk = vec![file_stat("main.jsonl", 10, 100)];
+        assert_eq!(decide_change(None, &on_disk), Change::New);
+    }
+
+    #[test]
+    fn identical_files_and_stats_are_unchanged() {
+        let files = vec![
+            file_stat("main.jsonl", 10, 100),
+            file_stat("sub.jsonl", 5, 200),
+        ];
+        assert_eq!(decide_change(Some(&files), &files), Change::Unchanged);
+    }
+
+    #[test]
+    fn a_differing_size_is_updated() {
+        let archived = vec![file_stat("main.jsonl", 10, 100)];
+        let on_disk = vec![file_stat("main.jsonl", 11, 100)];
+        assert_eq!(decide_change(Some(&archived), &on_disk), Change::Updated);
+    }
+
+    #[test]
+    fn a_differing_modification_time_is_updated() {
+        let archived = vec![file_stat("main.jsonl", 10, 100)];
+        let on_disk = vec![file_stat("main.jsonl", 10, 200)];
+        assert_eq!(decide_change(Some(&archived), &on_disk), Change::Updated);
+    }
+
+    #[test]
+    fn a_new_file_on_disk_is_updated() {
+        let archived = vec![file_stat("main.jsonl", 10, 100)];
+        let on_disk = vec![
+            file_stat("main.jsonl", 10, 100),
+            file_stat("sub.jsonl", 5, 200),
+        ];
+        assert_eq!(decide_change(Some(&archived), &on_disk), Change::Updated);
+    }
+
+    #[test]
+    fn a_file_only_in_the_archive_is_unchanged() {
+        let archived = vec![
+            file_stat("main.jsonl", 10, 100),
+            file_stat("sub.jsonl", 5, 200),
+        ];
+        let on_disk = vec![file_stat("main.jsonl", 10, 100)];
+        assert_eq!(decide_change(Some(&archived), &on_disk), Change::Unchanged);
+    }
+
+    // --- index_source: the 4 fixture sessions, in an in-memory Archive.
+
+    fn fixture_root(sub: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
+    }
+
+    fn in_memory_archive() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        conn
+    }
+
+    fn index_fixtures(conn: &mut Connection) -> (IndexCounts, IndexCounts) {
+        let omp = index_source(conn, &OmpAdapter, &fixture_root("omp/sessions")).unwrap();
+        let claude_code = index_source(
+            conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("claude-code/projects"),
+        )
+        .unwrap();
+        (omp, claude_code)
+    }
+
+    #[test]
+    fn indexing_the_fixtures_reports_two_new_sessions_per_source() {
+        let mut conn = in_memory_archive();
+
+        let (omp, claude_code) = index_fixtures(&mut conn);
+
+        assert_eq!(
+            omp,
+            IndexCounts {
+                new: 2,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(
+            claude_code,
+            IndexCounts {
+                new: 2,
+                ..IndexCounts::default()
+            }
+        );
+    }
+
+    #[test]
+    fn indexing_the_fixtures_a_second_time_reports_everything_unchanged() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        let (omp, claude_code) = index_fixtures(&mut conn);
+
+        assert_eq!(
+            omp,
+            IndexCounts {
+                unchanged: 2,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(
+            claude_code,
+            IndexCounts {
+                unchanged: 2,
+                ..IndexCounts::default()
+            }
+        );
+    }
+
+    fn query_rows(
+        conn: &Connection,
+        sql: &str,
+        params: impl rusqlite::Params,
+        row_to_json: impl Fn(&rusqlite::Row) -> rusqlite::Result<serde_json::Value>,
+    ) -> Vec<serde_json::Value> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        stmt.query_map(params, row_to_json)
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The two synthetic fixture sessions (small, hand-written): safe to
+    /// snapshot their `tool_calls` rows in full.
+    const SYNTHETIC_SESSION_IDS: [&str; 2] = [
+        "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f", // claude-code demo-app
+        "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f", // omp omp-app
+    ];
+
+    /// The two real, anonymized fixture sessions: hundreds of tool calls
+    /// each, so the snapshot only counts them per agent instead of
+    /// listing every row (`tool_call_counts` below).
+    const REAL_ANONYMIZED_SESSION_IDS: [&str; 2] = [
+        "91dd56c7-56fb-47d4-a6d2-90c6871099f8", // claude-code real-session
+        "01a0d931-8e47-76b9-bc48-30070a3bd400", // omp real-omp-session
+    ];
+
+    fn dump_derived_tables(conn: &Connection) -> serde_json::Value {
+        let sessions = query_rows(
+            conn,
+            "SELECT source, session_id, cwd FROM sessions ORDER BY source, session_id",
+            [],
+            |row| {
+                Ok(json!({
+                    "source": row.get::<_, String>(0)?,
+                    "session_id": row.get::<_, String>(1)?,
+                    "cwd": row.get::<_, Option<String>>(2)?,
+                }))
+            },
+        );
+        let agents = query_rows(
+            conn,
+            "SELECT source, session_id, position, id, parent_id, spawned_by_tool_call, \
+             agent_type, description, model, provider, started_at, ended_at, llm_calls, \
+             usage_input, usage_output, usage_cache_read, usage_cache_write, recorded_cost \
+             FROM agents ORDER BY source, session_id, position",
+            [],
+            |row| {
+                Ok(json!({
+                    "source": row.get::<_, String>(0)?,
+                    "session_id": row.get::<_, String>(1)?,
+                    "position": row.get::<_, i64>(2)?,
+                    "id": row.get::<_, String>(3)?,
+                    "parent_id": row.get::<_, Option<String>>(4)?,
+                    "spawned_by_tool_call": row.get::<_, Option<String>>(5)?,
+                    "agent_type": row.get::<_, Option<String>>(6)?,
+                    "description": row.get::<_, Option<String>>(7)?,
+                    "model": row.get::<_, Option<String>>(8)?,
+                    "provider": row.get::<_, Option<String>>(9)?,
+                    "started_at": row.get::<_, Option<String>>(10)?,
+                    "ended_at": row.get::<_, Option<String>>(11)?,
+                    "llm_calls": row.get::<_, i64>(12)?,
+                    "usage_input": row.get::<_, i64>(13)?,
+                    "usage_output": row.get::<_, i64>(14)?,
+                    "usage_cache_read": row.get::<_, i64>(15)?,
+                    "usage_cache_write": row.get::<_, i64>(16)?,
+                    "recorded_cost": row.get::<_, Option<f64>>(17)?,
+                }))
+            },
+        );
+        let tool_calls = query_rows(
+            conn,
+            "SELECT source, session_id, agent_id, position, tool_call_id, name, is_error, \
+             started_at FROM tool_calls WHERE session_id IN (?1, ?2) \
+             ORDER BY source, session_id, agent_id, position",
+            rusqlite::params![SYNTHETIC_SESSION_IDS[0], SYNTHETIC_SESSION_IDS[1]],
+            |row| {
+                Ok(json!({
+                    "source": row.get::<_, String>(0)?,
+                    "session_id": row.get::<_, String>(1)?,
+                    "agent_id": row.get::<_, String>(2)?,
+                    "position": row.get::<_, i64>(3)?,
+                    "tool_call_id": row.get::<_, String>(4)?,
+                    "name": row.get::<_, String>(5)?,
+                    "is_error": row.get::<_, bool>(6)?,
+                    "started_at": row.get::<_, Option<String>>(7)?,
+                }))
+            },
+        );
+        let tool_call_counts = query_rows(
+            conn,
+            "SELECT source, session_id, agent_id, COUNT(*) FROM tool_calls \
+             WHERE session_id IN (?1, ?2) GROUP BY source, session_id, agent_id \
+             ORDER BY source, session_id, agent_id",
+            rusqlite::params![
+                REAL_ANONYMIZED_SESSION_IDS[0],
+                REAL_ANONYMIZED_SESSION_IDS[1]
+            ],
+            |row| {
+                Ok(json!({
+                    "source": row.get::<_, String>(0)?,
+                    "session_id": row.get::<_, String>(1)?,
+                    "agent_id": row.get::<_, String>(2)?,
+                    "tool_calls": row.get::<_, i64>(3)?,
+                }))
+            },
+        );
+        let parse_issues = query_rows(
+            conn,
+            "SELECT source, session_id, position, file, line, message \
+             FROM parse_issues ORDER BY source, session_id, position",
+            [],
+            |row| {
+                Ok(json!({
+                    "source": row.get::<_, String>(0)?,
+                    "session_id": row.get::<_, String>(1)?,
+                    "position": row.get::<_, i64>(2)?,
+                    "file": row.get::<_, String>(3)?,
+                    "line": row.get::<_, i64>(4)?,
+                    "message": row.get::<_, String>(5)?,
+                }))
+            },
+        );
+        json!({
+            "sessions": sessions,
+            "agents": agents,
+            "tool_calls": tool_calls,
+            "tool_call_counts": tool_call_counts,
+            "parse_issues": parse_issues,
+        })
+    }
+
+    #[test]
+    fn indexed_derived_tables_match_the_approved_snapshot() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        insta::assert_yaml_snapshot!(dump_derived_tables(&conn));
+    }
+
+    // --- The ADR 0003 round-trip invariant.
+
+    #[test]
+    fn rebuilding_each_fixture_session_from_the_archive_matches_loading_it_from_disk() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        let cases: [(&dyn SourceAdapter, PathBuf); 4] = [
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+                ),
+            ),
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+                ),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl"),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
+            ),
+        ];
+
+        for (adapter, path) in cases {
+            let expected = adapter.load_session(&path).unwrap();
+            let rebuilt_files = read_archived_files(&conn, adapter.name(), &expected.id).unwrap();
+            let actual = adapter.parse_session(&rebuilt_files).unwrap();
+            assert_eq!(actual, expected, "{path:?}");
+        }
+    }
+
+    // --- A session that cannot be parsed is skipped, nothing written.
+
+    #[test]
+    fn a_main_file_that_is_not_a_session_is_skipped_and_writes_nothing() {
+        let dir = std::env::temp_dir()
+            .join("vibetrace-archive-tests")
+            .join("skip-not-a-session");
+        let _ = std::fs::remove_dir_all(&dir);
+        let bucket = dir.join("-Users-demo-code-bogus-app");
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(
+            bucket.join("not-a-session.jsonl"),
+            b"just some text, not a real session\n",
+        )
+        .unwrap();
+
+        let mut conn = in_memory_archive();
+        let counts = index_source(&mut conn, &OmpAdapter, &dir).unwrap();
+
+        assert_eq!(
+            counts,
+            IndexCounts {
+                skipped: 1,
+                ..IndexCounts::default()
+            }
+        );
+        let session_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(session_count, 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
