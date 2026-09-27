@@ -18,6 +18,18 @@ pub(crate) fn read_dir(dir: &Path) -> Result<Vec<PathBuf>, SourceError> {
     Ok(paths)
 }
 
+/// Last `/`-separated segment of a `SessionFile::relative_path` (its file
+/// name).
+pub(crate) fn relative_file_name(relative_path: &str) -> &str {
+    relative_path.rsplit('/').next().unwrap_or(relative_path)
+}
+
+/// `relative_file_name` without its last extension
+/// (`agent-x.jsonl` → `agent-x`).
+pub(crate) fn stem_of_relative_path(relative_path: &str) -> String {
+    file_stem(Path::new(relative_file_name(relative_path)))
+}
+
 /// File name without its last extension, as an owned `String`
 /// (`a/b/agent-x.jsonl` → `agent-x`).
 pub(crate) fn file_stem(path: &Path) -> String {
