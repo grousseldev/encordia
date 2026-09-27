@@ -1203,19 +1203,6 @@ mod tests {
         }
     }
 
-    fn raw_relative_paths(conn: &Connection, source: &str, session_id: &str) -> Vec<String> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT relative_path FROM raw_files WHERE source = ?1 AND session_id = ?2 \
-                 ORDER BY relative_path",
-            )
-            .unwrap();
-        stmt.query_map(rusqlite::params![source, session_id], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    }
-
     fn agent_row(
         conn: &Connection,
         source: &str,
@@ -1296,6 +1283,16 @@ mod tests {
         content.extend_from_slice(appended_line.to_string().as_bytes());
         content.push(b'\n');
         std::fs::write(&modified_transcript, content).unwrap();
+        let deleted_files = [
+            (
+                format!("{SESSION_ID}/subagents/agent-e5f6a7b8.jsonl"),
+                std::fs::read(&deleted_transcript).unwrap(),
+            ),
+            (
+                format!("{SESSION_ID}/subagents/agent-e5f6a7b8.meta.json"),
+                std::fs::read(&deleted_meta).unwrap(),
+            ),
+        ];
         std::fs::remove_file(&deleted_transcript).unwrap();
         std::fs::remove_file(&deleted_meta).unwrap();
 
@@ -1308,16 +1305,16 @@ mod tests {
             }
         );
 
-        // The deleted subagent's raw lines are still archived.
-        let raw_paths = raw_relative_paths(&conn, SOURCE, SESSION_ID);
-        assert!(
-            raw_paths.contains(&format!("{SESSION_ID}/subagents/agent-e5f6a7b8.jsonl")),
-            "{raw_paths:?}"
-        );
-        assert!(
-            raw_paths.contains(&format!("{SESSION_ID}/subagents/agent-e5f6a7b8.meta.json")),
-            "{raw_paths:?}"
-        );
+        // The deleted subagent's raw lines are still archived: its files,
+        // rebuilt from `raw_lines`, are byte for byte what was on disk.
+        let archived_files = read_archived_files(&conn, SOURCE, SESSION_ID).unwrap();
+        for (relative_path, content) in &deleted_files {
+            let archived = archived_files
+                .iter()
+                .find(|file| &file.relative_path == relative_path)
+                .unwrap_or_else(|| panic!("{relative_path} is no longer archived"));
+            assert_eq!(&archived.content, content, "{relative_path}");
+        }
 
         // The derived tables still list the deleted subagent, unchanged.
         let (llm_calls, usage_input, usage_output, ended_at) =
