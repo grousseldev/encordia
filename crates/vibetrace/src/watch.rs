@@ -18,7 +18,6 @@ use crate::archive::{self, SessionChange};
 /// computed once when watching starts). A changed path is matched against
 /// both: macOS reports resolved paths (a symlinked `~/.claude`), Linux
 /// reports paths as watched.
-#[allow(dead_code)] // constructed by `index --watch`, wired in ticket #37
 pub struct WatchedSource {
     pub adapter: &'static dyn SourceAdapter,
     pub root: PathBuf,
@@ -48,7 +47,6 @@ impl WatchedSource {
 /// that Source is skipped for this batch only, the others go on. Only a
 /// genuine Archive error (a failed SQL statement) ends the batch early,
 /// as `Err`.
-#[allow(dead_code)] // wired into `index --watch` by ticket #37
 pub fn handle_batch(
     conn: &mut Connection,
     sources: &[WatchedSource],
@@ -88,7 +86,6 @@ pub fn handle_batch(
 /// For each batch, calls [`handle_batch`] and prints every
 /// [`SessionChange`] it returns on stdout, exactly what `index --watch`
 /// (ticket #37) shows while it runs.
-#[allow(dead_code)] // wired into `index --watch` by ticket #37
 pub fn run(
     conn: &mut Connection,
     sources: &[WatchedSource],

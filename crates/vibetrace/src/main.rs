@@ -7,9 +7,13 @@ mod watch;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use notify_debouncer_full::notify::RecursiveMode;
+use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
@@ -102,6 +106,12 @@ enum Command {
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
+        /// Keep indexing after the full index: watch every selected
+        /// Source's session directory and re-index it after each quiet
+        /// second of file-system activity, printing each Session change
+        /// (`<source> <id>: new|updated`) until Ctrl-C.
+        #[arg(long)]
+        watch: bool,
     },
 }
 
@@ -174,7 +184,7 @@ fn main() -> Result<()> {
         Command::Serve { port } => {
             bail!("`serve` (port {port}) comes with milestone 2, see docs/roadmap.md");
         }
-        Command::Index { source, db } => {
+        Command::Index { source, db, watch } => {
             let db_path = match db {
                 Some(path) => path,
                 None => {
@@ -194,6 +204,61 @@ fn main() -> Result<()> {
                 None => vec![Source::Omp, Source::ClaudeCode],
             };
             let home = dirs::home_dir().context("cannot find the home directory")?;
+
+            // With `--watch`, start watching every selected Source's root
+            // that exists *before* the full index below, so writes made
+            // during the full index are queued and handled as the loop's
+            // first batch. `debouncer` must stay alive for the whole loop
+            // (dropping it stops watching), so it travels along in
+            // `watch_state` until `watch::run` below.
+            let watch_state = if watch {
+                let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+                let mut debouncer = new_debouncer(
+                    Duration::from_secs(1),
+                    None,
+                    move |result: DebounceEventResult| match result {
+                        Ok(events) => {
+                            let paths = events
+                                .iter()
+                                .flat_map(|event| event.paths.iter().cloned())
+                                .collect();
+                            let _ = tx.send(paths);
+                        }
+                        Err(errors) => {
+                            for error in errors {
+                                eprintln!("warning: file-system watcher error: {error}");
+                            }
+                        }
+                    },
+                )
+                .context("starting the file-system watcher")?;
+
+                let mut watched = Vec::new();
+                for &source in &sources {
+                    let adapter = source.adapter();
+                    let root = adapter.default_root(&home);
+                    if !root.exists() {
+                        continue;
+                    }
+                    let canonical_root = fs::canonicalize(&root)
+                        .with_context(|| format!("cannot watch {}", root.display()))?;
+                    debouncer
+                        .watch(&root, RecursiveMode::Recursive)
+                        .with_context(|| format!("cannot watch {}", root.display()))?;
+                    watched.push(watch::WatchedSource {
+                        adapter,
+                        root,
+                        canonical_root,
+                    });
+                }
+                if watched.is_empty() {
+                    bail!("no selected Source has a session directory to watch");
+                }
+                Some((rx, debouncer, watched))
+            } else {
+                None
+            };
+
             for source in sources {
                 let adapter = source.adapter();
                 let root = adapter.default_root(&home);
@@ -221,6 +286,16 @@ fn main() -> Result<()> {
                 );
             }
             println!("archive: {}", db_path.display());
+
+            if let Some((rx, _debouncer, watched)) = watch_state {
+                let watching = watched
+                    .iter()
+                    .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                eprintln!("watching {watching}; press Ctrl-C to stop");
+                watch::run(&mut conn, &watched, rx)?;
+            }
         }
     }
     Ok(())

@@ -108,6 +108,26 @@ session's files stay archived even after the Source deletes them.
 `sessions` and `inspect` still read straight from disk; later milestones
 (live view, web UI) read from the archive.
 
+**Live indexing.** `vibetrace index --watch` keeps the Archive up to date
+while your coding agents run: it starts with the same full index as above
+(same count lines and archive path), then watches every selected Source's
+session directory and re-indexes it about a second after it stops writing,
+printing one line per session it just added or updated, e.g.:
+
+```text
+omp: 12 new, 1 updated, 230 unchanged, 0 skipped
+claude-code: 3 new, 0 updated, 50 unchanged, 1 skipped
+archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+watching omp (/Users/me/.omp/agent/sessions), claude-code (/Users/me/.claude/projects); press Ctrl-C to stop
+omp 7f3a91c2d4e5: updated
+claude-code 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f: new
+```
+
+Both sources are watched by default, same as `index`; `--source` and `--db`
+work the same way. It runs until you stop it with Ctrl-C: each session is
+written in one transaction, so stopping at any moment never leaves the
+Archive half-written.
+
 ## Roadmap
 
 1. Index all your history in SQLite.
