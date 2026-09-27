@@ -1,0 +1,671 @@
+---
+source: crates/vibetrace/src/archive.rs
+expression: dump_derived_tables(&conn)
+---
+agents:
+  - agent_type: ~
+    description: ~
+    ended_at: "2026-09-20T10:01:20+00:00"
+    id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    llm_calls: 3
+    model: claude-sonnet-4-5-20250929
+    parent_id: ~
+    position: 0
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    spawned_by_tool_call: ~
+    started_at: "2026-09-20T10:00:00+00:00"
+    usage_cache_read: 53300
+    usage_cache_write: 4300
+    usage_input: 40
+    usage_output: 270
+  - agent_type: Explore
+    description: Find config loading
+    ended_at: "2026-09-20T10:01:08+00:00"
+    id: a1b2c3d4
+    llm_calls: 4
+    model: claude-haiku-4-5-20251001
+    parent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    position: 1
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    spawned_by_tool_call: toolu_task1
+    started_at: "2026-09-20T10:00:06+00:00"
+    usage_cache_read: 4800
+    usage_cache_write: 0
+    usage_input: 5700
+    usage_output: 295
+  - agent_type: Explore
+    description: Check config tests
+    ended_at: "2026-09-20T10:00:50+00:00"
+    id: e5f6a7b8
+    llm_calls: 1
+    model: claude-haiku-4-5-20251001
+    parent_id: a1b2c3d4
+    position: 2
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    spawned_by_tool_call: toolu_nested1
+    started_at: "2026-09-20T10:00:36+00:00"
+    usage_cache_read: 0
+    usage_cache_write: 0
+    usage_input: 800
+    usage_output: 40
+  - agent_type: ~
+    description: ~
+    ended_at: "2026-09-25T13:45:54.209+00:00"
+    id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    llm_calls: 39
+    model: claude-opus-5-5
+    parent_id: ~
+    position: 0
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+    spawned_by_tool_call: ~
+    started_at: "2026-09-25T13:11:02.824+00:00"
+    usage_cache_read: 3002627
+    usage_cache_write: 60162
+    usage_input: 78
+    usage_output: 25174
+  - agent_type: general-purpose
+    description: "<redacted 20 chars>"
+    ended_at: "2026-09-25T13:40:14.730+00:00"
+    id: a42a9363b79356a76
+    llm_calls: 1
+    model: claude-opus-5-5
+    parent_id: a7f46f3a81551a67b
+    position: 1
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+    spawned_by_tool_call: toolu_01Euvs26CueFxadygLaRpMRT
+    started_at: "2026-09-25T13:40:13.028+00:00"
+    usage_cache_read: 30687
+    usage_cache_write: 11019
+    usage_input: 2
+    usage_output: 8
+  - agent_type: general-purpose
+    description: "<redacted 23 chars>"
+    ended_at: "2026-09-25T13:40:18.100+00:00"
+    id: a7f46f3a81551a67b
+    llm_calls: 2
+    model: claude-opus-5-5
+    parent_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    position: 2
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+    spawned_by_tool_call: toolu_01Ux2EJMaPdjToiry1e8dr6R
+    started_at: "2026-09-25T13:40:09.052+00:00"
+    usage_cache_read: 41901
+    usage_cache_write: 45046
+    usage_input: 4
+    usage_output: 302
+  - agent_type: ~
+    description: ~
+    ended_at: "2026-09-20T10:00:26+00:00"
+    id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    llm_calls: 7
+    model: claude-opus-5-5
+    parent_id: ~
+    position: 0
+    provider: anthropic
+    recorded_cost: 0.0012720000000000001
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    spawned_by_tool_call: ~
+    started_at: "2026-09-20T10:00:02+00:00"
+    usage_cache_read: 25500
+    usage_cache_write: 300
+    usage_input: 60
+    usage_output: 233
+  - agent_type: explore
+    description: DemoSubagent
+    ended_at: "2026-09-20T10:00:30+00:00"
+    id: DemoSubagent
+    llm_calls: 2
+    model: claude-sonnet-5
+    parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    position: 1
+    provider: anthropic
+    recorded_cost: 0.0002032
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    spawned_by_tool_call: toolu_task1
+    started_at: "2026-09-20T10:00:21+00:00"
+    usage_cache_read: 2400
+    usage_cache_write: 0
+    usage_input: 12
+    usage_output: 38
+  - agent_type: review
+    description: NestedChild
+    ended_at: "2026-09-20T10:00:36+00:00"
+    id: DemoSubagent.NestedChild
+    llm_calls: 2
+    model: claude-haiku-5
+    parent_id: DemoSubagent
+    position: 2
+    provider: anthropic
+    recorded_cost: 0.000013700000000000001
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    spawned_by_tool_call: toolu_task2
+    started_at: "2026-09-20T10:00:31+00:00"
+    usage_cache_read: 1600
+    usage_cache_write: 0
+    usage_input: 8
+    usage_output: 21
+  - agent_type: smoke
+    description: SmokeOpus
+    ended_at: "2026-09-20T10:00:24+00:00"
+    id: SmokeOpus
+    llm_calls: 2
+    model: claude-haiku-5
+    parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    position: 3
+    provider: anthropic
+    recorded_cost: ~
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    spawned_by_tool_call: toolu_task1
+    started_at: "2026-09-20T10:00:21+00:00"
+    usage_cache_read: 0
+    usage_cache_write: 0
+    usage_input: 9
+    usage_output: 18
+  - agent_type: ~
+    description: ~
+    ended_at: "2026-09-26T14:45:53.139+00:00"
+    id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    llm_calls: 120
+    model: claude-opus-5-5
+    parent_id: ~
+    position: 0
+    provider: anthropic
+    recorded_cost: 7.7602644
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: ~
+    started_at: "2026-09-25T15:32:31.374+00:00"
+    usage_cache_read: 10396592
+    usage_cache_write: 975849
+    usage_input: 250
+    usage_output: 92980
+  - agent_type: scout
+    description: CodeMap
+    ended_at: "2026-09-25T15:54:35.285+00:00"
+    id: CodeMap
+    llm_calls: 9
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 1
+    provider: anthropic
+    recorded_cost: 0.42714760000000007
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
+    started_at: "2026-09-25T15:52:31.797+00:00"
+    usage_cache_read: 226418
+    usage_cache_write: 61962
+    usage_input: 18
+    usage_output: 13398
+  - agent_type: feature-opus
+    description: Grill
+    ended_at: "2026-09-25T15:39:32.160+00:00"
+    id: Grill
+    llm_calls: 33
+    model: claude-opus-5-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 2
+    provider: anthropic
+    recorded_cost: 2.059962
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01URZ5YYHZQpVCgKYE7EyLCZ
+    started_at: "2026-09-25T15:33:47.768+00:00"
+    usage_cache_read: 2511370
+    usage_cache_write: 113032
+    usage_input: 68
+    usage_output: 32658
+  - agent_type: task
+    description: NestedProbe
+    ended_at: "2026-09-25T15:57:39.736+00:00"
+    id: NestedProbe
+    llm_calls: 7
+    model: claude-opus-5-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 3
+    provider: anthropic
+    recorded_cost: 0.2460792
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01Cm1gvQ4P3yZMhYL3LS8XX9
+    started_at: "2026-09-25T15:56:46.762+00:00"
+    usage_cache_read: 96856
+    usage_cache_write: 19908
+    usage_input: 16
+    usage_output: 3369
+  - agent_type: sonic
+    description: NestedChild
+    ended_at: "2026-09-25T15:56:50.485+00:00"
+    id: NestedProbe.NestedChild
+    llm_calls: 1
+    model: claude-sonnet-5
+    parent_id: NestedProbe
+    position: 4
+    provider: anthropic
+    recorded_cost: 0.047409999999999994
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01Y55mNJCjBZT4C3CyiBLMdw
+    started_at: "2026-09-25T15:56:49.183+00:00"
+    usage_cache_read: 0
+    usage_cache_write: 11704
+    usage_input: 2
+    usage_output: 59
+  - agent_type: scout
+    description: OmpFormat
+    ended_at: "2026-09-25T15:55:53.631+00:00"
+    id: OmpFormat
+    llm_calls: 10
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 5
+    provider: anthropic
+    recorded_cost: 0.9266988
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
+    started_at: "2026-09-25T15:52:31.792+00:00"
+    usage_cache_read: 753574
+    usage_cache_write: 145371
+    usage_input: 20
+    usage_output: 19446
+  - agent_type: feature-sonnet
+    description: Phase0Preflight
+    ended_at: "2026-09-25T15:49:59.583+00:00"
+    id: Phase0Preflight
+    llm_calls: 5
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 6
+    provider: anthropic
+    recorded_cost: 0.08671179999999999
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_012VPpPdXv8xHTtNTnB2mLaN
+    started_at: "2026-09-25T15:49:34.375+00:00"
+    usage_cache_read: 71169
+    usage_cache_write: 12712
+    usage_input: 10
+    usage_output: 2161
+  - agent_type: feature-sonnet
+    description: Phase0PreflightRetry
+    ended_at: "2026-09-25T15:51:23.362+00:00"
+    id: Phase0PreflightRetry
+    llm_calls: 4
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 7
+    provider: anthropic
+    recorded_cost: 0.06777659999999999
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01M65SQUsE1PgzB2EmQUwiGn
+    started_at: "2026-09-25T15:51:05.725+00:00"
+    usage_cache_read: 53423
+    usage_cache_write: 11904
+    usage_input: 8
+    usage_output: 946
+  - agent_type: feature-opus
+    description: Phase2Spec
+    ended_at: "2026-09-25T20:26:13.589+00:00"
+    id: Phase2Spec
+    llm_calls: 20
+    model: claude-opus-5-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 8
+    provider: anthropic
+    recorded_cost: 1.2766078
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_019dc3J4zcdvLF3iAqkA8F85
+    started_at: "2026-09-25T20:08:50.974+00:00"
+    usage_cache_read: 1050579
+    usage_cache_write: 80603
+    usage_input: 42
+    usage_output: 21075
+  - agent_type: feature-sonnet
+    description: Phase3Tickets
+    ended_at: "2026-09-25T20:36:28.046+00:00"
+    id: Phase3Tickets
+    llm_calls: 24
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 9
+    provider: anthropic
+    recorded_cost: 0.9893352000000002
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_016RN9rKXQehd5QKz3QqQZnp
+    started_at: "2026-09-25T20:26:34.947+00:00"
+    usage_cache_read: 1514976
+    usage_cache_write: 89586
+    usage_input: 48
+    usage_output: 32790
+  - agent_type: feature-sonnet
+    description: Phase4Branch
+    ended_at: "2026-09-25T20:37:06.656+00:00"
+    id: Phase4Branch
+    llm_calls: 6
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 10
+    provider: anthropic
+    recorded_cost: 0.089803
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01CvzYQ4tzxCnEnoomgnMZfG
+    started_at: "2026-09-25T20:36:44.441+00:00"
+    usage_cache_read: 94275
+    usage_cache_write: 13511
+    usage_input: 12
+    usage_output: 1688
+  - agent_type: feature-sonnet
+    description: Preflight
+    ended_at: "2026-09-25T15:33:06.117+00:00"
+    id: Preflight
+    llm_calls: 7
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 11
+    provider: anthropic
+    recorded_cost: 0.10741239999999999
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01MrmznQfA5rEDXxK3f4D5Ac
+    started_at: "2026-09-25T15:32:31.470+00:00"
+    usage_cache_read: 109022
+    usage_cache_write: 14330
+    usage_input: 14
+    usage_output: 2826
+  - agent_type: feature-sonnet
+    description: Ticket10
+    ended_at: "2026-09-26T14:24:52.727+00:00"
+    id: Ticket10
+    llm_calls: 78
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 12
+    provider: anthropic
+    recorded_cost: 3.8783325999999994
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01Uyqw4ex5TRDW1QPmwQzyPi
+    started_at: "2026-09-26T14:07:08.783+00:00"
+    usage_cache_read: 9948383
+    usage_cache_write: 290567
+    usage_input: 169
+    usage_output: 72605
+  - agent_type: feature-sonnet
+    description: Ticket11
+    ended_at: "2026-09-26T14:37:37.066+00:00"
+    id: Ticket11
+    llm_calls: 55
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 13
+    provider: anthropic
+    recorded_cost: 1.8706905999999996
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01RthYbQETCLnMNpckrr8doa
+    started_at: "2026-09-26T14:25:25.692+00:00"
+    usage_cache_read: 3549993
+    usage_cache_write: 197239
+    usage_input: 123
+    usage_output: 37149
+  - agent_type: feature-sonnet
+    description: Ticket12
+    ended_at: "2026-09-26T14:46:23.357+00:00"
+    id: Ticket12
+    llm_calls: 35
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 14
+    provider: anthropic
+    recorded_cost: 1.8186285999999998
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01L5DXnqExLMnj1zQ8DzLBPR
+    started_at: "2026-09-26T14:38:30.346+00:00"
+    usage_cache_read: 2814863
+    usage_cache_write: 214669
+    usage_input: 100
+    usage_output: 39678
+  - agent_type: feature-sonnet
+    description: Ticket8
+    ended_at: "2026-09-25T21:00:07.612+00:00"
+    id: Ticket8
+    llm_calls: 56
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 15
+    provider: anthropic
+    recorded_cost: 1.8290667999999999
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_01UzoVNkSN22dRmSQe1CMZfW
+    started_at: "2026-09-25T20:37:36.625+00:00"
+    usage_cache_read: 3300174
+    usage_cache_write: 217513
+    usage_input: 125
+    usage_output: 29873
+  - agent_type: feature-sonnet
+    description: Ticket9
+    ended_at: "2026-09-26T14:06:32.101+00:00"
+    id: Ticket9
+    llm_calls: 75
+    model: claude-sonnet-5
+    parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    position: 16
+    provider: anthropic
+    recorded_cost: 3.703942799999999
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    spawned_by_tool_call: toolu_019nmNtT4hBjqrFzxscFTDAn
+    started_at: "2026-09-25T21:00:58.196+00:00"
+    usage_cache_read: 7554504
+    usage_cache_write: 362454
+    usage_input: 163
+    usage_output: 74290
+parse_issues: []
+sessions:
+  - cwd: /Users/demo/code/demo-app
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+  - cwd: /Users/demo/code/real-session
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+  - cwd: /Users/demo/code/omp-app
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+  - cwd: /Users/demo/code/real-omp-session
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+tool_call_counts:
+  - agent_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+    tool_calls: 33
+  - agent_id: a7f46f3a81551a67b
+    session_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
+    source: claude-code
+    tool_calls: 1
+  - agent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 110
+  - agent_id: CodeMap
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 32
+  - agent_id: Grill
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 39
+  - agent_id: NestedProbe
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 7
+  - agent_id: NestedProbe.NestedChild
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 1
+  - agent_id: OmpFormat
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 23
+  - agent_id: Phase0Preflight
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 5
+  - agent_id: Phase0PreflightRetry
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 4
+  - agent_id: Phase2Spec
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 41
+  - agent_id: Phase3Tickets
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 51
+  - agent_id: Phase4Branch
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 7
+  - agent_id: Preflight
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 6
+  - agent_id: Ticket10
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 91
+  - agent_id: Ticket11
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 64
+  - agent_id: Ticket12
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 51
+  - agent_id: Ticket8
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 68
+  - agent_id: Ticket9
+    session_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
+    source: omp
+    tool_calls: 94
+tool_calls:
+  - agent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    is_error: false
+    name: Task
+    position: 0
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    started_at: "2026-09-20T10:00:05+00:00"
+    tool_call_id: toolu_task1
+  - agent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    is_error: false
+    name: Edit
+    position: 1
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    started_at: "2026-09-20T10:01:15+00:00"
+    tool_call_id: toolu_edit1
+  - agent_id: a1b2c3d4
+    is_error: false
+    name: Grep
+    position: 0
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    started_at: "2026-09-20T10:00:09+00:00"
+    tool_call_id: toolu_grep1
+  - agent_id: a1b2c3d4
+    is_error: true
+    name: Read
+    position: 1
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    started_at: "2026-09-20T10:00:30+00:00"
+    tool_call_id: toolu_read1
+  - agent_id: a1b2c3d4
+    is_error: false
+    name: Agent
+    position: 2
+    session_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    source: claude-code
+    started_at: "2026-09-20T10:00:35+00:00"
+    tool_call_id: toolu_nested1
+  - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    is_error: false
+    name: read
+    position: 0
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:05+00:00"
+    tool_call_id: toolu_read1
+  - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    is_error: true
+    name: bash
+    position: 1
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:08+00:00"
+    tool_call_id: toolu_bash1
+  - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    is_error: false
+    name: task
+    position: 2
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:20+00:00"
+    tool_call_id: toolu_task1
+  - agent_id: DemoSubagent
+    is_error: false
+    name: task
+    position: 0
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:22+00:00"
+    tool_call_id: toolu_task2
+  - agent_id: DemoSubagent.NestedChild
+    is_error: false
+    name: read
+    position: 0
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:33+00:00"
+    tool_call_id: toolu_read2
+  - agent_id: SmokeOpus
+    is_error: false
+    name: bash
+    position: 0
+    session_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    source: omp
+    started_at: "2026-09-20T10:00:22+00:00"
+    tool_call_id: toolu_bash2
