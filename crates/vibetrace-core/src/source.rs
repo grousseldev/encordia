@@ -115,9 +115,11 @@ pub trait SourceAdapter {
 }
 
 /// `path`'s components past `base`, `/`-separated so the result never
-/// depends on the platform. Falls back to `path` unchanged when it is not
-/// under `base` (should not happen for the adapters' own layouts).
-fn relative_path_str(path: &Path, base: &Path) -> String {
+/// depends on the platform: the `SessionFile::relative_path` convention,
+/// with `base` the main file's directory. Falls back to `path` unchanged
+/// when it is not under `base` (should not happen for the adapters' own
+/// layouts).
+pub fn relative_path_str(path: &Path, base: &Path) -> String {
     let relative = path.strip_prefix(base).unwrap_or(path);
     relative
         .components()
