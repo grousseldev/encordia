@@ -27,14 +27,22 @@ _Avoid_: computed cost, API cost
 The LiteLLM table of per-token model prices, downloaded and kept locally by vibetrace; the only input of the estimated cost.
 _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
 
-### Storage
+### Sessions and storage
+
+**Session**:
+The run of one main agent and its subagents, as a Source records it. Identified by its Source and the id the Source gives it; the same id under two Sources is two sessions.
+_Avoid_: conversation, transcript (that is one agent's file)
+
+**Session file**:
+One file a Source writes for a session: an agent's transcript, or a file that describes a subagent (Claude Code's `.meta.json`). Files the Source writes alongside but vibetrace does not read (logs, tombstones) are not session files.
+_Avoid_: log, trace
 
 **Archive**:
-vibetrace's local copy of every session it has read, kept even after the source deletes the session file.
+vibetrace's local copy of the raw lines of every session file it has read, kept even after the Source deletes the file. It holds the last content read from each session file, not a history of its versions.
 _Avoid_: index, cache, database
 
 **Indexing**:
-Adding sessions found on disk to the archive, or updating those whose files changed.
+Adding sessions found on disk to the archive, or updating those whose session files changed.
 _Avoid_: import, sync, ingestion
 
 ### Agents
