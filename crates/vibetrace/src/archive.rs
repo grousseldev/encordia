@@ -272,16 +272,21 @@ fn mtime_ns(mtime: SystemTime) -> i64 {
 /// `stat`s every file of a session, relative to `base` (the main file's
 /// parent directory). Any listing or `stat` failure aborts the whole
 /// session (the caller counts it skipped): a half-known set of file stats
-/// would make [`decide_change`] unreliable.
-fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> std::io::Result<Vec<FileStat>> {
+/// would make [`decide_change`] unreliable. The error names the file that
+/// failed, so the skip warning points at it rather than at the main file.
+fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> Result<Vec<FileStat>, SourceError> {
     paths
         .iter()
         .map(|path| {
-            let meta = fs::metadata(path)?;
+            let io_error = |source| SourceError::Io {
+                path: path.clone(),
+                source,
+            };
+            let meta = fs::metadata(path).map_err(io_error)?;
             Ok(FileStat {
                 relative_path: relative_path_str(path, base),
                 size: meta.len() as i64,
-                mtime_ns: mtime_ns(meta.modified()?),
+                mtime_ns: mtime_ns(meta.modified().map_err(io_error)?),
             })
         })
         .collect()
@@ -412,7 +417,13 @@ fn index_one_session(
                 relative_path: relative_path_str(path, base),
                 content,
             }),
-            Err(err) => return skip(counts, main_path, &err),
+            Err(source) => {
+                let err = SourceError::Io {
+                    path: path.clone(),
+                    source,
+                };
+                return skip(counts, main_path, &err);
+            }
         }
     }
     let session = match adapter.parse_session(&files) {
