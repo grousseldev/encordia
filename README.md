@@ -72,6 +72,42 @@ network. Run `vibetrace prices update` to force a fresh download right now, what
 the cached file's age: it reports the model count and cache path on success, and
 exits with an error — leaving the previous cache untouched — on any failure.
 
+## Archive
+
+`vibetrace index` copies every session it finds into a local SQLite
+**Archive**, so your history survives the Sources' own cleanup (Claude Code
+drops transcripts after `cleanupPeriodDays`, 30 days by default):
+
+```sh
+# Index both sources (oh-my-pi then Claude Code) from their default locations
+cargo run -- index
+
+# Restrict to one source
+cargo run -- index --source claude-code
+
+# Use another archive file, e.g. for a test run
+cargo run -- index --db /tmp/vibetrace-test.db
+```
+
+Each run prints one summary line per source (new/updated/unchanged/skipped
+counts), then the archive path:
+
+```text
+omp: 12 new, 1 updated, 230 unchanged, 0 skipped
+claude-code: 3 new, 0 updated, 50 unchanged, 1 skipped
+archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+```
+
+By default the archive lives in your system's data directory
+(`~/Library/Application Support/vibetrace/vibetrace.db` on macOS,
+`~/.local/share/vibetrace/vibetrace.db` on Linux), created on first use;
+pass `--db <path>` to use another file. A source whose default directory
+does not exist is reported with zero counts, not an error. Re-running
+`index` only re-reads sessions that changed since the last run, and a
+session's files stay archived even after the Source deletes them.
+`sessions` and `inspect` still read straight from disk; later milestones
+(live view, web UI) read from the archive.
+
 ## Roadmap
 
 1. Index all your history in SQLite.
@@ -96,7 +132,9 @@ Layout: `crates/vibetrace-core` (model + source adapters), `crates/vibetrace`
 ## Privacy
 
 vibetrace reads your agent transcripts, which may contain code, prompts and
-secrets. It never sends them anywhere. Be careful before sharing fixtures or
+secrets. It never sends them anywhere. `vibetrace index` copies that data
+verbatim into the local SQLite Archive (`vibetrace.db`, see above): treat it
+like your session files, and be careful before sharing it, fixtures or
 exports.
 
 ## License
