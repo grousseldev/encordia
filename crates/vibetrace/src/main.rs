@@ -90,6 +90,18 @@ enum Command {
         #[arg(long, default_value_t = 4317)]
         port: u16,
     },
+    /// Copy every session found on disk into the local Archive, so it
+    /// survives the Source's own cleanup. Unlike `sessions`/`inspect`,
+    /// `--source` omitted means both Sources (indexing is about the whole
+    /// history), oh-my-pi then Claude Code.
+    Index {
+        /// Restrict indexing to one Source (default: both).
+        #[arg(long, value_enum)]
+        source: Option<Source>,
+        /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
+        #[arg(long)]
+        db: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -160,6 +172,56 @@ fn main() -> Result<()> {
         },
         Command::Serve { port } => {
             bail!("`serve` (port {port}) comes with milestone 2, see docs/roadmap.md");
+        }
+        Command::Index { source, db } => {
+            let db_path = match db {
+                Some(path) => path,
+                None => {
+                    let data_dir = dirs::data_dir()
+                        .context("no standard data directory on this system; pass --db <path>")?;
+                    data_dir.join("vibetrace").join("vibetrace.db")
+                }
+            };
+            if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            let mut conn = archive::open(&db_path)?;
+
+            let sources = match source {
+                Some(source) => vec![source],
+                None => vec![Source::Omp, Source::ClaudeCode],
+            };
+            let home = dirs::home_dir().context("cannot find the home directory")?;
+            for source in sources {
+                let adapter = source.adapter();
+                let root = adapter.default_root(&home);
+                if !root.exists() {
+                    eprintln!(
+                        "warning: {} has no session directory at {}",
+                        adapter.name(),
+                        root.display()
+                    );
+                    println!(
+                        "{}: 0 new, 0 updated, 0 unchanged, 0 skipped",
+                        adapter.name()
+                    );
+                    continue;
+                }
+                let counts =
+                    archive::index_source(&mut conn, adapter, &root).with_context(|| {
+                        format!("indexing {} from {}", adapter.name(), root.display())
+                    })?;
+                println!(
+                    "{}: {} new, {} updated, {} unchanged, {} skipped",
+                    adapter.name(),
+                    counts.new,
+                    counts.updated,
+                    counts.unchanged,
+                    counts.skipped
+                );
+            }
+            println!("archive: {}", db_path.display());
         }
     }
     Ok(())

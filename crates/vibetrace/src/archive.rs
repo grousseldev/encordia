@@ -75,7 +75,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// [`SCHEMA_VERSION`] is used as is; any other version is a hard error
 /// naming the file and both versions, instead of reading or writing a
 /// file this build cannot understand.
-#[allow(dead_code)] // called from `main` once #31 wires the CLI
 pub fn open(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("opening archive {}", path.display()))?;
@@ -363,7 +362,6 @@ fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<b
 /// Indexes every session [`SourceAdapter::discover`] finds under `root`
 /// into an already-open Archive, and returns how many were new, updated,
 /// unchanged or skipped.
-#[allow(dead_code)] // called from `main` once #31 wires the CLI
 pub fn index_source(
     conn: &mut Connection,
     adapter: &dyn SourceAdapter,
