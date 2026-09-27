@@ -16,6 +16,7 @@ vibetrace-core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
+notify-debouncer-full.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

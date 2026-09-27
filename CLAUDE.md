@@ -27,9 +27,11 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`inspect` downloads and caches it automatically
   unless `--prices` is given).
-- `cargo run -- index [--source omp|claude-code] [--db <path>]`: copy sessions
-  into the local SQLite Archive (both sources by default, unlike the other
-  commands; default archive path is the system data dir).
+- `cargo run -- index [--source omp|claude-code] [--db <path>] [--watch]`: copy
+  sessions into the local SQLite Archive (both sources by default, unlike the
+  other commands; default archive path is the system data dir). `--watch`
+  keeps indexing after the full index, printing each Session change until
+  Ctrl-C.
 - Web: `cd web && npm run dev | build | lint`.
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
 
