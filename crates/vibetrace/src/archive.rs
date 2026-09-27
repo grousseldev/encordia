@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError};
+use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 
 /// Splits a session file's raw bytes into its lines (each without its
 /// terminating `\n`; a `\r` right before it is kept, never stripped) and
@@ -269,18 +269,6 @@ fn mtime_ns(mtime: SystemTime) -> i64 {
     }
 }
 
-/// `path`'s components past `base`, `/`-separated: the same convention
-/// `SessionFile::relative_path` uses (`vibetrace_core::source` keeps its
-/// own copy of this private, so the Archive has its own).
-fn relative_path_of(path: &Path, base: &Path) -> String {
-    path.strip_prefix(base)
-        .unwrap_or(path)
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 /// `stat`s every file of a session, relative to `base` (the main file's
 /// parent directory). Any listing or `stat` failure aborts the whole
 /// session (the caller counts it skipped): a half-known set of file stats
@@ -291,7 +279,7 @@ fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> std::io::Result<Vec<Fil
         .map(|path| {
             let meta = fs::metadata(path)?;
             Ok(FileStat {
-                relative_path: relative_path_of(path, base),
+                relative_path: relative_path_str(path, base),
                 size: meta.len() as i64,
                 mtime_ns: mtime_ns(meta.modified()?),
             })
@@ -421,7 +409,7 @@ fn index_one_session(
     for path in &paths {
         match fs::read(path) {
             Ok(content) => files.push(SessionFile {
-                relative_path: relative_path_of(path, base),
+                relative_path: relative_path_str(path, base),
                 content,
             }),
             Err(err) => return skip(counts, main_path, &err),

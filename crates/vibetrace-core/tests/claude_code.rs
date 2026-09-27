@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::source::SessionFile;
+use vibetrace_core::source::{SessionFile, relative_path_str};
 
 fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude-code/projects")
@@ -26,15 +26,8 @@ fn read_session_files(main: &Path) -> Vec<SessionFile> {
         .into_iter()
         .map(|path| {
             let content = fs::read(&path).unwrap();
-            let relative_path = path
-                .strip_prefix(base)
-                .unwrap()
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
             SessionFile {
-                relative_path,
+                relative_path: relative_path_str(&path, base),
                 content,
             }
         })
