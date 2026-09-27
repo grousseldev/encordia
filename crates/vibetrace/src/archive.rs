@@ -528,7 +528,190 @@ fn skip(counts: &mut IndexCounts, main_path: &Path, reason: &dyn std::fmt::Displ
 
 /// Replaces one file's archived raw lines and its `raw_files` row: the
 /// file present on disk always wins over what was archived before.
+///
+/// An already-archived file first gets a safety check (ticket #35),
+/// against `content` as already read from disk (no extra read here): it
+/// must be at least `raw_files.offset` bytes long, and, when at least
+/// one complete line is archived, the bytes right before `offset` must
+/// be exactly that last complete line followed by `\n`. When it holds,
+/// only the bytes from `offset` onward are split into lines and
+/// appended — the common case of a Source appending to a growing
+/// transcript, and the reason re-indexing a long-running session stays
+/// cheap. Anything else (not archived yet, shorter, or a mismatch)
+/// falls back to [`rewrite_raw_file`], exactly today's behaviour.
 fn write_raw_file(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+    content: &[u8],
+    mtime_ns: i64,
+) -> Result<()> {
+    let existing = tx
+        .query_row(
+            "SELECT size, offset FROM raw_files \
+             WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3",
+            params![source, session_id, relative_path],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .context("looking up the file's previous raw_files row")?;
+
+    if let Some((old_size, old_offset)) = existing {
+        let complete_lines = archived_complete_line_count(
+            tx,
+            source,
+            session_id,
+            relative_path,
+            old_size,
+            old_offset,
+        )?;
+        let last_line =
+            last_complete_archived_line(tx, source, session_id, relative_path, complete_lines)?;
+        if can_append(content, old_offset as usize, last_line.as_deref()) {
+            return append_raw_file(
+                tx,
+                source,
+                session_id,
+                relative_path,
+                content,
+                mtime_ns,
+                old_size,
+                old_offset,
+                complete_lines,
+            );
+        }
+    }
+
+    rewrite_raw_file(tx, source, session_id, relative_path, content, mtime_ns)
+}
+
+/// How many of one file's archived lines are complete: every archived
+/// line, minus the last one when it was still partial (`size > offset`,
+/// [`split_lines`]'s own way of flagging a file caught mid-write).
+fn archived_complete_line_count(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+    size: i64,
+    offset: i64,
+) -> Result<i64> {
+    let total: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM raw_lines \
+             WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3",
+            params![source, session_id, relative_path],
+            |row| row.get(0),
+        )
+        .context("counting the file's archived lines")?;
+    Ok(if size > offset { total - 1 } else { total })
+}
+
+/// The archived content of one file's last complete line, or `None` when
+/// no complete line is archived yet (`complete_lines` is 0).
+fn last_complete_archived_line(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+    complete_lines: i64,
+) -> Result<Option<Vec<u8>>> {
+    if complete_lines < 1 {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT content FROM raw_lines \
+         WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3 AND line_number = ?4",
+        params![source, session_id, relative_path, complete_lines],
+        |row| row.get(0),
+    )
+    .optional()
+    .context("reading the last complete archived line")
+}
+
+/// Whether `content` (the file's current bytes, already read from disk)
+/// can be appended to instead of rewritten whole: at least `offset`
+/// bytes long, and, when `last_line` is `Some`, the bytes right before
+/// `offset` are exactly that line followed by `\n`.
+fn can_append(content: &[u8], offset: usize, last_line: Option<&[u8]>) -> bool {
+    if content.len() < offset {
+        return false;
+    }
+    match last_line {
+        None => true,
+        Some(line) => {
+            let needed = line.len() + 1;
+            offset >= needed
+                && &content[offset - needed..offset - 1] == line
+                && content[offset - 1] == b'\n'
+        }
+    }
+}
+
+/// The append-only fast path (ticket #35): drops the stale partial last
+/// line (if the file had one, `old_size > old_offset`), splits the
+/// bytes from `old_offset` onward into fresh lines numbered right after
+/// the last complete one, and updates the file's `raw_files` row (size,
+/// modification time, and the new offset: `old_offset` plus the offset
+/// [`split_lines`] found within the appended bytes) in place.
+#[allow(clippy::too_many_arguments)]
+fn append_raw_file(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+    content: &[u8],
+    mtime_ns: i64,
+    old_size: i64,
+    old_offset: i64,
+    complete_lines: i64,
+) -> Result<()> {
+    if old_size > old_offset {
+        tx.execute(
+            "DELETE FROM raw_lines \
+             WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3 AND line_number = ?4",
+            params![source, session_id, relative_path, complete_lines + 1],
+        )
+        .context("dropping the stale partial last line")?;
+    }
+    let (new_lines, local_offset) = split_lines(&content[old_offset as usize..]);
+    let new_offset = old_offset + local_offset as i64;
+    for (index, line) in new_lines.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO raw_lines (source, session_id, relative_path, line_number, content)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                source,
+                session_id,
+                relative_path,
+                complete_lines + 1 + index as i64,
+                line
+            ],
+        )
+        .context("inserting an appended raw line")?;
+    }
+    tx.execute(
+        "UPDATE raw_files SET size = ?1, mtime_ns = ?2, offset = ?3 \
+         WHERE source = ?4 AND session_id = ?5 AND relative_path = ?6",
+        params![
+            content.len() as i64,
+            mtime_ns,
+            new_offset,
+            source,
+            session_id,
+            relative_path
+        ],
+    )
+    .context("updating the raw file's offset")?;
+    Ok(())
+}
+
+/// Full rewrite fallback: deletes every archived line for this file and
+/// reinserts all of `content`'s lines from scratch. Used for a file not
+/// archived yet, and for an archived one whose safety check
+/// ([`can_append`]) fails.
+fn rewrite_raw_file(
     tx: &Transaction,
     source: &str,
     session_id: &str,
@@ -1423,5 +1606,286 @@ mod tests {
         assert_eq!(usage_input, 5800);
         assert_eq!(usage_output, 305);
         assert_eq!(ended_at.as_deref(), Some("2026-09-20T10:01:15+00:00"));
+    }
+
+    // --- Append-only raw write with rewrite fallback (ticket #35): the
+    // Archive after an incremental re-index must be indistinguishable
+    // from indexing the same final files from scratch into a fresh one,
+    // whichever path (append or rewrite) the safety check took.
+
+    fn assistant_line(
+        uuid: &str,
+        parent_uuid: &str,
+        timestamp: &str,
+        text: &str,
+    ) -> serde_json::Value {
+        json!({
+            "type": "assistant",
+            "uuid": uuid,
+            "parentUuid": parent_uuid,
+            "sessionId": "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+            "timestamp": timestamp,
+            "cwd": "/Users/demo/code/demo-app",
+            "isSidechain": false,
+            "requestId": "req_x",
+            "message": {
+                "id": "msg_x",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": text}],
+                "usage": {
+                    "input_tokens": 5,
+                    "output_tokens": 5,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        })
+    }
+
+    /// Every raw and derived row belonging to one session: the same
+    /// invariant `dump_derived_tables` checks, but scoped to a single
+    /// (source, session_id) and including the raw layer, so two Archives
+    /// indexing the same final files can be compared regardless of how
+    /// each one got there.
+    fn dump_session_archive(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> serde_json::Value {
+        let raw_sessions = query_rows(
+            conn,
+            "SELECT main_file_path FROM raw_sessions WHERE source = ?1 AND session_id = ?2",
+            rusqlite::params![source, session_id],
+            |row| Ok(json!({ "main_file_path": row.get::<_, String>(0)? })),
+        );
+        let raw_files = query_rows(
+            conn,
+            "SELECT relative_path, size, mtime_ns, offset FROM raw_files \
+             WHERE source = ?1 AND session_id = ?2 ORDER BY relative_path",
+            rusqlite::params![source, session_id],
+            |row| {
+                Ok(json!({
+                    "relative_path": row.get::<_, String>(0)?,
+                    "size": row.get::<_, i64>(1)?,
+                    "mtime_ns": row.get::<_, i64>(2)?,
+                    "offset": row.get::<_, i64>(3)?,
+                }))
+            },
+        );
+        let raw_lines = query_rows(
+            conn,
+            "SELECT relative_path, line_number, content FROM raw_lines \
+             WHERE source = ?1 AND session_id = ?2 ORDER BY relative_path, line_number",
+            rusqlite::params![source, session_id],
+            |row| {
+                Ok(json!({
+                    "relative_path": row.get::<_, String>(0)?,
+                    "line_number": row.get::<_, i64>(1)?,
+                    "content": row.get::<_, Vec<u8>>(2)?,
+                }))
+            },
+        );
+        let sessions = query_rows(
+            conn,
+            "SELECT cwd FROM sessions WHERE source = ?1 AND session_id = ?2",
+            rusqlite::params![source, session_id],
+            |row| Ok(json!({ "cwd": row.get::<_, Option<String>>(0)? })),
+        );
+        let agents = query_rows(
+            conn,
+            "SELECT position, id, parent_id, spawned_by_tool_call, agent_type, description, \
+             model, provider, started_at, ended_at, llm_calls, usage_input, usage_output, \
+             usage_cache_read, usage_cache_write, recorded_cost \
+             FROM agents WHERE source = ?1 AND session_id = ?2 ORDER BY position",
+            rusqlite::params![source, session_id],
+            |row| {
+                Ok(json!({
+                    "position": row.get::<_, i64>(0)?,
+                    "id": row.get::<_, String>(1)?,
+                    "parent_id": row.get::<_, Option<String>>(2)?,
+                    "spawned_by_tool_call": row.get::<_, Option<String>>(3)?,
+                    "agent_type": row.get::<_, Option<String>>(4)?,
+                    "description": row.get::<_, Option<String>>(5)?,
+                    "model": row.get::<_, Option<String>>(6)?,
+                    "provider": row.get::<_, Option<String>>(7)?,
+                    "started_at": row.get::<_, Option<String>>(8)?,
+                    "ended_at": row.get::<_, Option<String>>(9)?,
+                    "llm_calls": row.get::<_, i64>(10)?,
+                    "usage_input": row.get::<_, i64>(11)?,
+                    "usage_output": row.get::<_, i64>(12)?,
+                    "usage_cache_read": row.get::<_, i64>(13)?,
+                    "usage_cache_write": row.get::<_, i64>(14)?,
+                    "recorded_cost": row.get::<_, Option<f64>>(15)?,
+                }))
+            },
+        );
+        let tool_calls = query_rows(
+            conn,
+            "SELECT agent_id, position, tool_call_id, name, is_error, started_at \
+             FROM tool_calls WHERE source = ?1 AND session_id = ?2 ORDER BY agent_id, position",
+            rusqlite::params![source, session_id],
+            |row| {
+                Ok(json!({
+                    "agent_id": row.get::<_, String>(0)?,
+                    "position": row.get::<_, i64>(1)?,
+                    "tool_call_id": row.get::<_, String>(2)?,
+                    "name": row.get::<_, String>(3)?,
+                    "is_error": row.get::<_, bool>(4)?,
+                    "started_at": row.get::<_, Option<String>>(5)?,
+                }))
+            },
+        );
+        let parse_issues = query_rows(
+            conn,
+            "SELECT position, file, line, message FROM parse_issues \
+             WHERE source = ?1 AND session_id = ?2 ORDER BY position",
+            rusqlite::params![source, session_id],
+            |row| {
+                Ok(json!({
+                    "position": row.get::<_, i64>(0)?,
+                    "file": row.get::<_, String>(1)?,
+                    "line": row.get::<_, i64>(2)?,
+                    "message": row.get::<_, String>(3)?,
+                }))
+            },
+        );
+        json!({
+            "raw_sessions": raw_sessions,
+            "raw_files": raw_files,
+            "raw_lines": raw_lines,
+            "sessions": sessions,
+            "agents": agents,
+            "tool_calls": tool_calls,
+            "parse_issues": parse_issues,
+        })
+    }
+
+    const APPEND_TEST_SOURCE: &str = "claude-code";
+    const APPEND_TEST_SESSION_ID: &str = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+
+    /// Copies the `demo-app` fixture session into a fresh temp dir, indexes
+    /// it once, applies `mutate` to its main transcript, and indexes it a
+    /// second time (exercising the append-only fast path or its rewrite
+    /// fallback, whichever `mutate` calls for). Asserts the result equals
+    /// indexing the same final files from scratch into a brand new
+    /// Archive: the key property of ticket #35.
+    fn assert_incremental_matches_fresh_index(mutate: impl FnOnce(&Path)) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let projects_root = temp.path().join("projects");
+        copy_dir_recursive(
+            &fixture_root("claude-code/projects/-Users-demo-code-demo-app"),
+            &projects_root.join("-Users-demo-code-demo-app"),
+        );
+        let main_path = projects_root
+            .join("-Users-demo-code-demo-app")
+            .join(format!("{APPEND_TEST_SESSION_ID}.jsonl"));
+
+        let mut incremental = in_memory_archive();
+        index_source(&mut incremental, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        mutate(&main_path);
+
+        index_source(&mut incremental, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        let mut fresh = in_memory_archive();
+        index_source(&mut fresh, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        assert_eq!(
+            dump_session_archive(&incremental, APPEND_TEST_SOURCE, APPEND_TEST_SESSION_ID),
+            dump_session_archive(&fresh, APPEND_TEST_SOURCE, APPEND_TEST_SESSION_ID),
+        );
+    }
+
+    #[test]
+    fn appending_complete_lines_matches_a_fresh_index() {
+        assert_incremental_matches_fresh_index(|main_path| {
+            let mut content = std::fs::read(main_path).unwrap();
+            for (uuid, parent, text) in [("a5", "a4", "More."), ("a6", "a5", "Even more.")] {
+                content.extend_from_slice(
+                    assistant_line(uuid, parent, "2026-09-20T10:01:25.000Z", text)
+                        .to_string()
+                        .as_bytes(),
+                );
+                content.push(b'\n');
+            }
+            std::fs::write(main_path, content).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_completed_partial_line_followed_by_more_lines_matches_a_fresh_index() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let projects_root = temp.path().join("projects");
+        copy_dir_recursive(
+            &fixture_root("claude-code/projects/-Users-demo-code-demo-app"),
+            &projects_root.join("-Users-demo-code-demo-app"),
+        );
+        let main_path = projects_root
+            .join("-Users-demo-code-demo-app")
+            .join(format!("{APPEND_TEST_SESSION_ID}.jsonl"));
+
+        // The intended next line, but caught mid-write: only its first half
+        // has reached disk, unterminated.
+        let full_line = assistant_line("a5", "a4", "2026-09-20T10:01:25.000Z", "Completed.")
+            .to_string()
+            .into_bytes();
+        let partial = &full_line[..full_line.len() / 2];
+        let mut content = std::fs::read(&main_path).unwrap();
+        content.extend_from_slice(partial);
+        std::fs::write(&main_path, &content).unwrap();
+
+        let mut incremental = in_memory_archive();
+        index_source(&mut incremental, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        // The write finishes: the line completes, and one more follows.
+        let mut content = std::fs::read(&main_path).unwrap();
+        content.truncate(content.len() - partial.len());
+        content.extend_from_slice(&full_line);
+        content.push(b'\n');
+        content.extend_from_slice(
+            assistant_line("a6", "a5", "2026-09-20T10:01:30.000Z", "More after.")
+                .to_string()
+                .as_bytes(),
+        );
+        content.push(b'\n');
+        std::fs::write(&main_path, content).unwrap();
+
+        index_source(&mut incremental, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        let mut fresh = in_memory_archive();
+        index_source(&mut fresh, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        assert_eq!(
+            dump_session_archive(&incremental, APPEND_TEST_SOURCE, APPEND_TEST_SESSION_ID),
+            dump_session_archive(&fresh, APPEND_TEST_SOURCE, APPEND_TEST_SESSION_ID),
+        );
+    }
+
+    #[test]
+    fn a_full_rewrite_with_a_different_line_before_the_old_offset_matches_a_fresh_index() {
+        assert_incremental_matches_fresh_index(|main_path| {
+            let content = std::fs::read_to_string(main_path).unwrap();
+            let mut rewritten = content.replace(
+                "Done: added a --verbose flag in src/config.rs.",
+                "Done: added a --trace flag in src/config.rs instead.",
+            );
+            rewritten.push_str(
+                &assistant_line("a5", "a4", "2026-09-20T10:01:25.000Z", "Anything else?")
+                    .to_string(),
+            );
+            rewritten.push('\n');
+            std::fs::write(main_path, rewritten).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_file_truncated_below_the_archived_offset_matches_a_fresh_index() {
+        assert_incremental_matches_fresh_index(|main_path| {
+            let content = std::fs::read_to_string(main_path).unwrap();
+            let mut lines = content.lines();
+            let truncated = format!("{}\n{}\n", lines.next().unwrap(), lines.next().unwrap());
+            std::fs::write(main_path, truncated).unwrap();
+        });
     }
 }
