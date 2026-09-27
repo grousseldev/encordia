@@ -259,7 +259,7 @@ mod tests {
         assert!(!looks_like_claude_code_session(text));
     }
 
-    /// The second transcript line is not valid UTF-8: it must become one
+    /// The third transcript line is not valid UTF-8: it must become one
     /// `ParseIssue` for that file and line, while the valid lines before
     /// and after it still feed the agent (ADR 0003 tolerance).
     #[test]
