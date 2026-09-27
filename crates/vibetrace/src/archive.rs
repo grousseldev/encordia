@@ -1196,4 +1196,155 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    // --- Re-indexing against a mutated, real filesystem (ticket #30):
+    // a copied fixture session, then a modified file, a deleted subagent
+    // (transcript + meta), re-indexed.
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir_recursive(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    fn raw_relative_paths(conn: &Connection, source: &str, session_id: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT relative_path FROM raw_files WHERE source = ?1 AND session_id = ?2 \
+                 ORDER BY relative_path",
+            )
+            .unwrap();
+        stmt.query_map(rusqlite::params![source, session_id], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn agent_row(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+        id: &str,
+    ) -> Option<(i64, i64, i64, Option<String>)> {
+        conn.query_row(
+            "SELECT llm_calls, usage_input, usage_output, ended_at FROM agents \
+             WHERE source = ?1 AND session_id = ?2 AND id = ?3",
+            rusqlite::params![source, session_id, id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    #[test]
+    fn reindexing_a_temp_dir_reflects_a_modified_file_and_keeps_a_deleted_ones_content() {
+        const SOURCE: &str = "claude-code";
+        const SESSION_ID: &str = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let projects_root = temp.path().join("projects");
+        copy_dir_recursive(
+            &fixture_root("claude-code/projects/-Users-demo-code-demo-app"),
+            &projects_root.join("-Users-demo-code-demo-app"),
+        );
+        let session_dir = projects_root
+            .join("-Users-demo-code-demo-app")
+            .join(SESSION_ID);
+        let modified_transcript = session_dir.join("subagents/agent-a1b2c3d4.jsonl");
+        let deleted_transcript = session_dir.join("subagents/agent-e5f6a7b8.jsonl");
+        let deleted_meta = session_dir.join("subagents/agent-e5f6a7b8.meta.json");
+
+        let mut conn = in_memory_archive();
+        let first = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        assert_eq!(
+            first,
+            IndexCounts {
+                new: 1,
+                ..IndexCounts::default()
+            }
+        );
+
+        let second = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        assert_eq!(
+            second,
+            IndexCounts {
+                unchanged: 1,
+                ..IndexCounts::default()
+            }
+        );
+
+        let appended_line = json!({
+            "type": "assistant",
+            "uuid": "s7",
+            "parentUuid": "s6",
+            "sessionId": SESSION_ID,
+            "agentId": "a1b2c3d4",
+            "timestamp": "2026-09-20T10:01:15.000Z",
+            "cwd": "/Users/demo/code/demo-app",
+            "isSidechain": true,
+            "requestId": "req_s4",
+            "message": {
+                "id": "msg_s4",
+                "role": "assistant",
+                "model": "claude-haiku-4-5-20251001",
+                "content": [{"type": "text", "text": "Done."}],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        });
+        let mut content = std::fs::read(&modified_transcript).unwrap();
+        content.extend_from_slice(appended_line.to_string().as_bytes());
+        content.push(b'\n');
+        std::fs::write(&modified_transcript, content).unwrap();
+        std::fs::remove_file(&deleted_transcript).unwrap();
+        std::fs::remove_file(&deleted_meta).unwrap();
+
+        let third = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        assert_eq!(
+            third,
+            IndexCounts {
+                updated: 1,
+                ..IndexCounts::default()
+            }
+        );
+
+        // The deleted subagent's raw lines are still archived.
+        let raw_paths = raw_relative_paths(&conn, SOURCE, SESSION_ID);
+        assert!(
+            raw_paths.contains(&format!("{SESSION_ID}/subagents/agent-e5f6a7b8.jsonl")),
+            "{raw_paths:?}"
+        );
+        assert!(
+            raw_paths.contains(&format!("{SESSION_ID}/subagents/agent-e5f6a7b8.meta.json")),
+            "{raw_paths:?}"
+        );
+
+        // The derived tables still list the deleted subagent, unchanged.
+        let (llm_calls, usage_input, usage_output, ended_at) =
+            agent_row(&conn, SOURCE, SESSION_ID, "e5f6a7b8").unwrap();
+        assert_eq!(llm_calls, 1);
+        assert_eq!(usage_input, 800);
+        assert_eq!(usage_output, 40);
+        assert_eq!(ended_at.as_deref(), Some("2026-09-20T10:00:50+00:00"));
+
+        // The derived tables also reflect the appended line.
+        let (llm_calls, usage_input, usage_output, ended_at) =
+            agent_row(&conn, SOURCE, SESSION_ID, "a1b2c3d4").unwrap();
+        assert_eq!(llm_calls, 5);
+        assert_eq!(usage_input, 5800);
+        assert_eq!(usage_output, 305);
+        assert_eq!(ended_at.as_deref(), Some("2026-09-20T10:01:15+00:00"));
+    }
 }

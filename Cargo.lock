@@ -1020,6 +1020,7 @@ dependencies = [
  "insta",
  "rusqlite",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "ureq",
