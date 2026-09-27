@@ -15,26 +15,25 @@
 //!
 //! `<bucket>` is the session's `cwd`, dash-encoded the same way as Claude
 //! Code's project directory. `discover` only lists the top-level `.jsonl`
-//! files; `load_session` walks the subagent directory recursively, at any
-//! depth, to rebuild the delegation tree oh-my-pi wrote: a subagent's id is
-//! its file's dotted stem (e.g. `AgentName.ChildId`), its parent is that id
-//! minus its last `.`-segment (see `parent_from_dotted_id`), and
-//! `spawned_by_tool_call`/`agent_type` come from the spawning parent's
-//! `task` tool result, collected across every loaded file
-//! (`parse::Spawns`).
+//! files; `session_files` walks the subagent directory recursively, at any
+//! depth, to list every file of the delegation tree oh-my-pi wrote: a
+//! subagent's id is its file's dotted stem (e.g. `AgentName.ChildId`), its
+//! parent is that id minus its last `.`-segment (see
+//! `parent_from_dotted_id`), and `spawned_by_tool_call`/`agent_type` come
+//! from the spawning parent's `task` tool result, collected across every
+//! file (`parse::Spawns`).
 
 mod parse;
 pub mod raw;
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use parse::{ParsedFile, build_agent, parse_lines};
 
-use crate::fs_util::{file_stem, read_dir};
+use crate::fs_util::{read_dir, relative_file_name, stem_of_relative_path};
 use crate::model::{ParseIssue, Session, SourceKind};
-use crate::source::{SourceAdapter, SourceError};
+use crate::source::{SessionFile, SourceAdapter, SourceError};
 
 use raw::RawSession;
 
@@ -67,52 +66,55 @@ impl SourceAdapter for OmpAdapter {
         Ok(sessions)
     }
 
-    fn load_session(&self, path: &Path) -> Result<Session, SourceError> {
-        if path.extension().is_none_or(|ext| ext != "jsonl") {
-            return Err(SourceError::NotASession(path.to_path_buf()));
-        }
-        let text = fs::read_to_string(path).map_err(|source| SourceError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let header =
-            session_header(&text).ok_or_else(|| SourceError::NotASession(path.to_path_buf()))?;
+    fn session_files(&self, main: &Path) -> Result<Vec<PathBuf>, SourceError> {
+        let mut files = vec![main.to_path_buf()];
+        files.extend(subagent_files(main)?);
+        Ok(files)
+    }
 
-        let label = path.file_name().unwrap_or_default().to_string_lossy();
-        let parsed = parse_lines(text.as_bytes(), &label);
+    fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
+        let Some(main) = files.first() else {
+            return Err(SourceError::NotASession(PathBuf::new()));
+        };
+        if Path::new(&main.relative_path)
+            .extension()
+            .is_none_or(|ext| ext != "jsonl")
+        {
+            return Err(SourceError::NotASession(PathBuf::from(
+                main.relative_path.as_str(),
+            )));
+        }
+        let sniff = String::from_utf8_lossy(&main.content);
+        let header = session_header(&sniff)
+            .ok_or_else(|| SourceError::NotASession(PathBuf::from(main.relative_path.as_str())))?;
+
+        let main_label = relative_file_name(&main.relative_path);
+        let parsed = parse_lines(main.content.as_slice(), main_label);
 
         let session_id = header.id.unwrap_or_default();
         let mut issues = parsed.issues;
         let (main_agent, mut spawns) = build_agent(&session_id, None, &parsed.lines);
 
-        // Subagents: every `*.jsonl` found recursively under the directory
-        // named after this file's stem, at any depth (nested subagents live
-        // in `<stem>/<ParentId>/<ParentId>.<ChildId>.jsonl`). Identity and
-        // parent linkage are resolved only once every file is read, so an
-        // orphan check below can see every id that actually got loaded.
+        // Subagents: every other file listed by `session_files`, at any
+        // depth. Identity and parent linkage are resolved only once every
+        // file is read, so an orphan check below can see every id that
+        // actually got loaded.
         let mut pending = Vec::new();
-        for file in subagent_files(path)? {
-            let dotted_id = file_stem(&file);
-            let file_label = file
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let text = fs::read_to_string(&file).map_err(|source| SourceError::Io {
-                path: file.clone(),
-                source,
-            })?;
+        for file in &files[1..] {
+            let dotted_id = stem_of_relative_path(&file.relative_path);
+            let file_label = relative_file_name(&file.relative_path).to_string();
+            let sniff = String::from_utf8_lossy(&file.content);
             // Only the file given to `inspect` can fail as `NotASession`;
             // a subagent file without a valid header is reported but still
             // loaded, so no agent is ever dropped.
-            if session_header(&text).is_none() {
+            if session_header(&sniff).is_none() {
                 issues.push(ParseIssue {
                     file: file_label.clone(),
                     line: 0,
                     message: "no oh-my-pi session header (`{\"type\":\"session\",\"version\":<int>}`); loaded anyway".to_string(),
                 });
             }
-            let transcript = parse_lines(text.as_bytes(), &file_label);
+            let transcript = parse_lines(file.content.as_slice(), &file_label);
             issues.extend(transcript.issues);
             let (agent, child_spawns) = build_agent(&dotted_id, None, &transcript.lines);
             // Collected across every file, so a subagent's own `task`
@@ -120,10 +122,9 @@ impl SourceAdapter for OmpAdapter {
             spawns.by_child_id.extend(child_spawns.by_child_id);
             pending.push((dotted_id, file_label, agent));
         }
-        // Files come sorted by path, which puts a nested child's directory
-        // (`Parent/`) before its parent's file (`Parent.jsonl`). Sorting by
-        // dotted id instead always lists a parent before its children: `P`
-        // is a prefix of `P.Child`, so it sorts first.
+        // Sorting by dotted id always lists a parent before its children: `P`
+        // is a prefix of `P.Child`, so it sorts first. This makes the result
+        // independent of the order `files` is given in.
         pending.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut loaded_ids: HashSet<String> = pending.iter().map(|(id, ..)| id.clone()).collect();
@@ -230,4 +231,43 @@ fn description_from_dotted_id(dotted_id: &str) -> &str {
     dotted_id
         .rsplit_once('.')
         .map_or(dotted_id, |(_, description)| description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The second transcript line is not valid UTF-8: it must become one
+    /// `ParseIssue` for that file and line, while the valid lines before
+    /// and after it still feed the agent (ADR 0003 tolerance).
+    #[test]
+    fn parse_session_tolerates_an_invalid_utf8_line_in_the_main_transcript() {
+        let mut content = Vec::new();
+        content.extend_from_slice(
+            b"{\"type\":\"session\",\"version\":3,\"id\":\"sess-utf8\",\"cwd\":\"/tmp\"}\n",
+        );
+        content.extend_from_slice(
+            b"{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":10,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+        );
+        content.extend_from_slice(&[b'{', 0xFF, 0xFE, b'}', b'\n']);
+        content.extend_from_slice(
+            b"{\"type\":\"message\",\"id\":\"m2\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"usage\":{\"input\":3,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+        );
+
+        let files = [SessionFile {
+            relative_path: "sess-utf8.jsonl".to_string(),
+            content,
+        }];
+
+        let session = OmpAdapter.parse_session(&files).unwrap();
+
+        assert_eq!(session.issues.len(), 1);
+        assert_eq!(session.issues[0].file, "sess-utf8.jsonl");
+        assert_eq!(session.issues[0].line, 3);
+
+        let main_agent = session.main_agent().expect("main agent");
+        assert_eq!(main_agent.llm_calls, 2);
+        assert_eq!(main_agent.usage.input, 13);
+        assert_eq!(main_agent.usage.output, 6);
+    }
 }
