@@ -1,5 +1,6 @@
 //! `vibetrace` command line.
 
+mod archive;
 mod prices;
 mod render;
 
