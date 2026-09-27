@@ -196,22 +196,18 @@ fn main() -> Result<()> {
             for source in sources {
                 let adapter = source.adapter();
                 let root = adapter.default_root(&home);
-                if !root.exists() {
+                let counts = if root.exists() {
+                    archive::index_source(&mut conn, adapter, &root).with_context(|| {
+                        format!("indexing {} from {}", adapter.name(), root.display())
+                    })?
+                } else {
                     eprintln!(
                         "warning: {} has no session directory at {}",
                         adapter.name(),
                         root.display()
                     );
-                    println!(
-                        "{}: 0 new, 0 updated, 0 unchanged, 0 skipped",
-                        adapter.name()
-                    );
-                    continue;
-                }
-                let counts =
-                    archive::index_source(&mut conn, adapter, &root).with_context(|| {
-                        format!("indexing {} from {}", adapter.name(), root.display())
-                    })?;
+                    archive::IndexCounts::default()
+                };
                 println!(
                     "{}: {} new, {} updated, {} unchanged, {} skipped",
                     adapter.name(),
