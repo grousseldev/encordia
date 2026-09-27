@@ -30,7 +30,9 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [x] `vibetrace index` : les deux sources par défaut, `--source` pour restreindre ; réindexation d'une session entière si taille ou mtime a changé (l'incrémental par offset vient au jalon 2)
    - [x] écritures séquentielles, une transaction par session ; le thread écrivain + channel arrive au jalon 2 avec le watcher
    - [x] base dans `dirs::data_dir()/vibetrace/vibetrace.db`, option `--db`
-2. Surveillance live + API axum + SSE (`vibetrace serve`).
+2. Surveillance live + API axum + SSE (`vibetrace serve`). Deux features successives, l'indexation live d'abord.
+   - [ ] 2a indexation live : `vibetrace index --watch` (notify + debounce), ajout incrémental des lignes brutes par offset avec vérification de la dernière ligne, Session changes affichés
+   - [ ] 2b `vibetrace serve` : API axum en lecture sur l'archive, SSE des Session changes, thread écrivain + channel
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
 4. Tableau de bord multi-sessions + chemin critique.
 5. **Templates de workflow** : une équipe versionne dans son repo un template YAML qui décrit son workflow d'agents : les étapes avec, pour chacune, la Source, le modèle, l'effort et les skills ; leurs dépendances et leur parallélisme ; les étapes interactives (validation de l'utilisateur) ou autonomes ; les entrées/sorties passées d'une étape à l'autre. vibetrace l'affiche sous forme de graph. Premier pas vers le cap du projet : mesurer et optimiser le coût d'exécution d'un workflow d'équipe. Le template reste optionnel : une session sans template s'observe comme avant.

@@ -2,6 +2,7 @@
 //! versioning, the pure byte-level line storage the raw layer relies on,
 //! and indexing one Source's sessions into it.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -210,6 +211,44 @@ pub struct IndexCounts {
     pub skipped: u32,
 }
 
+/// A two-variant outcome for one session written to the Archive: `New`
+/// for a session archived for the first time, `Updated` for one already
+/// archived that changed. Unchanged and skipped sessions produce no
+/// [`SessionChange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionChangeKind {
+    New,
+    Updated,
+}
+
+impl fmt::Display for SessionChangeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SessionChangeKind::New => write!(f, "new"),
+            SessionChangeKind::Updated => write!(f, "updated"),
+        }
+    }
+}
+
+/// One session just added to or updated in the Archive: its Source name
+/// ([`SourceAdapter::name`]), its full session id, and whether it was
+/// new or updated. Returned by [`index_source`] next to [`IndexCounts`];
+/// this is the shape milestone 2b's SSE will reuse, and what the
+/// watching loop (a later ticket) prints. Displayed as
+/// `<source> <session id>: <kind>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionChange {
+    pub source: String,
+    pub session_id: String,
+    pub kind: SessionChangeKind,
+}
+
+impl fmt::Display for SessionChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}: {}", self.source, self.session_id, self.kind)
+    }
+}
+
 /// A session file's stats, either as recorded in `raw_files` or as freshly
 /// `stat`ed on disk: everything [`decide_change`] needs to tell an
 /// unchanged file from a changed one.
@@ -354,13 +393,14 @@ fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<b
 }
 
 /// Indexes every session [`SourceAdapter::discover`] finds under `root`
-/// into an already-open Archive, and returns how many were new, updated,
-/// unchanged or skipped.
+/// into an already-open Archive: how many were new, updated, unchanged
+/// or skipped, and the list of Session changes (one per session
+/// written, new or updated).
 pub fn index_source(
     conn: &mut Connection,
     adapter: &dyn SourceAdapter,
     root: &Path,
-) -> Result<IndexCounts> {
+) -> Result<(IndexCounts, Vec<SessionChange>)> {
     let main_paths = adapter.discover(root).with_context(|| {
         format!(
             "scanning {} sessions under {}",
@@ -370,10 +410,11 @@ pub fn index_source(
     })?;
 
     let mut counts = IndexCounts::default();
+    let mut changes = Vec::new();
     for main_path in main_paths {
-        index_one_session(conn, adapter, &main_path, &mut counts)?;
+        index_one_session(conn, adapter, &main_path, &mut counts, &mut changes)?;
     }
-    Ok(counts)
+    Ok((counts, changes))
 }
 
 /// Indexes one session: `stat`s its files, decides whether it changed,
@@ -387,6 +428,7 @@ fn index_one_session(
     adapter: &dyn SourceAdapter,
     main_path: &Path,
     counts: &mut IndexCounts,
+    changes: &mut Vec<SessionChange>,
 ) -> Result<()> {
     let source = adapter.name();
     let base = main_path.parent().unwrap_or_else(|| Path::new(""));
@@ -459,11 +501,18 @@ fn index_one_session(
     tx.commit()
         .context("committing the session's transaction")?;
 
-    if is_new {
+    let kind = if is_new {
         counts.new += 1;
+        SessionChangeKind::New
     } else {
         counts.updated += 1;
-    }
+        SessionChangeKind::Updated
+    };
+    changes.push(SessionChange {
+        source: source.to_string(),
+        session_id,
+        kind,
+    });
     Ok(())
 }
 
@@ -918,7 +967,12 @@ mod tests {
         conn
     }
 
-    fn index_fixtures(conn: &mut Connection) -> (IndexCounts, IndexCounts) {
+    fn index_fixtures(
+        conn: &mut Connection,
+    ) -> (
+        (IndexCounts, Vec<SessionChange>),
+        (IndexCounts, Vec<SessionChange>),
+    ) {
         let omp = index_source(conn, &OmpAdapter, &fixture_root("omp/sessions")).unwrap();
         let claude_code = index_source(
             conn,
@@ -933,7 +987,7 @@ mod tests {
     fn indexing_the_fixtures_reports_two_new_sessions_per_source() {
         let mut conn = in_memory_archive();
 
-        let (omp, claude_code) = index_fixtures(&mut conn);
+        let ((omp, omp_changes), (claude_code, claude_code_changes)) = index_fixtures(&mut conn);
 
         assert_eq!(
             omp,
@@ -949,6 +1003,21 @@ mod tests {
                 ..IndexCounts::default()
             }
         );
+
+        let mut changes: Vec<String> = omp_changes
+            .iter()
+            .chain(&claude_code_changes)
+            .map(|change| change.to_string())
+            .collect();
+        changes.sort();
+        let mut expected = vec![
+            format!("claude-code {}: new", SYNTHETIC_SESSION_IDS[0]),
+            format!("claude-code {}: new", REAL_ANONYMIZED_SESSION_IDS[0]),
+            format!("omp {}: new", SYNTHETIC_SESSION_IDS[1]),
+            format!("omp {}: new", REAL_ANONYMIZED_SESSION_IDS[1]),
+        ];
+        expected.sort();
+        assert_eq!(changes, expected);
     }
 
     #[test]
@@ -956,7 +1025,7 @@ mod tests {
         let mut conn = in_memory_archive();
         index_fixtures(&mut conn);
 
-        let (omp, claude_code) = index_fixtures(&mut conn);
+        let ((omp, omp_changes), (claude_code, claude_code_changes)) = index_fixtures(&mut conn);
 
         assert_eq!(
             omp,
@@ -972,6 +1041,8 @@ mod tests {
                 ..IndexCounts::default()
             }
         );
+        assert!(omp_changes.is_empty());
+        assert!(claude_code_changes.is_empty());
     }
 
     fn query_rows(
@@ -1170,7 +1241,7 @@ mod tests {
         .unwrap();
 
         let mut conn = in_memory_archive();
-        let counts = index_source(&mut conn, &OmpAdapter, dir).unwrap();
+        let (counts, changes) = index_source(&mut conn, &OmpAdapter, dir).unwrap();
 
         assert_eq!(
             counts,
@@ -1179,6 +1250,7 @@ mod tests {
                 ..IndexCounts::default()
             }
         );
+        assert!(changes.is_empty());
         let session_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
             .unwrap();
@@ -1238,7 +1310,8 @@ mod tests {
         let deleted_meta = session_dir.join("subagents/agent-e5f6a7b8.meta.json");
 
         let mut conn = in_memory_archive();
-        let first = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        let (first, first_changes) =
+            index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
         assert_eq!(
             first,
             IndexCounts {
@@ -1246,8 +1319,17 @@ mod tests {
                 ..IndexCounts::default()
             }
         );
+        assert_eq!(
+            first_changes,
+            vec![SessionChange {
+                source: SOURCE.to_string(),
+                session_id: SESSION_ID.to_string(),
+                kind: SessionChangeKind::New,
+            }]
+        );
 
-        let second = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        let (second, second_changes) =
+            index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
         assert_eq!(
             second,
             IndexCounts {
@@ -1255,6 +1337,7 @@ mod tests {
                 ..IndexCounts::default()
             }
         );
+        assert!(second_changes.is_empty());
 
         let appended_line = json!({
             "type": "assistant",
@@ -1296,13 +1379,22 @@ mod tests {
         std::fs::remove_file(&deleted_transcript).unwrap();
         std::fs::remove_file(&deleted_meta).unwrap();
 
-        let third = index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+        let (third, third_changes) =
+            index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
         assert_eq!(
             third,
             IndexCounts {
                 updated: 1,
                 ..IndexCounts::default()
             }
+        );
+        assert_eq!(
+            third_changes,
+            vec![SessionChange {
+                source: SOURCE.to_string(),
+                session_id: SESSION_ID.to_string(),
+                kind: SessionChangeKind::Updated,
+            }]
         );
 
         // The deleted subagent's raw lines are still archived: its files,
