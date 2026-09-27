@@ -33,5 +33,22 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 2. Surveillance live + API axum + SSE (`vibetrace serve`).
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
 4. Tableau de bord multi-sessions + chemin critique.
+5. **Templates de workflow** : une équipe versionne dans son repo un template YAML qui décrit son workflow d'agents : les étapes avec, pour chacune, la Source, le modèle, l'effort et les skills ; leurs dépendances et leur parallélisme ; les étapes interactives (validation de l'utilisateur) ou autonomes ; les entrées/sorties passées d'une étape à l'autre. vibetrace l'affiche sous forme de graph. Premier pas vers le cap du projet : mesurer et optimiser le coût d'exécution d'un workflow d'équipe. Le template reste optionnel : une session sans template s'observe comme avant.
+   - [ ] format du template et validation, avec le workflow `/feature` de ce repo comme cas de référence
+   - [ ] graph du workflow prévu dans l'interface
+   - [ ] rattachement des sessions existantes aux étapes d'un template quand un marqueur le permet
+   - [ ] Questions ouvertes : vocabulaire (template, exécution, étape ; « harness » contre Source dans `CONTEXT.md`), crate YAML, marqueur de rattachement d'une session lancée à la main, modélisation d'« un agent par ticket », place d'une exécution multi-sessions dans l'archive (ADR 0003)
+6. **Exécution des workflows** : vibetrace lance lui-même un workflow, depuis la CLI ou l'interface. Chaque étape tourne dans une session indépendante sur sa Source (Claude Code ou oh-my-pi), avec le modèle et les skills du template, dans l'ordre des dépendances et en parallèle quand c'est possible. vibetrace sait ainsi sans ambiguïté quelle session appartient à quelle étape de quelle exécution, ce qui fiabilise les coûts du jalon 7.
+   - [ ] étapes autonomes : lancement non interactif (`claude -p --output-format stream-json`, protocole RPC NDJSON d'oh-my-pi)
+   - [ ] étapes interactives : ouvertes dans le terminal de la Source, puis validation de l'utilisateur dans vibetrace avant les étapes suivantes
+   - [ ] entrées/sorties déclarées, transmises aux étapes suivantes, archivées et visibles
+   - [ ] lancement et suivi d'une exécution depuis l'interface
+   - [ ] Questions ouvertes : détecter la fin d'une étape interactive, arrêt et reprise d'une exécution, échec d'une étape, étapes parallèles dans le même repo ou un worktree chacune
+7. **Analyse des coûts par workflow** : comparer deux exécutions du même workflow étape par étape (coût, durée, tokens, modèle) pour choisir modèles et skills, et suivre l'évolution du coût d'un workflow dans le temps pour repérer vite une dérive.
+   - [ ] vue comparative de deux exécutions
+   - [ ] évolution du coût par workflow et par étape
+   - [ ] Questions ouvertes : comparer un coût enregistré (omp) et un coût estimé (Claude Code) dans une même exécution (ADR 0002), part du quota d'abonnement
+8. **Terminal de la Source dans l'interface** : cliquer sur une étape interactive ouvre le terminal de sa Source dans l'interface, au lieu d'une fenêtre séparée.
+   - [ ] Questions ouvertes : terminal virtuel (PTY) côté serveur et transport vers le navigateur, reprise d'un terminal déjà ouvert
 
-V2 : pilotage via `claude -p --output-format stream-json` et le protocole RPC NDJSON d'oh-my-pi.
+V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape, vue d'équipe, autres Sources.
