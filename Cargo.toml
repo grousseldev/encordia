@@ -27,6 +27,7 @@ ureq = "3"
 
 # dev
 insta = { version = "1", features = ["yaml"] }
+tempfile = "3"
 
 [profile.dev.package]
 # Faster snapshot diffs, as recommended by insta.
