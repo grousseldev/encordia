@@ -292,15 +292,16 @@ fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> Result<Vec<FileStat>, S
         .collect()
 }
 
-/// The archived session (its id and its files' stats) whose `raw_sessions`
-/// row has this exact main file path, if any. Looking a session up by its
-/// main file path first, before anything is read or parsed, is what lets
-/// an unchanged session be skipped without reading it.
-fn archived_session_by_main_path(
+/// The archived files' stats of the session whose `raw_sessions` row has
+/// this exact main file path, or `None` when no such session is archived.
+/// Looking a session up by its main file path first, before anything is
+/// read or parsed, is what lets an unchanged session be skipped without
+/// reading it.
+fn archived_files_by_main_path(
     conn: &Connection,
     source: &str,
     main_file_path: &str,
-) -> Result<Option<(String, Vec<FileStat>)>> {
+) -> Result<Option<Vec<FileStat>>> {
     let session_id: Option<String> = conn
         .query_row(
             "SELECT session_id FROM raw_sessions WHERE source = ?1 AND main_file_path = ?2",
@@ -313,7 +314,7 @@ fn archived_session_by_main_path(
         return Ok(None);
     };
     let files = archived_file_stats(conn, source, &session_id)?;
-    Ok(Some((session_id, files)))
+    Ok(Some(files))
 }
 
 /// Every archived file's stats for one session, in no particular order
@@ -400,12 +401,11 @@ fn index_one_session(
     };
 
     let main_file_path = main_path.to_string_lossy().into_owned();
-    let archived = archived_session_by_main_path(conn, source, &main_file_path)?;
-    if let Some((_, archived_files)) = &archived {
-        if decide_change(Some(archived_files), &on_disk) == Change::Unchanged {
-            counts.unchanged += 1;
-            return Ok(());
-        }
+    let archived = archived_files_by_main_path(conn, source, &main_file_path)?;
+    let change = decide_change(archived.as_deref(), &on_disk);
+    if change == Change::Unchanged {
+        counts.unchanged += 1;
+        return Ok(());
     }
 
     // New or updated: read every file once, and parse it to learn the
@@ -432,7 +432,9 @@ fn index_one_session(
         Err(err) => return skip(counts, main_path, &err),
     };
     let session_id = session.id.clone();
-    let is_new = archived.is_none() && !session_exists(conn, source, &session_id)?;
+    // New under this main file path, but maybe already archived under
+    // another one (the session's folder moved): that counts as updated.
+    let is_new = change == Change::New && !session_exists(conn, source, &session_id)?;
 
     let tx = conn
         .transaction()
