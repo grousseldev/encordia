@@ -1,0 +1,333 @@
+//! The batch handling function and the watching loop (ticket #36): pure
+//! Rust, tested with hand-built paths and a hand-built
+//! `std::sync::mpsc` channel, no file-system watcher. `index --watch`
+//! (ticket #37) wires a real watcher's debounced events into the channel
+//! this loop reads from.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+use anyhow::Result;
+use rusqlite::Connection;
+use vibetrace_core::source::SourceAdapter;
+
+use crate::archive::{self, SessionChange};
+
+/// One Source being watched: its adapter, the root [`archive::scan_source`]
+/// was started with, and that root's canonical path (`fs::canonicalize`,
+/// computed once when watching starts). A changed path is matched against
+/// both: macOS reports resolved paths (a symlinked `~/.claude`), Linux
+/// reports paths as watched.
+#[allow(dead_code)] // constructed by `index --watch`, wired in ticket #37
+pub struct WatchedSource {
+    pub adapter: &'static dyn SourceAdapter,
+    pub root: PathBuf,
+    pub canonical_root: PathBuf,
+}
+
+impl WatchedSource {
+    /// Whether `path` lies under this Source's root or its canonical
+    /// path, component-wise (`Path::starts_with`), so a sibling directory
+    /// whose name merely starts like the root (`sessions-old` vs
+    /// `sessions`) never matches.
+    fn matches(&self, path: &Path) -> bool {
+        path.starts_with(&self.root) || path.starts_with(&self.canonical_root)
+    }
+}
+
+/// Handles one batch of changed file-system paths (ticket #36): every
+/// watched Source touched by at least one path is re-indexed once, in the
+/// order of `sources` (omp, then claude-code, for `index --watch`'s own
+/// list), and the batch's [`SessionChange`]s are returned in that order.
+///
+/// Re-indexing a touched Source is the same two steps as a full index:
+/// [`archive::scan_source`] then [`archive::index_main_paths`], so an
+/// unchanged session is skipped exactly as `index` skips it (size and
+/// modification time), with no mapping from a changed path to a session.
+/// A scan failure (e.g. the root was deleted) is a warning on stderr:
+/// that Source is skipped for this batch only, the others go on. Only a
+/// genuine Archive error (a failed SQL statement) ends the batch early,
+/// as `Err`.
+#[allow(dead_code)] // wired into `index --watch` by ticket #37
+pub fn handle_batch(
+    conn: &mut Connection,
+    sources: &[WatchedSource],
+    paths: &[PathBuf],
+) -> Result<Vec<SessionChange>> {
+    let mut changes = Vec::new();
+    for source in sources {
+        if !paths.iter().any(|path| source.matches(path)) {
+            continue;
+        }
+        let main_paths = match archive::scan_source(source.adapter, &source.root) {
+            Ok(main_paths) => main_paths,
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping {} for this batch: {err}",
+                    source.adapter.name()
+                );
+                continue;
+            }
+        };
+        let (_counts, mut source_changes) =
+            archive::index_main_paths(conn, source.adapter, &main_paths)?;
+        changes.append(&mut source_changes);
+    }
+    Ok(changes)
+}
+
+/// The watching loop (ticket #36): the concept this ticket introduces is
+/// `std::sync::mpsc`'s [`Receiver`] side. A channel is a queue between a
+/// sender and a receiver, here `Vec<PathBuf>` batches; `for batch in rx`
+/// blocks for the next one and stops once every [`std::sync::mpsc::Sender`]
+/// has been dropped — in real use that never happens (Ctrl-C kills the
+/// process before the watcher's own sender is dropped), but it is what
+/// lets a test drive this loop with a hand-built channel and see it
+/// return.
+///
+/// For each batch, calls [`handle_batch`] and prints every
+/// [`SessionChange`] it returns on stdout, exactly what `index --watch`
+/// (ticket #37) shows while it runs.
+#[allow(dead_code)] // wired into `index --watch` by ticket #37
+pub fn run(
+    conn: &mut Connection,
+    sources: &[WatchedSource],
+    rx: Receiver<Vec<PathBuf>>,
+) -> Result<()> {
+    for batch in rx {
+        for change in handle_batch(conn, sources, &batch)? {
+            println!("{change}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::omp::OmpAdapter;
+
+    use super::*;
+
+    fn fixture_root(sub: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir_recursive(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    /// One omp root and one claude-code root, each seeded with its
+    /// fixture sessions not indexed yet, and an open, empty Archive: the
+    /// shared setup for every batch-handling test.
+    struct Setup {
+        _temp: tempfile::TempDir,
+        omp_root: PathBuf,
+        claude_root: PathBuf,
+        conn: Connection,
+    }
+
+    fn setup() -> Setup {
+        let temp = tempfile::TempDir::new().unwrap();
+        let omp_root = temp.path().join("omp-sessions");
+        let claude_root = temp.path().join("claude-projects");
+        copy_dir_recursive(&fixture_root("omp/sessions"), &omp_root);
+        copy_dir_recursive(&fixture_root("claude-code/projects"), &claude_root);
+        let conn = archive::open(&temp.path().join("archive.db")).unwrap();
+        Setup {
+            _temp: temp,
+            omp_root,
+            claude_root,
+            conn,
+        }
+    }
+
+    impl Setup {
+        fn watched_sources(&self) -> [WatchedSource; 2] {
+            [
+                WatchedSource {
+                    adapter: &OmpAdapter,
+                    root: self.omp_root.clone(),
+                    canonical_root: self.omp_root.clone(),
+                },
+                WatchedSource {
+                    adapter: &ClaudeCodeAdapter,
+                    root: self.claude_root.clone(),
+                    canonical_root: self.claude_root.clone(),
+                },
+            ]
+        }
+    }
+
+    fn changes_as_strings(changes: &[SessionChange]) -> Vec<String> {
+        let mut strings: Vec<String> = changes.iter().map(|c| c.to_string()).collect();
+        strings.sort();
+        strings
+    }
+
+    // The fixtures' own session ids (independent of this module's code,
+    // copied from the archive module's tests): one small, hand-written
+    // session and one real, anonymized one, per Source.
+    const OMP_SESSION_IDS: [&str; 2] = [
+        "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f",
+        "01a0d931-8e47-76b9-bc48-30070a3bd400",
+    ];
+    const CLAUDE_CODE_SESSION_IDS: [&str; 2] = [
+        "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+        "91dd56c7-56fb-47d4-a6d2-90c6871099f8",
+    ];
+
+    #[test]
+    fn a_path_under_one_sources_root_only_touches_only_that_source() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        let paths = [setup.omp_root.join("some-bucket/some-session.jsonl")];
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        let mut expected: Vec<String> = OMP_SESSION_IDS
+            .iter()
+            .map(|id| format!("omp {id}: new"))
+            .collect();
+        expected.sort();
+        assert_eq!(changes_as_strings(&changes), expected);
+    }
+
+    #[test]
+    fn paths_under_both_roots_index_omp_then_claude_code_in_order() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        // Deliberately reversed: the batch's own path order must not
+        // matter, only `sources`' order (omp, then claude-code).
+        let paths = [
+            setup.claude_root.join("some-bucket/some-session.jsonl"),
+            setup.omp_root.join("some-bucket/some-session.jsonl"),
+        ];
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        assert_eq!(changes.len(), 4, "{changes:?}");
+        assert!(
+            changes[..2].iter().all(|c| c.source == "omp"),
+            "{changes:?}"
+        );
+        assert!(
+            changes[2..].iter().all(|c| c.source == "claude-code"),
+            "{changes:?}"
+        );
+    }
+
+    #[test]
+    fn a_path_under_the_canonical_root_only_still_matches() {
+        let mut setup = setup();
+        // Simulates a symlinked root (macOS reports FSEvents under the
+        // *resolved* path): `root` is the configured, scannable
+        // location; `canonical_root` is a different value nothing is
+        // ever scanned under, only matched against.
+        let resolved = setup
+            .omp_root
+            .parent()
+            .unwrap()
+            .join("resolved-omp-sessions-symlink-target");
+        let sources = [
+            WatchedSource {
+                adapter: &OmpAdapter,
+                root: setup.omp_root.clone(),
+                canonical_root: resolved.clone(),
+            },
+            WatchedSource {
+                adapter: &ClaudeCodeAdapter,
+                root: setup.claude_root.clone(),
+                canonical_root: setup.claude_root.clone(),
+            },
+        ];
+        let paths = [resolved.join("some-bucket/some-session.jsonl")];
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        assert!(changes.iter().all(|c| c.source == "omp"), "{changes:?}");
+        assert_eq!(changes.len(), 2, "{changes:?}");
+    }
+
+    #[test]
+    fn a_path_under_no_root_or_a_similarly_named_sibling_is_ignored() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        let sibling = PathBuf::from(format!("{}-old", setup.omp_root.display()))
+            .join("some-bucket/some-session.jsonl");
+        let unrelated = setup
+            .omp_root
+            .parent()
+            .unwrap()
+            .join("unrelated/some-file.txt");
+        let paths = [sibling, unrelated];
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        assert!(changes.is_empty(), "{changes:?}");
+    }
+
+    #[test]
+    fn the_same_batch_run_again_reports_no_change() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        let paths = [setup.omp_root.join("some-bucket/some-session.jsonl")];
+        handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        assert!(changes.is_empty(), "{changes:?}");
+    }
+
+    #[test]
+    fn a_watched_root_deleted_before_the_batch_runs_warns_and_skips_that_source_only() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        std::fs::remove_dir_all(&setup.omp_root).unwrap();
+        let paths = [
+            setup.omp_root.join("some-bucket/some-session.jsonl"),
+            setup.claude_root.join("some-bucket/some-session.jsonl"),
+        ];
+
+        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+
+        let mut expected: Vec<String> = CLAUDE_CODE_SESSION_IDS
+            .iter()
+            .map(|id| format!("claude-code {id}: new"))
+            .collect();
+        expected.sort();
+        assert_eq!(changes_as_strings(&changes), expected);
+    }
+
+    #[test]
+    fn the_loop_returns_once_every_sender_is_dropped_and_its_batches_land_in_the_archive() {
+        let mut setup = setup();
+        let sources = setup.watched_sources();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(vec![setup.omp_root.join("some-bucket/some-session.jsonl")])
+            .unwrap();
+        drop(tx);
+
+        run(&mut setup.conn, &sources, rx).unwrap();
+
+        let session_count: i64 = setup
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE source = 'omp'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(session_count, 2);
+    }
+}

@@ -392,6 +392,34 @@ fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<b
     Ok(found.is_some())
 }
 
+/// Lists every session's main file under `root` for `adapter`
+/// ([`SourceAdapter::discover`]): the scan step of indexing, split out
+/// from the indexing step (ticket #36) so a batch during watching can
+/// treat a scan failure — e.g. `root` was deleted — as a per-batch
+/// warning, instead of the fatal error [`index_source`] still raises for
+/// plain `index`.
+pub fn scan_source(adapter: &dyn SourceAdapter, root: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    adapter.discover(root)
+}
+
+/// Indexes an already-scanned list of session main files into `conn`:
+/// the indexing step of [`index_source`], split out (ticket #36) so a
+/// batch during watching can re-index a Source's freshly
+/// [`scan_source`]d files directly, without going through
+/// [`index_source`]'s own scan-failure handling.
+pub fn index_main_paths(
+    conn: &mut Connection,
+    adapter: &dyn SourceAdapter,
+    main_paths: &[PathBuf],
+) -> Result<(IndexCounts, Vec<SessionChange>)> {
+    let mut counts = IndexCounts::default();
+    let mut changes = Vec::new();
+    for main_path in main_paths {
+        index_one_session(conn, adapter, main_path, &mut counts, &mut changes)?;
+    }
+    Ok((counts, changes))
+}
+
 /// Indexes every session [`SourceAdapter::discover`] finds under `root`
 /// into an already-open Archive: how many were new, updated, unchanged
 /// or skipped, and the list of Session changes (one per session
@@ -401,20 +429,14 @@ pub fn index_source(
     adapter: &dyn SourceAdapter,
     root: &Path,
 ) -> Result<(IndexCounts, Vec<SessionChange>)> {
-    let main_paths = adapter.discover(root).with_context(|| {
+    let main_paths = scan_source(adapter, root).with_context(|| {
         format!(
             "scanning {} sessions under {}",
             adapter.name(),
             root.display()
         )
     })?;
-
-    let mut counts = IndexCounts::default();
-    let mut changes = Vec::new();
-    for main_path in main_paths {
-        index_one_session(conn, adapter, &main_path, &mut counts, &mut changes)?;
-    }
-    Ok((counts, changes))
+    index_main_paths(conn, adapter, &main_paths)
 }
 
 /// Indexes one session: `stat`s its files, decides whether it changed,

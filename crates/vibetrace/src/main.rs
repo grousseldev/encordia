@@ -3,6 +3,7 @@
 mod archive;
 mod prices;
 mod render;
+mod watch;
 
 use std::fs;
 use std::path::PathBuf;
