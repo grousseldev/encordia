@@ -33,7 +33,7 @@ pub(crate) async fn fallback(uri: Uri) -> Response {
             (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, content_type)],
-                file.data.into_owned(),
+                file.data,
             )
                 .into_response()
         }
