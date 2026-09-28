@@ -21,11 +21,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use clap::ValueEnum;
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
-use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::{Session, Usage};
@@ -50,15 +49,16 @@ pub struct AppState {
     pub shutdown: watch::Receiver<bool>,
 }
 
-/// The two Sources the API resolves a `{source}` URL segment against, by
-/// [`SourceAdapter::name`]. Always both, whatever `--source` restricted
-/// indexing and watching to (spec #39): the API serves the whole Archive.
-fn known_adapters() -> [&'static (dyn SourceAdapter + Sync); 2] {
-    [&OmpAdapter, &ClaudeCodeAdapter]
-}
-
+/// Resolves a `{source}` URL segment to its adapter, by
+/// [`SourceAdapter::name`], among every Source the CLI knows
+/// ([`crate::Source`]). Always all of them, whatever `--source`
+/// restricted indexing and watching to (spec #39): the API serves the
+/// whole Archive.
 fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
-    known_adapters().into_iter().find(|a| a.name() == name)
+    crate::Source::value_variants()
+        .iter()
+        .map(|source| source.adapter())
+        .find(|adapter| adapter.name() == name)
 }
 
 /// Builds the API router from `state`. Every other route falls through
@@ -308,6 +308,8 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::Value;
     use tower::ServiceExt;
+    use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::omp::OmpAdapter;
     use vibetrace_core::pricing::PriceTable;
 
     use super::*;
