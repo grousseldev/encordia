@@ -1,6 +1,6 @@
 //! The batch handling function (ticket #36) and the watcher setup
-//! (ticket #41's [`start_watching`], shared by `index --watch` and the
-//! future `serve`): [`handle_batch`] is pure Rust, tested with
+//! (ticket #41's [`start_watching`], shared by `index --watch` and
+//! `serve`): [`handle_batch`] is pure Rust, tested with
 //! hand-built paths, no file-system watcher. The loop that reads
 //! debounced batches off `start_watching`'s channel now lives in the
 //! writer thread (`crate::writer`), the Archive's single writer.
@@ -96,8 +96,7 @@ pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 /// watching), and the [`WatchedSource`]s actually watched. A missing
 /// root is silently skipped (nothing to watch there); no selected
 /// Source having a session directory to watch at all is the error
-/// `index --watch` already gives today. Shared by `index --watch` and
-/// (milestone 2b) `serve`.
+/// `index --watch` gives. Shared by `index --watch` and `serve`.
 pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
     home: &Path,

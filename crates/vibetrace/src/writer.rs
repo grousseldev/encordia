@@ -1,6 +1,6 @@
 //! The writer thread (ticket #41): the single owner of the Archive's
-//! write connection, shared by `index`, `index --watch` and (milestone
-//! 2b) `serve`. Driven by channels: a batch of changed paths in, writer
+//! write connection, shared by `index`, `index --watch` and `serve`.
+//! Driven by channels: a batch of changed paths in, writer
 //! events out, so it can be tested with hand-built channels and no
 //! file-system watcher.
 

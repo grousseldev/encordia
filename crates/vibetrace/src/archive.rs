@@ -240,8 +240,8 @@ impl fmt::Display for SessionChangeKind {
 /// ([`SourceAdapter::name`]), its full session id, and whether it was
 /// new or updated. Returned by [`index_source`] next to [`IndexCounts`];
 /// this is what the writer thread (`crate::writer`) sends as it writes,
-/// what `index --watch` prints, and the shape milestone 2b's SSE will
-/// reuse. Displayed as `<source> <session id>: <kind>`.
+/// what `index --watch` prints, and what `serve` publishes as a
+/// `session-change` SSE event. Displayed as `<source> <session id>: <kind>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionChange {
     pub source: String,
