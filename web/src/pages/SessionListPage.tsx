@@ -26,7 +26,7 @@ export function SessionListPage() {
 
       {data && data.length === 0 && (
         <p className="mt-6 text-neutral-500">
-          No session yet. Run a coding agent, then reload this page.
+          No session yet. Run a coding agent: its sessions show up here as serve indexes them.
         </p>
       )}
 
