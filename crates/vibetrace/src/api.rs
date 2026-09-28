@@ -162,6 +162,9 @@ impl From<SessionSummary> for SessionRow {
 #[ts(export)]
 struct SessionDetail {
     session: Session,
+    /// Typed with optional values in TypeScript (spec #46): a front must
+    /// treat an agent missing from this map as an unknown cost.
+    #[ts(type = "{ [key in string]?: Cost }")]
     agent_costs: HashMap<String, CostJson>,
     total_cost: CostJson,
 }
