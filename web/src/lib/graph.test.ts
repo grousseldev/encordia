@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
-import type { Cost } from '../bindings/Cost'
 import type { Session } from '../bindings/Session'
+import type { SessionDetail } from '../bindings/SessionDetail'
 import { sessionToGraph } from './graph'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
@@ -96,7 +96,7 @@ describe('sessionToGraph', () => {
 
   it('formats each node\'s cost from agent_costs, missing entries counting as unknown', () => {
     const main = agent({ id: 'main' })
-    const costs: Record<string, Cost> = { main: { kind: 'recorded', usd: 1.5 } }
+    const costs: SessionDetail['agent_costs'] = { main: { kind: 'recorded', usd: 1.5 } }
 
     const { nodes } = sessionToGraph(session([main]), costs)
 

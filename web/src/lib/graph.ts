@@ -3,8 +3,8 @@
 // render, with no dependency on the DOM or on ELK.
 
 import type { Agent } from '../bindings/Agent'
-import type { Cost } from '../bindings/Cost'
 import type { Session } from '../bindings/Session'
+import type { SessionDetail } from '../bindings/SessionDetail'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
 
 export interface GraphNode {
@@ -42,7 +42,10 @@ export interface GraphModel {
  * main agent are appended last, each still walked depth-first through its
  * own reachable subagents.
  */
-export function sessionToGraph(session: Session, agentCosts: Record<string, Cost>): GraphModel {
+export function sessionToGraph(
+  session: Session,
+  agentCosts: SessionDetail['agent_costs'],
+): GraphModel {
   const byId = new Map(session.agents.map((agent) => [agent.id, agent]))
   const childrenByParent = new Map<string, Agent[]>()
   for (const agent of session.agents) {
@@ -84,7 +87,7 @@ export function sessionToGraph(session: Session, agentCosts: Record<string, Cost
   return { nodes, edges }
 }
 
-function toGraphNode(agent: Agent, agentCosts: Record<string, Cost>): GraphNode {
+function toGraphNode(agent: Agent, agentCosts: SessionDetail['agent_costs']): GraphNode {
   const totalTokens =
     agent.usage.input + agent.usage.output + agent.usage.cache_read + agent.usage.cache_write
   return {

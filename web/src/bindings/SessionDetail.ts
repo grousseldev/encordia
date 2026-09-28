@@ -8,4 +8,9 @@ import type { Session } from "./Session";
  * resolved cost and the session's total, so a UI never re-implements
  * ADR 0002.
  */
-export type SessionDetail = { session: Session, agent_costs: { [key in string]: Cost }, total_cost: Cost, };
+export type SessionDetail = { session: Session, 
+/**
+ * Typed with optional values in TypeScript (spec #46): a front must
+ * treat an agent missing from this map as an unknown cost.
+ */
+agent_costs: { [key in string]?: Cost }, total_cost: Cost, };

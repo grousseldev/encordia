@@ -4,11 +4,12 @@
 import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
 import type { Session } from '../bindings/Session'
+import type { SessionDetail } from '../bindings/SessionDetail'
 import { agentLabel, formatAgentId, formatCost, formatDuration, formatTokens } from '../lib/format'
 
 export interface DetailPanelProps {
   session: Session
-  agentCosts: Record<string, Cost>
+  agentCosts: SessionDetail['agent_costs']
   totalCost: Cost
   sourceName: string
   selectedAgent: Agent | null
@@ -38,7 +39,7 @@ function AgentDetail({
   agent,
 }: {
   session: Session
-  agentCosts: Record<string, Cost>
+  agentCosts: SessionDetail['agent_costs']
   agent: Agent
 }) {
   const parent = session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null
