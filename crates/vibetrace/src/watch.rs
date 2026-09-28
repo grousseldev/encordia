@@ -1,13 +1,18 @@
-//! The batch handling function and the watching loop (ticket #36): pure
-//! Rust, tested with hand-built paths and a hand-built
-//! `std::sync::mpsc` channel, no file-system watcher. `index --watch`
-//! (ticket #37) wires a real watcher's debounced events into the channel
-//! this loop reads from.
+//! The batch handling function (ticket #36) and the watcher setup
+//! (ticket #41's [`start_watching`], shared by `index --watch` and the
+//! future `serve`): [`handle_batch`] is pure Rust, tested with
+//! hand-built paths, no file-system watcher. The loop that reads
+//! debounced batches off `start_watching`'s channel now lives in the
+//! writer thread (`crate::writer`), the Archive's single writer.
 
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use rusqlite::Connection;
 use vibetrace_core::source::SourceAdapter;
 
@@ -19,7 +24,7 @@ use crate::archive::{self, SessionChange};
 /// resolved paths (a symlinked `~/.claude`), Linux reports paths as
 /// watched.
 pub struct WatchedSource {
-    pub adapter: &'static dyn SourceAdapter,
+    pub adapter: &'static (dyn SourceAdapter + Sync),
     pub root: PathBuf,
     pub canonical_root: PathBuf,
 }
@@ -74,24 +79,74 @@ pub fn handle_batch(
     Ok(changes)
 }
 
-/// The watching loop: receives batches of changed paths on `rx`, calls
-/// [`handle_batch`] for each and prints every [`SessionChange`] it
-/// returns on stdout. `for batch in rx` blocks for the next batch and
-/// ends once every [`std::sync::mpsc::Sender`] has been dropped: never in
-/// `index --watch` (the watcher keeps its sender until Ctrl-C kills the
-/// process), but that is how a test drives the loop with a hand-built
-/// channel and sees it return.
-pub fn run(
-    conn: &mut Connection,
-    sources: &[WatchedSource],
-    rx: Receiver<Vec<PathBuf>>,
-) -> Result<()> {
-    for batch in rx {
-        for change in handle_batch(conn, sources, &batch)? {
-            println!("{change}");
+/// A real file-system watcher, alive for as long as watching should
+/// continue (dropping it stops watching).
+pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
+
+/// Starts watching every `adapters` Source whose default root under
+/// `home` exists: for each, canonicalizes the root (macOS reports
+/// resolved paths for a symlinked root, e.g. `~/.claude`) and watches
+/// it recursively. Access events (a file opened or closed without
+/// writing, reported by inotify on Linux) are filtered out before a
+/// batch is sent, so re-indexing the roots never triggers a new batch
+/// every second forever.
+///
+/// Returns the channel debounced path batches arrive on, the debouncer
+/// itself (it must stay alive for the whole watch: dropping it stops
+/// watching), and the [`WatchedSource`]s actually watched. A missing
+/// root is silently skipped (nothing to watch there); no selected
+/// Source having a session directory to watch at all is the error
+/// `index --watch` already gives today. Shared by `index --watch` and
+/// (milestone 2b) `serve`.
+pub fn start_watching(
+    adapters: &[&'static (dyn SourceAdapter + Sync)],
+    home: &Path,
+) -> Result<(Receiver<Vec<PathBuf>>, FsDebouncer, Vec<WatchedSource>)> {
+    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let mut debouncer = new_debouncer(
+        Duration::from_secs(1),
+        None,
+        move |result: DebounceEventResult| match result {
+            Ok(events) => {
+                let paths: Vec<PathBuf> = events
+                    .iter()
+                    .filter(|event| !event.kind.is_access())
+                    .flat_map(|event| event.paths.iter().cloned())
+                    .collect();
+                if !paths.is_empty() {
+                    let _ = tx.send(paths);
+                }
+            }
+            Err(errors) => {
+                for error in errors {
+                    eprintln!("warning: file-system watcher error: {error}");
+                }
+            }
+        },
+    )
+    .context("starting the file-system watcher")?;
+
+    let mut watched = Vec::new();
+    for &adapter in adapters {
+        let root = adapter.default_root(home);
+        if !root.exists() {
+            continue;
         }
+        let canonical_root =
+            fs::canonicalize(&root).with_context(|| format!("cannot watch {}", root.display()))?;
+        debouncer
+            .watch(&root, RecursiveMode::Recursive)
+            .with_context(|| format!("cannot watch {}", root.display()))?;
+        watched.push(WatchedSource {
+            adapter,
+            root,
+            canonical_root,
+        });
     }
-    Ok(())
+    if watched.is_empty() {
+        bail!("no selected Source has a session directory to watch");
+    }
+    Ok((rx, debouncer, watched))
 }
 
 #[cfg(test)]
@@ -299,27 +354,5 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(changes_as_strings(&changes), expected);
-    }
-
-    #[test]
-    fn the_loop_returns_once_every_sender_is_dropped_and_its_batches_land_in_the_archive() {
-        let mut setup = setup();
-        let sources = setup.watched_sources();
-        let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(vec![setup.omp_root.join("some-bucket/some-session.jsonl")])
-            .unwrap();
-        drop(tx);
-
-        run(&mut setup.conn, &sources, rx).unwrap();
-
-        let session_count: i64 = setup
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM sessions WHERE source = 'omp'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(session_count, 2);
     }
 }

@@ -4,16 +4,14 @@ mod archive;
 mod prices;
 mod render;
 mod watch;
+mod writer;
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use notify_debouncer_full::notify::RecursiveMode;
-use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
@@ -34,7 +32,7 @@ impl Source {
     /// `OmpAdapter` and `ClaudeCodeAdapter` are empty structs written as
     /// constants, so `&OmpAdapter` points to a value that never goes away
     /// and can be returned from this function without an owner to keep.
-    fn adapter(self) -> &'static dyn SourceAdapter {
+    fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
         match self {
             Source::Omp => &OmpAdapter,
             Source::ClaudeCode => &ClaudeCodeAdapter,
@@ -197,113 +195,78 @@ fn main() -> Result<()> {
                 fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            let mut conn = archive::open(&db_path)?;
+            let conn = archive::open(&db_path)?;
 
             let sources = match source {
                 Some(source) => vec![source],
                 None => vec![Source::Omp, Source::ClaudeCode],
             };
             let home = dirs::home_dir().context("cannot find the home directory")?;
+            let full_index: Vec<writer::FullIndexSource> = sources
+                .iter()
+                .map(|&source| writer::FullIndexSource {
+                    adapter: source.adapter(),
+                    root: source.adapter().default_root(&home),
+                })
+                .collect();
 
             // With `--watch`, start watching every selected Source's root
             // that exists *before* the full index below, so writes made
-            // during the full index are queued and handled as the loop's
-            // first batch. `debouncer` must stay alive for the whole loop
-            // (dropping it stops watching), so it travels along in
-            // `watch_state` until `watch::run` below.
-            let watch_state = if watch {
-                let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
-                let mut debouncer = new_debouncer(
-                    Duration::from_secs(1),
-                    None,
-                    move |result: DebounceEventResult| match result {
-                        Ok(events) => {
-                            // Access events (a file opened or closed
-                            // without writing, reported by inotify on
-                            // Linux) are skipped: re-indexing reads the
-                            // roots, which would trigger a new batch every
-                            // second forever.
-                            let paths: Vec<PathBuf> = events
-                                .iter()
-                                .filter(|event| !event.kind.is_access())
-                                .flat_map(|event| event.paths.iter().cloned())
-                                .collect();
-                            if !paths.is_empty() {
-                                let _ = tx.send(paths);
-                            }
-                        }
-                        Err(errors) => {
-                            for error in errors {
-                                eprintln!("warning: file-system watcher error: {error}");
-                            }
-                        }
-                    },
-                )
-                .context("starting the file-system watcher")?;
-
-                let mut watched = Vec::new();
-                for &source in &sources {
-                    let adapter = source.adapter();
-                    let root = adapter.default_root(&home);
-                    if !root.exists() {
-                        continue;
-                    }
-                    let canonical_root = fs::canonicalize(&root)
-                        .with_context(|| format!("cannot watch {}", root.display()))?;
-                    debouncer
-                        .watch(&root, RecursiveMode::Recursive)
-                        .with_context(|| format!("cannot watch {}", root.display()))?;
-                    watched.push(watch::WatchedSource {
-                        adapter,
-                        root,
-                        canonical_root,
-                    });
-                }
-                if watched.is_empty() {
-                    bail!("no selected Source has a session directory to watch");
-                }
-                Some((rx, debouncer, watched))
-            } else {
-                None
-            };
-
-            for source in sources {
-                let adapter = source.adapter();
-                let root = adapter.default_root(&home);
-                let counts = if root.exists() {
-                    let (counts, _changes) = archive::index_source(&mut conn, adapter, &root)
-                        .with_context(|| {
-                            format!("indexing {} from {}", adapter.name(), root.display())
-                        })?;
-                    counts
-                } else {
-                    eprintln!(
-                        "warning: {} has no session directory at {}",
-                        adapter.name(),
-                        root.display()
-                    );
-                    archive::IndexCounts::default()
-                };
-                println!(
-                    "{}: {} new, {} updated, {} unchanged, {} skipped",
-                    adapter.name(),
-                    counts.new,
-                    counts.updated,
-                    counts.unchanged,
-                    counts.skipped
-                );
-            }
-            println!("archive: {}", db_path.display());
-
-            if let Some((rx, _debouncer, watched)) = watch_state {
-                let watching = watched
+            // during the full index are queued and handled as the writer
+            // thread's first batch. `_debouncer` must stay alive for the
+            // whole run (dropping it stops watching), so it stays bound
+            // here until the writer thread is joined below. Without
+            // `--watch`, the batch channel is handed over already closed:
+            // the writer thread runs the full index, then ends.
+            let (watched, watching_line, _debouncer, batch_rx) = if watch {
+                let adapters: Vec<&'static (dyn SourceAdapter + Sync)> =
+                    sources.iter().map(|&source| source.adapter()).collect();
+                let (rx, debouncer, watched) = watch::start_watching(&adapters, &home)?;
+                let watching_line = watched
                     .iter()
                     .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
                     .collect::<Vec<_>>()
                     .join(", ");
-                eprintln!("watching {watching}; press Ctrl-C to stop");
-                watch::run(&mut conn, &watched, rx)?;
+                (watched, Some(watching_line), Some(debouncer), rx)
+            } else {
+                let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+                drop(tx);
+                (Vec::new(), None, None, rx)
+            };
+
+            let (events_tx, events_rx) = mpsc::channel();
+            let handle = writer::spawn(conn, full_index, watched, batch_rx, events_tx);
+
+            // Session changes of the full index are never printed here
+            // (they still count towards each Source's line below); once
+            // it is done, `index --watch`'s own changes are.
+            let mut full_index_done = false;
+            for event in events_rx {
+                match event {
+                    writer::WriterEvent::SourceIndexed { source, counts } => {
+                        println!(
+                            "{source}: {} new, {} updated, {} unchanged, {} skipped",
+                            counts.new, counts.updated, counts.unchanged, counts.skipped
+                        );
+                    }
+                    writer::WriterEvent::FullIndexDone => {
+                        println!("archive: {}", db_path.display());
+                        if let Some(watching_line) = &watching_line {
+                            eprintln!("watching {watching_line}; press Ctrl-C to stop");
+                        }
+                        full_index_done = true;
+                    }
+                    writer::WriterEvent::SessionChange(change) => {
+                        if full_index_done {
+                            println!("{change}");
+                        }
+                    }
+                }
             }
+
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("writer thread panicked"))??;
         }
     }
     Ok(())

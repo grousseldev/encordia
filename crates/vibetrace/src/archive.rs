@@ -233,9 +233,9 @@ impl fmt::Display for SessionChangeKind {
 /// One session just added to or updated in the Archive: its Source name
 /// ([`SourceAdapter::name`]), its full session id, and whether it was
 /// new or updated. Returned by [`index_source`] next to [`IndexCounts`];
-/// this is what [`crate::watch::run`] prints during `index --watch`, and
-/// the shape milestone 2b's SSE will reuse. Displayed as
-/// `<source> <session id>: <kind>`.
+/// this is what the writer thread (`crate::writer`) sends as it writes,
+/// what `index --watch` prints, and the shape milestone 2b's SSE will
+/// reuse. Displayed as `<source> <session id>: <kind>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionChange {
     pub source: String,
