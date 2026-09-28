@@ -1,14 +1,16 @@
 // The `/sessions/{source}/{sessionId}` route: the session's Agent graph
-// (spec #46). `?agent=<id>` (read and written here) selects a node; the
-// detail panel that reacts to it lands with #49.
+// (spec #46) with the side panel (spec #49): an agent's full detail when
+// `?agent=<id>` selects a node, else the session summary.
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { AgentGraph } from '../components/AgentGraph'
+import { DetailPanel } from '../components/DetailPanel'
 import { fetchSessionDetail, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
+import { selectAgent as resolveSelectedAgent } from '../lib/selection'
 
 export function SessionPage() {
   const { source, sessionId } = useParams<{ source: string; sessionId: string }>()
@@ -82,18 +84,29 @@ export function SessionPage() {
         </span>
       </header>
 
-      <div className="min-h-0 flex-1">
-        {isPending && <p className="p-8 text-neutral-500">Loading session…</p>}
-        {isError && (
-          <p className="p-8 text-red-600">Could not load this session. Retrying…</p>
-        )}
-        {currentLaidOut && (
-          <AgentGraph
-            graphKey={graphKey}
-            nodes={currentLaidOut.nodes}
-            edges={currentLaidOut.edges}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={selectAgent}
+      <div className="flex min-h-0 flex-1">
+        <div className="min-h-0 flex-1">
+          {isPending && <p className="p-8 text-neutral-500">Loading session…</p>}
+          {isError && (
+            <p className="p-8 text-red-600">Could not load this session. Retrying…</p>
+          )}
+          {currentLaidOut && (
+            <AgentGraph
+              graphKey={graphKey}
+              nodes={currentLaidOut.nodes}
+              edges={currentLaidOut.edges}
+              selectedAgentId={selectedAgentId}
+              onSelectAgent={selectAgent}
+            />
+          )}
+        </div>
+        {data?.found && (
+          <DetailPanel
+            session={data.detail.session}
+            agentCosts={data.detail.agent_costs}
+            totalCost={data.detail.total_cost}
+            sourceName={source ?? '?'}
+            selectedAgent={resolveSelectedAgent(data.detail.session, selectedAgentId)}
           />
         )}
       </div>
