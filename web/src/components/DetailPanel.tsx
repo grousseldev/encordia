@@ -5,7 +5,14 @@ import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
-import { agentLabel, formatAgentId, formatCost, formatDuration, formatTokens } from '../lib/format'
+import {
+  agentLabel,
+  formatAgentId,
+  formatCost,
+  formatDuration,
+  formatTimestamp,
+  formatTokens,
+} from '../lib/format'
 
 export interface DetailPanelProps {
   session: Session
@@ -152,10 +159,6 @@ function Field({ label, value, mono }: { label: string; value: string; mono?: bo
       </span>
     </div>
   )
-}
-
-function formatTimestamp(value: string | null | undefined): string {
-  return value ? new Date(value).toLocaleString() : '?'
 }
 
 /** Earliest agent start / latest agent end, the same definition as the
