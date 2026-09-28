@@ -7,7 +7,7 @@
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 
-export function selectAgent(session: Session, agentId: string | null): Agent | null {
+export function findSelectedAgent(session: Session, agentId: string | null): Agent | null {
   if (agentId === null) return null
   return session.agents.find((agent) => agent.id === agentId) ?? null
 }
