@@ -997,14 +997,21 @@ mod reads {
     /// Every archived session's summary (spec #39), sorted by `started_at`
     /// descending, sessions with no start last, ties broken by Source then
     /// session id (so the order is deterministic). Built from the derived
-    /// tables only (`sessions`, `agents`, `parse_issues`): no full parse. A
-    /// session with no agent still gets a row (nulls, zero counts, an
-    /// unknown total cost).
+    /// tables only (`sessions`, `agents`, `parse_issues`): no full parse, and
+    /// in one read transaction, so every row comes from the same snapshot
+    /// even while the writer thread commits. A session with no agent still
+    /// gets a row (nulls, zero counts, an unknown total cost).
     pub fn list_sessions(
         conn: &Connection,
         prices: Option<&PriceTable>,
     ) -> Result<Vec<SessionSummary>> {
-        let mut stmt = conn
+        // Several SELECTs below: without a transaction each one would see
+        // its own snapshot. Only reads here, so the implicit rollback on
+        // drop is harmless.
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        let mut stmt = tx
             .prepare("SELECT source, session_id, cwd FROM sessions")
             .context("preparing the sessions query")?;
         let sessions: Vec<(String, String, Option<String>)> = stmt
@@ -1015,8 +1022,8 @@ mod reads {
 
         let mut summaries = Vec::with_capacity(sessions.len());
         for (source, session_id, cwd) in sessions {
-            let agents = summary_agent_rows(conn, &source, &session_id)?;
-            let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
+            let agents = summary_agent_rows(&tx, &source, &session_id)?;
+            let parse_issue_count = count_parse_issues(&tx, &source, &session_id)?;
             summaries.push(build_session_summary(
                 source,
                 session_id,
@@ -1177,18 +1184,25 @@ mod reads {
     /// Reads one archived session in full: rebuilds its files from the raw
     /// layer (the existing raw read, main file first) and re-parses them with
     /// `adapter`'s [`SourceAdapter::parse_session`]. This is the read-side
-    /// counterpart of [`rebuild_derived`], usable on its own (a read-only
-    /// connection, no transaction).
+    /// counterpart of [`rebuild_derived`], usable on its own: every raw read
+    /// runs in one read transaction, so the files come from the same
+    /// snapshot even while the writer thread commits.
     pub fn read_session(
         conn: &Connection,
         adapter: &dyn SourceAdapter,
         session_id: &str,
     ) -> Result<SessionReadOutcome> {
         let source = adapter.name();
-        if !session_exists(conn, source, session_id)? {
+        // Several SELECTs below (existence, files, each file's lines):
+        // one transaction keeps them on one snapshot. Only reads here, so
+        // the implicit rollback on drop is harmless.
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        if !session_exists(&tx, source, session_id)? {
             return Ok(SessionReadOutcome::NotArchived);
         }
-        let files = read_archived_files(conn, source, session_id)?;
+        let files = read_archived_files(&tx, source, session_id)?;
         let session = adapter
             .parse_session(&files)
             .with_context(|| format!("re-parsing archived session {source}/{session_id}"))?;
