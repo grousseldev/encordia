@@ -1,16 +1,102 @@
-import { useParams } from 'react-router'
+// The `/sessions/{source}/{sessionId}` route: the session's Agent graph
+// (spec #46). `?agent=<id>` (read and written here) selects a node; the
+// detail panel that reacts to it lands with #49.
 
-// Scaffold for `/sessions/{source}/{sessionId}`: the Agent graph and the
-// detail panel (spec #46) land with the tickets that add the graph model
-// and the selection logic.
+import { useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router'
+import { AgentGraph } from '../components/AgentGraph'
+import { fetchSessionDetail, sessionKeys } from '../lib/api'
+import { sessionToGraph } from '../lib/graph'
+import { layoutGraph, type LaidOutGraph } from '../lib/layout'
+
 export function SessionPage() {
   const { source, sessionId } = useParams<{ source: string; sessionId: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const selectedAgentId = searchParams.get('agent')
+
+  const { data, isPending, isError } = useQuery({
+    queryKey: sessionKeys.detail(source ?? '', sessionId ?? ''),
+    queryFn: () => fetchSessionDetail(source ?? '', sessionId ?? ''),
+    enabled: source !== undefined && sessionId !== undefined,
+  })
+
+  const graphKey = `${source}/${sessionId}`
+  const [laidOut, setLaidOut] = useState<{ key: string; graph: LaidOutGraph } | null>(null)
+  // Stale key (a different session just opened): treated as "not laid out
+  // yet" during render rather than cleared from an effect, so a session
+  // switch never shows through the previous session's graph.
+  const currentLaidOut = laidOut?.key === graphKey ? laidOut.graph : null
+
+  useEffect(() => {
+    if (!data?.found) return
+    let cancelled = false
+    const graph = sessionToGraph(data.detail.session, data.detail.agent_costs)
+    layoutGraph(graph).then((result) => {
+      if (!cancelled) setLaidOut({ key: graphKey, graph: result })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [data, graphKey])
+
+  function selectAgent(agentId: string | null) {
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        if (agentId) {
+          next.set('agent', agentId)
+        } else {
+          next.delete('agent')
+        }
+        return next
+      },
+      { replace: true },
+    )
+  }
+
+  if (data && !data.found) {
+    return (
+      <main className="mx-auto max-w-3xl p-8">
+        <h1 className="text-2xl font-semibold">Session not found</h1>
+        <p className="mt-2 text-neutral-500">
+          No session {sessionId} under source {source}.
+        </p>
+        <p className="mt-4">
+          <Link to="/" className="underline">
+            Back to the session list
+          </Link>
+        </p>
+      </main>
+    )
+  }
 
   return (
-    <main className="mx-auto max-w-3xl p-8">
-      <p className="text-neutral-500">
-        Session {sessionId} ({source})
-      </p>
-    </main>
+    <div className="flex h-screen flex-col">
+      <header className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
+        <Link to="/" className="text-sm underline">
+          ← Sessions
+        </Link>
+        <span className="text-sm text-neutral-500">
+          {source} / {sessionId}
+        </span>
+      </header>
+
+      <div className="min-h-0 flex-1">
+        {isPending && <p className="p-8 text-neutral-500">Loading session…</p>}
+        {isError && (
+          <p className="p-8 text-red-600">Could not load this session. Retrying…</p>
+        )}
+        {currentLaidOut && (
+          <AgentGraph
+            graphKey={graphKey}
+            nodes={currentLaidOut.nodes}
+            edges={currentLaidOut.edges}
+            selectedAgentId={selectedAgentId}
+            onSelectAgent={selectAgent}
+          />
+        )}
+      </div>
+    </div>
   )
 }
