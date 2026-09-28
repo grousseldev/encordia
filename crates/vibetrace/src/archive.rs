@@ -392,21 +392,11 @@ fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<b
     Ok(found.is_some())
 }
 
-/// Lists every session's main file under `root` for `adapter`
-/// ([`SourceAdapter::discover`]): the scan step of indexing, split out
-/// from the indexing step (ticket #36) so a batch during watching can
-/// treat a scan failure — e.g. `root` was deleted — as a per-batch
-/// warning, instead of the fatal error [`index_source`] still raises for
-/// plain `index`.
-pub fn scan_source(adapter: &dyn SourceAdapter, root: &Path) -> Result<Vec<PathBuf>, SourceError> {
-    adapter.discover(root)
-}
-
-/// Indexes an already-scanned list of session main files into `conn`:
-/// the indexing step of [`index_source`], split out (ticket #36) so a
-/// batch during watching can re-index a Source's freshly
-/// [`scan_source`]d files directly, without going through
-/// [`index_source`]'s own scan-failure handling.
+/// Indexes an already-discovered list of session main files
+/// ([`SourceAdapter::discover`]) into `conn`: the indexing step of
+/// [`index_source`], on its own so a batch during watching can treat a
+/// discovery failure (e.g. the root was deleted) as a warning instead of
+/// the error [`index_source`] returns for plain `index`.
 pub fn index_main_paths(
     conn: &mut Connection,
     adapter: &dyn SourceAdapter,
@@ -429,7 +419,7 @@ pub fn index_source(
     adapter: &dyn SourceAdapter,
     root: &Path,
 ) -> Result<(IndexCounts, Vec<SessionChange>)> {
-    let main_paths = scan_source(adapter, root).with_context(|| {
+    let main_paths = adapter.discover(root).with_context(|| {
         format!(
             "scanning {} sessions under {}",
             adapter.name(),

@@ -13,8 +13,8 @@ use vibetrace_core::source::SourceAdapter;
 
 use crate::archive::{self, SessionChange};
 
-/// One Source being watched: its adapter, the root [`archive::scan_source`]
-/// was started with, and that root's canonical path (`fs::canonicalize`,
+/// One Source being watched: its adapter, its root, and that root's
+/// canonical path (`fs::canonicalize`,
 /// computed once when watching starts). A changed path is matched against
 /// both: macOS reports resolved paths (a symlinked `~/.claude`), Linux
 /// reports paths as watched.
@@ -40,7 +40,7 @@ impl WatchedSource {
 /// list), and the batch's [`SessionChange`]s are returned in that order.
 ///
 /// Re-indexing a touched Source is the same two steps as a full index:
-/// [`archive::scan_source`] then [`archive::index_main_paths`], so an
+/// [`SourceAdapter::discover`] then [`archive::index_main_paths`], so an
 /// unchanged session is skipped exactly as `index` skips it (size and
 /// modification time), with no mapping from a changed path to a session.
 /// A scan failure (e.g. the root was deleted) is a warning on stderr:
@@ -57,7 +57,7 @@ pub fn handle_batch(
         if !paths.iter().any(|path| source.matches(path)) {
             continue;
         }
-        let main_paths = match archive::scan_source(source.adapter, &source.root) {
+        let main_paths = match source.adapter.discover(&source.root) {
             Ok(main_paths) => main_paths,
             Err(err) => {
                 eprintln!(
