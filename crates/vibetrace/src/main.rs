@@ -1,5 +1,10 @@
 //! `vibetrace` command line.
 
+// The router built here is only reachable from this module's own tests
+// until ticket #44 wires `AppState` (broadcast sender, shutdown signal)
+// and calls `api::router` from `Command::Serve`.
+#[allow(dead_code)]
+mod api;
 mod archive;
 mod prices;
 mod render;
