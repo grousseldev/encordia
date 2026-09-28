@@ -104,6 +104,38 @@ pub fn resolve_cost(agent: &Agent, prices: Option<&PriceTable>) -> CostResolutio
     }
 }
 
+/// Combines every agent's resolved cost (ADR 0002) into one session total.
+/// An unknown-cost agent counts as 0 towards the sum. The result's kind
+/// tells the whole story: unknown when no agent cost is known, estimated
+/// when at least one known cost is an estimate, recorded when every known
+/// cost is recorded.
+pub fn session_total_cost(resolutions: &[CostResolution]) -> CostResolution {
+    let mut total = 0.0;
+    let mut any_known = false;
+    let mut any_estimated = false;
+    for resolution in resolutions {
+        match resolution {
+            CostResolution::Recorded(cost) => {
+                total += cost;
+                any_known = true;
+            }
+            CostResolution::Estimated(cost) => {
+                total += cost;
+                any_known = true;
+                any_estimated = true;
+            }
+            CostResolution::Unknown => {}
+        }
+    }
+    if !any_known {
+        CostResolution::Unknown
+    } else if any_estimated {
+        CostResolution::Estimated(total)
+    } else {
+        CostResolution::Recorded(total)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +241,45 @@ mod tests {
         assert_eq!(
             resolve_cost(&agent, Some(&table)),
             CostResolution::Estimated(0.001)
+        );
+    }
+
+    #[test]
+    fn session_total_cost_sums_every_agent_when_all_are_recorded() {
+        let resolutions = [
+            CostResolution::Recorded(1.5),
+            CostResolution::Recorded(2.25),
+        ];
+        assert_eq!(
+            session_total_cost(&resolutions),
+            CostResolution::Recorded(3.75)
+        );
+    }
+
+    #[test]
+    fn session_total_cost_is_estimated_when_one_known_cost_is_estimated() {
+        let resolutions = [
+            CostResolution::Recorded(1.0),
+            CostResolution::Estimated(0.5),
+        ];
+        assert_eq!(
+            session_total_cost(&resolutions),
+            CostResolution::Estimated(1.5)
+        );
+    }
+
+    #[test]
+    fn session_total_cost_is_unknown_when_no_agent_cost_is_known() {
+        let resolutions = [CostResolution::Unknown, CostResolution::Unknown];
+        assert_eq!(session_total_cost(&resolutions), CostResolution::Unknown);
+    }
+
+    #[test]
+    fn session_total_cost_counts_unknown_agents_as_zero_and_stays_recorded() {
+        let resolutions = [CostResolution::Recorded(2.0), CostResolution::Unknown];
+        assert_eq!(
+            session_total_cost(&resolutions),
+            CostResolution::Recorded(2.0)
         );
     }
 }

@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost};
+use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::{Agent, Session, Usage};
 
 pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
@@ -24,25 +24,14 @@ pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
         .iter()
         .map(|a| resolve_cost(a, prices))
         .collect();
-    let total_cost: f64 = resolutions
-        .iter()
-        .map(|r| match r {
-            CostResolution::Recorded(cost) | CostResolution::Estimated(cost) => *cost,
-            CostResolution::Unknown => 0.0,
-        })
-        .sum();
-    let any_estimated = resolutions
-        .iter()
-        .any(|r| matches!(r, CostResolution::Estimated(_)));
-    let any_known = resolutions
-        .iter()
-        .any(|r| !matches!(r, CostResolution::Unknown));
-    if !any_known {
-        out.push_str(" · $?");
-    } else if any_estimated {
-        let _ = write!(out, " · ~${total_cost:.4}");
-    } else {
-        let _ = write!(out, " · ${total_cost:.4}");
+    match session_total_cost(&resolutions) {
+        CostResolution::Unknown => out.push_str(" · $?"),
+        CostResolution::Estimated(total_cost) => {
+            let _ = write!(out, " · ~${total_cost:.4}");
+        }
+        CostResolution::Recorded(total_cost) => {
+            let _ = write!(out, " · ${total_cost:.4}");
+        }
     }
     out.push('\n');
 
