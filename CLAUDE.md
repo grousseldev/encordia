@@ -29,6 +29,11 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
   other commands; default archive path is the system data dir). `--watch`
   keeps indexing after the full index, printing each Session change until
   Ctrl-C.
+- `cargo run -- serve [--port 4317] [--source omp|claude-code] [--db <path>] [--prices prices.json]`:
+  full index then watch (like `index --watch`, both sources by default),
+  while serving the Archive read-only on `http://127.0.0.1:<port>`
+  (`GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
+  `GET /api/events` SSE) until Ctrl-C.
 - Web: `cd web && npm run dev | build | lint`.
 - Debug: `RUST_LOG=debug`, `RUST_BACKTRACE=1`.
 

@@ -1,9 +1,5 @@
 //! `vibetrace` command line.
 
-// The router built here is only reachable from this module's own tests
-// until ticket #44 wires `AppState` (broadcast sender, shutdown signal)
-// and calls `api::router` from `Command::Serve`.
-#[allow(dead_code)]
 mod api;
 mod archive;
 mod prices;
@@ -12,11 +8,15 @@ mod watch;
 mod writer;
 
 use std::fs;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc;
+use std::thread;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use tokio::sync::{broadcast, oneshot, watch as watch_channel};
 use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
@@ -93,10 +93,26 @@ enum Command {
         #[command(subcommand)]
         command: PricesCommand,
     },
-    /// Start the local web UI (milestone 2, not implemented yet).
+    /// Keep the Archive up to date (full index, then watch, like `index
+    /// --watch`) while serving it over a local, read-only HTTP API and
+    /// an SSE stream of Session changes on `127.0.0.1:<port>`, until
+    /// Ctrl-C.
     Serve {
+        /// Port to listen on (`127.0.0.1` only, never the network).
         #[arg(long, default_value_t = 4317)]
         port: u16,
+        /// Restrict indexing and watching to one Source (default: both).
+        /// The API always serves the whole Archive regardless.
+        #[arg(long, value_enum)]
+        source: Option<Source>,
+        /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// LiteLLM price table, as `inspect --prices` (default: the
+        /// automatic download/cache; never fatal, just means estimated
+        /// costs are unknown).
+        #[arg(long)]
+        prices: Option<PathBuf>,
     },
     /// Copy every session found on disk into the local Archive, so it
     /// survives the Source's own cleanup. Unlike `sessions`/`inspect`,
@@ -184,36 +200,25 @@ fn main() -> Result<()> {
                 println!("{} model(s) written to {}", table.len(), path.display());
             }
         },
-        Command::Serve { port } => {
-            bail!("`serve` (port {port}) comes with milestone 2, see docs/roadmap.md");
+        Command::Serve {
+            port,
+            source,
+            db,
+            prices,
+        } => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("building the async runtime")?;
+            runtime.block_on(run_serve(port, source, db, prices))?;
         }
         Command::Index { source, db, watch } => {
-            let db_path = match db {
-                Some(path) => path,
-                None => {
-                    let data_dir = dirs::data_dir()
-                        .context("no standard data directory on this system; pass --db <path>")?;
-                    data_dir.join("vibetrace").join("vibetrace.db")
-                }
-            };
-            if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
+            let db_path = resolve_db_path(db)?;
             let conn = archive::open(&db_path)?;
 
-            let sources = match source {
-                Some(source) => vec![source],
-                None => vec![Source::Omp, Source::ClaudeCode],
-            };
+            let sources = selected_sources(source);
             let home = dirs::home_dir().context("cannot find the home directory")?;
-            let full_index: Vec<writer::FullIndexSource> = sources
-                .iter()
-                .map(|&source| writer::FullIndexSource {
-                    adapter: source.adapter(),
-                    root: source.adapter().default_root(&home),
-                })
-                .collect();
+            let full_index = full_index_sources(&sources, &home);
 
             // With `--watch`, start watching every selected Source's root
             // that exists *before* the full index below, so writes made
@@ -284,4 +289,173 @@ fn load_prices(path: &PathBuf) -> Result<PriceTable> {
         .with_context(|| format!("{} is not a LiteLLM price table", path.display()))?;
     tracing::debug!(models = table.len(), "price table loaded");
     Ok(table)
+}
+
+/// The Archive file both `index` and `serve` write to: `--db <path>` if
+/// given, else `<data dir>/vibetrace/vibetrace.db`, its parent directory
+/// created if missing.
+fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
+    let db_path = match db {
+        Some(path) => path,
+        None => {
+            let data_dir = dirs::data_dir()
+                .context("no standard data directory on this system; pass --db <path>")?;
+            data_dir.join("vibetrace").join("vibetrace.db")
+        }
+    };
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    Ok(db_path)
+}
+
+/// `--source` resolved to the Sources to index and watch: both, oh-my-pi
+/// then Claude Code, when omitted. Shared by `index` and `serve`.
+fn selected_sources(source: Option<Source>) -> Vec<Source> {
+    match source {
+        Some(source) => vec![source],
+        None => vec![Source::Omp, Source::ClaudeCode],
+    }
+}
+
+/// `sources`, each resolved to its adapter and default root under
+/// `home`: the writer thread's full-index list. Shared by `index` and
+/// `serve`.
+fn full_index_sources(sources: &[Source], home: &Path) -> Vec<writer::FullIndexSource> {
+    sources
+        .iter()
+        .map(|&source| writer::FullIndexSource {
+            adapter: source.adapter(),
+            root: source.adapter().default_root(home),
+        })
+        .collect()
+}
+
+/// `serve`'s startup and run loop (spec #39 / ticket #44), in the order
+/// the spec fixes: open the Archive's write connection (creating it on
+/// first use); load the price table (never fatal); start watching the
+/// selected Sources exactly as `index --watch` does, *before* the full
+/// index; bind the listener (a taken port is an error naming the
+/// address); print `archive: <path>` and the listening URL; spawn the
+/// writer thread; serve HTTP until Ctrl-C.
+///
+/// A forwarding thread turns writer events into the same output as
+/// `index --watch` (count lines, then the `watching ...` line) and
+/// publishes every `SessionChange` — full index included — to a
+/// `tokio::sync::broadcast` channel `GET /api/events` subscribes to.
+/// Ctrl-C and a writer error both flip the same
+/// `tokio::sync::watch::Sender<bool>`: axum's graceful shutdown awaits
+/// it, and so does every open SSE stream (`crate::api::events`), so
+/// shutdown never waits on a connected browser tab. The writer thread
+/// itself is never joined by the async side (only the forwarding thread
+/// joins it, to learn whether it ended with an error): the process
+/// exits once `axum::serve` returns, and SQLite rolls back whatever
+/// transaction was in flight (WAL).
+async fn run_serve(
+    port: u16,
+    source: Option<Source>,
+    db: Option<PathBuf>,
+    prices_path: Option<PathBuf>,
+) -> Result<()> {
+    let db_path = resolve_db_path(db)?;
+    let conn = archive::open(&db_path)?;
+
+    let prices = match prices_path {
+        Some(path) => Some(load_prices(&path)?),
+        None => prices::load_or_refresh(),
+    };
+
+    let sources = selected_sources(source);
+    let home = dirs::home_dir().context("cannot find the home directory")?;
+    let full_index = full_index_sources(&sources, &home);
+
+    // Watching starts before the full index below, like `index --watch`
+    // (see its own comment): `_debouncer` stays bound here for the whole
+    // run, dropped only when this function returns.
+    let adapters: Vec<&'static (dyn SourceAdapter + Sync)> =
+        sources.iter().map(|&source| source.adapter()).collect();
+    let (batch_rx, _debouncer, watched) = watch::start_watching(&adapters, &home)?;
+    let watching_line = watched
+        .iter()
+        .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot listen on {addr}"))?;
+    println!("archive: {}", db_path.display());
+    println!("listening on http://{addr}");
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let handle = writer::spawn(conn, full_index, watched, batch_rx, events_tx);
+
+    let (changes_tx, _) = broadcast::channel(256);
+    let (shutdown_tx, shutdown_rx) = watch_channel::channel(false);
+
+    // The forwarding thread below sends the writer's final `Result<()>`
+    // here once its event loop ends (the batch channel closed): `serve`
+    // checks it, non-blocking, once `axum::serve` returns, so a writer
+    // error is printed (the default `main`'s `Result<()>` error print)
+    // and exits non-zero, exactly like `index`.
+    let (writer_result_tx, mut writer_result_rx) = oneshot::channel::<Result<()>>();
+    {
+        let changes_tx = changes_tx.clone();
+        let shutdown_tx = shutdown_tx.clone();
+        thread::spawn(move || {
+            for event in events_rx {
+                match event {
+                    writer::WriterEvent::SourceIndexed { source, counts } => println!(
+                        "{source}: {} new, {} updated, {} unchanged, {} skipped",
+                        counts.new, counts.updated, counts.unchanged, counts.skipped
+                    ),
+                    writer::WriterEvent::FullIndexDone => {
+                        eprintln!("watching {watching_line}; press Ctrl-C to stop");
+                    }
+                    writer::WriterEvent::SessionChange(change) => {
+                        let _ = changes_tx.send(change);
+                    }
+                }
+            }
+            let result: Result<()> = match handle.join() {
+                Ok(inner) => inner,
+                Err(_) => Err(anyhow::anyhow!("writer thread panicked")),
+            };
+            let failed = result.is_err();
+            let _ = writer_result_tx.send(result);
+            if failed {
+                let _ = shutdown_tx.send(true);
+            }
+        });
+    }
+
+    {
+        let shutdown_tx = shutdown_tx.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = shutdown_tx.send(true);
+        });
+    }
+
+    let state = api::AppState {
+        db_path: Arc::new(db_path),
+        prices: prices.map(Arc::new),
+        changes: changes_tx,
+        shutdown: shutdown_rx.clone(),
+    };
+    let router = api::router(state);
+
+    let mut axum_shutdown_rx = shutdown_rx;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = axum_shutdown_rx.changed().await;
+        })
+        .await
+        .context("serving HTTP")?;
+
+    if let Ok(Err(err)) = writer_result_rx.try_recv() {
+        return Err(err);
+    }
+    Ok(())
 }

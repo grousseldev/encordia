@@ -128,6 +128,92 @@ work the same way. It runs until you stop it with Ctrl-C: each session is
 written in one transaction, so stopping at any moment never leaves the
 Archive half-written.
 
+## Serve
+
+`vibetrace serve` replaces `index`/`index --watch` with one long-running
+process: the same full index, then watching, while also serving the
+Archive over a local, read-only HTTP API with a Server-Sent Events stream
+of Session changes — this is what milestone 3's web UI reads from.
+
+```sh
+# Full index, then watch, then listen on http://127.0.0.1:4317 (default)
+cargo run -- serve
+
+# Same options as `index`/`inspect`: port, source, archive file, price table
+cargo run -- serve --port 4400 --source claude-code --db /tmp/vibetrace-test.db --prices prices.json
+```
+
+It binds `127.0.0.1` only (never your network), then prints the archive
+path and the URL it listens on, e.g.:
+
+```text
+archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+listening on http://127.0.0.1:4317
+```
+
+While it runs, stdout gets the same per-source count lines as `index` as
+the startup full index finishes each source, and stderr gets the
+`watching ...; press Ctrl-C to stop` line and every warning, exactly like
+`index --watch`. Session changes are not printed: they go to
+`GET /api/events` instead.
+
+**Endpoints:**
+
+- `GET /api/sessions`: every archived session, most recently started
+  first:
+
+  ```json
+  [
+    {
+      "source": "omp",
+      "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f",
+      "cwd": "/Users/demo/code/omp-app",
+      "started_at": "2026-09-20T10:00:00Z",
+      "ended_at": "2026-09-20T10:00:24Z",
+      "main_agent_model": "claude-opus-5-5",
+      "agent_count": 4,
+      "llm_calls": 13,
+      "usage": { "input": 89, "output": 310, "cache_read": 29500, "cache_write": 300 },
+      "cost": { "kind": "recorded", "usd": 0.0015 },
+      "parse_issue_count": 0
+    }
+  ]
+  ```
+
+- `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
+  `claude-code`): the full session, the same JSON as `inspect --json`,
+  plus each agent's resolved cost and the session's total; `404` for an
+  unknown session or source name:
+
+  ```json
+  {
+    "session": { "...": "the inspect --json Session" },
+    "agent_costs": { "01a0d900": { "kind": "recorded", "usd": 0.0013 } },
+    "total_cost": { "kind": "recorded", "usd": 0.0015 }
+  }
+  ```
+
+  A cost's `kind` is `recorded`, `estimated` or `unknown` (`usd` is
+  `null` only for `unknown`), the JSON counterpart of `inspect`'s `$`,
+  `~$` and `$?`.
+
+- `GET /api/events`: `text/event-stream`, one `session-change` event per
+  Session change, including those the startup full index finds:
+
+  ```text
+  event: session-change
+  data: {"source":"omp","session_id":"01a0d900-1a2b-7000-8000-0a0b0c0d0e0f","kind":"updated"}
+  ```
+
+  A `resync` event (`event: resync`, `data: {}`) means your connection
+  fell behind the stream: refetch `/api/sessions` instead of trusting
+  further changes. Idle connections get axum's default keep-alive
+  comments.
+
+Ctrl-C shuts `serve` down gracefully, including any open `/api/events`
+connection. A real Archive error while indexing or watching makes it
+print the error, shut down and exit non-zero, like `index --watch`.
+
 ## Roadmap
 
 1. Index all your history in SQLite.

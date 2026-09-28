@@ -25,7 +25,7 @@ docs/               besoin fonctionnel, architecture
 | Erreurs | anyhow (appli), thiserror (lib) | 0 ✅ |
 | Logs / debug | tracing + tracing-subscriber | 0 ✅ |
 | Tests | insta (snapshots sur les fixtures) | 0 ✅ |
-| Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle depuis le thread principal, une transaction par session. Le thread écrivain unique + channel arrivent au jalon 2b (`vibetrace serve`) ; au jalon 2a, `index --watch` écrit encore depuis le thread principal. Lignes brutes conservées pour pouvoir re-parser | 1 |
+| Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle, une transaction par session. Depuis le jalon 2b (`vibetrace serve`), un thread écrivain unique + channels (`std::sync::mpsc`) est l'unique chemin d'écriture vers l'Archive, partagé par `index`, `index --watch` et `serve` ; chaque lecture (CLI ou API) passe par sa propre connexion lecture seule (WAL). Lignes brutes conservées pour pouvoir re-parser | 1 |
 | Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2b |
 | Surveillance des fichiers | notify + notify-debouncer-full | 2a |
 | Types partagés avec le front | ts-rs | 3 |
