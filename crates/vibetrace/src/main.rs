@@ -218,11 +218,19 @@ fn main() -> Result<()> {
                     None,
                     move |result: DebounceEventResult| match result {
                         Ok(events) => {
-                            let paths = events
+                            // Access events (a file opened or closed
+                            // without writing, reported by inotify on
+                            // Linux) are skipped: re-indexing reads the
+                            // roots, which would trigger a new batch every
+                            // second forever.
+                            let paths: Vec<PathBuf> = events
                                 .iter()
+                                .filter(|event| !event.kind.is_access())
                                 .flat_map(|event| event.paths.iter().cloned())
                                 .collect();
-                            let _ = tx.send(paths);
+                            if !paths.is_empty() {
+                                let _ = tx.send(paths);
+                            }
                         }
                         Err(errors) => {
                             for error in errors {
