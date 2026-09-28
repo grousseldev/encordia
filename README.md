@@ -168,13 +168,13 @@ the startup full index finishes each source, and stderr gets the
       "source": "omp",
       "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f",
       "cwd": "/Users/demo/code/omp-app",
-      "started_at": "2026-09-20T10:00:00Z",
-      "ended_at": "2026-09-20T10:00:24Z",
+      "started_at": "2026-09-20T10:00:02Z",
+      "ended_at": "2026-09-20T10:00:36Z",
       "main_agent_model": "claude-opus-5-5",
       "agent_count": 4,
       "llm_calls": 13,
       "usage": { "input": 89, "output": 310, "cache_read": 29500, "cache_write": 300 },
-      "cost": { "kind": "recorded", "usd": 0.0015 },
+      "cost": { "kind": "recorded", "usd": 0.0014889 },
       "parse_issue_count": 0
     }
   ]
@@ -188,8 +188,12 @@ the startup full index finishes each source, and stderr gets the
   ```json
   {
     "session": { "...": "the inspect --json Session" },
-    "agent_costs": { "01a0d900": { "kind": "recorded", "usd": 0.0013 } },
-    "total_cost": { "kind": "recorded", "usd": 0.0015 }
+    "agent_costs": {
+      "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f": { "kind": "recorded", "usd": 0.001272 },
+      "SmokeOpus": { "kind": "unknown", "usd": null },
+      "...": "one entry per agent"
+    },
+    "total_cost": { "kind": "recorded", "usd": 0.0014889 }
   }
   ```
 
