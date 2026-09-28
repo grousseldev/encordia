@@ -233,8 +233,8 @@ impl fmt::Display for SessionChangeKind {
 /// One session just added to or updated in the Archive: its Source name
 /// ([`SourceAdapter::name`]), its full session id, and whether it was
 /// new or updated. Returned by [`index_source`] next to [`IndexCounts`];
-/// this is the shape milestone 2b's SSE will reuse, and what the
-/// watching loop (a later ticket) prints. Displayed as
+/// this is what [`crate::watch::run`] prints during `index --watch`, and
+/// the shape milestone 2b's SSE will reuse. Displayed as
 /// `<source> <session id>: <kind>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionChange {
@@ -550,7 +550,7 @@ fn skip(counts: &mut IndexCounts, main_path: &Path, reason: &dyn std::fmt::Displ
 /// appended — the common case of a Source appending to a growing
 /// transcript, and the reason re-indexing a long-running session stays
 /// cheap. Anything else (not archived yet, shorter, or a mismatch)
-/// falls back to [`rewrite_raw_file`], exactly today's behaviour.
+/// falls back to [`rewrite_raw_file`].
 fn write_raw_file(
     tx: &Transaction,
     source: &str,

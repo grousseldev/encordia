@@ -14,10 +14,10 @@ use vibetrace_core::source::SourceAdapter;
 use crate::archive::{self, SessionChange};
 
 /// One Source being watched: its adapter, its root, and that root's
-/// canonical path (`fs::canonicalize`,
-/// computed once when watching starts). A changed path is matched against
-/// both: macOS reports resolved paths (a symlinked `~/.claude`), Linux
-/// reports paths as watched.
+/// canonical path (`fs::canonicalize`, computed once when watching
+/// starts). A changed path is matched against both: macOS reports
+/// resolved paths (a symlinked `~/.claude`), Linux reports paths as
+/// watched.
 pub struct WatchedSource {
     pub adapter: &'static dyn SourceAdapter,
     pub root: PathBuf,
@@ -74,18 +74,13 @@ pub fn handle_batch(
     Ok(changes)
 }
 
-/// The watching loop (ticket #36): the concept this ticket introduces is
-/// `std::sync::mpsc`'s [`Receiver`] side. A channel is a queue between a
-/// sender and a receiver, here `Vec<PathBuf>` batches; `for batch in rx`
-/// blocks for the next one and stops once every [`std::sync::mpsc::Sender`]
-/// has been dropped — in real use that never happens (Ctrl-C kills the
-/// process before the watcher's own sender is dropped), but it is what
-/// lets a test drive this loop with a hand-built channel and see it
-/// return.
-///
-/// For each batch, calls [`handle_batch`] and prints every
-/// [`SessionChange`] it returns on stdout, exactly what `index --watch`
-/// (ticket #37) shows while it runs.
+/// The watching loop: receives batches of changed paths on `rx`, calls
+/// [`handle_batch`] for each and prints every [`SessionChange`] it
+/// returns on stdout. `for batch in rx` blocks for the next batch and
+/// ends once every [`std::sync::mpsc::Sender`] has been dropped: never in
+/// `index --watch` (the watcher keeps its sender until Ctrl-C kills the
+/// process), but that is how a test drives the loop with a hand-built
+/// channel and sees it return.
 pub fn run(
     conn: &mut Connection,
     sources: &[WatchedSource],
