@@ -11,7 +11,7 @@ _Décidé le 25/09/2026. Le mainteneur découvre Rust et l'apprend sur ce projet
 ```
 crates/
   vibetrace-core/   bibliothèque : modèle commun, trait SourceAdapter, adaptateurs, prix
-  vibetrace/        binaire CLI (clap) ; plus tard serveur axum + front embarqué
+  vibetrace/        binaire CLI (clap), API axum (REST + SSE) et front web embarqué (rust-embed)
 web/                interface React + Vite + TypeScript
 fixtures/           sessions synthétiques/anonymisées pour les tests
 docs/               besoin fonctionnel, architecture
