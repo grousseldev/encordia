@@ -33,7 +33,11 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 2. Surveillance live + API axum + SSE (`vibetrace serve`). Deux features successives, l'indexation live d'abord.
    - [x] 2a indexation live : `vibetrace index --watch` (notify + debounce), ajout incrémental des lignes brutes par offset avec vérification de la dernière ligne, Session changes affichés
    - [x] 2b `vibetrace serve` : API axum en lecture sur l'archive, SSE des Session changes, thread écrivain + channel
-3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
+3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs). Trois features successives.
+   - [ ] 3a liste des sessions, graph d'agents (React Flow + ELK.js), panneau de détail sur les données déjà exposées (stats, appels d'outils sans arguments ni résultats), live via SSE, front embarqué dans le binaire (`rust-embed`), types partagés (`ts-rs`)
+   - [ ] 3b prompts, réponses et appels d'outils complets (arguments, résultats, erreurs)
+   - [ ] 3c diffs reconstruits depuis les appels d'outils Edit/Write
+   - [ ] Questions ouvertes : statut live de chaque agent dans le graph (en cours, terminé, en erreur, comme une exécution de pipeline de CI) quand une Source donne un signal fiable ; tests e2e (Playwright) quand l'interface grossira
 4. Tableau de bord multi-sessions + chemin critique.
 5. **Templates de workflow** : une équipe versionne dans son repo un template YAML qui décrit son workflow d'agents : les étapes avec, pour chacune, la Source, le modèle, l'effort et les skills ; leurs dépendances et leur parallélisme ; les étapes interactives (validation de l'utilisateur) ou autonomes ; les entrées/sorties passées d'une étape à l'autre. vibetrace l'affiche sous forme de graph. Premier pas vers le cap du projet : mesurer et optimiser le coût d'exécution d'un workflow d'équipe. Le template reste optionnel : une session sans template s'observe comme avant.
    - [ ] format du template et validation, avec le workflow `/feature` de ce repo comme cas de référence

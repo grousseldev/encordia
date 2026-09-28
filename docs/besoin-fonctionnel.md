@@ -16,7 +16,7 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 - **Stats par agent** : tokens (input, output, cache read/write), durée, coût.
 - **Coût** : afficher les deux — l'équivalent au tarif API et la consommation du quota d'abonnement.
 - **Analyse** : dashboard multi-sessions (par projet, jour, modèle, outil) + chemin critique (timeline ou flame graph de ce qui a le plus ralenti ou coûté).
-- **Format** : commande qui lance un serveur localhost, interface dans le navigateur.
+- **Format** : commande qui lance un serveur localhost, interface dans le navigateur. Une commande pour installer vibetrace, une commande pour le lancer.
 - **Stockage** : tout est conservé localement (SQLite), sans limite ni masquage.
 - **Public** : projet open source, donc packaging, doc et architecture par adaptateurs à soigner.
 
