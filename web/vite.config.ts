@@ -3,8 +3,8 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
 // In dev, the UI runs on Vite's server and calls the Rust server
-// (`vibetrace serve`, milestone 2) through this proxy.
-// In production, the built files are embedded in the Rust binary.
+// (`vibetrace serve`) through this proxy; in production, the front is
+// built (`npm run build`) and embedded in the Rust binary instead.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {

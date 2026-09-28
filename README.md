@@ -157,6 +157,11 @@ the startup full index finishes each source, and stderr gets the
 `index --watch`. Session changes are not printed: they go to
 `GET /api/events` instead.
 
+Open the printed URL in a browser for the web UI: a session list, each
+session's Agent graph, and a detail panel showing the selected agent's
+model, tokens, cost and tool calls — it refreshes live as `serve` indexes
+new activity.
+
 **Endpoints:**
 
 - `GET /api/sessions`: every archived session, most recently started
@@ -230,14 +235,28 @@ Later: re-run a subagent with an edited prompt, control a running agent.
 ## Development
 
 ```sh
-cargo test              # Rust tests (snapshot tests use insta)
+cargo test              # Rust tests (snapshot tests use insta); also
+                         # regenerates the ts-rs bindings in web/src/bindings/
 cargo insta review      # accept snapshot changes (cargo install cargo-insta)
 cargo clippy --all-targets
-cd web && npm install && npm run dev   # web UI (placeholder for now)
 ```
 
+Front loop: run the server, then Vite's dev server against it (it proxies
+`/api` there, see `web/vite.config.ts`), and run the front's own tests:
+
+```sh
+cargo run -- serve                     # http://127.0.0.1:4317
+cd web && npm install && npm run dev   # http://127.0.0.1:5173
+cd web && npm test                     # Vitest
+```
+
+A release build needs a built front first: `npm ci && npm run build` in
+`web/`, before `cargo build --release` embeds `web/dist` into the binary
+(a debug build works without it, serving a placeholder page instead).
+
 Layout: `crates/vibetrace-core` (model + source adapters), `crates/vibetrace`
-(CLI), `web/` (React UI), `fixtures/` (test sessions), `docs/` (design notes, in French).
+(CLI, HTTP API, embedded front), `web/` (React UI), `fixtures/` (test
+sessions), `docs/` (design notes, in French).
 
 ## Privacy
 
