@@ -10,7 +10,7 @@ import { DetailPanel } from '../components/DetailPanel'
 import { fetchSessionDetail, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
-import { selectAgent as resolveSelectedAgent } from '../lib/selection'
+import { findSelectedAgent } from '../lib/selection'
 
 export function SessionPage() {
   const { source, sessionId } = useParams<{ source: string; sessionId: string }>()
@@ -60,9 +60,7 @@ export function SessionPage() {
     [setSearchParams],
   )
 
-  const selectedAgent = data?.found
-    ? resolveSelectedAgent(data.detail.session, selectedAgentId)
-    : null
+  const selectedAgent = data?.found ? findSelectedAgent(data.detail.session, selectedAgentId) : null
   const selectionIsStale = data?.found === true && selectedAgentId !== null && selectedAgent === null
 
   // An `?agent=` naming no agent of the session (a stale link, or an agent
