@@ -71,6 +71,10 @@ _Avoid_: peers, batch (a batch is one spawn call, siblings may come from several
 The identifier a source gives an agent, unique within a session. Hex and UUID ids are shortened when displayed; other ids (oh-my-pi dotted ids) are displayed in full.
 _Avoid_: agent name (that is the description)
 
+**Agent graph**:
+The view of a session where each agent is a node linked to the agent that spawned it.
+_Avoid_: tree view, flow
+
 ### Fixtures
 
 **Real fixture**:
