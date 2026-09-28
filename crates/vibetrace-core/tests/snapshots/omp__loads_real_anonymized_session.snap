@@ -463,6 +463,7 @@ agents:
         name: wait
         is_error: false
         started_at: "2026-09-26T14:45:53.139Z"
+    timeline: []
   - id: CodeMap
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
@@ -608,6 +609,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:54:35.280Z"
+    timeline: []
   - id: Grill
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01URZ5YYHZQpVCgKYE7EyLCZ
@@ -781,6 +783,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:39:32.155Z"
+    timeline: []
   - id: NestedProbe
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01Cm1gvQ4P3yZMhYL3LS8XX9
@@ -826,6 +829,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:57:39.733Z"
+    timeline: []
   - id: NestedProbe.NestedChild
     parent_id: NestedProbe
     spawned_by_tool_call: toolu_01Y55mNJCjBZT4C3CyiBLMdw
@@ -847,6 +851,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:56:50.483Z"
+    timeline: []
   - id: OmpFormat
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01VzsH5YJ6ke3m3ExcmfToxS
@@ -956,6 +961,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:55:53.627Z"
+    timeline: []
   - id: Phase0Preflight
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_012VPpPdXv8xHTtNTnB2mLaN
@@ -993,6 +999,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:49:59.576Z"
+    timeline: []
   - id: Phase0PreflightRetry
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01M65SQUsE1PgzB2EmQUwiGn
@@ -1026,6 +1033,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:51:23.358Z"
+    timeline: []
   - id: Phase2Spec
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_019dc3J4zcdvLF3iAqkA8F85
@@ -1207,6 +1215,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T20:26:13.586Z"
+    timeline: []
   - id: Phase3Tickets
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_016RN9rKXQehd5QKz3QqQZnp
@@ -1428,6 +1437,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T20:36:28.042Z"
+    timeline: []
   - id: Phase4Branch
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01CvzYQ4tzxCnEnoomgnMZfG
@@ -1473,6 +1483,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T20:37:06.654Z"
+    timeline: []
   - id: Preflight
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01MrmznQfA5rEDXxK3f4D5Ac
@@ -1514,6 +1525,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T15:33:06.114Z"
+    timeline: []
   - id: Ticket10
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01Uyqw4ex5TRDW1QPmwQzyPi
@@ -1895,6 +1907,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-26T14:24:52.722Z"
+    timeline: []
   - id: Ticket11
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01RthYbQETCLnMNpckrr8doa
@@ -2168,6 +2181,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-26T14:37:37.061Z"
+    timeline: []
   - id: Ticket12
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01L5DXnqExLMnj1zQ8DzLBPR
@@ -2389,6 +2403,7 @@ agents:
         name: bash
         is_error: false
         started_at: "2026-09-26T14:46:23.357Z"
+    timeline: []
   - id: Ticket8
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_01UzoVNkSN22dRmSQe1CMZfW
@@ -2678,6 +2693,7 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-25T21:00:07.609Z"
+    timeline: []
   - id: Ticket9
     parent_id: 01a0d931-8e47-76b9-bc48-30070a3bd400
     spawned_by_tool_call: toolu_019nmNtT4hBjqrFzxscFTDAn
@@ -3071,4 +3087,5 @@ agents:
         name: yield
         is_error: false
         started_at: "2026-09-26T14:06:32.094Z"
+    timeline: []
 issues: []

@@ -35,6 +35,7 @@ agents:
         name: task
         is_error: false
         started_at: "2026-09-20T10:00:20Z"
+    timeline: []
   - id: DemoSubagent
     parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
     spawned_by_tool_call: toolu_task1
@@ -56,6 +57,7 @@ agents:
         name: task
         is_error: false
         started_at: "2026-09-20T10:00:22Z"
+    timeline: []
   - id: DemoSubagent.NestedChild
     parent_id: DemoSubagent
     spawned_by_tool_call: toolu_task2
@@ -77,6 +79,7 @@ agents:
         name: read
         is_error: false
         started_at: "2026-09-20T10:00:33Z"
+    timeline: []
   - id: SmokeOpus
     parent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
     spawned_by_tool_call: toolu_task1
@@ -98,4 +101,5 @@ agents:
         name: bash
         is_error: false
         started_at: "2026-09-20T10:00:22Z"
+    timeline: []
 issues: []

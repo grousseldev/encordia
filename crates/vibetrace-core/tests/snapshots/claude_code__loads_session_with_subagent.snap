@@ -31,6 +31,7 @@ agents:
         name: Edit
         is_error: false
         started_at: "2026-09-20T10:01:15Z"
+    timeline: []
   - id: a1b2c3d4
     parent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
     spawned_by_tool_call: toolu_task1
@@ -60,6 +61,7 @@ agents:
         name: Agent
         is_error: false
         started_at: "2026-09-20T10:00:35Z"
+    timeline: []
   - id: e5f6a7b8
     parent_id: a1b2c3d4
     spawned_by_tool_call: toolu_nested1
@@ -77,4 +79,5 @@ agents:
       cache_write: 0
     recorded_cost: ~
     tool_calls: []
+    timeline: []
 issues: []

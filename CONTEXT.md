@@ -75,6 +75,28 @@ _Avoid_: agent name (that is the description)
 The view of a session where each agent is a node linked to the agent that spawned it.
 _Avoid_: tree view, flow
 
+### Agent content
+
+**Timeline**:
+The chronological sequence of an agent's prompts, replies, thinking, tool calls and tool results, in session file order, including abandoned branches and compaction summaries.
+_Avoid_: transcript (that is one agent's file), conversation, history, messages
+
+**Prompt**:
+Text given to an agent: what the user typed to the main agent, or the task a parent agent gave a subagent.
+_Avoid_: user message, input, query
+
+**Reply**:
+Text a model wrote back in an LLM call, as shown to the user; thinking is not part of the reply.
+_Avoid_: answer, response, assistant message, completion
+
+**Tool call**:
+One request by an agent to run a tool, with the arguments it passed.
+_Avoid_: tool use, function call, action
+
+**Tool result**:
+What a tool call returned to the agent; an error result carries the error text.
+_Avoid_: tool output, tool response
+
 ### Fixtures
 
 **Real fixture**:

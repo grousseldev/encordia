@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ts-rs = { version = "12", features = ["chrono-impl"] }
+ts-rs = { version = "12", features = ["chrono-impl", "serde-json-impl"] }
 ureq = "3"
 
 # dev
