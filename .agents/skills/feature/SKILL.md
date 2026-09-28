@@ -42,7 +42,20 @@ For each task other than phase 1:
 1. **Spawn** the agent by its name (`feature-opus` / `feature-sonnet`), with a
    task message holding only: the phase (and ticket) to run, the feature idea
    or the issue numbers, the branch, and the handoff block of the previous
-   task. Nothing else from this conversation.
+   task. Nothing else from this conversation. Give the spawn a **task
+   label** (omp: the task `name`; Claude Code: the `description`), so
+   vibetrace shows readable nodes:
+
+   - Shape: `P<phase><Phase>[<issue>][R<attempt>]`, letters and digits only.
+     No `.` (omp's agent-id hierarchy separator), no `#` (breaks
+     `agent://<id>`), no `-` (omp's duplicate suffix), no space. Same string
+     in both harnesses.
+   - Labels: `P0Preflight`, `P2Spec`, `P3Tickets`, `P4Branch`,
+     `P5Implement<issue>` (the ticket's issue number, e.g. `P5Implement42`),
+     `P6Review`, `P7PR`, `P8WrapUp`.
+   - Re-running a task with a new agent (crash, `/feature resume`): append
+     `R2`, `R3`… (`P5Implement42R2`). Relaying a message to the same agent
+     (step 2) keeps its label.
 2. **Relay.** Subagents cannot talk to the maintainer. When the agent ends its
    run with a message for the maintainer, show it verbatim and wait. Send the
    maintainer's answer back unchanged to that same agent, so it resumes with
@@ -69,6 +82,9 @@ This section is for the `feature-opus` / `feature-sonnet` agents.
 - When a skill makes you spawn sub-agents (grilling fact-finding, the two
   review axes), run them on your own model (`claude-opus-5-5` or
   `claude-sonnet-5`) if the harness lets you choose; otherwise they inherit.
+  Give each one a short CamelCase role label (omp: the task `name`; Claude
+  Code: the `description`), e.g. `ScoutParsers`, `ReviewSecurity`: letters
+  and digits only, no phase prefix.
 - Return `TASK DONE` only after the maintainer approved your gate, in this
   shape:
 

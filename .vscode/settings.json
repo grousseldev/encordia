@@ -1,4 +1,5 @@
 {
   "rust-analyzer.check.command": "clippy",
-  "editor.formatOnSave": true
+  "editor.formatOnSave": true,
+  "files.watcherExclude": { "**/target/**": true, "web/dist/**": true }
 }
