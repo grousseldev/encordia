@@ -1,6 +1,6 @@
 ---
 name: feature
-description: "Drive a new vibetrace feature end to end: grill the idea, write a spec issue, split it into tickets, implement ticket by ticket in pedagogical pair mode (TDD, one Rust concept at a time), review, open a PR. Use when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
+description: "Drive a new vibetrace feature end to end: grill the idea, write a spec issue, split it into tickets, implement ticket by ticket (TDD), review, open a PR. Use when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
 disable-model-invocation: true
 ---
 
@@ -113,7 +113,7 @@ Grill until these are settled:
 - which `SourceAdapter` / model types are touched
 - the test seams (prefer existing ones: the `inspect` CLI output and insta
   snapshots on `fixtures/` are the highest seam today)
-- whether a new crate or Rust concept is needed (max one per ticket)
+- whether a new crate is needed
 
 Record new terms in `CONTEXT.md`, decisions in `docs/adr/`.
 
@@ -126,8 +126,6 @@ full list of decisions as handoff: the spec agent never sees this grill.
 Follow `.agents/skills/to-spec/SKILL.md`. Overrides:
 - There is no conversation to synthesise: work from the Grill handoff,
   `CONTEXT.md` and `docs/adr/`.
-- Add a section `## Rust concepts introduced` listing each new concept or
-  crate and why it is needed.
 - Label the issue `enhancement` + `ready-for-agent`.
 
 **Gate 2:** give the issue link, ask the maintainer to read it on GitHub and
@@ -136,8 +134,6 @@ approve or comment.
 ## Phase 3: Tickets
 
 Follow `.agents/skills/to-tickets/SKILL.md` on the spec issue. Overrides:
-- Each ticket introduces **at most one** new Rust concept or crate; name it in
-  the ticket body under `**New concept:**`.
 - Each ticket must keep `cargo fmt`, clippy and tests green on its own.
 - Create tickets as GitHub sub-issues of the spec when possible.
 
@@ -148,28 +144,22 @@ in dependency order.
 
 `git switch -c feat/<spec-number>-<slug>` from an up-to-date `main`.
 
-## Phase 5: Implement, one ticket per task (pair mode)
+## Phase 5: Implement, one ticket per task
 
 Follow `.agents/skills/implement/SKILL.md` + the `tdd` skill, with these
 overrides, for the one ticket of your task:
 
-1. **Announce**: ticket title, what it delivers, the new Rust concept (if any)
-   explained in 3-5 plain French sentences with a tiny example.
-2. **Ask who types**: "je code ou tu codes ?". If the maintainer codes, act
-   as reviewer and guide: give hints, not the full solution, unless asked.
-3. **Red**: write the failing test at an agreed seam, run it, show the
-   failure.
-4. **Green**: minimal code to pass. Every compiler or clippy error: quote it,
-   explain it in plain French, then fix. Respect the `CLAUDE.md` Rust rules
+1. **Red**: write the failing test at the seam chosen in the spec, run it,
+   show the failure.
+2. **Green**: minimal code to pass. Respect the `CLAUDE.md` Rust rules
    (owned data, `.clone()` ok, no lifetimes in structs, threads + channels).
-5. **Checks**: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
+3. **Checks**: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
    `cargo test`. If `web/` changed: `npm run lint && npm run build` in `web/`.
    New snapshots: show them and let the maintainer accept with
    `cargo insta review`.
-6. **Commit** on the feature branch (Conventional Commits, `Refs #<ticket>`).
-7. **Gate 5.n**: recap in French: what changed (files, key functions), the
-   concept learned, one question to check understanding (optional to
-   answer). Return `TASK DONE` once the maintainer says "suivant".
+4. **Commit** on the feature branch (Conventional Commits, `Refs #<ticket>`).
+5. **Gate 5.n**: recap in French: what changed (files, key functions).
+   Return `TASK DONE` once the maintainer says "suivant".
 
 ## Phase 6: Review
 
@@ -178,13 +168,33 @@ spec issue as spec source. Present both axes. For each finding, propose a fix
 and ask; apply
 only accepted ones, each as its own commit, checks re-run.
 
-**Gate 6:** "on ouvre la PR ?"
+**Manual test checklist.** Once every accepted fix is applied, give the
+maintainer a short list of manual checks (in French) so he can see the
+feature working before the PR. Keep it quick, not exhaustive:
+
+- 3 to 6 steps, a few minutes in total. Nominal path first, then at most one
+  or two edge cases if they are cheap to trigger.
+- Each step: one copy-pastable action (`cargo run -- ...` on a file in
+  `fixtures/` or on the maintainer's own sessions, `cd web && npm run dev` +
+  the page to open and what to click) and the expected result (what to see
+  in the output or the UI).
+- Skip what is costly to set up by hand (rare formats, races, long
+  `--watch` scenarios): say in one line that it is covered by automated
+  tests. If the feature has no visible surface (pure refactor), give the one
+  command that shows the behaviour is unchanged.
+
+If a manual check fails, treat it like a review finding: propose a fix,
+apply it as its own commit once accepted, re-run the checks, update the list.
+
+**Gate 6:** the checklist, then "on ouvre la PR ?". The handoff carries the
+checklist, for the PR test plan.
 
 ## Phase 7: PR
 
 Ask before pushing. Then `git push -u origin HEAD` and `gh pr create` with:
 title in Conventional Commits style, body = summary, `Closes #<ticket>` for
-each ticket, `Refs #<spec>`, test plan. Report CI status. The maintainer
+each ticket, `Refs #<spec>`, test plan (the phase 6 manual checklist,
+translated to English, as a task list). Report CI status. The maintainer
 merges; never enable auto-merge.
 
 ## Phase 8: Wrap-up

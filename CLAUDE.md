@@ -9,14 +9,11 @@ then oh-my-pi) and shows agents/subagents as a graph with tokens, duration and
 cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 `docs/architecture.md`; milestones and their status: `docs/roadmap.md`.
 
-## The maintainer is learning Rust
-- Talk to him in French. Code, comments, commit messages and README stay in English.
-- When the compiler or clippy complains, explain the error in plain words
-  before fixing it. Prefer a fix he can understand over a clever one.
+## Conventions
+- Talk to the maintainer in French. Code, comments, commit messages and README stay in English.
 - Keep the Rust simple: owned data (`String`, `Vec`), `.clone()` is fine,
   no lifetimes in structs, no advanced generics or macros, threads + channels
   rather than shared state.
-- Introduce one new concept or crate at a time, and say which one.
 
 ## Commands
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
@@ -37,7 +34,7 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 
 ## Workflow
 New features go through `/feature` (see `docs/workflow.md`): grill, spec issue,
-tickets, pair-mode implementation ticket by ticket, review, PR. Stop at every
+tickets, implementation ticket by ticket, review, PR. Stop at every
 gate and wait for the maintainer.
 
 ## Agent skills

@@ -10,13 +10,15 @@ sauf l'étape 1 (Grill) qui reste dans la conversation principale.
   0. Preflight      état du repo, tests verts sur main                      feature-sonnet
   1. Grill          grilling + domain-modeling → CONTEXT.md, docs/adr/      conversation principale ⏸ validation
   2. Spec           to-spec → issue GitHub (enhancement, ready-for-agent)   feature-opus   ⏸ relecture sur GitHub
-  3. Tickets        to-tickets → sous-issues, 1 concept Rust max / ticket   feature-sonnet ⏸ validation du découpage
+  3. Tickets        to-tickets → sous-issues                                feature-sonnet ⏸ validation du découpage
   4. Branche        feat/<n°spec>-<slug>                                    feature-sonnet
-  5. Implémentation un agent par ticket, en binôme :                        feature-sonnet
-       annonce du concept → "je code ou tu codes ?" → test rouge → vert
+  5. Implémentation un agent par ticket :                                   feature-sonnet
+       test rouge → vert
        → fmt / clippy / test → commit (Refs #ticket)                                      ⏸ "suivant"
-  6. Review         code-review (axes Standards + Spec)                     feature-opus   ⏸ "on ouvre la PR ?"
-  7. PR             push + gh pr create (Closes #tickets, Refs #spec), CI   feature-sonnet
+  6. Review         code-review (axes Standards + Spec), corrections        feature-opus
+       → liste de tests manuels rapides (commandes + résultat attendu)                   ⏸ "on ouvre la PR ?"
+  7. PR             push + gh pr create (Closes #tickets, Refs #spec,       feature-sonnet
+                    test plan = la liste de tests manuels), CI
   8. Clôture        mise à jour des jalons dans docs/roadmap.md             feature-sonnet
 ```
 

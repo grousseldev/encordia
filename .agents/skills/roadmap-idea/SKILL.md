@@ -88,9 +88,8 @@ Rate each axis in one line, with the evidence behind it:
   and MVP of `docs/besoin-fonctionnel.md` (live graph, replay, tokens,
   duration, cost per agent). An idea listed under "Hors besoin exprimé" or V2
   is low value for now unless the maintainer says the need changed.
-- **Complexité** (S / M / L): new crates, new Rust concepts for the
-  maintainer (he is learning Rust: each new concept counts), modules touched,
-  uncertainty on a session format that is not a stable API.
+- **Complexité** (S / M / L): new crates, modules touched, uncertainty on a
+  session format that is not a stable API.
 - **Dépendances**: which milestones it needs first, and which planned
   milestones it would simplify, de-risk or make obsolete.
 
