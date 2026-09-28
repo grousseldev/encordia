@@ -228,16 +228,10 @@ fn main() -> Result<()> {
             // here until the writer thread is joined below. Without
             // `--watch`, the batch channel is handed over already closed:
             // the writer thread runs the full index, then ends.
-            let (watched, watching_line, _debouncer, batch_rx) = if watch {
-                let adapters: Vec<&'static (dyn SourceAdapter + Sync)> =
-                    sources.iter().map(|&source| source.adapter()).collect();
-                let (rx, debouncer, watched) = watch::start_watching(&adapters, &home)?;
-                let watching_line = watched
-                    .iter()
-                    .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (watched, Some(watching_line), Some(debouncer), rx)
+            let (watched, watching, _debouncer, batch_rx) = if watch {
+                let (rx, debouncer, watched) = watch::start_watching(&adapters(&sources), &home)?;
+                let watching = watching_line(&watched);
+                (watched, Some(watching), Some(debouncer), rx)
             } else {
                 let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
                 drop(tx);
@@ -254,15 +248,12 @@ fn main() -> Result<()> {
             for event in events_rx {
                 match event {
                     writer::WriterEvent::SourceIndexed { source, counts } => {
-                        println!(
-                            "{source}: {} new, {} updated, {} unchanged, {} skipped",
-                            counts.new, counts.updated, counts.unchanged, counts.skipped
-                        );
+                        println!("{}", count_line(source, &counts));
                     }
                     writer::WriterEvent::FullIndexDone => {
                         println!("archive: {}", db_path.display());
-                        if let Some(watching_line) = &watching_line {
-                            eprintln!("watching {watching_line}; press Ctrl-C to stop");
+                        if let Some(watching) = &watching {
+                            eprintln!("{watching}");
                         }
                         full_index_done = true;
                     }
@@ -331,6 +322,34 @@ fn full_index_sources(sources: &[Source], home: &Path) -> Vec<writer::FullIndexS
         .collect()
 }
 
+/// `sources`, each resolved to its adapter: what
+/// [`watch::start_watching`] watches. Shared by `index --watch` and
+/// `serve`.
+fn adapters(sources: &[Source]) -> Vec<&'static (dyn SourceAdapter + Sync)> {
+    sources.iter().map(|&source| source.adapter()).collect()
+}
+
+/// One Source's line once its full index is done, printed on stdout by
+/// `index` and `serve`.
+fn count_line(source: &str, counts: &archive::IndexCounts) -> String {
+    format!(
+        "{source}: {} new, {} updated, {} unchanged, {} skipped",
+        counts.new, counts.updated, counts.unchanged, counts.skipped
+    )
+}
+
+/// The line printed on stderr once the full index is done and watching
+/// takes over, naming every watched Source and its root. Shared by
+/// `index --watch` and `serve`.
+fn watching_line(watched: &[watch::WatchedSource]) -> String {
+    let sources = watched
+        .iter()
+        .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("watching {sources}; press Ctrl-C to stop")
+}
+
 /// `serve`'s startup and run loop (spec #39 / ticket #44), in the order
 /// the spec fixes: open the Archive's write connection (creating it on
 /// first use); load the price table (never fatal); start watching the
@@ -372,14 +391,8 @@ async fn run_serve(
     // Watching starts before the full index below, like `index --watch`
     // (see its own comment): `_debouncer` stays bound here for the whole
     // run, dropped only when this function returns.
-    let adapters: Vec<&'static (dyn SourceAdapter + Sync)> =
-        sources.iter().map(|&source| source.adapter()).collect();
-    let (batch_rx, _debouncer, watched) = watch::start_watching(&adapters, &home)?;
-    let watching_line = watched
-        .iter()
-        .map(|w| format!("{} ({})", w.adapter.name(), w.root.display()))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (batch_rx, _debouncer, watched) = watch::start_watching(&adapters(&sources), &home)?;
+    let watching = watching_line(&watched);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -406,13 +419,10 @@ async fn run_serve(
         thread::spawn(move || {
             for event in events_rx {
                 match event {
-                    writer::WriterEvent::SourceIndexed { source, counts } => println!(
-                        "{source}: {} new, {} updated, {} unchanged, {} skipped",
-                        counts.new, counts.updated, counts.unchanged, counts.skipped
-                    ),
-                    writer::WriterEvent::FullIndexDone => {
-                        eprintln!("watching {watching_line}; press Ctrl-C to stop");
+                    writer::WriterEvent::SourceIndexed { source, counts } => {
+                        println!("{}", count_line(source, &counts));
                     }
+                    writer::WriterEvent::FullIndexDone => eprintln!("{watching}"),
                     writer::WriterEvent::SessionChange(change) => {
                         let _ = changes_tx.send(change);
                     }
