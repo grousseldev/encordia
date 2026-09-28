@@ -27,11 +27,11 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 1. Indexation de tout l'historique dans SQLite + téléchargement/cache de la table de prix. Deux features successives, la table de prix d'abord.
    - [x] table de prix : téléchargement automatique depuis LiteLLM (`ureq`) si le cache est absent ou a plus de 7 jours, `vibetrace prices update` pour forcer, cache dans `dirs::cache_dir()/vibetrace/`, jamais fatal hors ligne, `--prices` reste une surcharge
    - [x] archive SQLite (ADR 0003) : lignes brutes = vérité, tables normalisées dérivées (modèle actuel, usage par agent), coût estimé jamais stocké
-   - [x] `vibetrace index` : les deux sources par défaut, `--source` pour restreindre ; réindexation d'une session entière si taille ou mtime a changé (l'incrémental par offset vient au jalon 2)
-   - [x] écritures séquentielles, une transaction par session ; le thread écrivain + channel arrive au jalon 2 avec le watcher
+   - [x] `vibetrace index` : les deux sources par défaut, `--source` pour restreindre ; réindexation d'une session entière si taille ou mtime a changé (l'incrémental par offset est arrivé avec le jalon 2a)
+   - [x] écritures séquentielles, une transaction par session ; le thread écrivain + channel arrive avec le jalon 2b
    - [x] base dans `dirs::data_dir()/vibetrace/vibetrace.db`, option `--db`
 2. Surveillance live + API axum + SSE (`vibetrace serve`). Deux features successives, l'indexation live d'abord.
-   - [ ] 2a indexation live : `vibetrace index --watch` (notify + debounce), ajout incrémental des lignes brutes par offset avec vérification de la dernière ligne, Session changes affichés
+   - [x] 2a indexation live : `vibetrace index --watch` (notify + debounce), ajout incrémental des lignes brutes par offset avec vérification de la dernière ligne, Session changes affichés
    - [ ] 2b `vibetrace serve` : API axum en lecture sur l'archive, SSE des Session changes, thread écrivain + channel
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs).
 4. Tableau de bord multi-sessions + chemin critique.
