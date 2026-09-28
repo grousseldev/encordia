@@ -2,6 +2,7 @@
 
 mod api;
 mod archive;
+mod front;
 mod prices;
 mod render;
 mod watch;

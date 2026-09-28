@@ -61,23 +61,41 @@ fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
         .find(|adapter| adapter.name() == name)
 }
 
-/// Builds the API router from `state`. Every other route falls through
-/// to axum's default `404`.
+/// Builds the API router from `state`, plus the embedded front's fallback
+/// (spec #46, [`crate::front`]) for every path the routes above don't
+/// match: the same router-building function `Command::Serve` uses, so
+/// the front is served, and tested, through this one function.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route("/api/events", get(events))
         .with_state(state)
+        .fallback(crate::front::fallback)
+}
+
+/// [`CostResolution`]'s tag as the API serializes it and TypeScript sees
+/// it (spec #46): inlined into [`CostJson`]'s binding rather than
+/// exported on its own (the committed bindings list `Cost`, not
+/// `CostKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum CostKind {
+    Recorded,
+    Estimated,
+    Unknown,
 }
 
 /// [`CostResolution`] as the API serializes it (spec #39): `{"kind":
 /// "recorded" | "estimated" | "unknown", "usd": <number> | null}`, `usd`
 /// `null` only for `unknown`. Kept local to the API: the JSON shape is a
-/// presentation choice, not part of the core cost model.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+/// presentation choice, not part of the core cost model. Exported to
+/// TypeScript as `Cost` (spec #46).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export, rename = "Cost")]
 struct CostJson {
-    kind: &'static str,
+    #[ts(inline)]
+    kind: CostKind,
     usd: Option<f64>,
 }
 
@@ -85,15 +103,15 @@ impl From<CostResolution> for CostJson {
     fn from(resolution: CostResolution) -> Self {
         match resolution {
             CostResolution::Recorded(usd) => CostJson {
-                kind: "recorded",
+                kind: CostKind::Recorded,
                 usd: Some(usd),
             },
             CostResolution::Estimated(usd) => CostJson {
-                kind: "estimated",
+                kind: CostKind::Estimated,
                 usd: Some(usd),
             },
             CostResolution::Unknown => CostJson {
-                kind: "unknown",
+                kind: CostKind::Unknown,
                 usd: None,
             },
         }
@@ -102,7 +120,8 @@ impl From<CostResolution> for CostJson {
 
 /// One row of `GET /api/sessions`: [`SessionSummary`] renamed and shaped
 /// for JSON (`total_cost` -> `cost`, resolved cost as [`CostJson`]).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
 struct SessionRow {
     source: String,
     session_id: String,
@@ -139,21 +158,35 @@ impl From<SessionSummary> for SessionRow {
 /// exactly the `inspect --json` shape (spec #39), plus each agent's
 /// resolved cost and the session's total, so a UI never re-implements
 /// ADR 0002.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
 struct SessionDetail {
     session: Session,
     agent_costs: HashMap<String, CostJson>,
     total_cost: CostJson,
 }
 
+/// [`archive::SessionChangeKind`] as the API serializes it and TypeScript
+/// sees it (spec #46): inlined into [`SessionChangeJson`]'s binding
+/// rather than exported on its own (the committed bindings list
+/// `SessionChange`, not `SessionChangeKind`).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum SessionChangeKind {
+    New,
+    Updated,
+}
+
 /// A [`archive::SessionChange`] as the `session-change` SSE event's
 /// `data` (spec #39): `{"source": ..., "session_id": ..., "kind": "new"
-/// | "updated"}`.
-#[derive(Debug, Serialize)]
+/// | "updated"}`. Exported to TypeScript as `SessionChange` (spec #46).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "SessionChange")]
 struct SessionChangeJson {
     source: String,
     session_id: String,
-    kind: String,
+    #[ts(inline)]
+    kind: SessionChangeKind,
 }
 
 impl From<archive::SessionChange> for SessionChangeJson {
@@ -161,7 +194,10 @@ impl From<archive::SessionChange> for SessionChangeJson {
         SessionChangeJson {
             source: change.source,
             session_id: change.session_id,
-            kind: change.kind.to_string(),
+            kind: match change.kind {
+                archive::SessionChangeKind::New => SessionChangeKind::New,
+                archive::SessionChangeKind::Updated => SessionChangeKind::Updated,
+            },
         }
     }
 }
@@ -547,6 +583,88 @@ mod tests {
         let router = router(state_at(&path, None));
 
         let (status, _) = request(&router, "/api/sessions/not-a-source/whatever").await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn serving_the_root_path_returns_the_embedded_index_html() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+        let expected = crate::front::Assets::get("index.html")
+            .expect("web/dist always has an index.html: a real build or build.rs's placeholder");
+
+        let response = router
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            expected.metadata.mimetype()
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.as_ref(), expected.data.as_ref());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_non_api_path_falls_back_to_the_embedded_index_html() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+        let expected = crate::front::Assets::get("index.html")
+            .unwrap()
+            .data
+            .into_owned();
+
+        for uri in [
+            "/sessions/omp/some-session?agent=abc123",
+            "/not-a-real-page",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body.as_ref(), expected.as_slice(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_embedded_file_is_served_at_its_own_path_with_its_guessed_content_type() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for rel_path in crate::front::Assets::iter() {
+            let expected = crate::front::Assets::get(&rel_path).unwrap();
+            let uri = format!("/{rel_path}");
+
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                expected.metadata.mimetype(),
+                "{uri}"
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body.as_ref(), expected.data.as_ref(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_route_is_still_404_not_the_embedded_index_html() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let (status, _) = request(&router, "/api/unknown").await;
 
         assert_eq!(status, StatusCode::NOT_FOUND);
     }

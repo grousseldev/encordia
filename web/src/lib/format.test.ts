@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest'
+import {
+  agentLabel,
+  formatAgentId,
+  formatCost,
+  formatDuration,
+  formatProject,
+  formatTokens,
+} from './format'
+
+describe('formatCost', () => {
+  it('prefixes a recorded cost with $ and keeps 4 decimals', () => {
+    expect(formatCost({ kind: 'recorded', usd: 12.345678 })).toBe('$12.3457')
+  })
+
+  it('prefixes an estimated cost with ~$', () => {
+    expect(formatCost({ kind: 'estimated', usd: 0.5 })).toBe('~$0.5000')
+  })
+
+  it('renders an unknown cost as $?', () => {
+    expect(formatCost({ kind: 'unknown', usd: null })).toBe('$?')
+  })
+
+  it('renders a missing agent_costs entry as $?', () => {
+    expect(formatCost(undefined)).toBe('$?')
+  })
+})
+
+describe('formatTokens', () => {
+  it('shows a plain count below 1 000', () => {
+    expect(formatTokens(999)).toBe('999')
+  })
+
+  it('switches to a compact k form at the 1 000 boundary', () => {
+    expect(formatTokens(1_000)).toBe('1.0k')
+    expect(formatTokens(12_345)).toBe('12.3k')
+  })
+
+  it('switches to a compact M form at the 1 000 000 boundary', () => {
+    expect(formatTokens(1_000_000)).toBe('1.0M')
+    expect(formatTokens(1_200_000)).toBe('1.2M')
+  })
+})
+
+describe('formatDuration', () => {
+  it('renders seconds under a minute', () => {
+    expect(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T00:00:42Z')).toBe('42s')
+  })
+
+  it('renders minutes and seconds under an hour', () => {
+    expect(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T00:03:07Z')).toBe('3m07s')
+  })
+
+  it('renders hours and minutes over an hour', () => {
+    expect(formatDuration('2026-01-01T00:00:00Z', '2026-01-01T01:05:00Z')).toBe('1h05m')
+  })
+
+  it('renders ? when the end is missing', () => {
+    expect(formatDuration('2026-01-01T00:00:00Z', null)).toBe('?')
+  })
+
+  it('renders ? when the start is missing', () => {
+    expect(formatDuration(null, '2026-01-01T00:00:00Z')).toBe('?')
+  })
+})
+
+describe('formatAgentId', () => {
+  it('shortens a UUID to its first 8 characters', () => {
+    expect(formatAgentId('01a0d900-1a2b-7000-8000-0a0b0c0d0e0f')).toBe('01a0d900')
+  })
+
+  it('shortens a plain hex id to its first 8 characters', () => {
+    expect(formatAgentId('a1b2c3d4e5f6')).toBe('a1b2c3d4')
+  })
+
+  it('keeps a dotted oh-my-pi id in full', () => {
+    expect(formatAgentId('DemoSubagent.NestedChild')).toBe('DemoSubagent.NestedChild')
+  })
+
+  it('keeps an id of 8 characters or fewer in full', () => {
+    expect(formatAgentId('a1b2c3d4')).toBe('a1b2c3d4')
+    expect(formatAgentId('abc')).toBe('abc')
+  })
+})
+
+describe('formatProject', () => {
+  it('takes the last segment of a working directory', () => {
+    expect(formatProject('/Users/demo/code/my-app')).toBe('my-app')
+  })
+
+  it('ignores a trailing slash', () => {
+    expect(formatProject('/Users/demo/code/my-app/')).toBe('my-app')
+  })
+
+  it('renders ? when the working directory is absent', () => {
+    expect(formatProject(null)).toBe('?')
+    expect(formatProject(undefined)).toBe('?')
+  })
+})
+
+describe('agentLabel', () => {
+  it('prefers the description', () => {
+    expect(
+      agentLabel({ id: 'a1b2c3d4', description: 'Fix the flaky test', agent_type: 'Explore' }),
+    ).toBe('Fix the flaky test')
+  })
+
+  it('falls back to the agent type when there is no description', () => {
+    expect(agentLabel({ id: 'a1b2c3d4', description: null, agent_type: 'Explore' })).toBe(
+      'Explore',
+    )
+  })
+
+  it('falls back to the shortened agent id when there is neither', () => {
+    expect(
+      agentLabel({ id: '01a0d900-1a2b-7000-8000-0a0b0c0d0e0f', description: null, agent_type: null }),
+    ).toBe('01a0d900')
+  })
+})
