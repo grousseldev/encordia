@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use vibetrace_core::model::{Session, Usage};
+use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 
 /// Splits a session file's raw bytes into its lines (each without its
@@ -935,6 +938,267 @@ fn rebuild_derived(
     Ok(())
 }
 
+/// Read-only entry points on the Archive (spec #39 / ticket #42), usable
+/// independently of HTTP: a session list, one archived session, and a
+/// read-only counterpart of [`open`]. `#[allow(dead_code)]`: nothing in
+/// `main` calls them yet, they exist for the API router (ticket #43) to
+/// call directly; `mod tests` below exercises every one of them.
+#[allow(dead_code)]
+mod reads {
+    use super::*;
+
+    /// Opens `path` as a read-only Archive connection: the same
+    /// [`BUSY_TIMEOUT`] as [`open`], but never creates the file and never
+    /// writes to it. `path` must already exist (the write connection
+    /// creates it and its schema on first use). WAL mode (set by the
+    /// writer's [`open`]) lets this connection read alongside it; each
+    /// caller opens its own, no pool, no shared connection.
+    pub fn open_read_only(path: &Path) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .with_context(|| format!("opening archive {} read-only", path.display()))?;
+        conn.busy_timeout(BUSY_TIMEOUT)
+            .with_context(|| format!("setting the busy timeout on {}", path.display()))?;
+        Ok(conn)
+    }
+
+    /// One row of [`list_sessions`]: a session summary built from the derived
+    /// tables alone (`sessions`, `agents`, `parse_issues`), no full parse.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct SessionSummary {
+        /// [`SourceAdapter::name`] of the session's Source.
+        pub source: String,
+        pub session_id: String,
+        pub cwd: Option<String>,
+        /// Earliest agent `started_at`, `None` when no agent has one.
+        pub started_at: Option<DateTime<Utc>>,
+        /// Latest agent `ended_at`, `None` when no agent has one.
+        pub ended_at: Option<DateTime<Utc>>,
+        /// The main agent's model (the agent with no `parent_id`); `None` when
+        /// the session has no agent, or its main agent has no model.
+        pub main_agent_model: Option<String>,
+        pub agent_count: u32,
+        /// Sum of every agent's `llm_calls`.
+        pub llm_calls: u32,
+        /// Sum of every agent's usage.
+        pub usage: Usage,
+        /// Every agent's cost, resolved from its row and combined by the core
+        /// session total rule (ADR 0002).
+        pub total_cost: CostResolution,
+        pub parse_issue_count: u32,
+    }
+
+    /// Every archived session's summary (spec #39), sorted by `started_at`
+    /// descending, sessions with no start last, ties broken by Source then
+    /// session id (so the order is deterministic). Built from the derived
+    /// tables only (`sessions`, `agents`, `parse_issues`): no full parse. A
+    /// session with no agent still gets a row (nulls, zero counts, an
+    /// unknown total cost).
+    pub fn list_sessions(
+        conn: &Connection,
+        prices: Option<&PriceTable>,
+    ) -> Result<Vec<SessionSummary>> {
+        let mut stmt = conn
+            .prepare("SELECT source, session_id, cwd FROM sessions")
+            .context("preparing the sessions query")?;
+        let sessions: Vec<(String, String, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .context("querying the sessions")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the sessions")?;
+
+        let mut summaries = Vec::with_capacity(sessions.len());
+        for (source, session_id, cwd) in sessions {
+            let agents = summary_agent_rows(conn, &source, &session_id)?;
+            let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
+            summaries.push(build_session_summary(
+                source,
+                session_id,
+                cwd,
+                agents,
+                parse_issue_count,
+                prices,
+            )?);
+        }
+
+        summaries.sort_by(|a, b| {
+            // `Option<DateTime<Utc>>`'s default order puts `None` before every
+            // `Some` and orders two `Some`s oldest first; `.reverse()` flips
+            // that at once: newest first, `None` last. Same trick as
+            // `Session::children_of` (vibetrace-core).
+            a.started_at
+                .cmp(&b.started_at)
+                .reverse()
+                .then_with(|| a.source.cmp(&b.source))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        Ok(summaries)
+    }
+
+    /// One `agents` row, as [`list_sessions`] needs it: just enough to resolve
+    /// the agent's cost and fold it into the session summary, no full `Agent`.
+    struct RawAgentRow {
+        parent_id: Option<String>,
+        model: Option<String>,
+        provider: Option<String>,
+        started_at: Option<String>,
+        ended_at: Option<String>,
+        llm_calls: u32,
+        usage: Usage,
+        recorded_cost: Option<f64>,
+    }
+
+    fn summary_agent_rows(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Vec<RawAgentRow>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT parent_id, model, provider, started_at, ended_at, llm_calls, \
+             usage_input, usage_output, usage_cache_read, usage_cache_write, recorded_cost \
+             FROM agents WHERE source = ?1 AND session_id = ?2",
+            )
+            .context("preparing the agents query")?;
+        stmt.query_map(params![source, session_id], |row| {
+            Ok(RawAgentRow {
+                parent_id: row.get(0)?,
+                model: row.get(1)?,
+                provider: row.get(2)?,
+                started_at: row.get(3)?,
+                ended_at: row.get(4)?,
+                llm_calls: row.get::<_, i64>(5)? as u32,
+                usage: Usage {
+                    input: row.get::<_, i64>(6)? as u64,
+                    output: row.get::<_, i64>(7)? as u64,
+                    cache_read: row.get::<_, i64>(8)? as u64,
+                    cache_write: row.get::<_, i64>(9)? as u64,
+                },
+                recorded_cost: row.get(10)?,
+            })
+        })
+        .context("querying the agents")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the agents")
+    }
+
+    fn count_parse_issues(conn: &Connection, source: &str, session_id: &str) -> Result<u32> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM parse_issues WHERE source = ?1 AND session_id = ?2",
+                params![source, session_id],
+                |row| row.get(0),
+            )
+            .context("counting parse issues")?;
+        Ok(count as u32)
+    }
+
+    /// Parses one `agents.started_at`/`ended_at` column back into a
+    /// `DateTime<Utc>` (stored as RFC 3339 text by [`rebuild_derived`]).
+    fn parse_timestamp(value: Option<&str>) -> Result<Option<DateTime<Utc>>> {
+        value
+            .map(|text| {
+                DateTime::parse_from_rfc3339(text)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .with_context(|| format!("parsing timestamp {text:?}"))
+            })
+            .transpose()
+    }
+
+    fn build_session_summary(
+        source: String,
+        session_id: String,
+        cwd: Option<String>,
+        agents: Vec<RawAgentRow>,
+        parse_issue_count: u32,
+        prices: Option<&PriceTable>,
+    ) -> Result<SessionSummary> {
+        let main_agent_model = agents
+            .iter()
+            .find(|a| a.parent_id.is_none())
+            .and_then(|a| a.model.clone());
+
+        let mut started_at: Option<DateTime<Utc>> = None;
+        let mut ended_at: Option<DateTime<Utc>> = None;
+        let mut llm_calls: u32 = 0;
+        let mut usage = Usage::default();
+        let mut resolutions = Vec::with_capacity(agents.len());
+
+        for agent in &agents {
+            if let Some(ts) = parse_timestamp(agent.started_at.as_deref())? {
+                started_at = Some(started_at.map_or(ts, |current| current.min(ts)));
+            }
+            if let Some(ts) = parse_timestamp(agent.ended_at.as_deref())? {
+                ended_at = Some(ended_at.map_or(ts, |current| current.max(ts)));
+            }
+            llm_calls += agent.llm_calls;
+            usage += agent.usage;
+            resolutions.push(resolve_cost(
+                agent.recorded_cost,
+                agent.model.as_deref(),
+                agent.provider.as_deref(),
+                &agent.usage,
+                prices,
+            ));
+        }
+
+        Ok(SessionSummary {
+            source,
+            session_id,
+            cwd,
+            started_at,
+            ended_at,
+            main_agent_model,
+            agent_count: agents.len() as u32,
+            llm_calls,
+            usage,
+            total_cost: session_total_cost(&resolutions),
+            parse_issue_count,
+        })
+    }
+
+    /// Outcome of [`read_session`]: the session rebuilt from the raw layer and
+    /// re-parsed, or [`SessionReadOutcome::NotArchived`] when no session with
+    /// that Source and id is archived. Not archived is a distinct outcome, not
+    /// an error, so a caller (the API router) maps it to `404` instead of
+    /// `500`.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum SessionReadOutcome {
+        Found(Session),
+        NotArchived,
+    }
+
+    /// Reads one archived session in full: rebuilds its files from the raw
+    /// layer (the existing raw read, main file first) and re-parses them with
+    /// `adapter`'s [`SourceAdapter::parse_session`]. This is the read-side
+    /// counterpart of [`rebuild_derived`], usable on its own (a read-only
+    /// connection, no transaction).
+    pub fn read_session(
+        conn: &Connection,
+        adapter: &dyn SourceAdapter,
+        session_id: &str,
+    ) -> Result<SessionReadOutcome> {
+        let source = adapter.name();
+        if !session_exists(conn, source, session_id)? {
+            return Ok(SessionReadOutcome::NotArchived);
+        }
+        let files = read_archived_files(conn, source, session_id)?;
+        let session = adapter
+            .parse_session(&files)
+            .with_context(|| format!("re-parsing archived session {source}/{session_id}"))?;
+        Ok(SessionReadOutcome::Found(session))
+    }
+}
+
+// Unused until the API router (ticket #43) calls these directly; `mod
+// tests` below already exercises every one of them.
+#[allow(unused_imports)]
+pub use reads::{SessionReadOutcome, SessionSummary, list_sessions, open_read_only, read_session};
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -943,6 +1207,8 @@ mod tests {
     use vibetrace_core::SourceAdapter;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+    use vibetrace_core::{Session, Usage};
 
     use super::*;
 
@@ -1097,6 +1363,38 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
             .unwrap();
         assert_eq!(busy_timeout_ms, BUSY_TIMEOUT.as_millis() as i64);
+    }
+
+    #[test]
+    fn a_read_only_connection_reads_alongside_an_open_write_connection() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        let write_conn = open(&path).unwrap();
+        write_conn
+            .execute(
+                "INSERT INTO raw_sessions (source, session_id, main_file_path) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params!["omp", "abc", "/sessions/abc.jsonl"],
+            )
+            .unwrap();
+
+        let read_conn = open_read_only(&path).unwrap();
+
+        let main_file_path: String = read_conn
+            .query_row(
+                "SELECT main_file_path FROM raw_sessions WHERE source = ?1 AND session_id = ?2",
+                rusqlite::params!["omp", "abc"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(main_file_path, "/sessions/abc.jsonl");
+        assert!(read_conn.execute("DELETE FROM raw_sessions", []).is_err());
+
+        let busy_timeout_ms: i64 = read_conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(busy_timeout_ms, BUSY_TIMEOUT.as_millis() as i64);
+        drop(write_conn);
     }
 
     // --- decide_change: pure, no disk, no SQLite.
@@ -1429,6 +1727,53 @@ mod tests {
             let actual = adapter.parse_session(&rebuilt_files).unwrap();
             assert_eq!(actual, expected, "{path:?}");
         }
+    }
+
+    #[test]
+    fn read_session_reproduces_the_same_session_as_loading_it_from_disk() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        let cases: [(&dyn SourceAdapter, PathBuf); 4] = [
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+                ),
+            ),
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+                ),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl"),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
+            ),
+        ];
+
+        for (adapter, path) in cases {
+            let expected = adapter.load_session(&path).unwrap();
+            let outcome = read_session(&conn, adapter, &expected.id).unwrap();
+            assert_eq!(outcome, SessionReadOutcome::Found(expected), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn read_session_of_an_unknown_id_is_not_archived_not_an_error() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        let outcome = read_session(&conn, &OmpAdapter, "no-such-session").unwrap();
+
+        assert_eq!(outcome, SessionReadOutcome::NotArchived);
     }
 
     // --- A session that cannot be parsed is skipped, nothing written.
@@ -1966,5 +2311,186 @@ mod tests {
         index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
 
         assert_eq!(raw_line_writes(&conn, &main_file), (2, 0));
+    }
+
+    // --- list_sessions: derived-tables-only session summaries.
+
+    #[test]
+    fn listing_an_empty_archive_returns_an_empty_list() {
+        let conn = in_memory_archive();
+
+        let summaries = list_sessions(&conn, None).unwrap();
+
+        assert_eq!(summaries, Vec::new());
+    }
+
+    #[test]
+    fn sessions_with_no_start_sort_last_and_ties_break_by_source_then_session_id() {
+        let conn = in_memory_archive();
+        for (source, session_id) in [("c", "s0"), ("a", "s1"), ("b", "s1"), ("a", "s2")] {
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES (?1, ?2, NULL)",
+                rusqlite::params![source, session_id],
+            )
+            .unwrap();
+        }
+        for (source, session_id, started_at) in [
+            ("c", "s0", "2026-02-01T00:00:00+00:00"),
+            ("a", "s1", "2026-01-01T00:00:00+00:00"),
+            ("b", "s1", "2026-01-01T00:00:00+00:00"),
+        ] {
+            conn.execute(
+                "INSERT INTO agents (
+                     source, session_id, position, id, llm_calls,
+                     usage_input, usage_output, usage_cache_read, usage_cache_write, started_at
+                 ) VALUES (?1, ?2, 0, 'a1', 0, 0, 0, 0, 0, ?3)",
+                rusqlite::params![source, session_id, started_at],
+            )
+            .unwrap();
+        }
+        // ("a", "s2") has no agents row at all: no start.
+
+        let summaries = list_sessions(&conn, None).unwrap();
+
+        let order: Vec<(&str, &str)> = summaries
+            .iter()
+            .map(|s| (s.source.as_str(), s.session_id.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![("c", "s0"), ("a", "s1"), ("b", "s1"), ("a", "s2")]
+        );
+        let no_agent = summaries
+            .iter()
+            .find(|s| s.source == "a" && s.session_id == "s2")
+            .unwrap();
+        assert_eq!(
+            *no_agent,
+            SessionSummary {
+                source: "a".to_string(),
+                session_id: "s2".to_string(),
+                cwd: None,
+                started_at: None,
+                ended_at: None,
+                main_agent_model: None,
+                agent_count: 0,
+                llm_calls: 0,
+                usage: Usage::default(),
+                total_cost: CostResolution::Unknown,
+                parse_issue_count: 0,
+            }
+        );
+    }
+
+    /// What [`expected_summary_from_full_parse`] computes, field-named so
+    /// clippy doesn't complain about a giant tuple.
+    struct ExpectedSummary {
+        cwd: Option<String>,
+        started_at: Option<DateTime<Utc>>,
+        ended_at: Option<DateTime<Utc>>,
+        main_agent_model: Option<String>,
+        agent_count: u32,
+        llm_calls: u32,
+        usage: Usage,
+        total_cost: CostResolution,
+    }
+
+    /// Independently recomputes what a fixture session's summary should be
+    /// from a full parse (`SourceAdapter::load_session`), the same cost
+    /// rule `render::tree` uses. `list_sessions` builds the same numbers
+    /// from the derived tables alone (no full parse): the two must agree.
+    fn expected_summary_from_full_parse(
+        session: &Session,
+        prices: Option<&PriceTable>,
+    ) -> ExpectedSummary {
+        let resolutions: Vec<CostResolution> = session
+            .agents
+            .iter()
+            .map(|a| {
+                resolve_cost(
+                    a.recorded_cost,
+                    a.model.as_deref(),
+                    a.provider.as_deref(),
+                    &a.usage,
+                    prices,
+                )
+            })
+            .collect();
+        ExpectedSummary {
+            cwd: session.cwd.clone(),
+            started_at: session.agents.iter().filter_map(|a| a.started_at).min(),
+            ended_at: session.agents.iter().filter_map(|a| a.ended_at).max(),
+            main_agent_model: session.main_agent().and_then(|a| a.model.clone()),
+            agent_count: session.agents.len() as u32,
+            llm_calls: session.agents.iter().map(|a| a.llm_calls).sum(),
+            usage: session.total_usage(),
+            total_cost: session_total_cost(&resolutions),
+        }
+    }
+
+    #[test]
+    fn listing_the_fixtures_matches_a_full_parse_of_each_session() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+        // Made-up prices (only two of the fixtures' models), so the
+        // fixtures exercise all three cost kinds: recorded (omp, whose
+        // agents carry a recorded cost), estimated (a claude-code model
+        // found here) and unknown (every other model).
+        let table = PriceTable::from_litellm_json(
+            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
+                "anthropic/claude-opus-5-5": {"input_cost_per_token": 0.000005}}"#,
+        )
+        .unwrap();
+
+        let cases: [(&dyn SourceAdapter, PathBuf); 4] = [
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+                ),
+            ),
+            (
+                &OmpAdapter,
+                fixture_root("omp/sessions").join(
+                    "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
+                ),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl"),
+            ),
+            (
+                &ClaudeCodeAdapter,
+                fixture_root("claude-code/projects")
+                    .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
+            ),
+        ];
+
+        let summaries = list_sessions(&conn, Some(&table)).unwrap();
+        assert_eq!(summaries.len(), 4);
+
+        for (adapter, path) in cases {
+            let session = adapter.load_session(&path).unwrap();
+            let expected = expected_summary_from_full_parse(&session, Some(&table));
+            let row = summaries
+                .iter()
+                .find(|s| s.source == adapter.name() && s.session_id == session.id)
+                .unwrap_or_else(|| panic!("no row for {} {}", adapter.name(), session.id));
+            assert_eq!(row.cwd, expected.cwd, "{path:?} cwd");
+            assert_eq!(row.started_at, expected.started_at, "{path:?} started_at");
+            assert_eq!(row.ended_at, expected.ended_at, "{path:?} ended_at");
+            assert_eq!(
+                row.main_agent_model, expected.main_agent_model,
+                "{path:?} main_agent_model"
+            );
+            assert_eq!(
+                row.agent_count, expected.agent_count,
+                "{path:?} agent_count"
+            );
+            assert_eq!(row.llm_calls, expected.llm_calls, "{path:?} llm_calls");
+            assert_eq!(row.usage, expected.usage, "{path:?} usage");
+            assert_eq!(row.total_cost, expected.total_cost, "{path:?} total_cost");
+        }
     }
 }
