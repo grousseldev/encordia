@@ -4,7 +4,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { fetchSessions, sessionKeys } from '../lib/api'
-import { formatCost, formatDuration, formatProject } from '../lib/format'
+import { formatCost, formatDuration, formatProject, formatTimestamp } from '../lib/format'
 
 export function SessionListPage() {
   const navigate = useNavigate()
@@ -68,9 +68,7 @@ export function SessionListPage() {
                 <td className="py-2 pr-4" title={row.cwd ?? undefined}>
                   {formatProject(row.cwd)}
                 </td>
-                <td className="py-2 pr-4">
-                  {row.started_at ? new Date(row.started_at).toLocaleString() : '?'}
-                </td>
+                <td className="py-2 pr-4">{formatTimestamp(row.started_at)}</td>
                 <td className="py-2 pr-4">{formatDuration(row.started_at, row.ended_at)}</td>
                 <td className="py-2 pr-4">{row.main_agent_model ?? '?'}</td>
                 <td className="py-2 pr-4">{row.agent_count}</td>

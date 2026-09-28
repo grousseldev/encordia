@@ -38,6 +38,12 @@ function toFixedHalfEven(value: number, digits: number): string {
   return isTie && lastKeptDigit % 2 === 0 ? kept : value.toFixed(digits)
 }
 
+/** A timestamp (RFC 3339) in the browser's local time zone; `?` when
+ * missing. */
+export function formatTimestamp(value: string | null | undefined): string {
+  return value ? new Date(value).toLocaleString() : '?'
+}
+
 /** `42s`, `3m07s`, `1h05m` from a start and an end timestamp (RFC 3339);
  * `?` when either is missing (`render.rs`'s `format_duration`). */
 export function formatDuration(
