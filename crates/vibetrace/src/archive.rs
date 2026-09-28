@@ -559,7 +559,51 @@ fn write_raw_file(
     content: &[u8],
     mtime_ns: i64,
 ) -> Result<()> {
-    let existing = tx
+    if let Some(archived) = archived_file(tx, source, session_id, relative_path)? {
+        let last_line = last_complete_archived_line(
+            tx,
+            source,
+            session_id,
+            relative_path,
+            archived.complete_lines,
+        )?;
+        if can_append(content, archived.offset as usize, last_line.as_deref()) {
+            return append_raw_file(
+                tx,
+                source,
+                session_id,
+                relative_path,
+                content,
+                mtime_ns,
+                &archived,
+            );
+        }
+    }
+
+    rewrite_raw_file(tx, source, session_id, relative_path, content, mtime_ns)
+}
+
+/// What the Archive already holds for one file, as the append needs it:
+/// its `raw_files` size and offset, and how many of its archived lines
+/// are complete.
+struct ArchivedFile {
+    size: i64,
+    offset: i64,
+    /// Every archived line, minus the last one when it was still partial
+    /// (`size > offset`, [`split_lines`]'s own way of flagging a file
+    /// caught mid-write).
+    complete_lines: i64,
+}
+
+/// The file's [`ArchivedFile`], or `None` when it has no `raw_files` row
+/// yet (never archived for this session).
+fn archived_file(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    relative_path: &str,
+) -> Result<Option<ArchivedFile>> {
+    let row = tx
         .query_row(
             "SELECT size, offset FROM raw_files \
              WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3",
@@ -568,47 +612,9 @@ fn write_raw_file(
         )
         .optional()
         .context("looking up the file's previous raw_files row")?;
-
-    if let Some((old_size, old_offset)) = existing {
-        let complete_lines = archived_complete_line_count(
-            tx,
-            source,
-            session_id,
-            relative_path,
-            old_size,
-            old_offset,
-        )?;
-        let last_line =
-            last_complete_archived_line(tx, source, session_id, relative_path, complete_lines)?;
-        if can_append(content, old_offset as usize, last_line.as_deref()) {
-            return append_raw_file(
-                tx,
-                source,
-                session_id,
-                relative_path,
-                content,
-                mtime_ns,
-                old_size,
-                old_offset,
-                complete_lines,
-            );
-        }
-    }
-
-    rewrite_raw_file(tx, source, session_id, relative_path, content, mtime_ns)
-}
-
-/// How many of one file's archived lines are complete: every archived
-/// line, minus the last one when it was still partial (`size > offset`,
-/// [`split_lines`]'s own way of flagging a file caught mid-write).
-fn archived_complete_line_count(
-    tx: &Transaction,
-    source: &str,
-    session_id: &str,
-    relative_path: &str,
-    size: i64,
-    offset: i64,
-) -> Result<i64> {
+    let Some((size, offset)) = row else {
+        return Ok(None);
+    };
     let total: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM raw_lines \
@@ -617,7 +623,12 @@ fn archived_complete_line_count(
             |row| row.get(0),
         )
         .context("counting the file's archived lines")?;
-    Ok(if size > offset { total - 1 } else { total })
+    let complete_lines = if size > offset { total - 1 } else { total };
+    Ok(Some(ArchivedFile {
+        size,
+        offset,
+        complete_lines,
+    }))
 }
 
 /// The archived content of one file's last complete line, or `None` when
@@ -662,12 +673,12 @@ fn can_append(content: &[u8], offset: usize, last_line: Option<&[u8]>) -> bool {
 }
 
 /// The append-only fast path (ticket #35): drops the stale partial last
-/// line (if the file had one, `old_size > old_offset`), splits the
-/// bytes from `old_offset` onward into fresh lines numbered right after
-/// the last complete one, and updates the file's `raw_files` row (size,
-/// modification time, and the new offset: `old_offset` plus the offset
-/// [`split_lines`] found within the appended bytes) in place.
-#[allow(clippy::too_many_arguments)]
+/// line (if the file had one, `archived.size > archived.offset`), splits
+/// the bytes from `archived.offset` onward into fresh lines numbered
+/// right after the last complete one, and updates the file's
+/// `raw_files` row (size, modification time, and the new offset:
+/// `archived.offset` plus the offset [`split_lines`] found within the
+/// appended bytes) in place.
 fn append_raw_file(
     tx: &Transaction,
     source: &str,
@@ -675,11 +686,10 @@ fn append_raw_file(
     relative_path: &str,
     content: &[u8],
     mtime_ns: i64,
-    old_size: i64,
-    old_offset: i64,
-    complete_lines: i64,
+    archived: &ArchivedFile,
 ) -> Result<()> {
-    if old_size > old_offset {
+    let complete_lines = archived.complete_lines;
+    if archived.size > archived.offset {
         tx.execute(
             "DELETE FROM raw_lines \
              WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3 AND line_number = ?4",
@@ -687,8 +697,8 @@ fn append_raw_file(
         )
         .context("dropping the stale partial last line")?;
     }
-    let (new_lines, local_offset) = split_lines(&content[old_offset as usize..]);
-    let new_offset = old_offset + local_offset as i64;
+    let (new_lines, local_offset) = split_lines(&content[archived.offset as usize..]);
+    let new_offset = archived.offset + local_offset as i64;
     for (index, line) in new_lines.iter().enumerate() {
         tx.execute(
             "INSERT INTO raw_lines (source, session_id, relative_path, line_number, content)
