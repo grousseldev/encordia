@@ -499,22 +499,19 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{uri}");
 
             assert_eq!(detail["total_cost"], row["cost"], "{uri}");
-            assert_eq!(
-                detail["session"]["agents"]
+            for counter in ["input", "output", "cache_read", "cache_write"] {
+                let detail_total: u64 = detail["session"]["agents"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|a| a["usage"]["input"].as_u64().unwrap()
-                        + a["usage"]["output"].as_u64().unwrap()
-                        + a["usage"]["cache_read"].as_u64().unwrap()
-                        + a["usage"]["cache_write"].as_u64().unwrap())
-                    .sum::<u64>(),
-                row["usage"]["input"].as_u64().unwrap()
-                    + row["usage"]["output"].as_u64().unwrap()
-                    + row["usage"]["cache_read"].as_u64().unwrap()
-                    + row["usage"]["cache_write"].as_u64().unwrap(),
-                "{uri}"
-            );
+                    .map(|a| a["usage"][counter].as_u64().unwrap())
+                    .sum();
+                assert_eq!(
+                    detail_total,
+                    row["usage"][counter].as_u64().unwrap(),
+                    "{uri} usage.{counter}"
+                );
+            }
             assert_eq!(
                 detail["session"]["agents"].as_array().unwrap().len() as u64,
                 row["agent_count"].as_u64().unwrap(),
