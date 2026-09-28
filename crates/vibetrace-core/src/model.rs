@@ -56,6 +56,59 @@ pub struct ToolCall {
     pub started_at: Option<DateTime<Utc>>,
 }
 
+/// What a tool call returned to the agent; an error result carries the
+/// error text (spec #54).
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ToolResult {
+    pub content: String,
+    pub is_error: bool,
+}
+
+/// One entry of an agent's [`Agent::timeline`]: a prompt, a reply,
+/// thinking, a tool call (its result attached) or a compaction summary, in
+/// session file order (spec #54). Internally tagged by `kind`
+/// (`snake_case`) so the front can switch on it; no `Other`/unknown
+/// variant, a block or line an adapter does not map to one of these kinds
+/// is left out.
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum TimelineEntry {
+    /// Text given to the agent: what the user typed to the main agent, or
+    /// the task a parent agent gave a subagent.
+    Prompt {
+        /// Time of the session file line this entry comes from.
+        timestamp: Option<DateTime<Utc>>,
+        text: String,
+    },
+    /// A text block the model wrote back in an LLM call.
+    Reply {
+        timestamp: Option<DateTime<Utc>>,
+        text: String,
+    },
+    /// A thinking block with non-empty text.
+    Thinking {
+        timestamp: Option<DateTime<Utc>>,
+        text: String,
+    },
+    ToolCall {
+        timestamp: Option<DateTime<Utc>>,
+        /// Id of the `tool_use` block, matches [`ToolCall::id`].
+        id: String,
+        name: String,
+        /// As the source wrote it; `null` when absent.
+        arguments: serde_json::Value,
+        /// `None` when no matching result was seen (still running,
+        /// interrupted, or an orphan result attaches to nothing).
+        result: Option<ToolResult>,
+    },
+    CompactionSummary {
+        timestamp: Option<DateTime<Utc>>,
+        text: String,
+    },
+}
+
 /// An agent or subagent: one node of the graph.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -83,6 +136,10 @@ pub struct Agent {
     /// cost, like Claude Code.
     pub recorded_cost: Option<f64>,
     pub tool_calls: Vec<ToolCall>,
+    /// Every prompt, reply, thinking, tool call and compaction summary of
+    /// this agent, in session file order (spec #54). Sent as `[]` in the
+    /// session detail; a client fetches the full timeline per agent.
+    pub timeline: Vec<TimelineEntry>,
 }
 
 impl Agent {
@@ -172,6 +229,7 @@ mod tests {
             usage: Usage::default(),
             recorded_cost: None,
             tool_calls: Vec::new(),
+            timeline: Vec::new(),
         }
     }
 

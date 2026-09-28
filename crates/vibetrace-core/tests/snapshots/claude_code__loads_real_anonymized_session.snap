@@ -155,6 +155,7 @@ agents:
         name: Bash
         is_error: false
         started_at: "2026-09-25T13:45:45.742Z"
+    timeline: []
   - id: a42a9363b79356a76
     parent_id: a7f46f3a81551a67b
     spawned_by_tool_call: toolu_01Euvs26CueFxadygLaRpMRT
@@ -172,6 +173,7 @@ agents:
       cache_write: 11019
     recorded_cost: ~
     tool_calls: []
+    timeline: []
   - id: a7f46f3a81551a67b
     parent_id: 91dd56c7-56fb-47d4-a6d2-90c6871099f8
     spawned_by_tool_call: toolu_01Ux2EJMaPdjToiry1e8dr6R
@@ -193,4 +195,5 @@ agents:
         name: Agent
         is_error: false
         started_at: "2026-09-25T13:40:11.558Z"
+    timeline: []
 issues: []

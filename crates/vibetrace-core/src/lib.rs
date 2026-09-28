@@ -14,5 +14,5 @@ pub mod omp;
 pub mod pricing;
 pub mod source;
 
-pub use model::{Agent, Session, SourceKind, ToolCall, Usage};
+pub use model::{Agent, Session, SourceKind, TimelineEntry, ToolCall, ToolResult, Usage};
 pub use source::SourceAdapter;
