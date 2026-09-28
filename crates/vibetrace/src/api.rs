@@ -250,8 +250,9 @@ async fn session_detail(
 /// broadcast's capacity gets one `resync` event first (`data: {}`, not
 /// absent, so a browser `EventSource` never drops it). The stream ends
 /// when the broadcast channel closes or `state.shutdown` fires, so
-/// graceful shutdown never waits on a connected browser tab. Keep-alive
-/// comments are axum's default.
+/// graceful shutdown never waits on a connected browser tab; a client
+/// that disconnects unsubscribes at once, not at the next change.
+/// Keep-alive comments are axum's default.
 async fn events(State(state): State<AppState>) -> impl IntoResponse {
     let mut changes = state.changes.subscribe();
     let mut shutdown = state.shutdown.clone();
@@ -259,6 +260,10 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
     tokio::spawn(async move {
         loop {
             tokio::select! {
+                // The client went away (its end of `tx` dropped with the
+                // response body): unsubscribe now instead of lingering
+                // until the next Session change tries to reach it.
+                _ = tx.closed() => break,
                 changed = shutdown.changed() => match changed {
                     Ok(()) if *shutdown.borrow() => break,
                     Ok(()) => continue,
@@ -663,5 +668,40 @@ mod tests {
         drop(changes_tx);
 
         assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_client_dropping_the_event_stream_unsubscribes_without_waiting_for_a_change() {
+        let (_temp, path) = temp_archive();
+        // The channel's first receiver is dropped at once: from here on,
+        // `receiver_count` counts only the handler's own subscription.
+        let (changes_tx, _) = broadcast::channel::<archive::SessionChange>(16);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changes_tx.receiver_count(), 1);
+
+        // The browser tab closes: its body goes away, no Session change
+        // is ever sent afterwards.
+        drop(response);
+
+        // The test runtime is single-threaded: yielding lets the
+        // handler's background task run and notice the closed stream.
+        for _ in 0..100 {
+            if changes_tx.receiver_count() == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(changes_tx.receiver_count(), 0);
     }
 }
