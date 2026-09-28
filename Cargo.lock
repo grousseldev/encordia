@@ -1134,6 +1134,7 @@ name = "vibetrace"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "dirs",
  "insta",

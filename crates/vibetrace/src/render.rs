@@ -22,7 +22,15 @@ pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
     let resolutions: Vec<CostResolution> = session
         .agents
         .iter()
-        .map(|a| resolve_cost(a, prices))
+        .map(|a| {
+            resolve_cost(
+                a.recorded_cost,
+                a.model.as_deref(),
+                a.provider.as_deref(),
+                &a.usage,
+                prices,
+            )
+        })
         .collect();
     match session_total_cost(&resolutions) {
         CostResolution::Unknown => out.push_str(" · $?"),
@@ -89,7 +97,13 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
         let _ = write!(line, " ({errors} failed)");
     }
     let _ = write!(line, " · {duration} · {}", usage(&agent.usage));
-    match resolve_cost(agent, prices) {
+    match resolve_cost(
+        agent.recorded_cost,
+        agent.model.as_deref(),
+        agent.provider.as_deref(),
+        &agent.usage,
+        prices,
+    ) {
         CostResolution::Recorded(cost) => {
             let _ = write!(line, " · ${cost:.4}");
         }

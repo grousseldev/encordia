@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use crate::model::{Agent, Usage};
+use crate::model::Usage;
 
 /// Prices in USD per token, as in the LiteLLM file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -88,16 +88,25 @@ pub enum CostResolution {
     Unknown,
 }
 
-/// Resolves the one cost to show for an agent: the recorded cost wins when
-/// present, otherwise the price table estimate when a table is given and
-/// the model is found in it, otherwise unknown.
-pub fn resolve_cost(agent: &Agent, prices: Option<&PriceTable>) -> CostResolution {
-    if let Some(cost) = agent.recorded_cost {
+/// Resolves the one cost to show for an agent (ADR 0002): the recorded
+/// cost wins when present, otherwise the price table estimate when a
+/// table is given and the model is found in it, otherwise unknown.
+///
+/// Takes only what the rule needs, not a full `Agent`: a caller with just
+/// a derived Archive row (no full parse) shares this exact code path
+/// with one that has a parsed `Agent`.
+pub fn resolve_cost(
+    recorded_cost: Option<f64>,
+    model: Option<&str>,
+    provider: Option<&str>,
+    usage: &Usage,
+    prices: Option<&PriceTable>,
+) -> CostResolution {
+    if let Some(cost) = recorded_cost {
         return CostResolution::Recorded(cost);
     }
-    let estimated = agent.model.as_deref().and_then(|model| {
-        prices.and_then(|table| table.cost(model, agent.provider.as_deref(), &agent.usage))
-    });
+    let estimated =
+        model.and_then(|model| prices.and_then(|table| table.cost(model, provider, usage)));
     match estimated {
         Some(cost) => CostResolution::Estimated(cost),
         None => CostResolution::Unknown,
@@ -181,35 +190,15 @@ mod tests {
         assert!(table.cost("unknown", Some("acme"), &usage).is_none());
     }
 
-    // Minimal agent for the `resolve_cost` tests below: only the fields the
-    // cost rule reads are set, the rest are the same for every case.
-    fn agent(model: Option<&str>, provider: Option<&str>, recorded_cost: Option<f64>) -> Agent {
-        Agent {
-            id: "a1".to_string(),
-            parent_id: None,
-            spawned_by_tool_call: None,
-            agent_type: None,
-            description: None,
-            model: model.map(str::to_string),
-            provider: provider.map(str::to_string),
-            started_at: None,
-            ended_at: None,
-            llm_calls: 1,
-            usage: Usage {
-                input: 1_000,
-                ..Usage::default()
-            },
-            recorded_cost,
-            tool_calls: Vec::new(),
-        }
-    }
-
     #[test]
     fn resolve_cost_prefers_the_recorded_cost_even_with_a_price_table() {
         let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        let agent = agent(Some("fake-model"), None, Some(1.23));
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
         assert_eq!(
-            resolve_cost(&agent, Some(&table)),
+            resolve_cost(Some(1.23), Some("fake-model"), None, &usage, Some(&table)),
             CostResolution::Recorded(1.23)
         );
     }
@@ -217,18 +206,27 @@ mod tests {
     #[test]
     fn resolve_cost_estimates_from_the_table_when_no_recorded_cost() {
         let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        let agent = agent(Some("fake-model"), None, None);
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
         // 1_000 input tokens * 0.000001 $/token = 0.001 $.
         assert_eq!(
-            resolve_cost(&agent, Some(&table)),
+            resolve_cost(None, Some("fake-model"), None, &usage, Some(&table)),
             CostResolution::Estimated(0.001)
         );
     }
 
     #[test]
     fn resolve_cost_is_unknown_without_a_recorded_cost_or_a_price_table() {
-        let agent = agent(Some("fake-model"), None, None);
-        assert_eq!(resolve_cost(&agent, None), CostResolution::Unknown);
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
+        assert_eq!(
+            resolve_cost(None, Some("fake-model"), None, &usage, None),
+            CostResolution::Unknown
+        );
     }
 
     #[test]
@@ -237,9 +235,12 @@ mod tests {
             r#"{"acme/fake-model": {"input_cost_per_token": 0.000001}}"#,
         )
         .unwrap();
-        let agent = agent(Some("fake-model"), Some("acme"), None);
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
         assert_eq!(
-            resolve_cost(&agent, Some(&table)),
+            resolve_cost(None, Some("fake-model"), Some("acme"), &usage, Some(&table)),
             CostResolution::Estimated(0.001)
         );
     }
