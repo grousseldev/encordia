@@ -35,7 +35,8 @@ cost. Design notes (in French): `docs/besoin-fonctionnel.md`,
 ## Workflow
 New features go through `/feature` (see `docs/workflow.md`): grill, spec issue,
 tickets, implementation ticket by ticket, review, PR. Stop at every
-gate and wait for the maintainer.
+gate and wait for the maintainer. Never push (any branch) without the
+maintainer's explicit go.
 
 ## Agent skills
 
