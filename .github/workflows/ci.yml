@@ -20,6 +20,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+      - name: check that the committed ts-rs bindings are up to date
+        run: |
+          if [ -n "$(git status --porcelain web/src/bindings)" ]; then
+            echo "web/src/bindings is stale: run 'cargo test' and commit the result" >&2
+            git status --porcelain web/src/bindings >&2
+            exit 1
+          fi
 
   web:
     runs-on: ubuntu-latest
@@ -35,4 +42,5 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       - run: npm run build

@@ -1,0 +1,15 @@
+import { Link } from 'react-router'
+
+// Catch-all for a path that matches none of the front's routes (spec #46).
+export function NotFoundPage() {
+  return (
+    <main className="mx-auto max-w-3xl p-8">
+      <h1 className="text-2xl font-semibold">Page not found</h1>
+      <p className="mt-2">
+        <Link to="/" className="underline">
+          Back to the session list
+        </Link>
+      </p>
+    </main>
+  )
+}

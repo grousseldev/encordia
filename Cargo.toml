@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Local observability for AI-assisted dev workflows: watch your coding agents and subagents as a live graph."
 keywords = ["ai", "agents", "observability", "claude-code", "tracing"]
@@ -20,6 +20,7 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 notify-debouncer-full = "0.7"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -27,6 +28,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "12", features = ["chrono-impl"] }
 ureq = "3"
 
 # dev

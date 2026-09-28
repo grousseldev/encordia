@@ -1,0 +1,60 @@
+// Pure formatting rules, kept identical to the CLI's text renderer
+// (`crates/vibetrace/src/render.rs`, spec #46) so both views agree.
+
+import type { Agent } from '../bindings/Agent'
+import type { Cost } from '../bindings/Cost'
+
+/** `$` + 4 decimals for a recorded cost, `~$` + 4 decimals for an estimate,
+ * `$?` when unknown. An agent missing from `agent_costs` counts as unknown. */
+export function formatCost(cost: Cost | undefined): string {
+  if (cost === undefined || cost.kind === 'unknown' || cost.usd === null) {
+    return '$?'
+  }
+  const prefix = cost.kind === 'recorded' ? '$' : '~$'
+  return `${prefix}${cost.usd.toFixed(4)}`
+}
+
+/** Compact token count: plain below 1 000, `12.3k` below 1 000 000, `1.2M`
+ * above (`crates/vibetrace/src/render.rs`'s `compact`). */
+export function formatTokens(total: number): string {
+  if (total < 1_000) return `${total}`
+  if (total < 1_000_000) return `${(total / 1_000).toFixed(1)}k`
+  return `${(total / 1_000_000).toFixed(1)}M`
+}
+
+/** `42s`, `3m07s`, `1h05m` from a start and an end timestamp (RFC 3339);
+ * `?` when either is missing (`render.rs`'s `format_duration`). */
+export function formatDuration(
+  startedAt: string | null | undefined,
+  endedAt: string | null | undefined,
+): string {
+  if (!startedAt || !endedAt) return '?'
+  const seconds = Math.floor(
+    (new Date(endedAt).getTime() - new Date(startedAt).getTime()) / 1000,
+  )
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) {
+    return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
+  }
+  return `${Math.floor(seconds / 3600)}h${String(Math.floor((seconds % 3600) / 60)).padStart(2, '0')}m`
+}
+
+const HEX_ID = /^[0-9a-f-]+$/i
+
+/** Shortens hex/UUID agent ids to their first 8 characters; other ids (oh-my-pi
+ * dotted ids) are shown in full (CONTEXT.md, "Agent id"; `render.rs`'s `short_id`). */
+export function formatAgentId(id: string): string {
+  return id.length > 8 && HEX_ID.test(id) ? id.slice(0, 8) : id
+}
+
+/** Last non-empty segment of a working directory; `?` when absent. */
+export function formatProject(cwd: string | null | undefined): string {
+  if (!cwd) return '?'
+  const segments = cwd.split('/').filter((segment) => segment.length > 0)
+  return segments.length > 0 ? segments[segments.length - 1] : '?'
+}
+
+/** description, else agent type, else the shortened agent id. */
+export function agentLabel(agent: Pick<Agent, 'id' | 'description' | 'agent_type'>): string {
+  return agent.description ?? agent.agent_type ?? formatAgentId(agent.id)
+}

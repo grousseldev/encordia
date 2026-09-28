@@ -9,8 +9,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 
 /// Which tool produced a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
+#[ts(export)]
 pub enum SourceKind {
     ClaudeCode,
     OhMyPi,
@@ -18,7 +19,8 @@ pub enum SourceKind {
 
 /// Token counters. Cache reads and writes are billed differently, so they are
 /// kept apart from plain input tokens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,
@@ -43,7 +45,8 @@ impl AddAssign for Usage {
 }
 
 /// One tool call made by an agent (Read, Edit, Bash, Task, ...).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct ToolCall {
     /// Id of the `tool_use` block, used to match its result.
     pub id: String,
@@ -54,7 +57,8 @@ pub struct ToolCall {
 }
 
 /// An agent or subagent: one node of the graph.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Agent {
     pub id: String,
     /// `None` for the main agent of a session.
@@ -89,7 +93,8 @@ impl Agent {
 
 /// A line of a session file that could not be understood. We never stop on
 /// those: we keep them so they can be reported (and re-parsed later).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct ParseIssue {
     pub file: String,
     pub line: usize,
@@ -97,7 +102,8 @@ pub struct ParseIssue {
 }
 
 /// A full session: the main agent and all its subagents.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Session {
     pub id: String,
     pub source: SourceKind,
