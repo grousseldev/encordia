@@ -1910,4 +1910,61 @@ mod tests {
             std::fs::write(main_path, truncated).unwrap();
         });
     }
+
+    /// Counts the `raw_lines` rows inserted and deleted from now on, per
+    /// file, with TEMP triggers: they live only on this connection and
+    /// never touch the Archive's schema.
+    fn count_raw_line_writes(conn: &Connection) {
+        conn.execute_batch(
+            "CREATE TEMP TABLE raw_line_writes (relative_path TEXT, op TEXT);
+             CREATE TEMP TRIGGER raw_line_inserted AFTER INSERT ON raw_lines
+             BEGIN INSERT INTO raw_line_writes VALUES (new.relative_path, 'insert'); END;
+             CREATE TEMP TRIGGER raw_line_deleted AFTER DELETE ON raw_lines
+             BEGIN INSERT INTO raw_line_writes VALUES (old.relative_path, 'delete'); END;",
+        )
+        .unwrap();
+    }
+
+    /// `(inserted, deleted)` `raw_lines` rows for one file since
+    /// [`count_raw_line_writes`].
+    fn raw_line_writes(conn: &Connection, relative_path: &str) -> (i64, i64) {
+        conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE op = 'insert'), COUNT(*) FILTER (WHERE op = 'delete') \
+             FROM raw_line_writes WHERE relative_path = ?1",
+            [relative_path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn re_indexing_a_grown_file_writes_only_its_new_lines() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let projects_root = temp.path().join("projects");
+        copy_dir_recursive(
+            &fixture_root("claude-code/projects/-Users-demo-code-demo-app"),
+            &projects_root.join("-Users-demo-code-demo-app"),
+        );
+        let main_file = format!("{APPEND_TEST_SESSION_ID}.jsonl");
+        let main_path = projects_root
+            .join("-Users-demo-code-demo-app")
+            .join(&main_file);
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        let mut content = std::fs::read(&main_path).unwrap();
+        for (uuid, parent) in [("a5", "a4"), ("a6", "a5")] {
+            content.extend_from_slice(
+                assistant_line(uuid, parent, "2026-09-20T10:01:25.000Z", "More.")
+                    .to_string()
+                    .as_bytes(),
+            );
+            content.push(b'\n');
+        }
+        std::fs::write(&main_path, content).unwrap();
+        count_raw_line_writes(&conn);
+        index_source(&mut conn, &ClaudeCodeAdapter, &projects_root).unwrap();
+
+        assert_eq!(raw_line_writes(&conn, &main_file), (2, 0));
+    }
 }
