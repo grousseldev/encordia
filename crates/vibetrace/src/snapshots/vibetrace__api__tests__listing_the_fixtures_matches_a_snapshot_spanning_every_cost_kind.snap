@@ -22,7 +22,7 @@ expression: body
 - agent_count: 3
   cost:
     kind: estimated
-    usd: 0.00042000000000000007
+    usd: 0.00042
   cwd: /Users/demo/code/real-session
   ended_at: "2026-09-25T13:45:54.209Z"
   llm_calls: 42

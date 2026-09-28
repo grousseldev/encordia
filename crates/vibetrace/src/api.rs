@@ -314,10 +314,29 @@ mod tests {
         index_fixtures_at(&path);
         let router = router(state_at(&path, Some(test_prices())));
 
-        let (status, body) = request(&router, "/api/sessions").await;
+        let (status, mut body) = request(&router, "/api/sessions").await;
 
         assert_eq!(status, StatusCode::OK);
+        // Rounded before snapshotting, not in the API response: summing an
+        // estimated cost across several agents can leave a last-bit float
+        // artifact (e.g. `0.00042000000000000007`) that has nothing to do
+        // with the behaviour under test and would make the snapshot flake
+        // on an unrelated summation-order change.
+        round_every_cost_usd(&mut body);
         insta::assert_yaml_snapshot!(body);
+    }
+
+    /// Rounds every row's `cost.usd` (in place) to 9 decimals: far more
+    /// precision than a USD cost needs, but enough to drop the last-bit
+    /// float noise a summed cost can carry (see the snapshot test above).
+    fn round_every_cost_usd(body: &mut Value) {
+        for row in body.as_array_mut().expect("body is a JSON array") {
+            if let Some(usd) = row.get_mut("cost").and_then(|cost| cost.get_mut("usd"))
+                && let Some(usd_f64) = usd.as_f64()
+            {
+                *usd = serde_json::json!((usd_f64 * 1e9).round() / 1e9);
+            }
+        }
     }
 
     /// `(adapter, main file path)` for each of the 4 fixture sessions,
