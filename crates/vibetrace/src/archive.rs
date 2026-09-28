@@ -940,10 +940,9 @@ fn rebuild_derived(
 
 /// Read-only entry points on the Archive (spec #39 / ticket #42), usable
 /// independently of HTTP: a session list, one archived session, and a
-/// read-only counterpart of [`open`]. `#[allow(dead_code)]`: nothing in
-/// `main` calls them yet, they exist for the API router (ticket #43) to
-/// call directly; `mod tests` below exercises every one of them.
-#[allow(dead_code)]
+/// read-only counterpart of [`open`]. Called directly by the API router
+/// (`crate::api`, ticket #43); `mod tests` below also exercises every
+/// one of them.
 mod reads {
     use super::*;
 
@@ -1194,9 +1193,6 @@ mod reads {
     }
 }
 
-// Unused until the API router (ticket #43) calls these directly; `mod
-// tests` below already exercises every one of them.
-#[allow(unused_imports)]
 pub use reads::{SessionReadOutcome, SessionSummary, list_sessions, open_read_only, read_session};
 
 #[cfg(test)]
