@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest'
+import type { Agent } from '../bindings/Agent'
+import type { Cost } from '../bindings/Cost'
+import type { Session } from '../bindings/Session'
+import { sessionToGraph } from './graph'
+
+function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
+  return {
+    parent_id: null,
+    spawned_by_tool_call: null,
+    agent_type: null,
+    description: null,
+    model: null,
+    provider: null,
+    started_at: null,
+    ended_at: null,
+    llm_calls: 0,
+    usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    recorded_cost: null,
+    tool_calls: [],
+    ...overrides,
+  }
+}
+
+function session(agents: Agent[]): Session {
+  return { id: 's1', source: 'oh-my-pi', cwd: '/repo', agents, issues: [] }
+}
+
+describe('sessionToGraph', () => {
+  it('labels a node with the description, else the agent type, else the shortened id', () => {
+    const described = agent({ id: 'a1', description: 'Fix the flaky test', agent_type: 'Explore' })
+    const typed = agent({ id: 'a2', parent_id: 'a1', agent_type: 'Explore' })
+    const bare = agent({ id: '01a0d900-1a2b-7000-8000-0a0b0c0d0e0f', parent_id: 'a1' })
+
+    const { nodes } = sessionToGraph(session([described, typed, bare]), {})
+
+    const labels = Object.fromEntries(nodes.map((node) => [node.id, node.label]))
+    expect(labels.a1).toBe('Fix the flaky test')
+    expect(labels.a2).toBe('Explore')
+    expect(labels['01a0d900-1a2b-7000-8000-0a0b0c0d0e0f']).toBe('01a0d900')
+  })
+
+  it('adds one edge per parent link, nested subagents included, in depth-first order matching the core\'s children_of', () => {
+    // Same scenario as `children_of_sorts_newest_first_ties_by_id_and_none_last`
+    // (crates/vibetrace-core/src/model.rs): main's children come back
+    // newest-started first, no-start siblings last, ties broken by id, and
+    // "b"'s own child ("grandchild") never leaks into main's siblings.
+    const agents = [
+      agent({ id: 'main', started_at: '2026-01-01T00:00:00Z' }),
+      agent({ id: 'a', parent_id: 'main', started_at: '2026-01-01T00:01:40Z' }),
+      agent({ id: 'no-start-2', parent_id: 'main' }),
+      agent({ id: 'no-start-1', parent_id: 'main' }),
+      agent({ id: 'tie-2', parent_id: 'main', started_at: '2026-01-01T00:03:20Z' }),
+      agent({ id: 'tie-1', parent_id: 'main', started_at: '2026-01-01T00:03:20Z' }),
+      agent({ id: 'b', parent_id: 'main', started_at: '2026-01-01T00:05:00Z' }),
+      agent({ id: 'grandchild', parent_id: 'b', started_at: '2026-01-01T00:06:40Z' }),
+    ]
+
+    const { nodes, edges } = sessionToGraph(session(agents), {})
+
+    expect(nodes.map((node) => node.id)).toEqual([
+      'main',
+      'b',
+      'grandchild',
+      'tie-1',
+      'tie-2',
+      'a',
+      'no-start-1',
+      'no-start-2',
+    ])
+    expect(edges).toHaveLength(7)
+    expect(edges).toContainEqual({ source: 'main', target: 'b' })
+    expect(edges).toContainEqual({ source: 'b', target: 'grandchild' })
+  })
+
+  it('keeps an orphan agent as a disconnected node instead of dropping it', () => {
+    const main = agent({ id: 'main' })
+    const orphan = agent({ id: 'orphan', parent_id: 'ghost-parent' })
+
+    const { nodes, edges } = sessionToGraph(session([main, orphan]), {})
+
+    expect(nodes.map((node) => node.id)).toEqual(['main', 'orphan'])
+    expect(edges).toHaveLength(0)
+  })
+
+  it('sums the four usage counters into each node\'s total tokens', () => {
+    const main = agent({
+      id: 'main',
+      usage: { input: 100, output: 50, cache_read: 10, cache_write: 5 },
+    })
+
+    const { nodes } = sessionToGraph(session([main]), {})
+
+    expect(nodes[0].tokens).toBe('165')
+  })
+
+  it('formats each node\'s cost from agent_costs, missing entries counting as unknown', () => {
+    const main = agent({ id: 'main' })
+    const costs: Record<string, Cost> = { main: { kind: 'recorded', usd: 1.5 } }
+
+    const { nodes } = sessionToGraph(session([main]), costs)
+
+    expect(nodes[0].cost).toBe('$1.5000')
+
+    const { nodes: withoutCost } = sessionToGraph(session([main]), {})
+    expect(withoutCost[0].cost).toBe('$?')
+  })
+})
