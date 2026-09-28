@@ -11,15 +11,31 @@ export function formatCost(cost: Cost | undefined): string {
     return '$?'
   }
   const prefix = cost.kind === 'recorded' ? '$' : '~$'
-  return `${prefix}${cost.usd.toFixed(4)}`
+  return `${prefix}${toFixedHalfEven(cost.usd, 4)}`
 }
 
 /** Compact token count: plain below 1 000, `12.3k` below 1 000 000, `1.2M`
  * above (`crates/vibetrace/src/render.rs`'s `compact`). */
 export function formatTokens(total: number): string {
   if (total < 1_000) return `${total}`
-  if (total < 1_000_000) return `${(total / 1_000).toFixed(1)}k`
-  return `${(total / 1_000_000).toFixed(1)}M`
+  if (total < 1_000_000) return `${toFixedHalfEven(total / 1_000, 1)}k`
+  return `${toFixedHalfEven(total / 1_000_000, 1)}M`
+}
+
+/** `value.toFixed(digits)`, except that an exact tie rounds to the even
+ * digit, as Rust's `format!("{:.N}")` does (`toFixed` always rounds a tie
+ * up): `1.25` gives `1.2`, like the CLI, not `1.3`. `toFixed(100)` is the
+ * exact decimal expansion of the numbers shown here, so the tie test is
+ * exact too. */
+function toFixedHalfEven(value: number, digits: number): string {
+  // ES2018 raised `toFixed`'s limit from 20 to 100 digits; the rule still
+  // enforces the old one.
+  // oxlint-disable-next-line oxc/number-arg-out-of-range
+  const exact = value.toFixed(100)
+  const kept = exact.slice(0, exact.indexOf('.') + 1 + digits)
+  const isTie = /^50*$/.test(exact.slice(kept.length))
+  const lastKeptDigit = Number(kept[kept.length - 1])
+  return isTie && lastKeptDigit % 2 === 0 ? kept : value.toFixed(digits)
 }
 
 /** `42s`, `3m07s`, `1h05m` from a start and an end timestamp (RFC 3339);

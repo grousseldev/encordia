@@ -24,6 +24,11 @@ describe('formatCost', () => {
   it('renders a missing agent_costs entry as $?', () => {
     expect(formatCost(undefined)).toBe('$?')
   })
+
+  it('rounds an exact tie to the even digit, like the CLI', () => {
+    expect(formatCost({ kind: 'recorded', usd: 0.03125 })).toBe('$0.0312')
+    expect(formatCost({ kind: 'estimated', usd: 0.09375 })).toBe('~$0.0938')
+  })
 })
 
 describe('formatTokens', () => {
@@ -39,6 +44,12 @@ describe('formatTokens', () => {
   it('switches to a compact M form at the 1 000 000 boundary', () => {
     expect(formatTokens(1_000_000)).toBe('1.0M')
     expect(formatTokens(1_200_000)).toBe('1.2M')
+  })
+
+  it('rounds an exact tie to the even digit, like the CLI', () => {
+    expect(formatTokens(1_250)).toBe('1.2k')
+    expect(formatTokens(1_750)).toBe('1.8k')
+    expect(formatTokens(1_250_000)).toBe('1.2M')
   })
 })
 
