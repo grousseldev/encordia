@@ -5,8 +5,8 @@ use std::io::BufRead;
 
 use serde_json::Value;
 
-use super::raw::{RawBlock, RawLine};
-use crate::model::{Agent, ParseIssue, ToolCall, Usage};
+use super::raw::{RawBlock, RawContent, RawEntry, RawLine, RawToolResultContent};
+use crate::model::{Agent, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 
 /// Result of reading one transcript file.
 #[derive(Debug, Default)]
@@ -89,6 +89,10 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     let mut anonymous_usage = Usage::default();
     // tool call id → its index in `agent.tool_calls`, to attach results.
     let mut tool_index: HashMap<String, usize> = HashMap::new();
+    // tool call id → its index in `agent.timeline`, same matching rule as
+    // `tool_index` but skipping calls from a meta line, which never get a
+    // timeline entry to attach a result to.
+    let mut timeline_tool_index: HashMap<String, usize> = HashMap::new();
 
     for line in lines {
         let (entry, is_assistant) = match line {
@@ -124,8 +128,35 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
             }
         }
 
+        // A `user` line with a plain string `content` (the common case for
+        // a prompt) never goes through `blocks()`, which is empty for that
+        // variant: handled here once per line, spec #54.
+        if !is_assistant && let RawContent::Text(text) = &message.content {
+            push_user_text(&mut agent.timeline, entry, text);
+        }
+
         for block in message.content.blocks() {
             match block {
+                RawBlock::Text { text } => {
+                    if is_assistant {
+                        if !entry.is_meta {
+                            agent.timeline.push(TimelineEntry::Reply {
+                                timestamp: entry.timestamp,
+                                text: text.clone(),
+                            });
+                        }
+                    } else {
+                        push_user_text(&mut agent.timeline, entry, text);
+                    }
+                }
+                RawBlock::Thinking { thinking } => {
+                    if is_assistant && !entry.is_meta && !thinking.trim().is_empty() {
+                        agent.timeline.push(TimelineEntry::Thinking {
+                            timestamp: entry.timestamp,
+                            text: thinking.clone(),
+                        });
+                    }
+                }
                 RawBlock::ToolUse { id, name, input } => {
                     if let Some(kind) = input.get("subagent_type").and_then(Value::as_str) {
                         spawns
@@ -139,13 +170,33 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                         is_error: false,
                         started_at: entry.timestamp,
                     });
+                    if !entry.is_meta {
+                        timeline_tool_index.insert(id.clone(), agent.timeline.len());
+                        agent.timeline.push(TimelineEntry::ToolCall {
+                            timestamp: entry.timestamp,
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments: input.clone(),
+                            result: None,
+                        });
+                    }
                 }
                 RawBlock::ToolResult {
                     tool_use_id,
                     is_error,
+                    content,
                 } => {
                     if let Some(&index) = tool_index.get(tool_use_id) {
                         agent.tool_calls[index].is_error = is_error.unwrap_or(false);
+                    }
+                    if !entry.is_meta
+                        && let Some(&index) = timeline_tool_index.get(tool_use_id)
+                        && let TimelineEntry::ToolCall { result, .. } = &mut agent.timeline[index]
+                    {
+                        *result = Some(ToolResult {
+                            content: tool_result_text(content),
+                            is_error: is_error.unwrap_or(false),
+                        });
                     }
                     // The result of the tool that spawns a subagent carries
                     // `agentId` in `toolUseResult` (checked on real sessions).
@@ -171,6 +222,45 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         agent.usage += usage;
     }
     (agent, spawns)
+}
+
+/// A `user` line's text becomes a compaction summary when the line is
+/// flagged `isCompactSummary`, checked before `isMeta` (spec #54): a line
+/// that is both gives a compaction summary, not nothing. Otherwise a
+/// `isMeta` line gives no entry at all, and any other line gives a Prompt.
+fn push_user_text(timeline: &mut Vec<TimelineEntry>, entry: &RawEntry, text: &str) {
+    if entry.is_compact_summary {
+        timeline.push(TimelineEntry::CompactionSummary {
+            timestamp: entry.timestamp,
+            text: text.to_string(),
+        });
+    } else if !entry.is_meta {
+        timeline.push(TimelineEntry::Prompt {
+            timestamp: entry.timestamp,
+            text: text.to_string(),
+        });
+    }
+}
+
+/// A tool result's `content`: text blocks joined with a newline, a
+/// non-text block replaced by a `[<type>]` placeholder, a plain string
+/// taken as is; absent content gives an empty string (spec #54).
+fn tool_result_text(content: &Option<RawToolResultContent>) -> String {
+    match content {
+        None => String::new(),
+        Some(RawToolResultContent::Text(text)) => text.clone(),
+        Some(RawToolResultContent::Blocks(blocks)) => blocks
+            .iter()
+            .map(|block| {
+                if block.block_type == "text" {
+                    block.text.clone().unwrap_or_default()
+                } else {
+                    format!("[{}]", block.block_type)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 fn max_usage(a: Usage, b: Usage) -> Usage {

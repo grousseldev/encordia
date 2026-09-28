@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
+use vibetrace_core::model::{Session, TimelineEntry, ToolResult};
 use vibetrace_core::source::{SessionFile, relative_path_str};
 
 fn fixtures_root() -> PathBuf {
@@ -95,6 +96,225 @@ fn loads_real_anonymized_session() {
         session.issues
     );
     insta::assert_yaml_snapshot!(session);
+}
+
+/// Writes a small synthetic session file (no subagents) to a fresh
+/// temporary directory and loads it, spec #54/#56. `name` must be unique
+/// per test so tests running in parallel never share a directory.
+fn load_synthetic_session(name: &str, lines: &str) -> Session {
+    let dir = std::env::temp_dir().join(format!("vibetrace-claude-code-{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let main_path = dir.join("main.jsonl");
+    fs::write(&main_path, lines).unwrap();
+    let session = ClaudeCodeAdapter.load_session(&main_path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    session
+}
+
+#[test]
+fn timeline_follows_file_order_across_prompt_reply_thinking_and_tool_call() {
+    let session = load_synthetic_session(
+        "order",
+        "{\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"do the thing\"}}\n\
+         {\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"let me think\"},{\"type\":\"text\",\"text\":\"ok, doing it\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"file1\\nfile2\"}]}}\n",
+    );
+
+    let timeline = &session.agents[0].timeline;
+    assert_eq!(
+        timeline,
+        &[
+            TimelineEntry::Prompt {
+                timestamp: Some("2026-01-01T00:00:00Z".parse().unwrap()),
+                text: "do the thing".to_string(),
+            },
+            TimelineEntry::Thinking {
+                timestamp: Some("2026-01-01T00:00:01Z".parse().unwrap()),
+                text: "let me think".to_string(),
+            },
+            TimelineEntry::Reply {
+                timestamp: Some("2026-01-01T00:00:01Z".parse().unwrap()),
+                text: "ok, doing it".to_string(),
+            },
+            TimelineEntry::ToolCall {
+                timestamp: Some("2026-01-01T00:00:01Z".parse().unwrap()),
+                id: "t1".to_string(),
+                name: "Bash".to_string(),
+                arguments: serde_json::json!({"command": "ls"}),
+                result: Some(ToolResult {
+                    content: "file1\nfile2".to_string(),
+                    is_error: false,
+                }),
+            },
+        ]
+    );
+}
+
+#[test]
+fn empty_thinking_after_trim_is_excluded_from_the_timeline() {
+    let session = load_synthetic_session(
+        "empty-thinking",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"   \\n  \"},{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
+    );
+
+    let timeline = &session.agents[0].timeline;
+    assert_eq!(
+        timeline,
+        &[TimelineEntry::Reply {
+            timestamp: Some("2026-01-01T00:00:00Z".parse().unwrap()),
+            text: "answer".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn a_meta_line_gives_no_timeline_entry() {
+    let session = load_synthetic_session(
+        "meta",
+        "{\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"<system-reminder>ignored</system-reminder>\"}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"kept\"}}\n",
+    );
+
+    let timeline = &session.agents[0].timeline;
+    assert_eq!(
+        timeline,
+        &[TimelineEntry::Prompt {
+            timestamp: Some("2026-01-01T00:00:01Z".parse().unwrap()),
+            text: "kept".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn a_compact_summary_line_gives_a_compaction_summary_entry_not_a_prompt() {
+    let session = load_synthetic_session(
+        "compact-summary",
+        "{\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"summary of the conversation so far\"}}\n",
+    );
+
+    let timeline = &session.agents[0].timeline;
+    assert_eq!(
+        timeline,
+        &[TimelineEntry::CompactionSummary {
+            timestamp: Some("2026-01-01T00:00:00Z".parse().unwrap()),
+            text: "summary of the conversation so far".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn tool_result_text_blocks_are_joined_with_an_image_placeholder() {
+    let session = load_synthetic_session(
+        "result-blocks",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"abc\"}},{\"type\":\"text\",\"text\":\"second\"}]}]}}\n",
+    );
+
+    let TimelineEntry::ToolCall { result, .. } = &session.agents[0].timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(
+        result,
+        &Some(ToolResult {
+            content: "first\n[image]\nsecond".to_string(),
+            is_error: false,
+        })
+    );
+}
+
+#[test]
+fn tool_result_plain_string_content_is_taken_as_is() {
+    let session = load_synthetic_session(
+        "result-string",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"just a string\"}]}}\n",
+    );
+
+    let TimelineEntry::ToolCall { result, .. } = &session.agents[0].timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(
+        result,
+        &Some(ToolResult {
+            content: "just a string".to_string(),
+            is_error: false,
+        })
+    );
+}
+
+#[test]
+fn an_error_result_carries_its_text() {
+    let session = load_synthetic_session(
+        "result-error",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":\"boom: command not found\"}]}}\n",
+    );
+
+    let agent = &session.agents[0];
+    let TimelineEntry::ToolCall { result, .. } = &agent.timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(
+        result,
+        &Some(ToolResult {
+            content: "boom: command not found".to_string(),
+            is_error: true,
+        })
+    );
+    assert!(
+        agent.tool_calls[0].is_error,
+        "must agree with the tool_calls stats"
+    );
+}
+
+#[test]
+fn a_tool_call_with_no_result_has_none() {
+    let session = load_synthetic_session(
+        "result-none",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n",
+    );
+
+    let TimelineEntry::ToolCall { result, .. } = &session.agents[0].timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(result, &None);
+}
+
+#[test]
+fn an_orphan_result_is_ignored() {
+    let session = load_synthetic_session(
+        "result-orphan",
+        "{\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"unknown\",\"content\":\"whatever\"}]}}\n",
+    );
+
+    assert_eq!(session.agents[0].timeline, &[]);
+}
+
+#[test]
+fn a_repeated_result_replaces_the_earlier_one() {
+    let session = load_synthetic_session(
+        "result-repeated",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"first\"}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":\"second\"}]}}\n",
+    );
+
+    let agent = &session.agents[0];
+    let TimelineEntry::ToolCall { result, .. } = &agent.timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(
+        result,
+        &Some(ToolResult {
+            content: "second".to_string(),
+            is_error: true,
+        })
+    );
+    assert!(
+        agent.tool_calls[0].is_error,
+        "the entry's is_error must equal the matching ToolCall's"
+    );
 }
 
 /// Every file under `dir`, at any depth (subagents live one level deeper

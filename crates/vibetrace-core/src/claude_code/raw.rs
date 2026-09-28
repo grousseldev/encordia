@@ -41,6 +41,15 @@ pub struct RawEntry {
     /// Extra data attached to a tool result. For the tool that spawns a
     /// subagent it contains the subagent id (`agentId`).
     pub tool_use_result: Option<Value>,
+    /// `true` for a line the Source itself marks as not written by the
+    /// user or the model (harness plumbing); excluded from the timeline
+    /// (spec #54).
+    #[serde(default)]
+    pub is_meta: bool,
+    /// `true` for a `user` line holding a compaction summary instead of a
+    /// prompt (spec #54).
+    #[serde(default)]
+    pub is_compact_summary: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +90,13 @@ impl RawContent {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RawBlock {
+    Text {
+        text: String,
+    },
+    Thinking {
+        #[serde(default)]
+        thinking: String,
+    },
     ToolUse {
         id: String,
         name: String,
@@ -91,10 +107,32 @@ pub enum RawBlock {
         tool_use_id: String,
         #[serde(default)]
         is_error: Option<bool>,
+        #[serde(default)]
+        content: Option<RawToolResultContent>,
     },
-    /// text, thinking, image, ... (not needed yet).
+    /// image, redacted_thinking, ... (not needed yet).
     #[serde(other)]
     Other,
+}
+
+/// A tool result's `content`: either a plain string or a list of blocks
+/// (spec #54).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawToolResultContent {
+    Text(String),
+    Blocks(Vec<RawResultBlock>),
+}
+
+/// One block of a tool result's `content` list. Only `text` blocks carry
+/// text; any other `type` (`image`, `document`, ...) becomes a
+/// `[<type>]` placeholder, so its other fields (binary data included) are
+/// never kept.
+#[derive(Debug, Deserialize)]
+pub struct RawResultBlock {
+    #[serde(rename = "type")]
+    pub block_type: String,
+    pub text: Option<String>,
 }
 
 /// Content of `subagents/agent-<agentId>.meta.json`, written when the
