@@ -3,7 +3,7 @@
 // `?agent=<id>` selects a node, else the session summary.
 
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { AgentGraph } from '../components/AgentGraph'
 import { DetailPanel } from '../components/DetailPanel'
@@ -42,20 +42,35 @@ export function SessionPage() {
     }
   }, [data, graphKey])
 
-  function selectAgent(agentId: string | null) {
-    setSearchParams(
-      (previous) => {
-        const next = new URLSearchParams(previous)
-        if (agentId) {
-          next.set('agent', agentId)
-        } else {
-          next.delete('agent')
-        }
-        return next
-      },
-      { replace: true },
-    )
-  }
+  const selectAgent = useCallback(
+    (agentId: string | null) => {
+      setSearchParams(
+        (previous) => {
+          const next = new URLSearchParams(previous)
+          if (agentId) {
+            next.set('agent', agentId)
+          } else {
+            next.delete('agent')
+          }
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const selectedAgent = data?.found
+    ? resolveSelectedAgent(data.detail.session, selectedAgentId)
+    : null
+  const selectionIsStale = data?.found === true && selectedAgentId !== null && selectedAgent === null
+
+  // An `?agent=` naming no agent of the session (a stale link, or an agent
+  // gone after a live refresh) is cleared, as a background click would
+  // (spec #46); the panel shows the session summary meanwhile.
+  useEffect(() => {
+    if (selectionIsStale) selectAgent(null)
+  }, [selectionIsStale, selectAgent])
 
   if (data && !data.found) {
     return (
@@ -106,7 +121,7 @@ export function SessionPage() {
             agentCosts={data.detail.agent_costs}
             totalCost={data.detail.total_cost}
             sourceName={source ?? '?'}
-            selectedAgent={resolveSelectedAgent(data.detail.session, selectedAgentId)}
+            selectedAgent={selectedAgent}
           />
         )}
       </div>
