@@ -5,7 +5,7 @@
 
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js'
 import type { Edge, Node } from '@xyflow/react'
-import type { GraphModel } from './graph'
+import type { GraphModel, GraphNode } from './graph'
 
 const elk = new ELK()
 
@@ -14,13 +14,9 @@ const elk = new ELK()
 export const NODE_WIDTH = 220
 export const NODE_HEIGHT = 88
 
-export interface AgentNodeData extends Record<string, unknown> {
-  label: string
-  model: string
-  cost: string
-  duration: string
-  tokens: string
-}
+// What a node shows: the graph model's node minus its id, which React Flow
+// keeps on the node itself.
+export type AgentNodeData = Omit<GraphNode, 'id'>
 
 export type AgentFlowNode = Node<AgentNodeData, 'agent'>
 
@@ -59,20 +55,14 @@ export async function layoutGraph(graph: GraphModel): Promise<LaidOutGraph> {
   const positionById = new Map((result.children ?? []).map((child) => [child.id, child]))
 
   return {
-    nodes: graph.nodes.map((node) => {
-      const positioned = positionById.get(node.id)
+    nodes: graph.nodes.map(({ id, ...data }) => {
+      const positioned = positionById.get(id)
       return {
-        id: node.id,
+        id,
         type: 'agent',
         position: { x: positioned?.x ?? 0, y: positioned?.y ?? 0 },
         style: { width: NODE_WIDTH, height: NODE_HEIGHT },
-        data: {
-          label: node.label,
-          model: node.model,
-          cost: node.cost,
-          duration: node.duration,
-          tokens: node.tokens,
-        },
+        data,
       }
     }),
     edges: graph.edges.map((edge) => ({
