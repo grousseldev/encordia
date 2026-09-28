@@ -1,24 +1,29 @@
-//! The read-only HTTP API (spec #39): an axum [`Router`] over the
-//! Archive. Ticket #43 builds [`router`] and its two read endpoints
-//! (`GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`);
-//! ticket #44 adds the SSE endpoint, extends [`AppState`] with a
-//! broadcast sender and a shutdown signal, and calls [`router`] from
-//! `Command::Serve`. Until then nothing outside this module (and its own
-//! tests) reaches these items; `main.rs` marks `mod api;`
-//! `#[allow(dead_code)]` for the same reason ticket #42 marked
-//! `archive::reads`.
+//! The read-only HTTP API and Server-Sent Events stream (spec #39): an
+//! axum [`Router`] over the Archive. `GET /api/sessions` and
+//! `GET /api/sessions/{source}/{session_id}` read through a fresh
+//! read-only connection per request (see [`archive::open_read_only`],
+//! inside `spawn_blocking`); `GET /api/events` streams every
+//! [`archive::SessionChange`] the writer thread publishes, as
+//! Server-Sent Events, ending on the shared shutdown signal or when the
+//! broadcast channel closes. `Command::Serve` (`main.rs`) builds
+//! [`AppState`] and calls [`router`]; tests call the same function with
+//! a hand-built state, no TCP.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
@@ -29,14 +34,20 @@ use crate::archive::{self, SessionReadOutcome, SessionSummary};
 
 /// What every handler needs to answer a request: the Archive path (each
 /// request opens its own read-only connection, see
-/// [`archive::open_read_only`], inside `spawn_blocking`) and the optional
-/// shared price table used to estimate a cost absent a recorded one.
-/// `Clone` is cheap (two `Arc` clones): axum clones the state into every
-/// handler.
+/// [`archive::open_read_only`], inside `spawn_blocking`), the optional
+/// shared price table used to estimate a cost absent a recorded one, the
+/// broadcast sender every `GET /api/events` request subscribes to (the
+/// forwarding thread in `Command::Serve` is its only publisher), and the
+/// shutdown signal an open SSE stream awaits alongside the broadcast, so
+/// graceful shutdown never waits forever on a connected browser tab.
+/// `Clone` is cheap (two `Arc` clones, a `Sender` clone and a `Receiver`
+/// clone): axum clones the state into every handler.
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: Arc<PathBuf>,
     pub prices: Option<Arc<PriceTable>>,
+    pub changes: broadcast::Sender<archive::SessionChange>,
+    pub shutdown: watch::Receiver<bool>,
 }
 
 /// The two Sources the API resolves a `{source}` URL segment against, by
@@ -50,14 +61,13 @@ fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
     known_adapters().into_iter().find(|a| a.name() == name)
 }
 
-/// Builds the API router from `state`. `GET /api/sessions` and
-/// `GET /api/sessions/{source}/{session_id}` are the only routes so far
-/// (ticket #43); `GET /api/events` (SSE) is ticket #44's. Every other
-/// route falls through to axum's default `404`.
+/// Builds the API router from `state`. Every other route falls through
+/// to axum's default `404`.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
+        .route("/api/events", get(events))
         .with_state(state)
 }
 
@@ -134,6 +144,26 @@ struct SessionDetail {
     session: Session,
     agent_costs: HashMap<String, CostJson>,
     total_cost: CostJson,
+}
+
+/// A [`archive::SessionChange`] as the `session-change` SSE event's
+/// `data` (spec #39): `{"source": ..., "session_id": ..., "kind": "new"
+/// | "updated"}`.
+#[derive(Debug, Serialize)]
+struct SessionChangeJson {
+    source: String,
+    session_id: String,
+    kind: String,
+}
+
+impl From<archive::SessionChange> for SessionChangeJson {
+    fn from(change: archive::SessionChange) -> Self {
+        SessionChangeJson {
+            source: change.source,
+            session_id: change.session_id,
+            kind: change.kind.to_string(),
+        }
+    }
 }
 
 /// `GET /api/sessions`: every archived session, most recently started
@@ -214,6 +244,47 @@ async fn session_detail(
     .into_response()
 }
 
+/// `GET /api/events`: `text/event-stream`. Subscribes to `state.changes`
+/// when the request arrives, then forwards every [`archive::SessionChange`]
+/// as a `session-change` event; a subscriber that fell behind the
+/// broadcast's capacity gets one `resync` event first (`data: {}`, not
+/// absent, so a browser `EventSource` never drops it). The stream ends
+/// when the broadcast channel closes or `state.shutdown` fires, so
+/// graceful shutdown never waits on a connected browser tab. Keep-alive
+/// comments are axum's default.
+async fn events(State(state): State<AppState>) -> impl IntoResponse {
+    let mut changes = state.changes.subscribe();
+    let mut shutdown = state.shutdown.clone();
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => match changed {
+                    Ok(()) if *shutdown.borrow() => break,
+                    Ok(()) => continue,
+                    Err(_) => break,
+                },
+                received = changes.recv() => {
+                    let event = match received {
+                        Ok(change) => Event::default()
+                            .event("session-change")
+                            .json_data(SessionChangeJson::from(change))
+                            .expect("SessionChangeJson always serializes"),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Event::default().event("resync").data("{}")
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
+}
+
 /// Maps an Archive read or re-parse failure to `500` with a short
 /// plain-text body; the error chain (as `main` itself would print it)
 /// goes to stderr, never to the response.
@@ -274,10 +345,15 @@ mod tests {
         .unwrap();
     }
 
+    /// `AppState` with a fresh, unshared broadcast channel and a
+    /// never-fired shutdown signal: every test but the SSE ones below
+    /// only cares about `db_path` and `prices`.
     fn state_at(path: &Path, prices: Option<PriceTable>) -> AppState {
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: prices.map(Arc::new),
+            changes: broadcast::channel(256).0,
+            shutdown: watch::channel(false).1,
         }
     }
 
@@ -469,5 +545,123 @@ mod tests {
         let (status, _) = request(&router, "/api/sessions/not-a-source/whatever").await;
 
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    fn sse_state_at(
+        path: &Path,
+        changes: broadcast::Sender<archive::SessionChange>,
+        shutdown: watch::Receiver<bool>,
+    ) -> AppState {
+        AppState {
+            db_path: Arc::new(path.to_path_buf()),
+            prices: None,
+            changes,
+            shutdown,
+        }
+    }
+
+    fn a_change(session_id: &str) -> archive::SessionChange {
+        archive::SessionChange {
+            source: "omp".to_string(),
+            session_id: session_id.to_string(),
+            kind: archive::SessionChangeKind::New,
+        }
+    }
+
+    #[tokio::test]
+    async fn events_stream_sends_a_session_change_frame_for_each_broadcast_change() {
+        let (_temp, path) = temp_archive();
+        let (changes_tx, _subscriber) = broadcast::channel(16);
+        // Kept alive for the whole test: a dropped `Sender` would make
+        // `state.shutdown.changed()` resolve immediately with `Err`,
+        // racing the handler's own event with a spurious stream end.
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/event-stream"
+        );
+        let mut body = response.into_body();
+
+        changes_tx.send(a_change("abc")).unwrap();
+
+        let frame = body.frame().await.unwrap().unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert!(text.contains("event: session-change"), "{text}");
+        assert!(
+            text.contains(r#""source":"omp""#)
+                && text.contains(r#""session_id":"abc""#)
+                && text.contains(r#""kind":"new""#),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lagging_subscriber_gets_a_resync_frame_with_an_empty_object_first() {
+        let (_temp, path) = temp_archive();
+        // Capacity 1: sending 3 changes before the handler's background
+        // task ever gets scheduled (no `.await` between the sends below)
+        // guarantees it falls behind.
+        let (changes_tx, _subscriber) = broadcast::channel(1);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_body();
+
+        changes_tx.send(a_change("one")).unwrap();
+        changes_tx.send(a_change("two")).unwrap();
+        changes_tx.send(a_change("three")).unwrap();
+
+        let frame = body.frame().await.unwrap().unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert!(text.contains("event: resync"), "{text}");
+        assert!(text.contains("data: {}"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_broadcast_sender_ends_the_event_stream() {
+        let (_temp, path) = temp_archive();
+        let (changes_tx, _subscriber) = broadcast::channel(16);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_body();
+
+        // `_subscriber` is a `Receiver`, irrelevant to the `Sender`
+        // count; the router (and the `changes` clone it held in its
+        // state) was already consumed by `oneshot` above, so dropping
+        // this last local `Sender` closes the channel.
+        drop(changes_tx);
+
+        assert!(body.frame().await.is_none());
     }
 }

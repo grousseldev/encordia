@@ -66,8 +66,10 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 const SCHEMA_VERSION: i64 = 1;
 
 /// How long a writer or reader waits for SQLite's lock before giving up,
-/// so milestone 2's concurrent reader and writer never fail outright on a
-/// short overlap. Today only one process writes, from the main thread.
+/// so a concurrent reader and the writer thread never fail outright on a
+/// short overlap. Only one write connection exists at a time, owned by
+/// the writer thread (`index`, `index --watch` and `serve` all spawn
+/// one, never two at once).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Opens `path` as a vibetrace Archive, creating it and its schema on
@@ -115,8 +117,9 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// and `session_id`, since a session's identity survives its main file
 /// moving. Timestamps are stored as RFC 3339 text; absent values as
 /// `NULL`. Foreign keys document the relationships but are not enforced
-/// (`PRAGMA foreign_keys` stays off, SQLite's default): milestone 1 writes
-/// sequentially from one thread, and enforcement is not needed yet.
+/// (`PRAGMA foreign_keys` stays off, SQLite's default): the writer
+/// thread is the Archive's only writer and writes sequentially, and
+/// enforcement is not needed yet.
 const SCHEMA_SQL: &str = "
 CREATE TABLE raw_sessions (
     source TEXT NOT NULL,
