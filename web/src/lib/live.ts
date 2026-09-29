@@ -5,7 +5,7 @@
 // when it is on screen (its own default), so this never patches cached
 // data and never disturbs a query nobody is looking at.
 
-import { useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
@@ -50,6 +50,31 @@ export function queryKeysForEvent(event: LiveEvent, openSession: OpenSession | n
   return keys
 }
 
+/**
+ * Invalidates every query key `queryKeysForEvent` returns for `event`,
+ * given the currently open session.
+ *
+ * The session list key (`sessionKeys.list()`) matches only itself: a
+ * `session-change` naming another session must not disturb the open
+ * session's own queries. A session detail key uses TanStack Query's
+ * prefix match instead, so it also invalidates any query nested under it
+ * -- today, the open agent's Timeline (`sessionKeys.agent`, spec #54/#59)
+ * -- without `queryKeysForEvent` itself having to know about it.
+ *
+ * Exported so `live.test.ts` can exercise it against a real
+ * `QueryClient`; `useLiveSync` itself stays the untested `EventSource`
+ * wiring.
+ */
+export function invalidateForEvent(
+  queryClient: QueryClient,
+  event: LiveEvent,
+  openSession: OpenSession | null,
+): void {
+  for (const queryKey of queryKeysForEvent(event, openSession)) {
+    queryClient.invalidateQueries({ queryKey, exact: queryKey.length === sessionKeys.list().length })
+  }
+}
+
 /** The open session, from a route pathname (`location.pathname`, so
  * `?agent=` never enters it): `/sessions/{source}/{session_id}`
  * decoded, else `null`. */
@@ -81,9 +106,7 @@ export function useLiveSync(): void {
 
   useEffect(() => {
     function invalidate(event: LiveEvent) {
-      for (const queryKey of queryKeysForEvent(event, openSessionRef.current)) {
-        queryClient.invalidateQueries({ queryKey, exact: true })
-      }
+      invalidateForEvent(queryClient, event, openSessionRef.current)
     }
 
     const source = new EventSource('/api/events')

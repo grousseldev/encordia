@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { AgentGraph } from '../components/AgentGraph'
 import { DetailPanel } from '../components/DetailPanel'
-import { fetchSessionDetail, sessionKeys } from '../lib/api'
+import { fetchAgentTimeline, fetchSessionDetail, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
@@ -63,12 +63,33 @@ export function SessionPage() {
   const selectedAgent = data?.found ? findSelectedAgent(data.detail.session, selectedAgentId) : null
   const selectionIsStale = data?.found === true && selectedAgentId !== null && selectedAgent === null
 
+  // Runs only once an agent is selected: the query key nests under the
+  // session detail key (`sessionKeys.agent`), so `live.ts`'s prefix-match
+  // invalidation of the open session also refetches this Timeline.
+  const {
+    data: timelineData,
+    isPending: timelineIsPending,
+    isError: timelineIsError,
+  } = useQuery({
+    queryKey: sessionKeys.agent(source ?? '', sessionId ?? '', selectedAgent?.id ?? ''),
+    queryFn: () => fetchAgentTimeline(source ?? '', sessionId ?? '', selectedAgent?.id ?? ''),
+    enabled: source !== undefined && sessionId !== undefined && selectedAgent !== null,
+  })
+  const timelineNotFound = timelineData !== undefined && !timelineData.found
+
   // An `?agent=` naming no agent of the session (a stale link, or an agent
   // gone after a live refresh) is cleared, as a background click would
   // (spec #46); the panel shows the session summary meanwhile.
   useEffect(() => {
     if (selectionIsStale) selectAgent(null)
   }, [selectionIsStale, selectAgent])
+
+  // A selected agent whose Timeline 404s (the agent itself is gone, e.g.
+  // a race with a live refresh) is treated like a stale selection: the
+  // panel falls back to the session summary once `?agent=` is cleared.
+  useEffect(() => {
+    if (timelineNotFound) selectAgent(null)
+  }, [timelineNotFound, selectAgent])
 
   if (data && !data.found) {
     return (
@@ -120,6 +141,8 @@ export function SessionPage() {
             totalCost={data.detail.total_cost}
             sourceName={source ?? '?'}
             selectedAgent={selectedAgent}
+            timeline={{ isPending: timelineIsPending, isError: timelineIsError, result: timelineData }}
+            onSelectAgent={selectAgent}
           />
         )}
       </div>

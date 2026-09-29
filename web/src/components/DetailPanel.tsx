@@ -13,6 +13,7 @@ import {
   formatTimestamp,
   formatTokens,
 } from '../lib/format'
+import { Timeline, type TimelineQueryState } from './Timeline'
 
 export interface DetailPanelProps {
   session: Session
@@ -20,6 +21,8 @@ export interface DetailPanelProps {
   totalCost: Cost
   sourceName: string
   selectedAgent: Agent | null
+  timeline: TimelineQueryState
+  onSelectAgent: (agentId: string | null) => void
 }
 
 export function DetailPanel({
@@ -28,11 +31,19 @@ export function DetailPanel({
   totalCost,
   sourceName,
   selectedAgent,
+  timeline,
+  onSelectAgent,
 }: DetailPanelProps) {
   return (
     <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
       {selectedAgent ? (
-        <AgentDetail session={session} agentCosts={agentCosts} agent={selectedAgent} />
+        <AgentDetail
+          session={session}
+          agentCosts={agentCosts}
+          agent={selectedAgent}
+          timeline={timeline}
+          onSelectAgent={onSelectAgent}
+        />
       ) : (
         <SessionSummary session={session} totalCost={totalCost} sourceName={sourceName} />
       )}
@@ -44,10 +55,14 @@ function AgentDetail({
   session,
   agentCosts,
   agent,
+  timeline,
+  onSelectAgent,
 }: {
   session: Session
   agentCosts: SessionDetail['agent_costs']
   agent: Agent
+  timeline: TimelineQueryState
+  onSelectAgent: (agentId: string | null) => void
 }) {
   const parent = session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null
 
@@ -83,25 +98,18 @@ function AgentDetail({
       </div>
 
       <div>
-        <h3 className="font-medium">Tool calls</h3>
-        {agent.tool_calls.length === 0 ? (
-          <p className="mt-2 text-neutral-500">No tool call.</p>
-        ) : (
-          <ul className="mt-2 flex flex-col gap-1">
-            {agent.tool_calls.map((call) => (
-              <li key={call.id} className="flex items-center justify-between gap-2 py-1">
-                <span className="truncate" title={call.name}>
-                  {call.name}
-                </span>
-                <span className="shrink-0 text-neutral-500">{formatTimestamp(call.started_at)}</span>
-                {call.is_error && (
-                  <span className="shrink-0 rounded bg-red-100 px-1.5 py-0.5 text-xs text-red-800">
-                    error
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+        <h3 className="font-medium">Timeline</h3>
+        {timeline.isPending && <p className="mt-2 text-neutral-500">Loading timeline…</p>}
+        {timeline.isError && (
+          <p className="mt-2 text-red-600">Could not load the timeline. Retrying…</p>
+        )}
+        {timeline.result?.found && (
+          <Timeline
+            entries={timeline.result.timeline.timeline}
+            session={session}
+            agentId={agent.id}
+            onSelectAgent={onSelectAgent}
+          />
         )}
       </div>
     </div>
