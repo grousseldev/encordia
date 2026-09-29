@@ -14,6 +14,8 @@ use vibetrace_core::model::{Session, Usage};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 
+use crate::project;
+
 /// Splits a session file's raw bytes into its lines (each without its
 /// terminating `\n`; a `\r` right before it is kept, never stripped) and
 /// the byte offset right after the last complete line.
@@ -60,10 +62,14 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
     }
 }
 
+/// The migrations, in order: entry `i` takes an Archive from version `i`
+/// to `i + 1` (so a brand new file, at version 0, runs them all). The
+/// first entry is the whole v1 schema; later ones only add to it.
+const MIGRATIONS: [&str; 2] = [SCHEMA_V1_SQL, MIGRATION_V2_SQL];
+
 /// The Archive's schema version this build of vibetrace understands
-/// (`PRAGMA user_version`). Bumped only by a migration, which does not
-/// exist yet (no `index --rebuild`, ADR 0003 / spec #26).
-const SCHEMA_VERSION: i64 = 1;
+/// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
+const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 /// How long a writer or reader waits for SQLite's lock before giving up,
 /// so a concurrent reader and the writer thread never fail outright on a
@@ -73,16 +79,17 @@ const SCHEMA_VERSION: i64 = 1;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Opens `path` as a vibetrace Archive, creating it and its schema on
-/// first use.
+/// first use, or migrating an older one in place.
 ///
 /// Every open sets WAL mode and [`BUSY_TIMEOUT`]. `PRAGMA user_version`
-/// records the schema version: 0 (a brand new, empty file) gets the
-/// schema created and the version set to [`SCHEMA_VERSION`]; already at
-/// [`SCHEMA_VERSION`] is used as is; any other version is a hard error
-/// naming the file and both versions, instead of reading or writing a
-/// file this build cannot understand.
+/// records the schema version: any version below [`SCHEMA_VERSION`]
+/// (0 is a brand new, empty file) runs the missing [`MIGRATIONS`] in
+/// order, in one transaction, keeping every existing row; already at
+/// [`SCHEMA_VERSION`] is used as is; any other version (a newer vibetrace
+/// wrote it) is a hard error naming the file and both versions, instead
+/// of reading or writing a file this build cannot understand.
 pub fn open(path: &Path) -> Result<Connection> {
-    let conn =
+    let mut conn =
         Connection::open(path).with_context(|| format!("opening archive {}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .with_context(|| format!("enabling WAL mode on {}", path.display()))?;
@@ -92,21 +99,36 @@ pub fn open(path: &Path) -> Result<Connection> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .with_context(|| format!("reading the schema version of {}", path.display()))?;
-    match version {
-        0 => {
-            conn.execute_batch(SCHEMA_SQL)
-                .with_context(|| format!("creating the archive schema in {}", path.display()))?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-                .with_context(|| format!("recording the schema version in {}", path.display()))?;
-        }
-        version if version == SCHEMA_VERSION => {}
-        other => bail!(
-            "{} was written by an incompatible vibetrace version (schema version {other}, \
+    if (0..SCHEMA_VERSION).contains(&version) {
+        migrate(&mut conn, version).with_context(|| {
+            format!(
+                "migrating the archive {} from schema version {version} to {SCHEMA_VERSION}",
+                path.display()
+            )
+        })?;
+    } else if version != SCHEMA_VERSION {
+        bail!(
+            "{} was written by an incompatible vibetrace version (schema version {version}, \
              this vibetrace expects version {SCHEMA_VERSION})",
             path.display()
-        ),
+        );
     }
     Ok(conn)
+}
+
+/// Runs every migration from `from_version` up to [`SCHEMA_VERSION`] and
+/// records the new version, all in one transaction: a failed step leaves
+/// the Archive at `from_version`, untouched.
+fn migrate(conn: &mut Connection, from_version: i64) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("starting the migration transaction")?;
+    for sql in &MIGRATIONS[from_version as usize..] {
+        tx.execute_batch(sql).context("running a migration step")?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .context("recording the schema version")?;
+    tx.commit().context("committing the migration")
 }
 
 /// The Archive schema (ADR 0003): a raw layer holding every archived
@@ -120,7 +142,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 /// (`PRAGMA foreign_keys` stays off, SQLite's default): the writer
 /// thread is the Archive's only writer and writes sequentially, and
 /// enforcement is not needed yet.
-const SCHEMA_SQL: &str = "
+const SCHEMA_V1_SQL: &str = "
 CREATE TABLE raw_sessions (
     source TEXT NOT NULL,
     session_id TEXT NOT NULL,
@@ -202,6 +224,31 @@ CREATE TABLE parse_issues (
     message TEXT NOT NULL,
     PRIMARY KEY (source, session_id, position),
     FOREIGN KEY (source, session_id) REFERENCES sessions (source, session_id)
+);
+";
+
+/// The v1 -> v2 step (spec #63, ADR 0004): user data and the session ->
+/// project attachment. Neither is derived from raw lines, so both live
+/// outside ADR 0003's derived tables and a rebuild never touches them.
+/// `projects` rows are never deleted, so an id is stable for the life of
+/// the Archive; `declared` and `hidden` are written only by the declare
+/// and hide operations. `session_projects` holds one row per session
+/// attached to a project, frozen once written.
+const MIGRATION_V2_SQL: &str = "
+CREATE TABLE projects (
+    id INTEGER PRIMARY KEY,
+    root TEXT NOT NULL UNIQUE,
+    declared INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE session_projects (
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id INTEGER NOT NULL,
+    worktree TEXT,
+    PRIMARY KEY (source, session_id),
+    FOREIGN KEY (project_id) REFERENCES projects (id)
 );
 ";
 
@@ -516,6 +563,7 @@ fn index_one_session(
         )?;
     }
     rebuild_derived(&tx, adapter, source, &session_id)?;
+    attach_session(&tx, source, &session_id)?;
     tx.commit()
         .context("committing the session's transaction")?;
 
@@ -941,6 +989,104 @@ fn rebuild_derived(
     Ok(())
 }
 
+/// The id of the `projects` row for `root`, created when this root is
+/// new. An existing row is left untouched: its `declared` and `hidden`
+/// flags are user data (ADR 0004), written only by the declare and hide
+/// operations.
+fn project_id_for_root(tx: &Transaction, root: &str) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO projects (root) VALUES (?1) ON CONFLICT (root) DO NOTHING",
+        params![root],
+    )
+    .context("creating the project")?;
+    tx.query_row(
+        "SELECT id FROM projects WHERE root = ?1",
+        params![root],
+        |row| row.get(0),
+    )
+    .context("reading the project id")
+}
+
+/// Attaches one archived session to its project (spec #63), from the
+/// `cwd` of its derived `sessions` row: resolves it with
+/// [`project::resolve`] and writes the `session_projects` row. Does
+/// nothing when the session is already attached (the attachment is
+/// frozen: a changed `cwd` or a directory that disappeared never
+/// recomputes it) or has no `cwd` (it then belongs to the virtual "No
+/// project" and nothing is stored). Returns whether it attached the
+/// session. Runs in the caller's transaction.
+fn attach_session(tx: &Transaction, source: &str, session_id: &str) -> Result<bool> {
+    let attached: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM session_projects WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("checking whether the session is attached to a project")?;
+    if attached.is_some() {
+        return Ok(false);
+    }
+    let cwd: Option<Option<String>> = tx
+        .query_row(
+            "SELECT cwd FROM sessions WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("reading the session's working directory")?;
+    let Some(cwd) = cwd.flatten().filter(|cwd| !cwd.is_empty()) else {
+        return Ok(false);
+    };
+
+    let resolution = project::resolve(Path::new(&cwd));
+    let project_id = project_id_for_root(tx, &resolution.root.to_string_lossy())?;
+    tx.execute(
+        "INSERT INTO session_projects (source, session_id, project_id, worktree)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![source, session_id, project_id, resolution.worktree],
+    )
+    .context("attaching the session to its project")?;
+    Ok(true)
+}
+
+/// Attaches every archived session that has a `cwd` but no project yet,
+/// in one transaction, and returns how many it attached: the sessions of
+/// an Archive created before projects existed, or first indexed before
+/// their `cwd` appeared. Works from the derived `sessions` rows alone, so
+/// a session whose files the Source already deleted is attached too.
+/// Run at the start of every full index, before any Source is scanned.
+pub fn backfill_projects(conn: &mut Connection) -> Result<u32> {
+    let tx = conn
+        .transaction()
+        .context("starting the project backfill transaction")?;
+    let pending: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT s.source, s.session_id FROM sessions s
+                 WHERE s.cwd IS NOT NULL AND s.cwd <> ''
+                   AND NOT EXISTS (
+                       SELECT 1 FROM session_projects sp
+                       WHERE sp.source = s.source AND sp.session_id = s.session_id
+                   )",
+            )
+            .context("preparing the unattached sessions query")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .context("querying the unattached sessions")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the unattached sessions")?
+    };
+    let mut attached = 0;
+    for (source, session_id) in pending {
+        if attach_session(&tx, &source, &session_id)? {
+            attached += 1;
+        }
+    }
+    tx.commit()
+        .context("committing the project backfill transaction")?;
+    Ok(attached)
+}
+
 /// Read-only entry points on the Archive (spec #39 / ticket #42), usable
 /// independently of HTTP: a session list, one archived session, and a
 /// read-only counterpart of [`open`]. Called directly by the API router
@@ -990,26 +1136,79 @@ mod reads {
         /// session total rule (ADR 0002).
         pub total_cost: CostResolution,
         pub parse_issue_count: u32,
+        /// The project the session was attached to when first indexed with a
+        /// working directory; `None` for "No project".
+        pub project: Option<SessionProject>,
     }
 
-    /// Every archived session's summary (spec #39), sorted by `started_at`
-    /// descending, sessions with no start last, ties broken by Source then
-    /// session id (so the order is deterministic). Built from the derived
-    /// tables only (`sessions`, `agents`, `parse_issues`): no full parse, and
-    /// in one read transaction, so every row comes from the same snapshot
-    /// even while the writer thread commits. A session with no agent still
-    /// gets a row (nulls, zero counts, an unknown total cost).
-    pub fn list_sessions(
+    /// A session's project as its summary carries it: the `projects` row's
+    /// id and root, and the worktree name when the session ran in a git
+    /// worktree.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionProject {
+        pub id: i64,
+        pub root: String,
+        pub worktree: Option<String>,
+    }
+
+    /// One project's summary (spec #63), computed at read time from the
+    /// derived tables. `id` and `root` are `None` only for the virtual
+    /// "No project".
+    #[allow(dead_code)] // Read by the API from ticket #67.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ProjectSummary {
+        pub id: Option<i64>,
+        pub root: Option<String>,
+        pub session_count: u32,
+        /// The latest, over the project's sessions, of each session's
+        /// `ended_at` (falling back to its `started_at`); `None` with no
+        /// session or no time.
+        pub last_activity: Option<DateTime<Utc>>,
+        /// The core's session total cost rule over every agent of every
+        /// session of the project (ADR 0002).
+        pub cost: CostResolution,
+        pub declared: bool,
+        pub hidden: bool,
+    }
+
+    /// A session's project attachment as stored in `session_projects`
+    /// joined to `projects`; `None` when the session has none (it then
+    /// belongs to the virtual "No project").
+    fn session_project(
         conn: &Connection,
-        prices: Option<&PriceTable>,
-    ) -> Result<Vec<SessionSummary>> {
-        // Several SELECTs below: without a transaction each one would see
-        // its own snapshot. Only reads here, so the implicit rollback on
-        // drop is harmless.
-        let tx = conn
-            .unchecked_transaction()
-            .context("starting the read transaction")?;
-        let mut stmt = tx
+        source: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionProject>> {
+        conn.query_row(
+            "SELECT p.id, p.root, sp.worktree FROM session_projects sp
+             JOIN projects p ON p.id = sp.project_id
+             WHERE sp.source = ?1 AND sp.session_id = ?2",
+            params![source, session_id],
+            |row| {
+                Ok(SessionProject {
+                    id: row.get(0)?,
+                    root: row.get(1)?,
+                    worktree: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .context("reading the session's project")
+    }
+
+    /// A session summary next to the cost of each of its agents: what a
+    /// project's total cost is computed from (the core's session total
+    /// rule applied to every agent of every session of the project).
+    struct LoadedSession {
+        summary: SessionSummary,
+        resolutions: Vec<CostResolution>,
+    }
+
+    /// Loads every archived session, unsorted, from the derived tables and
+    /// `session_projects`. `conn` must already be inside a read
+    /// transaction, so every row comes from the same snapshot.
+    fn load_sessions(conn: &Connection, prices: Option<&PriceTable>) -> Result<Vec<LoadedSession>> {
+        let mut stmt = conn
             .prepare("SELECT source, session_id, cwd FROM sessions")
             .context("preparing the sessions query")?;
         let sessions: Vec<(String, String, Option<String>)> = stmt
@@ -1018,20 +1217,28 @@ mod reads {
             .collect::<rusqlite::Result<_>>()
             .context("reading the sessions")?;
 
-        let mut summaries = Vec::with_capacity(sessions.len());
+        let mut loaded = Vec::with_capacity(sessions.len());
         for (source, session_id, cwd) in sessions {
-            let agents = summary_agent_rows(&tx, &source, &session_id)?;
-            let parse_issue_count = count_parse_issues(&tx, &source, &session_id)?;
-            summaries.push(build_session_summary(
+            let project = session_project(conn, &source, &session_id)?;
+            let agents = summary_agent_rows(conn, &source, &session_id)?;
+            let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
+            loaded.push(build_session_summary(
                 source,
                 session_id,
                 cwd,
+                project,
                 agents,
                 parse_issue_count,
                 prices,
             )?);
         }
+        Ok(loaded)
+    }
 
+    /// Sorts session summaries by `started_at` descending, sessions with no
+    /// start last, ties broken by Source then session id (so the order is
+    /// deterministic).
+    fn sort_sessions(summaries: &mut [SessionSummary]) {
         summaries.sort_by(|a, b| {
             // `Option<DateTime<Utc>>`'s default order puts `None` before every
             // `Some` and orders two `Some`s oldest first; `.reverse()` flips
@@ -1043,7 +1250,177 @@ mod reads {
                 .then_with(|| a.source.cmp(&b.source))
                 .then_with(|| a.session_id.cmp(&b.session_id))
         });
+    }
+
+    /// Every archived session's summary (spec #39), sorted by `started_at`
+    /// descending, sessions with no start last, ties broken by Source then
+    /// session id (so the order is deterministic). Built from the derived
+    /// tables only (`sessions`, `agents`, `parse_issues`) and
+    /// `session_projects`: no full parse, and in one read transaction, so
+    /// every row comes from the same snapshot even while the writer thread
+    /// commits. A session with no agent still gets a row (nulls, zero
+    /// counts, an unknown total cost).
+    pub fn list_sessions(
+        conn: &Connection,
+        prices: Option<&PriceTable>,
+    ) -> Result<Vec<SessionSummary>> {
+        // Several SELECTs below: without a transaction each one would see
+        // its own snapshot. Only reads here, so the implicit rollback on
+        // drop is harmless.
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        let mut summaries: Vec<SessionSummary> = load_sessions(&tx, prices)?
+            .into_iter()
+            .map(|loaded| loaded.summary)
+            .collect();
+        sort_sessions(&mut summaries);
         Ok(summaries)
+    }
+
+    /// One `projects` row.
+    struct ProjectRow {
+        id: i64,
+        root: String,
+        declared: bool,
+        hidden: bool,
+    }
+
+    fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
+        let mut stmt = conn
+            .prepare("SELECT id, root, declared, hidden FROM projects")
+            .context("preparing the projects query")?;
+        stmt.query_map([], |row| {
+            Ok(ProjectRow {
+                id: row.get(0)?,
+                root: row.get(1)?,
+                declared: row.get(2)?,
+                hidden: row.get(3)?,
+            })
+        })
+        .context("querying the projects")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the projects")
+    }
+
+    /// The summary of one project (`row` is `None` for "No project") over
+    /// its sessions: their count, the latest of their `ended_at` (falling
+    /// back to `started_at`), and the core's session total cost rule
+    /// applied to every agent of every one of them.
+    fn summarize_project(row: Option<&ProjectRow>, sessions: &[&LoadedSession]) -> ProjectSummary {
+        let last_activity = sessions
+            .iter()
+            .filter_map(|s| s.summary.ended_at.or(s.summary.started_at))
+            .max();
+        let resolutions: Vec<CostResolution> = sessions
+            .iter()
+            .flat_map(|s| s.resolutions.iter().copied())
+            .collect();
+        ProjectSummary {
+            id: row.map(|r| r.id),
+            root: row.map(|r| r.root.clone()),
+            session_count: sessions.len() as u32,
+            last_activity,
+            cost: session_total_cost(&resolutions),
+            declared: row.is_some_and(|r| r.declared),
+            hidden: row.is_some_and(|r| r.hidden),
+        }
+    }
+
+    /// The sessions attached to project `id`, or with no project when `id`
+    /// is `None`.
+    fn sessions_of(loaded: &[LoadedSession], id: Option<i64>) -> Vec<&LoadedSession> {
+        loaded
+            .iter()
+            .filter(|s| s.summary.project.as_ref().map(|p| p.id) == id)
+            .collect()
+    }
+
+    /// Every project's summary, hidden ones included (spec #63): every
+    /// `projects` row (a declared project with no session too), plus "No
+    /// project" whenever at least one session has none. Sorted by
+    /// `last_activity` descending, projects with no activity last, ties
+    /// broken by root. Computed at read time from the derived tables, in
+    /// one read transaction, like [`list_sessions`].
+    #[allow(dead_code)] // Read by the API from ticket #67.
+    pub fn list_projects(
+        conn: &Connection,
+        prices: Option<&PriceTable>,
+    ) -> Result<Vec<ProjectSummary>> {
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        let loaded = load_sessions(&tx, prices)?;
+        let rows = project_rows(&tx)?;
+
+        let mut projects: Vec<ProjectSummary> = rows
+            .iter()
+            .map(|row| summarize_project(Some(row), &sessions_of(&loaded, Some(row.id))))
+            .collect();
+        let without_project = sessions_of(&loaded, None);
+        if !without_project.is_empty() {
+            projects.push(summarize_project(None, &without_project));
+        }
+
+        projects.sort_by(|a, b| {
+            // Newest first, no activity last: same trick as `sort_sessions`.
+            a.last_activity
+                .cmp(&b.last_activity)
+                .reverse()
+                .then_with(|| a.root.cmp(&b.root))
+        });
+        Ok(projects)
+    }
+
+    /// Which project [`read_project`] reads: a stored one by id, or the
+    /// virtual "No project".
+    #[allow(dead_code)] // Read by the API from ticket #67.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ProjectKey {
+        Id(i64),
+        NoProject,
+    }
+
+    /// Outcome of [`read_project`]: the project's summary and its sessions'
+    /// summaries (in [`list_sessions`]' order), or
+    /// [`ProjectReadOutcome::NotFound`] for an id no `projects` row has.
+    /// Not found is a distinct outcome, not an error, like
+    /// [`SessionReadOutcome::NotArchived`].
+    #[allow(dead_code)] // Read by the API from ticket #67.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ProjectReadOutcome {
+        Found {
+            project: ProjectSummary,
+            sessions: Vec<SessionSummary>,
+        },
+        NotFound,
+    }
+
+    /// Reads one project with its sessions, in one read transaction. "No
+    /// project" is always found (an empty project when every session has
+    /// one).
+    #[allow(dead_code)] // Read by the API from ticket #67.
+    pub fn read_project(
+        conn: &Connection,
+        key: ProjectKey,
+        prices: Option<&PriceTable>,
+    ) -> Result<ProjectReadOutcome> {
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        let row = match key {
+            ProjectKey::Id(id) => match project_rows(&tx)?.into_iter().find(|row| row.id == id) {
+                Some(row) => Some(row),
+                None => return Ok(ProjectReadOutcome::NotFound),
+            },
+            ProjectKey::NoProject => None,
+        };
+        let loaded = load_sessions(&tx, prices)?;
+        let mine = sessions_of(&loaded, row.as_ref().map(|row| row.id));
+        let project = summarize_project(row.as_ref(), &mine);
+        let mut sessions: Vec<SessionSummary> = mine.iter().map(|s| s.summary.clone()).collect();
+        sort_sessions(&mut sessions);
+        Ok(ProjectReadOutcome::Found { project, sessions })
     }
 
     /// One `agents` row, as [`list_sessions`] needs it: just enough to resolve
@@ -1120,10 +1497,11 @@ mod reads {
         source: String,
         session_id: String,
         cwd: Option<String>,
+        project: Option<SessionProject>,
         agents: Vec<RawAgentRow>,
         parse_issue_count: u32,
         prices: Option<&PriceTable>,
-    ) -> Result<SessionSummary> {
+    ) -> Result<LoadedSession> {
         let main_agent_model = agents
             .iter()
             .find(|a| a.parent_id.is_none())
@@ -1153,18 +1531,22 @@ mod reads {
             ));
         }
 
-        Ok(SessionSummary {
-            source,
-            session_id,
-            cwd,
-            started_at,
-            ended_at,
-            main_agent_model,
-            agent_count: agents.len() as u32,
-            llm_calls,
-            usage,
-            total_cost: session_total_cost(&resolutions),
-            parse_issue_count,
+        Ok(LoadedSession {
+            summary: SessionSummary {
+                source,
+                session_id,
+                cwd,
+                project,
+                started_at,
+                ended_at,
+                main_agent_model,
+                agent_count: agents.len() as u32,
+                llm_calls,
+                usage,
+                total_cost: session_total_cost(&resolutions),
+                parse_issue_count,
+            },
+            resolutions,
         })
     }
 
@@ -1209,6 +1591,11 @@ mod reads {
 }
 
 pub use reads::{SessionReadOutcome, SessionSummary, list_sessions, open_read_only, read_session};
+// Used by the API from ticket #67, tests only until then.
+#[allow(unused_imports)]
+pub use reads::{
+    ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject, list_projects, read_project,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1299,19 +1686,72 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(version, 2);
         assert_eq!(
             table_names(&conn),
             vec![
                 "agents",
                 "parse_issues",
+                "projects",
                 "raw_files",
                 "raw_lines",
                 "raw_sessions",
+                "session_projects",
                 "sessions",
                 "tool_calls",
             ]
         );
+    }
+
+    #[test]
+    fn opening_a_v1_archive_migrates_it_in_place_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1_SQL).unwrap();
+            conn.execute(
+                "INSERT INTO raw_sessions (source, session_id, main_file_path) \
+                 VALUES ('omp', 'abc', '/sessions/abc.jsonl')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', 'abc', '/work/app')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let tables = table_names(&conn);
+        assert!(tables.contains(&"projects".to_string()), "{tables:?}");
+        assert!(
+            tables.contains(&"session_projects".to_string()),
+            "{tables:?}"
+        );
+        let cwd: String = conn
+            .query_row(
+                "SELECT cwd FROM sessions WHERE source = 'omp' AND session_id = 'abc'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cwd, "/work/app");
+        let main_file_path: String = conn
+            .query_row(
+                "SELECT main_file_path FROM raw_sessions WHERE session_id = 'abc'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(main_file_path, "/sessions/abc.jsonl");
     }
 
     #[test]
@@ -1350,12 +1790,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('2'), "{error}");
+        assert!(error.contains('3'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -1474,10 +1914,8 @@ mod tests {
     }
 
     fn in_memory_archive() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA_SQL).unwrap();
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, 0).unwrap();
         conn
     }
 
@@ -2389,6 +2827,7 @@ mod tests {
                 usage: Usage::default(),
                 total_cost: CostResolution::Unknown,
                 parse_issue_count: 0,
+                project: None,
             }
         );
     }
@@ -2503,5 +2942,661 @@ mod tests {
             assert_eq!(row.usage, expected.usage, "{path:?} usage");
             assert_eq!(row.total_cost, expected.total_cost, "{path:?} total_cost");
         }
+    }
+
+    // --- Project attachment (ticket #66): a session is attached to its
+    // project the first time it is indexed with a `cwd`, and frozen.
+
+    const CLAUDE_CODE: &str = "claude-code";
+
+    /// A real directory tree holding a git repository: just its `.git`
+    /// directory, all `project::resolve` looks at.
+    fn make_repo(path: &Path) {
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+    }
+
+    /// A git worktree of `repo` named `name`, checked out at `worktree_dir`:
+    /// the layout `git worktree add` writes (a `.git` file pointing at
+    /// `.git/worktrees/<name>`, which holds a `commondir` file).
+    fn make_worktree(repo: &Path, worktree_dir: &Path, name: &str) {
+        let git_dir = repo.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(worktree_dir).unwrap();
+        std::fs::write(
+            worktree_dir.join(".git"),
+            format!("gitdir: {}\n", git_dir.display()),
+        )
+        .unwrap();
+    }
+
+    /// One line of a synthetic Claude Code session file; `cwd` is left out
+    /// when `None` (a Source that recorded no working directory).
+    fn claude_line(
+        kind: &str,
+        session_id: &str,
+        uuid: &str,
+        timestamp: &str,
+        cwd: Option<&str>,
+    ) -> String {
+        let mut line = json!({
+            "type": kind,
+            "uuid": uuid,
+            "parentUuid": null,
+            "sessionId": session_id,
+            "timestamp": timestamp,
+            "isSidechain": false,
+            "requestId": "req_1",
+            "message": {
+                "id": "msg_1",
+                "role": kind,
+                "model": "claude-sonnet-4-5-20250929",
+                "content": [{"type": "text", "text": "hi"}],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        });
+        if let Some(cwd) = cwd {
+            line["cwd"] = json!(cwd);
+        }
+        format!("{line}\n")
+    }
+
+    /// Writes a synthetic Claude Code session (one user line, one assistant
+    /// line, both stamped `started`) under `projects_root` and returns its
+    /// main file path.
+    fn write_claude_session(
+        projects_root: &Path,
+        session_id: &str,
+        cwd: Option<&Path>,
+        started: &str,
+    ) -> PathBuf {
+        let dir = projects_root.join("-synthetic");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = cwd.map(|path| path.to_string_lossy().into_owned());
+        let content = claude_line("user", session_id, "u1", started, cwd.as_deref())
+            + &claude_line("assistant", session_id, "a1", started, cwd.as_deref());
+        let path = dir.join(format!("{session_id}.jsonl"));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn summary_of(conn: &Connection, session_id: &str) -> SessionSummary {
+        list_sessions(conn, None)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.source == CLAUDE_CODE && s.session_id == session_id)
+            .unwrap_or_else(|| panic!("no summary for {session_id}"))
+    }
+
+    fn path_string(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_session_in_a_repository_subdirectory_is_attached_to_the_repository() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let subdirectory = repo.join("web/src");
+        std::fs::create_dir_all(&subdirectory).unwrap();
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", Some(&subdirectory), "2026-09-20T10:00:00Z");
+
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+
+        let summary = summary_of(&conn, "s1");
+        assert_eq!(
+            summary.project,
+            Some(SessionProject {
+                id: 1,
+                root: path_string(&repo),
+                worktree: None,
+            })
+        );
+        // The session keeps its own working directory.
+        assert_eq!(summary.cwd, Some(path_string(&subdirectory)));
+    }
+
+    #[test]
+    fn a_session_in_a_worktree_is_attached_to_the_main_repository_with_the_worktree_name() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let worktree = temp.path().join("repo-feat-42");
+        make_worktree(&repo, &worktree, "feat-42");
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", Some(&worktree), "2026-09-20T10:00:00Z");
+
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+
+        assert_eq!(
+            summary_of(&conn, "s1").project,
+            Some(SessionProject {
+                id: 1,
+                root: path_string(&repo),
+                worktree: Some("feat-42".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_with_no_cwd_is_never_attached_to_a_project() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+
+        assert_eq!(summary_of(&conn, "s1").project, None);
+        let attachments: i64 = conn
+            .query_row("SELECT COUNT(*) FROM session_projects", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(attachments, 0);
+    }
+
+    #[test]
+    fn an_attached_session_keeps_its_project_when_the_directory_disappears_the_cwd_changes_or_the_derived_rows_are_rebuilt()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let sessions = temp.path().join("sessions");
+        let session_file =
+            write_claude_session(&sessions, "s1", Some(&repo), "2026-09-20T10:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let attached = summary_of(&conn, "s1").project;
+        assert_eq!(
+            attached.as_ref().map(|p| p.root.clone()),
+            Some(path_string(&repo))
+        );
+
+        // The repository is deleted, then the session grows with lines
+        // recorded in another directory.
+        std::fs::remove_dir_all(&repo).unwrap();
+        let mut content = std::fs::read_to_string(&session_file).unwrap();
+        content += &claude_line(
+            "assistant",
+            "s1",
+            "a2",
+            "2026-09-20T10:05:00Z",
+            Some("/elsewhere/other"),
+        );
+        std::fs::write(&session_file, content).unwrap();
+        let (counts, _) = index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        assert_eq!(counts.updated, 1);
+        assert_eq!(summary_of(&conn, "s1").project, attached);
+
+        // Rebuilding the derived rows deletes and rewrites `sessions`, but
+        // not the attachment.
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(summary_of(&conn, "s1").project, attached);
+    }
+
+    // --- list_projects / read_project: summaries computed at read time
+    // from the derived tables. Rows are inserted directly (like the
+    // `list_sessions` ordering test) to control times and costs exactly.
+
+    fn at(timestamp: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(timestamp)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn insert_project(conn: &Connection, root: &str, declared: bool, hidden: bool) -> i64 {
+        conn.execute(
+            "INSERT INTO projects (root, declared, hidden) VALUES (?1, ?2, ?3)",
+            rusqlite::params![root, declared, hidden],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// The one agent of a session inserted by [`insert_session`].
+    #[derive(Default)]
+    struct AgentSpec {
+        started_at: Option<&'static str>,
+        ended_at: Option<&'static str>,
+        model: Option<&'static str>,
+        provider: Option<&'static str>,
+        recorded_cost: Option<f64>,
+        usage_input: i64,
+    }
+
+    fn insert_session(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+        project_id: Option<i64>,
+        agent: Option<AgentSpec>,
+    ) {
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd) VALUES (?1, ?2, NULL)",
+            rusqlite::params![source, session_id],
+        )
+        .unwrap();
+        if let Some(project_id) = project_id {
+            conn.execute(
+                "INSERT INTO session_projects (source, session_id, project_id, worktree)
+                 VALUES (?1, ?2, ?3, NULL)",
+                rusqlite::params![source, session_id, project_id],
+            )
+            .unwrap();
+        }
+        if let Some(agent) = agent {
+            conn.execute(
+                "INSERT INTO agents (
+                     source, session_id, position, id, model, provider, started_at, ended_at,
+                     llm_calls, usage_input, usage_output, usage_cache_read, usage_cache_write,
+                     recorded_cost
+                 ) VALUES (?1, ?2, 0, 'a1', ?3, ?4, ?5, ?6, 1, ?7, 0, 0, 0, ?8)",
+                rusqlite::params![
+                    source,
+                    session_id,
+                    agent.model,
+                    agent.provider,
+                    agent.started_at,
+                    agent.ended_at,
+                    agent.usage_input,
+                    agent.recorded_cost,
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    fn project_by_root<'a>(projects: &'a [ProjectSummary], root: &str) -> &'a ProjectSummary {
+        projects
+            .iter()
+            .find(|p| p.root.as_deref() == Some(root))
+            .unwrap_or_else(|| panic!("no project {root}"))
+    }
+
+    #[test]
+    fn listing_projects_of_an_empty_archive_returns_an_empty_list() {
+        let conn = in_memory_archive();
+
+        assert_eq!(list_projects(&conn, None).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_projects_cost_adds_recorded_and_estimated_agents_and_is_estimated_as_soon_as_one_is() {
+        let conn = in_memory_archive();
+        let project = insert_project(&conn, "/work/mixed", false, false);
+        // An oh-my-pi style agent with a recorded cost...
+        insert_session(
+            &conn,
+            "omp",
+            "o1",
+            Some(project),
+            Some(AgentSpec {
+                started_at: Some("2026-03-01T00:00:00+00:00"),
+                ended_at: Some("2026-03-02T00:00:00+00:00"),
+                recorded_cost: Some(0.5),
+                ..AgentSpec::default()
+            }),
+        );
+        // ...and a Claude Code style agent priced from the table: 1M input
+        // tokens at $3 per million.
+        insert_session(
+            &conn,
+            "claude-code",
+            "c1",
+            Some(project),
+            Some(AgentSpec {
+                started_at: Some("2026-03-05T00:00:00+00:00"),
+                model: Some("claude-sonnet-4-5-20250929"),
+                provider: Some("anthropic"),
+                usage_input: 1_000_000,
+                ..AgentSpec::default()
+            }),
+        );
+        let table = PriceTable::from_litellm_json(
+            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003}}"#,
+        )
+        .unwrap();
+
+        let projects = list_projects(&conn, Some(&table)).unwrap();
+
+        assert_eq!(
+            projects.len(),
+            1,
+            "no 'No project' row: every session has one"
+        );
+        let summary = &projects[0];
+        assert_eq!(summary.id, Some(project));
+        assert_eq!(summary.session_count, 2);
+        // The estimated session has no `ended_at`: its `started_at` counts.
+        assert_eq!(summary.last_activity, Some(at("2026-03-05T00:00:00+00:00")));
+        match summary.cost {
+            CostResolution::Estimated(cost) => assert!((cost - 3.5).abs() < 1e-9, "{cost}"),
+            other => panic!("expected an estimated cost, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_projects_cost_is_recorded_when_every_known_cost_is_and_unknown_when_none_is() {
+        let conn = in_memory_archive();
+        let recorded = insert_project(&conn, "/work/recorded", false, false);
+        insert_session(
+            &conn,
+            "omp",
+            "o1",
+            Some(recorded),
+            Some(AgentSpec {
+                recorded_cost: Some(0.25),
+                ..AgentSpec::default()
+            }),
+        );
+        let unknown = insert_project(&conn, "/work/unknown", false, false);
+        insert_session(
+            &conn,
+            "omp",
+            "o2",
+            Some(unknown),
+            Some(AgentSpec::default()),
+        );
+        insert_project(&conn, "/work/declared", true, false);
+
+        let projects = list_projects(&conn, None).unwrap();
+
+        assert_eq!(
+            project_by_root(&projects, "/work/recorded").cost,
+            CostResolution::Recorded(0.25)
+        );
+        let unknown = project_by_root(&projects, "/work/unknown");
+        assert_eq!(unknown.cost, CostResolution::Unknown);
+        assert_eq!(unknown.session_count, 1);
+        // No time anywhere: no last activity.
+        assert_eq!(unknown.last_activity, None);
+        // A declared project with no session is listed, empty.
+        assert_eq!(
+            *project_by_root(&projects, "/work/declared"),
+            ProjectSummary {
+                id: Some(3),
+                root: Some("/work/declared".to_string()),
+                session_count: 0,
+                last_activity: None,
+                cost: CostResolution::Unknown,
+                declared: true,
+                hidden: false,
+            }
+        );
+    }
+
+    #[test]
+    fn projects_sort_by_last_activity_newest_first_with_no_activity_last_and_no_project_among_them()
+    {
+        let conn = in_memory_archive();
+        let a = insert_project(&conn, "/work/a", false, false);
+        let b = insert_project(&conn, "/work/b", false, true);
+        insert_project(&conn, "/work/d", true, false);
+        insert_project(&conn, "/work/c", true, false);
+        let active = |day: &'static str| AgentSpec {
+            started_at: Some(day),
+            ..AgentSpec::default()
+        };
+        insert_session(
+            &conn,
+            "omp",
+            "sa",
+            Some(a),
+            Some(active("2026-03-01T00:00:00+00:00")),
+        );
+        insert_session(
+            &conn,
+            "omp",
+            "sb",
+            Some(b),
+            Some(active("2026-03-02T00:00:00+00:00")),
+        );
+        insert_session(
+            &conn,
+            "omp",
+            "sn",
+            None,
+            Some(active("2026-03-03T00:00:00+00:00")),
+        );
+
+        let projects = list_projects(&conn, None).unwrap();
+
+        let order: Vec<Option<&str>> = projects.iter().map(|p| p.root.as_deref()).collect();
+        assert_eq!(
+            order,
+            vec![
+                None,
+                Some("/work/b"),
+                Some("/work/a"),
+                Some("/work/c"),
+                Some("/work/d"),
+            ]
+        );
+        // Hidden projects are listed too, flagged.
+        assert!(project_by_root(&projects, "/work/b").hidden);
+        // "No project" is virtual: no id, no root, never declared or hidden.
+        let virtual_project = &projects[0];
+        assert_eq!(virtual_project.id, None);
+        assert_eq!(virtual_project.session_count, 1);
+        assert!(!virtual_project.declared && !virtual_project.hidden);
+    }
+
+    #[test]
+    fn reading_a_project_returns_its_summary_and_only_its_sessions_in_the_session_list_order() {
+        let conn = in_memory_archive();
+        let project = insert_project(&conn, "/work/p", false, false);
+        let other = insert_project(&conn, "/work/other", false, false);
+        let started = |day: &'static str| AgentSpec {
+            started_at: Some(day),
+            ..AgentSpec::default()
+        };
+        insert_session(
+            &conn,
+            "omp",
+            "old",
+            Some(project),
+            Some(started("2026-03-01T00:00:00+00:00")),
+        );
+        insert_session(
+            &conn,
+            "omp",
+            "new",
+            Some(project),
+            Some(started("2026-03-03T00:00:00+00:00")),
+        );
+        insert_session(
+            &conn,
+            "omp",
+            "elsewhere",
+            Some(other),
+            Some(started("2026-03-02T00:00:00+00:00")),
+        );
+        insert_session(
+            &conn,
+            "omp",
+            "orphan",
+            None,
+            Some(started("2026-03-04T00:00:00+00:00")),
+        );
+
+        let ProjectReadOutcome::Found {
+            project: summary,
+            sessions,
+        } = read_project(&conn, ProjectKey::Id(project), None).unwrap()
+        else {
+            panic!("project not found");
+        };
+        assert_eq!(summary.session_count, 2);
+        assert_eq!(summary.root.as_deref(), Some("/work/p"));
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["new", "old"]);
+        assert!(
+            sessions
+                .iter()
+                .all(|s| s.project.as_ref().map(|p| p.id) == Some(project))
+        );
+
+        let ProjectReadOutcome::Found {
+            project: summary,
+            sessions,
+        } = read_project(&conn, ProjectKey::NoProject, None).unwrap()
+        else {
+            panic!("'No project' not found");
+        };
+        assert_eq!((summary.id, summary.root), (None, None));
+        let ids: Vec<&str> = sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["orphan"]);
+    }
+
+    #[test]
+    fn reading_an_unknown_project_is_not_found_and_no_project_is_found_even_when_empty() {
+        let conn = in_memory_archive();
+        let project = insert_project(&conn, "/work/p", false, false);
+        insert_session(
+            &conn,
+            "omp",
+            "s1",
+            Some(project),
+            Some(AgentSpec::default()),
+        );
+
+        assert_eq!(
+            read_project(&conn, ProjectKey::Id(999), None).unwrap(),
+            ProjectReadOutcome::NotFound
+        );
+        let ProjectReadOutcome::Found {
+            project: summary,
+            sessions,
+        } = read_project(&conn, ProjectKey::NoProject, None).unwrap()
+        else {
+            panic!("'No project' not found");
+        };
+        assert_eq!(summary.session_count, 0);
+        assert_eq!(summary.last_activity, None);
+        assert_eq!(summary.cost, CostResolution::Unknown);
+        assert_eq!(sessions, Vec::new());
+    }
+
+    #[test]
+    fn declared_and_hidden_flags_and_project_ids_survive_re_indexing_and_a_rebuild_of_the_derived_rows()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let sessions = temp.path().join("sessions");
+        let session_file =
+            write_claude_session(&sessions, "s1", Some(&repo), "2026-09-20T10:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        // What the declare and hide operations write.
+        conn.execute("UPDATE projects SET declared = 1, hidden = 1", [])
+            .unwrap();
+        let before = list_projects(&conn, None).unwrap();
+
+        // The session grows, then a second session arrives in the same
+        // repository, then the derived rows are rebuilt.
+        let mut content = std::fs::read_to_string(&session_file).unwrap();
+        content += &claude_line("assistant", "s1", "a2", "2026-09-20T10:05:00Z", None);
+        std::fs::write(&session_file, content).unwrap();
+        write_claude_session(&sessions, "s2", Some(&repo), "2026-09-21T10:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+
+        let after = list_projects(&conn, None).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, before[0].id);
+        assert_eq!(after[0].root, before[0].root);
+        assert!(after[0].declared && after[0].hidden);
+        assert_eq!(after[0].session_count, 2);
+    }
+
+    // --- backfill_projects: sessions archived before projects existed.
+
+    #[test]
+    fn backfill_attaches_sessions_with_a_cwd_and_leaves_attached_ones_and_sessions_without_cwd_alone()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let mut conn = in_memory_archive();
+        for (session_id, cwd) in [
+            ("in-repo", Some(path_string(&repo.join("src")))),
+            ("attached", Some(path_string(&repo))),
+            ("no-cwd", None),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', ?1, ?2)",
+                rusqlite::params![session_id, cwd],
+            )
+            .unwrap();
+        }
+        let earlier = insert_project(&conn, "/earlier/project", false, false);
+        conn.execute(
+            "INSERT INTO session_projects (source, session_id, project_id, worktree)
+             VALUES ('omp', 'attached', ?1, NULL)",
+            rusqlite::params![earlier],
+        )
+        .unwrap();
+
+        let attached = backfill_projects(&mut conn).unwrap();
+
+        assert_eq!(attached, 1);
+        let by_id = |id: &str| {
+            list_sessions(&conn, None)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.session_id == id)
+                .unwrap()
+                .project
+        };
+        assert_eq!(by_id("in-repo").map(|p| p.root), Some(path_string(&repo)));
+        // Already attached: the frozen attachment wins over the current cwd.
+        assert_eq!(by_id("attached").map(|p| p.id), Some(earlier));
+        assert_eq!(by_id("no-cwd"), None);
+        // A second run has nothing left to do.
+        assert_eq!(backfill_projects(&mut conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_v1_archive_keeps_its_sessions_and_backfill_attaches_one_whose_file_is_gone_from_disk() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let sessions = temp.path().join("sessions");
+        let session_file =
+            write_claude_session(&sessions, "s1", Some(&repo), "2026-09-20T10:00:00Z");
+        let db_path = temp.path().join("archive.db");
+        {
+            let mut conn = open(&db_path).unwrap();
+            index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+            // Turn it into what a v1 Archive holds: no project tables.
+            conn.execute_batch("DROP TABLE session_projects; DROP TABLE projects;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        // The Source deleted the session file long ago.
+        std::fs::remove_file(&session_file).unwrap();
+
+        let mut conn = open(&db_path).unwrap();
+        assert_eq!(summary_of(&conn, "s1").project, None);
+        assert_eq!(backfill_projects(&mut conn).unwrap(), 1);
+
+        let summary = summary_of(&conn, "s1");
+        assert_eq!(summary.project.map(|p| p.root), Some(path_string(&repo)));
+        assert_eq!(summary.agent_count, 1);
     }
 }
