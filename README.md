@@ -1,15 +1,21 @@
 # vibetrace
 
-**Local observability for AI-assisted dev workflows.** See your coding agents
-and their subagents as a live graph, with tokens, duration and cost for each
-of them.
+**Local tool to observe and drive AI-assisted dev workflows.** See your coding
+agents and their subagents as a live graph, with tokens, duration and cost for
+each of them, grouped by project. The next step (milestone 3 bis b, see
+Roadmap) is launching and resuming sessions from a project, in a terminal shown
+in the browser next to that graph.
 
-> Status: early work in progress (milestone 0 bis). Only a CLI is available for now.
+> Status: early work in progress (milestone 3 bis). The CLI and a local web UI
+> (project list, sessions, agent graph) are available; launching sessions from
+> the browser is not yet.
 
 - **Zero config**: reads the session files your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
   is downloading the public LiteLLM price table (see below).
 - **Sources**: Claude Code and oh-my-pi, picked with `--source` (`omp` by default).
+- **Projects**: sessions are grouped by the git repository they ran in (worktrees
+  count with their main repository), see Serve below.
 
 ## Try it
 
@@ -132,8 +138,9 @@ Archive half-written.
 
 `vibetrace serve` replaces `index`/`index --watch` with one long-running
 process: the same full index, then watching, while also serving the
-Archive over a local, read-only HTTP API with a Server-Sent Events stream
-of Session changes — this is what milestone 3's web UI reads from.
+Archive over a local HTTP API (reads, plus two small writes to declare and
+hide projects) with a Server-Sent Events stream of Session changes — this
+is what the web UI reads from.
 
 ```sh
 # Full index, then watch, then listen on http://127.0.0.1:4317 (default)
@@ -144,11 +151,11 @@ cargo run -- serve --port 4400 --source claude-code --db /tmp/vibetrace-test.db 
 ```
 
 It binds `127.0.0.1` only (never your network), then prints the archive
-path and the URL it listens on, e.g.:
+path and the link to open, which carries the access token (see below):
 
 ```text
 archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
-listening on http://127.0.0.1:4317
+listening on http://127.0.0.1:4317/?token=<64 hex characters>
 ```
 
 While it runs, stdout gets the same per-source count lines as `index` as
@@ -157,23 +164,57 @@ the startup full index finishes each source, and stderr gets the
 `index --watch`. Session changes are not printed: they go to
 `GET /api/events` instead.
 
-Open the printed URL in a browser for the web UI: a session list, each
-session's Agent graph, and a detail panel showing the selected agent's
-model, tokens, cost, and its Timeline — every Prompt, Reply, thinking
-block, Tool call (with arguments and result) and compaction summary, in
-session order — it refreshes live as `serve` indexes new activity.
+Open the printed link in a browser for the web UI. `/` is the project
+list: one row per project (name, root path, sessions, last activity,
+total cost, `~$` as soon as part of it is estimated) that refreshes live as
+`serve` indexes new activity; type an absolute directory path in "Add
+project" to declare a project before it has any session (a path inside a
+repository declares that repository), and tick "Show hidden" (`?hidden=1`)
+to list hidden projects. `/projects/:projectId` is a project's page, its
+sessions (marked "worktree x" when they ran in a git worktree) with a
+"Hide project" / "Unhide project" button, and `/projects/none` groups the
+sessions with no working directory. `/sessions` is the flat list of every
+session. A session page shows the Agent graph and a detail panel with the
+selected agent's model, tokens, cost, and its Timeline — every Prompt,
+Reply, thinking block, Tool call (with arguments and result) and
+compaction summary, in session order — and links back to its project.
+
+**Access token.** Every `/api` route, read routes included, requires a
+token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
+web page open in your browser can read your sessions (see Privacy). The
+token is 64 hex characters in a file only your user can read
+(`~/Library/Application Support/vibetrace/token` on macOS,
+`~/.local/share/vibetrace/token` on Linux, whatever `--db` says), created by
+the first `serve` and kept across restarts. Opening the link `serve`
+printed once stores it in a `vibetrace_token` cookie (`HttpOnly;
+SameSite=Strict`) and removes it from the address bar, so later visits to
+`http://127.0.0.1:4317/` just work. Without a valid token the UI shows a
+"Not authorized" screen and the API answers `401`. Scripts send
+`Authorization: Bearer <token>` instead of a cookie:
+
+```sh
+curl -H "Authorization: Bearer $(cat ~/.local/share/vibetrace/token)" \
+  http://127.0.0.1:4317/api/projects
+```
+
+`vibetrace token rotate` replaces the token and prints the token file's path.
+A running `serve` keeps the old token until it is restarted, then open the
+new link it prints.
 
 **Full content, loopback only.** The UI and every endpoint below return
 session content verbatim — prompts, replies and a Tool call's arguments
 and result included — with nothing redacted or masked, so it may hold
 secrets an agent read, ran or received. `serve` binds `127.0.0.1` only
-(see above): treat that port, and this content, like the session files
-on disk (see Privacy below).
+(see above) and requires the access token: treat that port, the token
+and this content like the session files on disk (see Privacy below).
 
-**Endpoints:**
+**Endpoints** (all need the token, see above; a foreign `Host` or `Origin`
+answers `403`, a missing or wrong token `401`):
 
 - `GET /api/sessions`: every archived session, most recently started
-  first:
+  first; `project` is the session's project (`null` when it has no working
+  directory) and `worktree` the worktree's name when it ran in a git
+  worktree:
 
   ```json
   [
@@ -188,20 +229,23 @@ on disk (see Privacy below).
       "llm_calls": 13,
       "usage": { "input": 89, "output": 310, "cache_read": 29500, "cache_write": 300 },
       "cost": { "kind": "recorded", "usd": 0.0014889 },
-      "parse_issue_count": 0
+      "parse_issue_count": 0,
+      "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null }
     }
   ]
   ```
 
 - `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
   `claude-code`): the full session, the same JSON as `inspect --json`,
-  plus each agent's resolved cost and the session's total, with every
-  agent's `timeline` sent empty (`[]`) — fetch it from the endpoint below
-  instead; `404` for an unknown session or source name:
+  plus its `project` (same shape as above, `null` for none), each agent's
+  resolved cost and the session's total, with every agent's `timeline`
+  sent empty (`[]`) — fetch it from the endpoint below instead; `404` for
+  an unknown session or source name:
 
   ```json
   {
     "session": { "...": "the inspect --json Session" },
+    "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
     "agent_costs": {
       "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f": { "kind": "recorded", "usd": 0.001272 },
       "SmokeOpus": { "kind": "unknown", "usd": null },
@@ -262,9 +306,46 @@ on disk (see Privacy below).
   ```
 
   A `resync` event (`event: resync`, `data: {}`) means your connection
-  fell behind the stream: refetch `/api/sessions` instead of trusting
+  fell behind the stream: refetch `/api/sessions` and `/api/projects` instead of trusting
   further changes. Idle connections get axum's default keep-alive
   comments.
+
+- `GET /api/projects`: every project, hidden ones included, most recent
+  activity first (a declared project with no session last), plus a "No
+  project" row (`id` and `root` `null`) when some session has no working
+  directory. `cost` is the sum of the recorded and estimated costs of every
+  agent, `estimated` as soon as any part is (`unknown` when none is
+  known); `declared` is `true` for a project added by hand:
+
+  ```json
+  [
+    {
+      "id": 3,
+      "root": "/Users/demo/code/omp-app",
+      "session_count": 12,
+      "last_activity": "2026-09-20T10:00:36Z",
+      "cost": { "kind": "estimated", "usd": 1.42 },
+      "declared": false,
+      "hidden": false
+    }
+  ]
+  ```
+
+- `GET /api/projects/{project_id}` (`{project_id}` is the numeric id, or
+  `none` for "No project"): `{ "project": <row above>, "sessions": [...] }`,
+  the sessions being `GET /api/sessions` rows in the same order; `404` for
+  an unknown id.
+- `POST /api/projects` with `{"path": "/abs/dir"}` (JSON): declares the
+  project of that directory, resolved like a session's working directory,
+  so a path inside a repository gives the repository's project. `201` with
+  the project row when it was created, `200` when it already existed (its
+  id and sessions are kept, and it is shown again if it was hidden); `400`
+  with a plain-text message when the path is not absolute, does not exist
+  or is not a directory.
+- `PATCH /api/projects/{project_id}` with `{"hidden": true|false}` (JSON):
+  hides or unhides a project, nothing else changes and its sessions stay in
+  the Archive and in `/api/sessions`. `200` with the project row; `404` for
+  an unknown id; `400` for `none`, which cannot be hidden.
 
 Ctrl-C shuts `serve` down gracefully, including any open `/api/events`
 connection. A real Archive error while indexing or watching makes it
@@ -274,10 +355,13 @@ print the error, shut down and exit non-zero, like `index --watch`.
 
 1. Index all your history in SQLite.
 2. Live updates + local web server (`vibetrace serve`).
-3. Web UI: sessions, agent graph, detail panel (prompts, tool calls, diffs).
+3. Web UI: sessions, agent graph, detail panel (prompts, tool calls; diffs postponed).
+3 bis. Projects and launched sessions: the project list and page (done),
+   then launching and resuming sessions in a terminal shown in the browser.
 4. Multi-session dashboard and critical path.
 
-Later: re-run a subagent with an edited prompt, control a running agent.
+Later: workflow templates and their execution, re-run a subagent with an
+edited prompt, control a running agent.
 
 ## Development
 
@@ -289,11 +373,17 @@ cargo clippy --all-targets
 ```
 
 Front loop: run the server, then Vite's dev server against it (it proxies
-`/api` there, see `web/vite.config.ts`), and run the front's own tests:
+`/api` there, see `web/vite.config.ts`), and run the front's own tests. The
+proxy adds the access token to what it forwards, from your environment:
+export the token `serve` printed in its link (or `vibetrace token rotate`'s
+file) as `VIBETRACE_TOKEN` before `npm run dev`, or every `/api` call
+answers `401`. It also rewrites `Host` and `Origin` to the server's own and
+refuses a request from a foreign `Origin`.
 
 ```sh
-cargo run -- serve                     # http://127.0.0.1:4317
-cd web && npm install && npm run dev   # http://127.0.0.1:5173
+cargo run -- serve                     # prints http://127.0.0.1:4317/?token=<token>
+cd web && npm install
+VIBETRACE_TOKEN=<token> npm run dev    # http://127.0.0.1:5173
 cd web && npm test                     # Vitest
 ```
 
@@ -312,6 +402,14 @@ secrets. It never sends them anywhere. `vibetrace index` copies that data
 verbatim into the local SQLite Archive (`vibetrace.db`, see above): treat it
 like your session files, and be careful before sharing it, fixtures or
 exports.
+
+`serve` exposes that content over HTTP on `127.0.0.1` only, so binding
+loopback is not the whole protection: any web page open in your browser
+could otherwise reach `localhost` (DNS rebinding, cross-site requests).
+Every `/api` route therefore checks the `Host` and `Origin` headers and
+requires the access token, a `0600` file in the data directory (see Serve).
+Keep the token file, and any link `serve` printed, private; if it leaks,
+run `vibetrace token rotate` and restart `serve`.
 
 ## License
 
