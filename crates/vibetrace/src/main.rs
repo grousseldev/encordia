@@ -4,6 +4,7 @@ mod api;
 mod archive;
 mod front;
 mod prices;
+mod project;
 mod render;
 mod watch;
 mod writer;
