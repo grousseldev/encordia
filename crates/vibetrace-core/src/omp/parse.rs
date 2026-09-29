@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::io::BufRead;
 
-use super::raw::{RawBlock, RawLine, RawMessage};
-use crate::model::{Agent, ParseIssue, ToolCall, Usage};
+use chrono::{DateTime, Utc};
+
+use super::raw::{RawBlock, RawContent, RawLine, RawMessage, RawToolResultContent};
+use crate::model::{Agent, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 
 /// Result of reading one transcript file.
 #[derive(Debug, Default)]
@@ -81,10 +83,12 @@ fn progress_entries(details: &serde_json::Value) -> impl Iterator<Item = (&str, 
 
 /// Builds the main agent from a session's transcript lines.
 ///
-/// Only `"type":"message"` entries feed the agent; the header, the title
-/// slot and every other entry type are skipped (`RawLine::Unknown`). Within
-/// those, only the `assistant` and `toolResult` roles matter; every other
-/// role is `RawMessage::Other` and contributes nothing.
+/// `"type":"message"` entries feed the agent; the header, the title slot
+/// and every other entry type other than `compaction` are skipped
+/// (`RawLine::Unknown`). Within a message, `user`, `assistant` and
+/// `toolResult` roles matter; every other role (`developer`,
+/// `bashExecution`, ...) is `RawMessage::Other` and contributes nothing,
+/// excluded as meta from the timeline (spec #54).
 ///
 /// No tree walk (ADR 0001): every entry in the file counts, whatever branch
 /// it sits on.
@@ -120,10 +124,23 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     let mut cost_known = true;
     // tool call id → its index in `agent.tool_calls`, to attach its result.
     let mut tool_index: HashMap<String, usize> = HashMap::new();
+    // tool call id → its index in `agent.timeline`, same matching rule as
+    // `tool_index` (spec #54).
+    let mut timeline_tool_index: HashMap<String, usize> = HashMap::new();
 
     for line in lines {
-        let RawLine::Message(entry) = line else {
-            continue;
+        let entry = match line {
+            RawLine::Message(entry) => entry,
+            RawLine::Compaction(compaction) => {
+                if let Some(text) = &compaction.summary {
+                    agent.timeline.push(TimelineEntry::CompactionSummary {
+                        timestamp: compaction.timestamp,
+                        text: text.clone(),
+                    });
+                }
+                continue;
+            }
+            RawLine::Session(_) | RawLine::Unknown => continue,
         };
 
         if let Some(ts) = entry.timestamp {
@@ -136,6 +153,9 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         };
 
         match message {
+            RawMessage::User(user) => {
+                push_prompts(&mut agent.timeline, entry.timestamp, &user.content);
+            }
             RawMessage::Assistant(assistant) => {
                 // One entry per completed call: no dedup by message id
                 // (unlike Claude Code, which can split one response over
@@ -156,14 +176,43 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 }
 
                 for block in &assistant.content {
-                    if let RawBlock::ToolCall { id, name } = block {
-                        tool_index.insert(id.clone(), agent.tool_calls.len());
-                        agent.tool_calls.push(ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            is_error: false,
-                            started_at: entry.timestamp,
-                        });
+                    match block {
+                        RawBlock::Text { text } => {
+                            agent.timeline.push(TimelineEntry::Reply {
+                                timestamp: entry.timestamp,
+                                text: text.clone(),
+                            });
+                        }
+                        RawBlock::Thinking { thinking } => {
+                            if !thinking.trim().is_empty() {
+                                agent.timeline.push(TimelineEntry::Thinking {
+                                    timestamp: entry.timestamp,
+                                    text: thinking.clone(),
+                                });
+                            }
+                        }
+                        RawBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        } => {
+                            tool_index.insert(id.clone(), agent.tool_calls.len());
+                            agent.tool_calls.push(ToolCall {
+                                id: id.clone(),
+                                name: name.clone(),
+                                is_error: false,
+                                started_at: entry.timestamp,
+                            });
+                            timeline_tool_index.insert(id.clone(), agent.timeline.len());
+                            agent.timeline.push(TimelineEntry::ToolCall {
+                                timestamp: entry.timestamp,
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                                result: None,
+                            });
+                        }
+                        RawBlock::Other => {}
                     }
                 }
             }
@@ -171,6 +220,15 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 if let Some(tool_call_id) = &result.tool_call_id {
                     if let Some(&index) = tool_index.get(tool_call_id) {
                         agent.tool_calls[index].is_error = result.is_error.unwrap_or(false);
+                    }
+                    if let Some(&index) = timeline_tool_index.get(tool_call_id)
+                        && let TimelineEntry::ToolCall { result: slot, .. } =
+                            &mut agent.timeline[index]
+                    {
+                        *slot = Some(ToolResult {
+                            content: tool_result_text(&result.content),
+                            is_error: result.is_error.unwrap_or(false),
+                        });
                     }
                     if result.tool_name.as_deref() == Some("task") {
                         for (child_id, agent_type) in progress_entries(&result.details) {
@@ -193,6 +251,54 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     };
 
     (agent, spawns)
+}
+
+/// A `user` message's `content`: one Prompt per `text` block, one Prompt
+/// for a plain string (spec #54).
+fn push_prompts(
+    timeline: &mut Vec<TimelineEntry>,
+    timestamp: Option<DateTime<Utc>>,
+    content: &RawContent,
+) {
+    match content {
+        RawContent::Text(text) => {
+            timeline.push(TimelineEntry::Prompt {
+                timestamp,
+                text: text.clone(),
+            });
+        }
+        RawContent::Blocks(blocks) => {
+            for block in blocks {
+                if let RawBlock::Text { text } = block {
+                    timeline.push(TimelineEntry::Prompt {
+                        timestamp,
+                        text: text.clone(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// A tool result's `content`: text blocks joined with a newline, a
+/// non-text block replaced by a `[<type>]` placeholder, a plain string
+/// taken as is; absent content gives an empty string (spec #54).
+fn tool_result_text(content: &Option<RawToolResultContent>) -> String {
+    match content {
+        None => String::new(),
+        Some(RawToolResultContent::Text(text)) => text.clone(),
+        Some(RawToolResultContent::Blocks(blocks)) => blocks
+            .iter()
+            .map(|block| {
+                if block.block_type == "text" {
+                    block.text.clone().unwrap_or_default()
+                } else {
+                    format!("[{}]", block.block_type)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
 }
 
 #[cfg(test)]

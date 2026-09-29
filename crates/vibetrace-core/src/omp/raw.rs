@@ -25,12 +25,23 @@ pub enum RawLine {
     /// One turn: `{"type":"message","id","parentId","timestamp","message"}`.
     #[serde(rename = "message")]
     Message(RawEntry),
-    /// Any other line type ("title", "model_change", "compaction",
-    /// "branch_summary", "reset_boundary", "custom", "custom_message",
-    /// "label", "title_change", "ttsr_injection", "credential_pin",
-    /// "session_init", "mode_change", ...).
+    /// `{"type":"compaction","id","parentId","timestamp","summary"}`: a
+    /// context compaction, whose `summary` becomes a compaction summary
+    /// entry (spec #54).
+    #[serde(rename = "compaction")]
+    Compaction(RawCompaction),
+    /// Any other line type ("title", "model_change", "branch_summary",
+    /// "reset_boundary", "custom", "custom_message", "label",
+    /// "title_change", "ttsr_injection", "credential_pin", "session_init",
+    /// "mode_change", ...).
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawCompaction {
+    pub timestamp: Option<DateTime<Utc>>,
+    pub summary: Option<String>,
 }
 
 /// The session header. `version` is what tells an oh-my-pi file apart from
@@ -61,14 +72,41 @@ pub struct RawEntry {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "role")]
 pub enum RawMessage {
+    #[serde(rename = "user")]
+    User(RawUserMessage),
     #[serde(rename = "assistant")]
     Assistant(RawAssistantMessage),
     #[serde(rename = "toolResult")]
     ToolResult(RawToolResultMessage),
-    /// "user", "developer", "bashExecution", "pythonExecution",
-    /// "hookMessage", "fileMention", ...
+    /// "developer" (a synthetic notice, excluded as meta, spec #54),
+    /// "bashExecution", "pythonExecution", "hookMessage", "fileMention", ...
     #[serde(other)]
     Other,
+}
+
+/// A `user` message: its `content` gives one Prompt per `text` block
+/// (one for a plain string), whatever the message's `attribution` ("user"
+/// for the human, "agent" for a subagent's task given by its parent),
+/// spec #54.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawUserMessage {
+    #[serde(default)]
+    pub content: RawContent,
+}
+
+/// `content` is either a plain string or a list of blocks (spec #54).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawContent {
+    Text(String),
+    Blocks(Vec<RawBlock>),
+}
+
+impl Default for RawContent {
+    fn default() -> Self {
+        RawContent::Blocks(Vec::new())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,6 +126,9 @@ pub struct RawToolResultMessage {
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
     pub is_error: Option<bool>,
+    /// Text blocks joined with a newline, a non-text block replaced by a
+    /// `[<type>]` placeholder, a plain string taken as is (spec #54).
+    pub content: Option<RawToolResultContent>,
     /// On a `toolName == "task"` result: `{"progress":[{"id","agent",...}]}`.
     /// Kept as a raw `Value` (like Claude Code's `tool_use_result`) instead
     /// of a typed struct so a missing or reshaped `details`/`progress` never
@@ -96,13 +137,46 @@ pub struct RawToolResultMessage {
     pub details: Value,
 }
 
-/// One block of an assistant message's `content[]`.
+/// A tool result's `content`: either a plain string or a list of blocks
+/// (spec #54).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum RawToolResultContent {
+    Text(String),
+    Blocks(Vec<RawResultBlock>),
+}
+
+/// One block of a tool result's `content` list. Only a `text` block
+/// carries text; any other `type` ("image", "document", ...) becomes a
+/// `[<type>]` placeholder, so its other fields (binary data included) are
+/// never kept.
+#[derive(Debug, Deserialize)]
+pub struct RawResultBlock {
+    #[serde(rename = "type")]
+    pub block_type: String,
+    pub text: Option<String>,
+}
+
+/// One block of a `user` or assistant message's `content[]` (spec #54).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub enum RawBlock {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking {
+        #[serde(default)]
+        thinking: String,
+    },
     #[serde(rename = "toolCall")]
-    ToolCall { id: String, name: String },
-    /// "thinking", "text", "image", ... (not needed yet).
+    ToolCall {
+        id: String,
+        name: String,
+        /// As the source wrote it; `null` when absent (spec #54).
+        #[serde(default)]
+        arguments: Value,
+    },
+    /// "image", ... (not needed yet).
     #[serde(other)]
     Other,
 }
