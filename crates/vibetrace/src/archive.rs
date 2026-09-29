@@ -1087,6 +1087,95 @@ pub fn backfill_projects(conn: &mut Connection) -> Result<u32> {
     Ok(attached)
 }
 
+/// What [`declare_project`] did: the project's id, and whether its root
+/// was new (a `projects` row was created) rather than already known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredProject {
+    pub id: i64,
+    pub created: bool,
+}
+
+/// Why [`declare_project`] failed: `Invalid` carries the message to show
+/// the user (the typed path is not usable), `Archive` a failure of the
+/// Archive itself.
+#[derive(Debug)]
+pub enum DeclareError {
+    Invalid(String),
+    Archive(anyhow::Error),
+}
+
+/// Declares the project of the directory `path` (spec #63). `path` must
+/// be absolute and an existing directory, else
+/// [`DeclareError::Invalid`] with a message for the user. It is resolved
+/// with [`project::resolve`] (so a subdirectory or a worktree declares
+/// its repository, as indexing would attach it); the `projects` row is
+/// created when the root is new, `declared` is set and `hidden` cleared,
+/// in one transaction. An already known project keeps its id and its
+/// sessions. One of the only two writers of the user data flags (with
+/// [`set_project_hidden`]): indexing and rebuilds never touch them
+/// (ADR 0004).
+pub fn declare_project(
+    conn: &mut Connection,
+    path: &Path,
+) -> std::result::Result<DeclaredProject, DeclareError> {
+    if !path.is_absolute() {
+        return Err(DeclareError::Invalid("path must be absolute".to_string()));
+    }
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(DeclareError::Invalid("path is not a directory".to_string()));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DeclareError::Invalid("path does not exist".to_string()));
+        }
+        Err(err) => {
+            return Err(DeclareError::Invalid(format!("cannot read path: {err}")));
+        }
+    }
+    let root = project::resolve(path).root.to_string_lossy().into_owned();
+    let tx = conn
+        .transaction()
+        .context("starting the declare transaction")
+        .map_err(DeclareError::Archive)?;
+    let existed: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE root = ?1)",
+            params![root],
+            |row| row.get(0),
+        )
+        .context("checking whether the project is known")
+        .map_err(DeclareError::Archive)?;
+    let id = project_id_for_root(&tx, &root).map_err(DeclareError::Archive)?;
+    tx.execute(
+        "UPDATE projects SET declared = 1, hidden = 0 WHERE id = ?1",
+        params![id],
+    )
+    .context("declaring the project")
+    .map_err(DeclareError::Archive)?;
+    tx.commit()
+        .context("committing the declare transaction")
+        .map_err(DeclareError::Archive)?;
+    Ok(DeclaredProject {
+        id,
+        created: !existed,
+    })
+}
+
+/// Sets the `hidden` flag of project `id` and nothing else (spec #63),
+/// so hiding never changes `declared`, the id or the project's sessions.
+/// Returns whether a project has this id. With [`declare_project`], the
+/// only writer of the user data flags (ADR 0004).
+pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "UPDATE projects SET hidden = ?2 WHERE id = ?1",
+            params![id, hidden],
+        )
+        .context("setting the project's hidden flag")?;
+    Ok(changed > 0)
+}
+
 /// Read-only entry points on the Archive (spec #39 / ticket #42), usable
 /// independently of HTTP: a session list, one archived session, and a
 /// read-only counterpart of [`open`]. Called directly by the API router
@@ -1154,7 +1243,6 @@ mod reads {
     /// One project's summary (spec #63), computed at read time from the
     /// derived tables. `id` and `root` are `None` only for the virtual
     /// "No project".
-    #[allow(dead_code)] // Read by the API from ticket #67.
     #[derive(Debug, Clone, PartialEq)]
     pub struct ProjectSummary {
         pub id: Option<i64>,
@@ -1174,7 +1262,7 @@ mod reads {
     /// A session's project attachment as stored in `session_projects`
     /// joined to `projects`; `None` when the session has none (it then
     /// belongs to the virtual "No project").
-    fn session_project(
+    pub fn session_project(
         conn: &Connection,
         source: &str,
         session_id: &str,
@@ -1342,7 +1430,6 @@ mod reads {
     /// `last_activity` descending, projects with no activity last, ties
     /// broken by root. Computed at read time from the derived tables, in
     /// one read transaction, like [`list_sessions`].
-    #[allow(dead_code)] // Read by the API from ticket #67.
     pub fn list_projects(
         conn: &Connection,
         prices: Option<&PriceTable>,
@@ -1374,7 +1461,6 @@ mod reads {
 
     /// Which project [`read_project`] reads: a stored one by id, or the
     /// virtual "No project".
-    #[allow(dead_code)] // Read by the API from ticket #67.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProjectKey {
         Id(i64),
@@ -1386,7 +1472,6 @@ mod reads {
     /// [`ProjectReadOutcome::NotFound`] for an id no `projects` row has.
     /// Not found is a distinct outcome, not an error, like
     /// [`SessionReadOutcome::NotArchived`].
-    #[allow(dead_code)] // Read by the API from ticket #67.
     #[derive(Debug, Clone, PartialEq)]
     pub enum ProjectReadOutcome {
         Found {
@@ -1399,7 +1484,6 @@ mod reads {
     /// Reads one project with its sessions, in one read transaction. "No
     /// project" is always found (an empty project when every session has
     /// one).
-    #[allow(dead_code)] // Read by the API from ticket #67.
     pub fn read_project(
         conn: &Connection,
         key: ProjectKey,
@@ -1590,11 +1674,10 @@ mod reads {
     }
 }
 
-pub use reads::{SessionReadOutcome, SessionSummary, list_sessions, open_read_only, read_session};
-// Used by the API from ticket #67, tests only until then.
-#[allow(unused_imports)]
 pub use reads::{
-    ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject, list_projects, read_project,
+    ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject, SessionReadOutcome,
+    SessionSummary, list_projects, list_sessions, open_read_only, read_project, read_session,
+    session_project,
 };
 
 #[cfg(test)]

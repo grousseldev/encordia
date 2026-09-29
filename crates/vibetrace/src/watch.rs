@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -17,6 +17,7 @@ use rusqlite::Connection;
 use vibetrace_core::source::SourceAdapter;
 
 use crate::archive::{self, SessionChange};
+use crate::writer::WriterRequest;
 
 /// One Source being watched: its adapter, its root, and that root's
 /// canonical path (`fs::canonicalize`, computed once when watching
@@ -91,7 +92,9 @@ pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 /// batch is sent, so re-indexing the roots never triggers a new batch
 /// every second forever.
 ///
-/// Returns the channel debounced path batches arrive on, the debouncer
+/// Debounced path batches are sent to `requests` as
+/// [`WriterRequest::Batch`] (the writer thread's one input channel, see
+/// `crate::writer`). Returns the debouncer
 /// itself (it must stay alive for the whole watch: dropping it stops
 /// watching), and the [`WatchedSource`]s actually watched. A missing
 /// root is silently skipped (nothing to watch there); no selected
@@ -100,8 +103,8 @@ pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
     home: &Path,
-) -> Result<(Receiver<Vec<PathBuf>>, FsDebouncer, Vec<WatchedSource>)> {
-    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    requests: Sender<WriterRequest>,
+) -> Result<(FsDebouncer, Vec<WatchedSource>)> {
     let mut debouncer = new_debouncer(
         Duration::from_secs(1),
         None,
@@ -113,7 +116,7 @@ pub fn start_watching(
                     .flat_map(|event| event.paths.iter().cloned())
                     .collect();
                 if !paths.is_empty() {
-                    let _ = tx.send(paths);
+                    let _ = requests.send(WriterRequest::Batch(paths));
                 }
             }
             Err(errors) => {
@@ -145,7 +148,7 @@ pub fn start_watching(
     if watched.is_empty() {
         bail!("no selected Source has a session directory to watch");
     }
-    Ok((rx, debouncer, watched))
+    Ok((debouncer, watched))
 }
 
 #[cfg(test)]
