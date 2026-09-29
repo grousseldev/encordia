@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::{Session, Usage};
+use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 
@@ -69,6 +69,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
+        .route(
+            "/api/sessions/{source}/{session_id}/agents/{agent_id}",
+            get(agent_timeline),
+        )
         .route("/api/events", get(events))
         .with_state(state)
         .fallback(crate::front::fallback)
@@ -169,6 +173,18 @@ struct SessionDetail {
     total_cost: CostJson,
 }
 
+/// Body of `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`
+/// (spec #54): one agent's full [`TimelineEntry`] content, never cut by
+/// the server (any cut is a display choice of the client), so a client
+/// loads only the agent it shows instead of the whole session's content
+/// through [`SessionDetail`].
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct AgentTimeline {
+    agent_id: String,
+    timeline: Vec<TimelineEntry>,
+}
+
 /// [`archive::SessionChangeKind`] as the API serializes it and TypeScript
 /// sees it (spec #46): inlined into [`SessionChangeJson`]'s binding
 /// rather than exported on its own (the committed bindings list
@@ -244,7 +260,7 @@ async fn session_detail(
     })
     .await;
 
-    let session = match result {
+    let mut session = match result {
         Ok(Ok(SessionReadOutcome::Found(session))) => session,
         Ok(Ok(SessionReadOutcome::NotArchived)) => {
             return (StatusCode::NOT_FOUND, "session not archived").into_response();
@@ -252,6 +268,12 @@ async fn session_detail(
         Ok(Err(err)) => return internal_error(err),
         Err(join_err) => return internal_error(anyhow::anyhow!(join_err)),
     };
+    // The session detail is refetched on every change of the open
+    // session and stays small on purpose: a client fetches an agent's
+    // full Timeline from the new per-agent endpoint instead (spec #54).
+    for agent in &mut session.agents {
+        agent.timeline.clear();
+    }
 
     let prices = state.prices.as_deref();
     let resolutions: Vec<CostResolution> = session
@@ -279,6 +301,51 @@ async fn session_detail(
         session,
         agent_costs,
         total_cost,
+    })
+    .into_response()
+}
+
+/// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`: same
+/// read path as [`session_detail`] (a fresh read-only connection,
+/// `spawn_blocking`, one re-parse of the session), so an unknown Source
+/// name or a session not archived under it both give `404`, as does an
+/// agent id not found among that session's agents (spec #54).
+/// `{agent_id}` is one path segment; axum percent-decodes it before this
+/// handler sees it, so an oh-my-pi dotted id works unchanged.
+async fn agent_timeline(
+    State(state): State<AppState>,
+    Path((source, session_id, agent_id)): Path<(String, String, String)>,
+) -> Response {
+    let Some(adapter) = find_adapter(&source) else {
+        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<SessionReadOutcome> {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::read_session(&conn, adapter, &session_id)
+    })
+    .await;
+
+    let session = match result {
+        Ok(Ok(SessionReadOutcome::Found(session))) => session,
+        Ok(Ok(SessionReadOutcome::NotArchived)) => {
+            return (StatusCode::NOT_FOUND, "session not archived").into_response();
+        }
+        Ok(Err(err)) => return internal_error(err),
+        Err(join_err) => return internal_error(anyhow::anyhow!(join_err)),
+    };
+
+    let Some(agent) = session
+        .agents
+        .into_iter()
+        .find(|agent| agent.id == agent_id)
+    else {
+        return (StatusCode::NOT_FOUND, "unknown agent id").into_response();
+    };
+
+    Json(AgentTimeline {
+        agent_id: agent.id,
+        timeline: agent.timeline,
     })
     .into_response()
 }
@@ -509,8 +576,14 @@ mod tests {
             // direct `to_value` on `expected` can differ from `body` by a
             // ULP on a summed cost even though both describe the same
             // session.
-            let expected_json: Value =
+            let mut expected_json: Value =
                 serde_json::from_str(&serde_json::to_string(&expected).unwrap()).unwrap();
+            // The session detail never sends agent content (spec #54): a
+            // client fetches an agent's full Timeline from the new
+            // per-agent endpoint instead.
+            for agent in expected_json["agents"].as_array_mut().unwrap() {
+                agent["timeline"] = serde_json::json!([]);
+            }
             assert_eq!(body["session"], expected_json, "{uri}");
             assert_eq!(
                 body["agent_costs"].as_object().unwrap().len(),
@@ -566,6 +639,77 @@ mod tests {
                 .sum();
             assert_eq!(llm_calls, row["llm_calls"].as_u64().unwrap(), "{uri}");
         }
+    }
+
+    /// Percent-encodes every byte outside the URL-unreserved set of one
+    /// path segment, the way a real client builds the new endpoint's URL
+    /// (spec #54): exercises axum's decoding on an oh-my-pi dotted agent
+    /// id (`NestedProbe.NestedChild`), not just a segment that happens
+    /// to need no encoding.
+    fn percent_encode_segment(value: &str) -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn agent_timeline_matches_load_session_for_every_agent() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, Some(test_prices())));
+
+        for (adapter, file_path) in fixture_cases() {
+            let expected = adapter.load_session(&file_path).unwrap();
+
+            for agent in &expected.agents {
+                let uri = format!(
+                    "/api/sessions/{}/{}/agents/{}",
+                    adapter.name(),
+                    expected.id,
+                    percent_encode_segment(&agent.id)
+                );
+
+                let (status, body) = request(&router, &uri).await;
+
+                assert_eq!(status, StatusCode::OK, "{uri}");
+                assert_eq!(body["agent_id"], serde_json::json!(agent.id), "{uri}");
+                let expected_timeline: Value =
+                    serde_json::from_str(&serde_json::to_string(&agent.timeline).unwrap()).unwrap();
+                assert_eq!(body["timeline"], expected_timeline, "{uri}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_timeline_404s_on_an_unknown_agent_session_or_source() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        let (status, _) = request(
+            &router,
+            "/api/sessions/omp/01a0d900-1a2b-7000-8000-0a0b0c0d0e0f/agents/does-not-exist",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unknown agent id");
+
+        let (status, _) =
+            request(&router, "/api/sessions/omp/does-not-exist/agents/whatever").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unknown session id");
+
+        let (status, _) = request(
+            &router,
+            "/api/sessions/not-a-source/whatever/agents/whatever",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "unknown source name");
     }
 
     #[tokio::test]
