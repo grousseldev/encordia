@@ -1,7 +1,8 @@
 # vibetrace
 
-Local observability for AI-assisted dev workflows: reads the session files
-written by coding agents and shows agents/subagents with tokens, duration and cost.
+Local tool to observe and drive AI-assisted dev workflows: reads the session
+files written by coding agents, shows agents/subagents with tokens, duration and
+cost, and launches new sessions on a Source from the browser.
 
 ## Language
 
@@ -52,6 +53,20 @@ _Avoid_: live mode, tailing, sync
 **Session change**:
 A session that indexing has just added to the archive or updated in it; what watching reports.
 _Avoid_: event, notification (those name the mechanism: file-system events, SSE)
+
+### Projects and launching
+
+**Project**:
+The git repository a session ran in, worktrees counted with their main repository, or the session's working directory when it ran outside git. A user can also declare a project before it has any session.
+_Avoid_: repo, workspace, folder
+
+**Terminal**:
+The interactive terminal, shown in vibetrace's interface, in which vibetrace runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another).
+_Avoid_: console, shell, PTY (that is the mechanism)
+
+**Launched session**:
+A session vibetrace started itself in a terminal, as opposed to one it only found on disk.
+_Avoid_: spawned session, managed session
 
 ### Agents
 
