@@ -12,6 +12,7 @@ import {
   formatTimestamp,
   projectPath,
 } from '../lib/format'
+import { LaunchedMark } from './LaunchedMark'
 
 export interface SessionTableProps {
   rows: SessionRow[]
@@ -65,6 +66,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
                     parse issues
                   </span>
                 )}
+                <LaunchedMark launched={row.launched} name={row.name} />
                 {!showProject && badge}
               </td>
               {showProject && (

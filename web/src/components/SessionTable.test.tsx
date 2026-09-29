@@ -71,4 +71,26 @@ describe('SessionTable', () => {
 
     expect(markup).toContain('parse issues')
   })
+
+  it.each([true, false])(
+    'shows the launched badge and the Session name of a launched session (Project column %s)',
+    (showProject) => {
+      const markup = render([sessionRow({ launched: true, name: 'refactor auth' })], showProject)
+
+      expect(markup).toContain('launched')
+      expect(markup).toContain('refactor auth')
+    },
+  )
+
+  it('shows the launched badge with no name for a session launched unnamed', () => {
+    const markup = render([sessionRow({ launched: true, name: null })], true)
+
+    expect(markup).toContain('launched')
+  })
+
+  it('shows neither badge nor name for a session only found on disk', () => {
+    const markup = render([sessionRow()], true)
+
+    expect(markup).not.toContain('launched')
+  })
 })

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { AgentGraph } from '../components/AgentGraph'
 import { DetailPanel } from '../components/DetailPanel'
+import { LaunchedMark } from '../components/LaunchedMark'
 import { fetchAgentTimeline, fetchSessionDetail, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { formatProject, projectPath } from '../lib/format'
@@ -126,6 +127,11 @@ export function SessionPage() {
         <span className="text-sm text-neutral-500">
           {source} / {sessionId}
         </span>
+        {data?.found && (
+          <span className="text-sm">
+            <LaunchedMark launched={data.detail.launched} name={data.detail.name} />
+          </span>
+        )}
       </header>
 
       <div className="flex min-h-0 flex-1">

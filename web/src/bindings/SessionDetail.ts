@@ -14,6 +14,15 @@ import type { SessionProject } from "./SessionProject";
  */
 export type SessionDetail = { session: Session, project: SessionProject | null, 
 /**
+ * A Launched session row exists (ADR 0004). Same as
+ * [`SessionRow::launched`].
+ */
+launched: boolean, 
+/**
+ * The Session name, `null` when not launched or launched unnamed.
+ */
+name: string | null, 
+/**
  * Typed with optional values in TypeScript (spec #46): a front must
  * treat an agent missing from this map as an unknown cost.
  */

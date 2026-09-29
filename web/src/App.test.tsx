@@ -17,10 +17,14 @@ function render(location: string, queryClient = new QueryClient()) {
   )
 }
 
-function sessionDetail(project: SessionDetail['project']): SessionDetail {
+function sessionDetail(
+  project: SessionDetail['project'],
+  launch: Pick<SessionDetail, 'launched' | 'name'> = { launched: false, name: null },
+): SessionDetail {
   return {
     session: { id: 's1', source: 'oh-my-pi', cwd: '/Users/demo/code/my-app', agents: [], issues: [] },
     project,
+    ...launch,
     agent_costs: {},
     total_cost: { kind: 'recorded', usd: 0 },
   }
@@ -76,11 +80,14 @@ describe('App after a 401', () => {
 })
 
 describe('the session page', () => {
-  function renderSession(project: SessionDetail['project']) {
+  function renderSession(
+    project: SessionDetail['project'],
+    launch?: Pick<SessionDetail, 'launched' | 'name'>,
+  ) {
     const queryClient = new QueryClient()
     queryClient.setQueryData(sessionKeys.detail('omp', 's1'), {
       found: true,
-      detail: sessionDetail(project),
+      detail: sessionDetail(project, launch),
     })
     return render('/sessions/omp/s1', queryClient)
   }
@@ -97,5 +104,24 @@ describe('the session page', () => {
 
     expect(markup).toContain('href="/projects/none"')
     expect(markup).toContain('← No project')
+  })
+
+  it('shows the launched badge and the Session name in the header of a launched session', () => {
+    const markup = renderSession(null, { launched: true, name: 'refactor auth' })
+
+    expect(markup).toContain('launched')
+    expect(markup).toContain('refactor auth')
+  })
+
+  it('shows the launched badge with no name for a session launched unnamed', () => {
+    const markup = renderSession(null, { launched: true, name: null })
+
+    expect(markup).toContain('launched')
+  })
+
+  it('shows neither the badge nor a name for a session only found on disk', () => {
+    const markup = renderSession(null)
+
+    expect(markup).not.toContain('launched')
   })
 })
