@@ -30,7 +30,7 @@ Grill, elle lance un nouveau sous-agent. Les définitions vivent dans
 qu'omp lise les mêmes fichiers :
 
 - `feature-opus` : `claude-opus-5-5`, effort `high` (Spec, Review) ;
-- `feature-sonnet` : `claude-sonnet-5`, effort `high` (Preflight, Tickets, Branche, Implémentation, PR, Clôture).
+- `feature-sonnet` : `claude-sonnet-5-5`, effort `high` (Preflight, Tickets, Branche, Implémentation, PR, Clôture).
 
 Le Grill (étape 1) tourne dans la conversation principale elle-même, sur
 `claude-opus-5-5` à l'effort `high` : c'est la seule étape avec une vraie

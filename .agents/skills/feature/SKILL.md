@@ -32,10 +32,10 @@ agent for a second task.
 
 | Task | Agent (`.claude/agents/`, also seen as `.omp/agents/`) | Model, effort |
 |---|---|---|
-| 0 Preflight | `feature-sonnet` | `claude-sonnet-5`, `high` |
+| 0 Preflight | `feature-sonnet` | `claude-sonnet-5-5`, `high` |
 | 1 Grill | — (main conversation) | `claude-opus-5-5`, `high` |
 | 2 Spec, 6 Review | `feature-opus` | `claude-opus-5-5`, `high` |
-| 3 Tickets, 4 Branch, 5 one per ticket, 7 PR, 8 Wrap-up | `feature-sonnet` | `claude-sonnet-5`, `high` |
+| 3 Tickets, 4 Branch, 5 one per ticket, 7 PR, 8 Wrap-up | `feature-sonnet` | `claude-sonnet-5-5`, `high` |
 
 For each task other than phase 1:
 
@@ -81,7 +81,7 @@ This section is for the `feature-opus` / `feature-sonnet` agents.
   message to you.
 - When a skill makes you spawn sub-agents (grilling fact-finding, the two
   review axes), run them on your own model (`claude-opus-5-5` or
-  `claude-sonnet-5`) if the harness lets you choose; otherwise they inherit.
+  `claude-sonnet-5-5`) if the harness lets you choose; otherwise they inherit.
   Give each one a short CamelCase role label (omp: the task `name`; Claude
   Code: the `description`), e.g. `ScoutParsers`, `ReviewSecurity`: letters
   and digits only, no phase prefix.
