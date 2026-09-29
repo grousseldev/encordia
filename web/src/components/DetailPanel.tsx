@@ -104,7 +104,11 @@ function AgentDetail({
           <p className="mt-2 text-red-600">Could not load the timeline. Retrying…</p>
         )}
         {timeline.result?.found && (
+          // Keyed by agent: selecting another agent starts a fresh
+          // Timeline, every entry collapsed and cut again, instead of
+          // reusing the previous agent's open entries by position.
           <Timeline
+            key={agent.id}
             entries={timeline.result.timeline.timeline}
             session={session}
             agentId={agent.id}
