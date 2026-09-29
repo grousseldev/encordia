@@ -423,7 +423,8 @@ mod tests {
     fn declaring_a_new_repository_creates_its_project_and_declaring_a_subdirectory_again_returns_the_same_one()
      {
         let temp = tempfile::TempDir::new().unwrap();
-        let repo = temp.path().join("app");
+        // Physical, as declaring resolves symlinks (macOS's temp dir has one).
+        let repo = fs::canonicalize(temp.path()).unwrap().join("app");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(repo.join("web/src")).unwrap();
         let db_path = temp.path().join("archive.db");
