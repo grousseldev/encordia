@@ -158,10 +158,13 @@ impl From<SessionSummary> for SessionRow {
     }
 }
 
-/// Body of `GET /api/sessions/{source}/{session_id}`: `session` is
-/// exactly the `inspect --json` shape (spec #39), plus each agent's
-/// resolved cost and the session's total, so a UI never re-implements
-/// ADR 0002.
+/// Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
+/// `inspect --json` shape (spec #39) except that every agent's `timeline`
+/// is sent empty (`[]`, spec #54): a client must not read it here, but
+/// fetch an agent's Timeline from
+/// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`
+/// ([`AgentTimeline`]). Plus each agent's resolved cost and the session's
+/// total, so a UI never re-implements ADR 0002.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct SessionDetail {
