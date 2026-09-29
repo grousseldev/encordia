@@ -3,9 +3,11 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router'
 import App from './App.tsx'
+import { shouldRetry } from './lib/auth.ts'
 import './index.css'
 
-const queryClient = new QueryClient()
+// A `401` is not retried: retrying cannot make the token valid.
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: shouldRetry } } })
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

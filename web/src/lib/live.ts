@@ -9,7 +9,7 @@ import { useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
-import { sessionKeys } from './api'
+import { projectKeys, sessionKeys } from './api'
 
 /** The session page currently open, if any: what a `session-change` is
  * compared against. `null` on the list page or any other route. */
@@ -29,16 +29,23 @@ export type LiveEvent =
   | { type: 'reconnect' }
 
 /**
- * The query keys `event` should invalidate, given the session page
- * currently open (`null` on the list page or any other route).
+ * The query keys `event` should invalidate, given the session page and
+ * the project page currently open (`null` on any other route).
  *
- * `session-change` always touches the session list, and additionally the
- * open session's own key when the change names it. `resync` and
- * `reconnect` touch every query key the app ever holds: the list, and
- * the open session if there is one.
+ * `session-change` always touches the session list and the project list
+ * (a change moves a project's count, last activity and cost, and can
+ * create the project). It touches the open session's own key when the
+ * change names it, and the open project page whichever project the change
+ * belongs to: the event does not say, and one refetch is cheap (spec #63).
+ * `resync` and `reconnect` touch every query key the app ever holds: the
+ * lists, and the open session and project page if there are any.
  */
-export function queryKeysForEvent(event: LiveEvent, openSession: OpenSession | null): QueryKey[] {
-  const keys: QueryKey[] = [sessionKeys.list()]
+export function queryKeysForEvent(
+  event: LiveEvent,
+  openSession: OpenSession | null,
+  openProjectId: string | null,
+): QueryKey[] {
+  const keys: QueryKey[] = [sessionKeys.list(), projectKeys.list()]
   const touchesOpenSession =
     openSession !== null &&
     (event.type !== 'session-change' ||
@@ -47,19 +54,23 @@ export function queryKeysForEvent(event: LiveEvent, openSession: OpenSession | n
   if (touchesOpenSession && openSession !== null) {
     keys.push(sessionKeys.detail(openSession.source, openSession.sessionId))
   }
+  if (openProjectId !== null) {
+    keys.push(projectKeys.detail(openProjectId))
+  }
   return keys
 }
 
 /**
  * Invalidates every query key `queryKeysForEvent` returns for `event`,
- * given the currently open session.
+ * given the currently open session and project page.
  *
- * The session list key (`sessionKeys.list()`) matches only itself: a
- * `session-change` naming another session must not disturb the open
- * session's own queries. A session detail key uses TanStack Query's
- * prefix match instead, so it also invalidates any query nested under it
- * -- today, the open agent's Timeline (`sessionKeys.agent`, spec #54/#59)
- * -- without `queryKeysForEvent` itself having to know about it.
+ * The list keys (`sessionKeys.list()`, `projectKeys.list()`) match only
+ * themselves: a `session-change` naming another session must not disturb
+ * the open session's own queries, and the project list key is a prefix of
+ * every project page's. A detail key uses TanStack Query's prefix match
+ * instead, so it also invalidates any query nested under it -- today, the
+ * open agent's Timeline (`sessionKeys.agent`, spec #54/#59) -- without
+ * `queryKeysForEvent` itself having to know about it.
  *
  * Exported so `live.test.ts` can exercise it against a real
  * `QueryClient`; `useLiveSync` itself stays the untested `EventSource`
@@ -69,8 +80,9 @@ export function invalidateForEvent(
   queryClient: QueryClient,
   event: LiveEvent,
   openSession: OpenSession | null,
+  openProjectId: string | null,
 ): void {
-  for (const queryKey of queryKeysForEvent(event, openSession)) {
+  for (const queryKey of queryKeysForEvent(event, openSession, openProjectId)) {
     queryClient.invalidateQueries({ queryKey, exact: queryKey.length === sessionKeys.list().length })
   }
 }
@@ -82,6 +94,13 @@ export function openSessionFromPath(pathname: string): OpenSession | null {
   const match = /^\/sessions\/([^/]+)\/([^/]+)$/.exec(pathname)
   if (!match) return null
   return { source: decodeURIComponent(match[1]), sessionId: decodeURIComponent(match[2]) }
+}
+
+/** The open project page's route segment (a numeric id or `none`), from a
+ * route pathname: `/projects/{project_id}`, else `null`. */
+export function openProjectFromPath(pathname: string): string | null {
+  const match = /^\/projects\/([^/]+)$/.exec(pathname)
+  return match ? decodeURIComponent(match[1]) : null
 }
 
 /**
@@ -96,17 +115,20 @@ export function useLiveSync(): void {
   const queryClient = useQueryClient()
   const location = useLocation()
   const openSessionRef = useRef<OpenSession | null>(null)
+  const openProjectRef = useRef<string | null>(null)
 
-  // Kept in a ref, updated from its own effect rather than during render,
-  // so the event-stream effect below can read the latest open session
-  // without depending on (and so reopening the `EventSource` on) it.
+  // Kept in refs, updated from their own effect rather than during render,
+  // so the event-stream effect below can read the latest open session and
+  // project page without depending on (and so reopening the `EventSource`
+  // on) them.
   useEffect(() => {
     openSessionRef.current = openSessionFromPath(location.pathname)
+    openProjectRef.current = openProjectFromPath(location.pathname)
   }, [location.pathname])
 
   useEffect(() => {
     function invalidate(event: LiveEvent) {
-      invalidateForEvent(queryClient, event, openSessionRef.current)
+      invalidateForEvent(queryClient, event, openSessionRef.current, openProjectRef.current)
     }
 
     const source = new EventSource('/api/events')

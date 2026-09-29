@@ -9,6 +9,7 @@ import { AgentGraph } from '../components/AgentGraph'
 import { DetailPanel } from '../components/DetailPanel'
 import { fetchAgentTimeline, fetchSessionDetail, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
+import { formatProject, projectPath } from '../lib/format'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
 
@@ -99,7 +100,7 @@ export function SessionPage() {
           No session {sessionId} under source {source}.
         </p>
         <p className="mt-4">
-          <Link to="/" className="underline">
+          <Link to="/sessions" className="underline">
             Back to the session list
           </Link>
         </p>
@@ -107,11 +108,20 @@ export function SessionPage() {
     )
   }
 
+  // Back to where the session belongs: its project page. Until the session
+  // has loaded, its project is not known yet: the flat list stands in.
+  const backLink = data?.found
+    ? {
+        to: projectPath(data.detail.project?.id ?? null),
+        label: `← ${formatProject(data.detail.project?.root ?? null)}`,
+      }
+    : { to: '/sessions', label: '← Sessions' }
+
   return (
-    <div className="flex h-screen flex-col">
+    <div className="flex h-full flex-col">
       <header className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
-        <Link to="/" className="text-sm underline">
-          ← Sessions
+        <Link to={backLink.to} className="text-sm underline">
+          {backLink.label}
         </Link>
         <span className="text-sm text-neutral-500">
           {source} / {sessionId}

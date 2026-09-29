@@ -1,0 +1,74 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { describe, expect, it } from 'vitest'
+import type { SessionRow } from '../bindings/SessionRow'
+import { sessionRow } from '../test-data'
+import { SessionTable } from './SessionTable'
+
+function render(rows: SessionRow[], showProject: boolean) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <SessionTable rows={rows} showProject={showProject} />
+    </MemoryRouter>,
+  )
+}
+
+describe('SessionTable', () => {
+  it("shows a session's project name, linked to the project page, when the Project column is on", () => {
+    const markup = render(
+      [sessionRow({ project: { id: 12, root: '/Users/demo/code/my-app', worktree: null } })],
+      true,
+    )
+
+    expect(markup).toContain('>Project<')
+    expect(markup).toContain('my-app')
+    expect(markup).toContain('href="/projects/12"')
+  })
+
+  it('shows "No project" for a session without one, linked to /projects/none', () => {
+    const markup = render([sessionRow({ cwd: null, project: null })], true)
+
+    expect(markup).toContain('No project')
+    expect(markup).toContain('href="/projects/none"')
+  })
+
+  it('leaves the Project column out on a project page', () => {
+    const markup = render([sessionRow()], false)
+
+    expect(markup).not.toContain('>Project<')
+    expect(markup).not.toContain('href="/projects/')
+    expect(markup).toContain('>Source<')
+    expect(markup).toContain('demo-model')
+  })
+
+  it.each([true, false])(
+    'marks a session run in a worktree, with the worktree name (Project column %s)',
+    (showProject) => {
+      const markup = render(
+        [sessionRow({ project: { id: 1, root: '/Users/demo/code/my-app', worktree: 'feat-x' } })],
+        showProject,
+      )
+
+      expect(markup).toContain('worktree feat-x')
+    },
+  )
+
+  it('shows no worktree badge for a session run in the repository itself', () => {
+    expect(render([sessionRow()], true)).not.toContain('worktree')
+  })
+
+  it("keeps a session's own working directory as a tooltip", () => {
+    const markup = render(
+      [sessionRow({ cwd: '/Users/demo/code/my-app/web' })],
+      false,
+    )
+
+    expect(markup).toContain('title="/Users/demo/code/my-app/web"')
+  })
+
+  it('keeps flagging sessions with parse issues', () => {
+    const markup = render([sessionRow({ parse_issue_count: 2 })], true)
+
+    expect(markup).toContain('parse issues')
+  })
+})

@@ -69,11 +69,19 @@ export function formatAgentId(id: string): string {
   return id.length > 8 && HEX_ID.test(id) ? id.slice(0, 8) : id
 }
 
-/** Last non-empty segment of a working directory; `?` when absent. */
-export function formatProject(cwd: string | null | undefined): string {
-  if (!cwd) return '?'
-  const segments = cwd.split('/').filter((segment) => segment.length > 0)
-  return segments.length > 0 ? segments[segments.length - 1] : '?'
+/** A project's name: the last non-empty segment of its root (the root
+ * itself when it has none, i.e. `/`); "No project" for the virtual
+ * project, which has no root. */
+export function formatProject(root: string | null): string {
+  if (root === null) return 'No project'
+  const segments = root.split('/').filter((segment) => segment.length > 0)
+  return segments.length > 0 ? segments[segments.length - 1] : root
+}
+
+/** The front route of a project's page: its numeric id, or `none` for the
+ * virtual "No project". */
+export function projectPath(projectId: number | null): string {
+  return `/projects/${projectId ?? 'none'}`
 }
 
 /** description, else agent type, else the shortened agent id. */
