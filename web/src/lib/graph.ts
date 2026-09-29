@@ -100,7 +100,10 @@ function toGraphNode(agent: Agent, agentCosts: SessionDetail['agent_costs']): Gr
   }
 }
 
-function compareStartedDesc(a: string | null, b: string | null): number {
+/** Newest-`started_at`-first comparator, `null` last, shared with
+ * `timeline.ts`'s `spawnedSubagents` so both agree on sibling order
+ * (CONTEXT.md, "Sibling subagents"). */
+export function compareStartedDesc(a: string | null, b: string | null): number {
   if (a === b) return 0
   if (a === null) return 1
   if (b === null) return -1

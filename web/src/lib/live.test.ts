@@ -1,6 +1,8 @@
+import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
-import { openSessionFromPath, queryKeysForEvent, type OpenSession } from './live'
+import { sessionKeys } from './api'
+import { invalidateForEvent, openSessionFromPath, queryKeysForEvent, type OpenSession } from './live'
 
 function change(overrides: Partial<SessionChange> = {}): SessionChange {
   return { source: 'omp', session_id: 's1', kind: 'updated', ...overrides }
@@ -65,6 +67,37 @@ describe('queryKeysForEvent', () => {
     expect(queryKeysForEvent({ type: 'reconnect' }, null)).toEqual(
       queryKeysForEvent({ type: 'resync' }, null),
     )
+  })
+})
+
+describe('invalidateForEvent', () => {
+  it('invalidates a cached Timeline query of the open session on a session-change naming it, leaving another session untouched', () => {
+    const queryClient = new QueryClient()
+    const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+    const openTimelineKey = sessionKeys.agent('omp', 's1', 'agent-1')
+    const otherTimelineKey = sessionKeys.agent('omp', 'other', 'agent-1')
+    queryClient.setQueryData(openTimelineKey, { agent_id: 'agent-1', timeline: [] })
+    queryClient.setQueryData(otherTimelineKey, { agent_id: 'agent-1', timeline: [] })
+
+    invalidateForEvent(queryClient, { type: 'session-change', change: change() }, openSession)
+
+    expect(queryClient.getQueryState(openTimelineKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(otherTimelineKey)?.isInvalidated).toBe(false)
+  })
+
+  it('leaves the open session\'s Timeline untouched when the change names another session', () => {
+    const queryClient = new QueryClient()
+    const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+    const openTimelineKey = sessionKeys.agent('omp', 's1', 'agent-1')
+    queryClient.setQueryData(openTimelineKey, { agent_id: 'agent-1', timeline: [] })
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'session-change', change: change({ session_id: 'other' }) },
+      openSession,
+    )
+
+    expect(queryClient.getQueryState(openTimelineKey)?.isInvalidated).toBe(false)
   })
 })
 

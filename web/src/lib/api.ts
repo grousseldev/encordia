@@ -2,12 +2,18 @@
 // (spec #39, #46). Both segments of a session URL are percent-encoded when
 // built, on the way in here and when a screen links to a session.
 
+import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 
 export const sessionKeys = {
   list: () => ['sessions'] as const,
   detail: (source: string, sessionId: string) => ['sessions', source, sessionId] as const,
+  /** Nested under `detail`, so TanStack Query's prefix match on the
+   * detail key (`live.ts`'s `invalidateForEvent`) also invalidates the
+   * open agent's Timeline on a session change (spec #54/#59). */
+  agent: (source: string, sessionId: string, agentId: string) =>
+    ['sessions', source, sessionId, 'agents', agentId] as const,
 }
 
 /** `GET /api/sessions`: every archived session, most recently started
@@ -41,4 +47,27 @@ export async function fetchSessionDetail(
     throw new Error(`GET /api/sessions/${source}/${sessionId} failed: ${response.status}`)
   }
   return { found: true, detail: (await response.json()) as SessionDetail }
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
+export type AgentTimelineResult = { found: true; timeline: AgentTimeline } | { found: false }
+
+/** `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`. */
+export async function fetchAgentTimeline(
+  source: string,
+  sessionId: string,
+  agentId: string,
+): Promise<AgentTimelineResult> {
+  const response = await fetch(
+    `/api/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(agentId)}`,
+  )
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(
+      `GET /api/sessions/${source}/${sessionId}/agents/${agentId} failed: ${response.status}`,
+    )
+  }
+  return { found: true, timeline: (await response.json()) as AgentTimeline }
 }
