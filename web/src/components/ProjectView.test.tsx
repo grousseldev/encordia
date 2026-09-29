@@ -5,10 +5,10 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import { projectRow, sessionRow } from '../test-data'
 import { ProjectNotFound, ProjectView } from './ProjectView'
 
-function render(detail: ProjectDetail) {
+function render(detail: Omit<ProjectDetail, 'worktrees'>) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <ProjectView detail={detail} onSetHidden={() => {}} pending={false} />
+      <ProjectView detail={{ ...detail, worktrees: [] }} onSetHidden={() => {}} pending={false} />
     </MemoryRouter>,
   )
 }

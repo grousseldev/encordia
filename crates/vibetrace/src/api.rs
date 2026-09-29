@@ -37,6 +37,7 @@ use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
+use crate::project;
 use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
@@ -253,6 +254,19 @@ impl From<archive::ProjectSummary> for ProjectRow {
 struct ProjectDetail {
     project: ProjectRow,
     sessions: Vec<SessionRow>,
+    /// Directories a Terminal may run in besides the project root, known
+    /// from the project's sessions and still on disk; `[]` for "No
+    /// project" (ticket #75).
+    worktrees: Vec<Worktree>,
+}
+
+/// A git worktree of a project: `name` is the worktree name stored for its
+/// sessions, `path` the directory holding its `.git` file.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct Worktree {
+    name: String,
+    path: String,
 }
 
 /// Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
@@ -386,7 +400,7 @@ async fn read_project_outcome(
     .await
 }
 
-/// `GET /api/projects/{project_id}`: `{project, sessions}`. `{project_id}`
+/// `GET /api/projects/{project_id}`: `{project, sessions, worktrees}`. `{project_id}`
 /// is a numeric id or the literal `none` ("No project", always `200`,
 /// its list empty when every session has a project); `404` for an unknown
 /// id or a segment that is neither. A hidden project is served normally.
@@ -395,16 +409,57 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     };
     match read_project_outcome(&state, key).await {
-        Ok(archive::ProjectReadOutcome::Found { project, sessions }) => Json(ProjectDetail {
-            project: project.into(),
-            sessions: sessions.into_iter().map(SessionRow::from).collect(),
-        })
-        .into_response(),
+        Ok(archive::ProjectReadOutcome::Found { project, sessions }) => {
+            let for_worktrees = sessions.clone();
+            let worktrees = match run_blocking(move || Ok(project_worktrees(&for_worktrees))).await
+            {
+                Ok(worktrees) => worktrees,
+                Err(response) => return *response,
+            };
+            Json(ProjectDetail {
+                project: project.into(),
+                sessions: sessions.into_iter().map(SessionRow::from).collect(),
+                worktrees,
+            })
+            .into_response()
+        }
         Ok(archive::ProjectReadOutcome::NotFound) => {
             (StatusCode::NOT_FOUND, "unknown project").into_response()
         }
         Err(response) => *response,
     }
+}
+
+/// The directories a Terminal may run in besides the project root, from
+/// the project's sessions (ticket #75): for each session attached with a
+/// worktree name, the directory holding its worktree's `.git` file
+/// ([`project::worktree_dir`]), kept only while it still exists, one entry
+/// per path, sorted by name (then path). Reads the filesystem, so it runs
+/// in [`run_blocking`].
+fn project_worktrees(sessions: &[SessionSummary]) -> Vec<Worktree> {
+    let mut worktrees: Vec<Worktree> = Vec::new();
+    for session in sessions {
+        let Some(name) = session
+            .project
+            .as_ref()
+            .and_then(|project| project.worktree.clone())
+        else {
+            continue;
+        };
+        let Some(dir) = session
+            .cwd
+            .as_deref()
+            .and_then(|cwd| project::worktree_dir(std::path::Path::new(cwd)))
+        else {
+            continue;
+        };
+        let path = dir.to_string_lossy().into_owned();
+        if worktrees.iter().all(|known| known.path != path) {
+            worktrees.push(Worktree { name, path });
+        }
+    }
+    worktrees.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+    worktrees
 }
 
 /// A `{project_id}` URL segment: the literal `none` or an id made of
@@ -1476,6 +1531,115 @@ mod tests {
         assert_eq!(body["project"]["cost"]["kind"], "estimated");
         let usd = body["project"]["cost"]["usd"].as_f64().unwrap();
         assert!((usd - 0.0016089).abs() < 1e-9, "{usd}");
+    }
+
+    /// A git worktree of `repo` named `name` at `worktree_dir`, as `git
+    /// worktree add` lays it out: a `.git` file pointing at
+    /// `.git/worktrees/<name>`, which holds a `commondir` file.
+    fn make_worktree(repo: &Path, worktree_dir: &Path, name: &str) {
+        let git_dir = repo.join(".git/worktrees").join(name);
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(worktree_dir).unwrap();
+        std::fs::write(
+            worktree_dir.join(".git"),
+            format!("gitdir: {}\n", git_dir.display()),
+        )
+        .unwrap();
+    }
+
+    /// Records a session of the project `repo` (created on demand) that ran
+    /// in `cwd`, in the worktree named `worktree`, straight in the derived
+    /// and user tables (what indexing would have attached).
+    fn insert_project_session(
+        conn: &Connection,
+        repo: &Path,
+        session_id: &str,
+        cwd: &Path,
+        worktree: Option<&str>,
+    ) {
+        conn.execute(
+            "INSERT INTO projects (root) VALUES (?1) ON CONFLICT (root) DO NOTHING",
+            [repo.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', ?1, ?2)",
+            rusqlite::params![session_id, cwd.to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_projects (source, session_id, project_id, worktree)
+             VALUES ('omp', ?1, (SELECT id FROM projects WHERE root = ?2), ?3)",
+            rusqlite::params![session_id, repo.to_string_lossy(), worktree],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_page_lists_the_existing_worktrees_of_its_sessions_once_each_sorted_by_name()
+    {
+        let (temp, path) = temp_archive();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let bravo = temp.path().join("repo-bravo");
+        let alpha = temp.path().join("repo-alpha");
+        let gone = temp.path().join("repo-gone");
+        make_worktree(&repo, &bravo, "bravo");
+        make_worktree(&repo, &alpha, "alpha");
+        make_worktree(&repo, &gone, "gone");
+        std::fs::create_dir_all(alpha.join("src")).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-bravo", &bravo, Some("bravo"));
+        // Two sessions of the same worktree, one in a subdirectory.
+        insert_project_session(&conn, &repo, "s-alpha", &alpha, Some("alpha"));
+        insert_project_session(
+            &conn,
+            &repo,
+            "s-alpha-src",
+            &alpha.join("src"),
+            Some("alpha"),
+        );
+        insert_project_session(&conn, &repo, "s-gone", &gone, Some("gone"));
+        insert_project_session(&conn, &repo, "s-root", &repo, None);
+        drop(conn);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, &repo.to_string_lossy()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([
+                {"name": "alpha", "path": alpha.to_string_lossy()},
+                {"name": "bravo", "path": bravo.to_string_lossy()},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_project_without_worktree_sessions_and_the_none_project_have_no_worktrees() {
+        let (temp, path) = temp_archive();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-root", &repo, None);
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', 'no-cwd', NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, &repo.to_string_lossy()).await;
+
+        let (_, project) = request(&router, &format!("/api/projects/{id}")).await;
+        let (_, none) = request(&router, "/api/projects/none").await;
+
+        assert_eq!(project["worktrees"], serde_json::json!([]));
+        assert_eq!(none["worktrees"], serde_json::json!([]));
     }
 
     #[tokio::test]
