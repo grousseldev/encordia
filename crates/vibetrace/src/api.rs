@@ -1,8 +1,12 @@
-//! The read-only HTTP API and Server-Sent Events stream (spec #39): an
-//! axum [`Router`] over the Archive. `GET /api/sessions` and
-//! `GET /api/sessions/{source}/{session_id}` read through a fresh
-//! read-only connection per request (see [`archive::open_read_only`],
-//! inside `spawn_blocking`); `GET /api/events` streams every
+//! The HTTP API and Server-Sent Events stream (spec #39, #63): an axum
+//! [`Router`] over the Archive. Reads (`GET /api/sessions`,
+//! `GET /api/sessions/{source}/{session_id}`, `GET /api/projects` and
+//! `GET /api/projects/{project_id}`) go through a fresh read-only
+//! connection per request (see [`archive::open_read_only`], inside
+//! `spawn_blocking`). The only writes, `POST /api/projects` (declare) and
+//! `PATCH /api/projects/{project_id}` (hide), go through the writer
+//! thread's request channel ([`crate::writer::WriterRequest`]), never a
+//! connection of their own. `GET /api/events` streams every
 //! [`archive::SessionChange`] the writer thread publishes, as
 //! Server-Sent Events, ending on the shared shutdown signal or when the
 //! broadcast channel closes. `Command::Serve` (`main.rs`) builds
@@ -22,7 +26,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
@@ -30,16 +34,20 @@ use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
+use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
 /// request opens its own read-only connection, see
 /// [`archive::open_read_only`], inside `spawn_blocking`), the optional
 /// shared price table used to estimate a cost absent a recorded one, the
 /// broadcast sender every `GET /api/events` request subscribes to (the
-/// forwarding thread in `Command::Serve` is its only publisher), and the
+/// forwarding thread in `Command::Serve` is its only publisher), the
 /// shutdown signal an open SSE stream awaits alongside the broadcast, so
-/// graceful shutdown never waits forever on a connected browser tab.
-/// `Clone` is cheap (two `Arc` clones, a `Sender` clone and a `Receiver`
+/// graceful shutdown never waits forever on a connected browser tab, and
+/// the writer thread's request channel (declaring or hiding a project
+/// writes to the Archive, so it goes through the writer thread, the
+/// Archive's single writer).
+/// `Clone` is cheap (two `Arc` clones, two `Sender` clones and a `Receiver`
 /// clone): axum clones the state into every handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -47,6 +55,7 @@ pub struct AppState {
     pub prices: Option<Arc<PriceTable>>,
     pub changes: broadcast::Sender<archive::SessionChange>,
     pub shutdown: watch::Receiver<bool>,
+    pub writer: std::sync::mpsc::Sender<WriterRequest>,
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
@@ -68,6 +77,11 @@ fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
+        .route("/api/projects", get(list_projects).post(declare_project))
+        .route(
+            "/api/projects/{project_id}",
+            get(project_detail).patch(set_project_hidden),
+        )
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -138,6 +152,7 @@ struct SessionRow {
     usage: Usage,
     cost: CostJson,
     parse_issue_count: u32,
+    project: Option<SessionProject>,
 }
 
 impl From<SessionSummary> for SessionRow {
@@ -154,8 +169,70 @@ impl From<SessionSummary> for SessionRow {
             usage: summary.usage,
             cost: summary.total_cost.into(),
             parse_issue_count: summary.parse_issue_count,
+            project: summary.project.map(SessionProject::from),
         }
     }
+}
+
+/// A session's project as the API serializes it (`null` = "No project"):
+/// [`archive::SessionProject`] shaped for JSON. `worktree` is the
+/// worktree's name when the session ran in a git worktree.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionProject {
+    id: i64,
+    root: String,
+    worktree: Option<String>,
+}
+
+impl From<archive::SessionProject> for SessionProject {
+    fn from(project: archive::SessionProject) -> Self {
+        SessionProject {
+            id: project.id,
+            root: project.root,
+            worktree: project.worktree,
+        }
+    }
+}
+
+/// One project of `GET /api/projects` and of the project routes:
+/// [`archive::ProjectSummary`] shaped for JSON (resolved cost as
+/// [`CostJson`]). `id` and `root` are `null` only for the virtual "No
+/// project"; a client derives the display name from the root's last
+/// segment.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ProjectRow {
+    id: Option<i64>,
+    root: Option<String>,
+    session_count: u32,
+    last_activity: Option<DateTime<Utc>>,
+    cost: CostJson,
+    declared: bool,
+    hidden: bool,
+}
+
+impl From<archive::ProjectSummary> for ProjectRow {
+    fn from(summary: archive::ProjectSummary) -> Self {
+        ProjectRow {
+            id: summary.id,
+            root: summary.root,
+            session_count: summary.session_count,
+            last_activity: summary.last_activity,
+            cost: summary.cost.into(),
+            declared: summary.declared,
+            hidden: summary.hidden,
+        }
+    }
+}
+
+/// Body of `GET /api/projects/{project_id}`: the project and its
+/// sessions, in the session list's order.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ProjectDetail {
+    project: ProjectRow,
+    sessions: Vec<SessionRow>,
 }
 
 /// Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
@@ -169,6 +246,7 @@ impl From<SessionSummary> for SessionRow {
 #[ts(export)]
 struct SessionDetail {
     session: Session,
+    project: Option<SessionProject>,
     /// Typed with optional values in TypeScript (spec #46): a front must
     /// treat an agent missing from this map as an unknown cost.
     #[ts(type = "{ [key in string]?: Cost }")]
@@ -246,32 +324,233 @@ async fn list_sessions(State(state): State<AppState>) -> Response {
     }
 }
 
+/// `GET /api/projects`: every project, hidden ones included, in
+/// [`archive::list_projects`]'s own order (`last_activity` descending, no
+/// activity last, ties by root); `[]` on an empty Archive.
+async fn list_projects(State(state): State<AppState>) -> Response {
+    let db_path = Arc::clone(&state.db_path);
+    let prices = state.prices.clone();
+    let result =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<archive::ProjectSummary>> {
+            let conn = archive::open_read_only(&db_path)?;
+            archive::list_projects(&conn, prices.as_deref())
+        })
+        .await;
+
+    match result {
+        Ok(Ok(summaries)) => {
+            let rows: Vec<ProjectRow> = summaries.into_iter().map(ProjectRow::from).collect();
+            Json(rows).into_response()
+        }
+        Ok(Err(err)) => internal_error(err),
+        Err(join_err) => internal_error(anyhow::anyhow!(join_err)),
+    }
+}
+
+/// Reads one project for a request, in a fresh read-only connection
+/// inside `spawn_blocking`. `Err` is the response to send (`500` on a
+/// read failure); an unknown id is the [`archive::ProjectReadOutcome`]
+/// the caller maps.
+async fn read_project_outcome(
+    state: &AppState,
+    key: archive::ProjectKey,
+) -> Result<archive::ProjectReadOutcome, Box<Response>> {
+    let db_path = Arc::clone(&state.db_path);
+    let prices = state.prices.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::read_project(&conn, key, prices.as_deref())
+    })
+    .await;
+
+    match result {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(err)) => Err(Box::new(internal_error(err))),
+        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
+    }
+}
+
+/// `GET /api/projects/{project_id}`: `{project, sessions}`. `{project_id}`
+/// is a numeric id or the literal `none` ("No project", always `200`,
+/// its list empty when every session has a project); `404` for an unknown
+/// id or a segment that is neither. A hidden project is served normally.
+async fn project_detail(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    let Some(key) = parse_project_key(&project_id) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    match read_project_outcome(&state, key).await {
+        Ok(archive::ProjectReadOutcome::Found { project, sessions }) => Json(ProjectDetail {
+            project: project.into(),
+            sessions: sessions.into_iter().map(SessionRow::from).collect(),
+        })
+        .into_response(),
+        Ok(archive::ProjectReadOutcome::NotFound) => {
+            (StatusCode::NOT_FOUND, "unknown project").into_response()
+        }
+        Err(response) => *response,
+    }
+}
+
+/// A `{project_id}` URL segment: the literal `none` or an id made of
+/// ASCII digits only (no sign); anything else is `None`, which the routes
+/// answer with `404` (`400` for `PATCH`'s `none`, see [`set_project_hidden`]).
+fn parse_project_key(segment: &str) -> Option<archive::ProjectKey> {
+    if segment == "none" {
+        return Some(archive::ProjectKey::NoProject);
+    }
+    if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    segment.parse().ok().map(archive::ProjectKey::Id)
+}
+
+/// Sends a request to the writer thread and waits for its answer on the
+/// request's own reply channel (built by `make_request`), without
+/// blocking the async runtime. `Err` is the response to send: `500` when
+/// the writer thread is gone.
+async fn ask_writer<T: Send + 'static>(
+    state: &AppState,
+    make_request: impl FnOnce(std::sync::mpsc::Sender<T>) -> WriterRequest,
+) -> Result<T, Box<Response>> {
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    if state.writer.send(make_request(reply_tx)).is_err() {
+        return Err(Box::new(internal_error(anyhow::anyhow!(
+            "the writer thread is gone"
+        ))));
+    }
+    match tokio::task::spawn_blocking(move || reply_rx.recv()).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(_)) => Err(Box::new(internal_error(anyhow::anyhow!(
+            "the writer thread dropped the request"
+        )))),
+        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
+    }
+}
+
+/// The [`ProjectRow`] of stored project `id`, read after a write: `Err`
+/// is the response to send (`404` when no such project exists, `500` on
+/// a read failure).
+async fn read_project_row(state: &AppState, id: i64) -> Result<ProjectRow, Box<Response>> {
+    match read_project_outcome(state, archive::ProjectKey::Id(id)).await? {
+        archive::ProjectReadOutcome::Found { project, .. } => Ok(project.into()),
+        archive::ProjectReadOutcome::NotFound => Err(Box::new(
+            (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        )),
+    }
+}
+
+/// Body of `POST /api/projects`.
+#[derive(Debug, Deserialize)]
+struct DeclareBody {
+    path: String,
+}
+
+/// `POST /api/projects` `{"path": <string>}`: declares the project of a
+/// directory through the writer thread ([`archive::declare_project`]).
+/// `201` with the [`ProjectRow`] when the project was created, `200` when
+/// its root was already known; `400` with a plain-text message when the
+/// path is not absolute, does not exist or is not a directory. The JSON
+/// extractor answers `415` for any other content type.
+async fn declare_project(State(state): State<AppState>, Json(body): Json<DeclareBody>) -> Response {
+    let declared = ask_writer(&state, |reply| WriterRequest::DeclareProject {
+        path: PathBuf::from(body.path),
+        reply,
+    })
+    .await;
+    let declared = match declared {
+        Ok(Ok(declared)) => declared,
+        Ok(Err(archive::DeclareError::Invalid(message))) => {
+            return (StatusCode::BAD_REQUEST, message).into_response();
+        }
+        Ok(Err(archive::DeclareError::Archive(err))) => return internal_error(err),
+        Err(response) => return *response,
+    };
+    match read_project_row(&state, declared.id).await {
+        Ok(row) => {
+            let status = if declared.created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(row)).into_response()
+        }
+        Err(response) => *response,
+    }
+}
+
+/// Body of `PATCH /api/projects/{project_id}`.
+#[derive(Debug, Deserialize)]
+struct HiddenBody {
+    hidden: bool,
+}
+
+/// `PATCH /api/projects/{project_id}` `{"hidden": <bool>}`: hides or
+/// unhides a project through the writer thread
+/// ([`archive::set_project_hidden`]), changing nothing else. `200` with
+/// the updated [`ProjectRow`]; `404` for an unknown id (or a segment that
+/// is neither an id nor `none`); `400` for `none`, which cannot be
+/// hidden. The JSON extractor answers `415` for any other content type.
+async fn set_project_hidden(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<HiddenBody>,
+) -> Response {
+    let id = match parse_project_key(&project_id) {
+        Some(archive::ProjectKey::Id(id)) => id,
+        Some(archive::ProjectKey::NoProject) => {
+            return (StatusCode::BAD_REQUEST, "\"No project\" cannot be hidden").into_response();
+        }
+        None => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+    };
+    let known = ask_writer(&state, |reply| WriterRequest::SetProjectHidden {
+        project_id: id,
+        hidden: body.hidden,
+        reply,
+    })
+    .await;
+    match known {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        Ok(Err(err)) => return internal_error(err),
+        Err(response) => return *response,
+    }
+    match read_project_row(&state, id).await {
+        Ok(row) => Json(row).into_response(),
+        Err(response) => *response,
+    }
+}
+
 /// Reads one archived session for a request, as every per-session
 /// endpoint does: `{source}` resolved to its adapter by
 /// [`SourceAdapter::name`], a fresh read-only connection, `spawn_blocking`,
-/// one re-parse of the session. `Err` is the response to send (boxed, as
-/// clippy asks for such a large `Err`): `404` for an unknown Source name
-/// or a session not archived under it, `500` on a read failure.
+/// one re-parse of the session, and the project it is attached to.
+/// `Err` is the response to send (boxed, as clippy asks for such a large
+/// `Err`): `404` for an unknown Source name or a session not archived
+/// under it, `500` on a read failure.
 async fn read_archived_session(
     state: &AppState,
     source: &str,
     session_id: String,
-) -> Result<Session, Box<Response>> {
+) -> Result<(Session, Option<archive::SessionProject>), Box<Response>> {
     let Some(adapter) = find_adapter(source) else {
         return Err(Box::new(
             (StatusCode::NOT_FOUND, "unknown source").into_response(),
         ));
     };
     let db_path = Arc::clone(&state.db_path);
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<SessionReadOutcome> {
-        let conn = archive::open_read_only(&db_path)?;
-        archive::read_session(&conn, adapter, &session_id)
-    })
+    let result = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<(SessionReadOutcome, Option<archive::SessionProject>)> {
+            let conn = archive::open_read_only(&db_path)?;
+            let outcome = archive::read_session(&conn, adapter, &session_id)?;
+            let project = archive::session_project(&conn, adapter.name(), &session_id)?;
+            Ok((outcome, project))
+        },
+    )
     .await;
 
     match result {
-        Ok(Ok(SessionReadOutcome::Found(session))) => Ok(session),
-        Ok(Ok(SessionReadOutcome::NotArchived)) => Err(Box::new(
+        Ok(Ok((SessionReadOutcome::Found(session), project))) => Ok((session, project)),
+        Ok(Ok((SessionReadOutcome::NotArchived, _))) => Err(Box::new(
             (StatusCode::NOT_FOUND, "session not archived").into_response(),
         )),
         Ok(Err(err)) => Err(Box::new(internal_error(err))),
@@ -286,7 +565,7 @@ async fn session_detail(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
 ) -> Response {
-    let mut session = match read_archived_session(&state, &source, session_id).await {
+    let (mut session, project) = match read_archived_session(&state, &source, session_id).await {
         Ok(session) => session,
         Err(response) => return *response,
     };
@@ -321,6 +600,7 @@ async fn session_detail(
 
     Json(SessionDetail {
         session,
+        project: project.map(SessionProject::from),
         agent_costs,
         total_cost,
     })
@@ -337,7 +617,7 @@ async fn agent_timeline(
     State(state): State<AppState>,
     Path((source, session_id, agent_id)): Path<(String, String, String)>,
 ) -> Response {
-    let session = match read_archived_session(&state, &source, session_id).await {
+    let (session, _project) = match read_archived_session(&state, &source, session_id).await {
         Ok(session) => session,
         Err(response) => return *response,
     };
@@ -465,15 +745,37 @@ mod tests {
         .unwrap();
     }
 
-    /// `AppState` with a fresh, unshared broadcast channel and a
-    /// never-fired shutdown signal: every test but the SSE ones below
-    /// only cares about `db_path` and `prices`.
+    /// `AppState` with a fresh, unshared broadcast channel, a never-fired
+    /// shutdown signal and no writer thread (its request channel has no
+    /// receiver): every test but the SSE ones below and the project
+    /// writes only cares about `db_path` and `prices`.
     fn state_at(path: &Path, prices: Option<PriceTable>) -> AppState {
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: prices.map(Arc::new),
             changes: broadcast::channel(256).0,
             shutdown: watch::channel(false).1,
+            writer: std::sync::mpsc::channel().0,
+        }
+    }
+
+    /// [`state_at`] with a real writer thread on the Archive at `path`
+    /// (no Source to index, nothing watched): what declaring or hiding a
+    /// project goes through. It ends once every clone of the state (the
+    /// router's) is dropped.
+    fn state_with_writer_at(path: &Path, prices: Option<PriceTable>) -> AppState {
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        let (events_tx, _events_rx) = std::sync::mpsc::channel();
+        crate::writer::spawn(
+            archive::open(path).unwrap(),
+            Vec::new(),
+            Vec::new(),
+            request_rx,
+            events_tx,
+        );
+        AppState {
+            writer: request_tx,
+            ..state_at(path, prices)
         }
     }
 
@@ -833,6 +1135,7 @@ mod tests {
             prices: None,
             changes,
             shutdown,
+            writer: std::sync::mpsc::channel().0,
         }
     }
 
@@ -974,5 +1277,487 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(changes_tx.receiver_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn listing_projects_on_an_empty_archive_returns_an_empty_array() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let (status, body) = request(&router, "/api/projects").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn listing_the_fixtures_projects_gives_one_row_per_working_directory_newest_activity_first()
+     {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, Some(test_prices())));
+
+        let (status, body) = request(&router, "/api/projects").await;
+
+        assert_eq!(status, StatusCode::OK);
+        // The fixtures' own working directories and end times (see the
+        // sessions snapshot): the project of a directory outside git is
+        // that directory. `demo-app` ended after `omp-app`, both on the
+        // 20th.
+        let rows = body.as_array().unwrap();
+        let summary: Vec<(&str, &str, u64)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["root"].as_str().unwrap(),
+                    row["last_activity"].as_str().unwrap(),
+                    row["session_count"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "/Users/demo/code/real-omp-session",
+                    "2026-09-26T14:46:23.357Z",
+                    1
+                ),
+                (
+                    "/Users/demo/code/real-session",
+                    "2026-09-25T13:45:54.209Z",
+                    1
+                ),
+                ("/Users/demo/code/demo-app", "2026-09-20T10:01:20Z", 1),
+                ("/Users/demo/code/omp-app", "2026-09-20T10:00:36Z", 1),
+            ]
+        );
+        let costs: Vec<&str> = rows
+            .iter()
+            .map(|row| row["cost"]["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(costs, ["recorded", "estimated", "estimated", "recorded"]);
+        for row in rows {
+            assert!(row["id"].is_i64(), "{row}");
+            assert_eq!(row["declared"], false, "{row}");
+            assert_eq!(row["hidden"], false, "{row}");
+        }
+    }
+
+    /// The id `GET /api/projects` gives the project with this root.
+    async fn project_id_of(router: &Router, root: &str) -> i64 {
+        let (_, body) = request(router, "/api/projects").await;
+        body.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["root"] == root)
+            .unwrap_or_else(|| panic!("no project rooted at {root}: {body}"))["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_project_page_returns_the_project_and_its_sessions() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, Some(test_prices())));
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["project"]["id"], id);
+        assert_eq!(body["project"]["root"], "/Users/demo/code/omp-app");
+        assert_eq!(body["project"]["session_count"], 1);
+        assert_eq!(body["project"]["cost"]["kind"], "recorded");
+        let sessions = body["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions[0]["session_id"],
+            "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f"
+        );
+        assert_eq!(sessions[0]["source"], "omp");
+    }
+
+    #[tokio::test]
+    async fn the_none_project_page_lists_the_sessions_without_a_working_directory() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        let (status, empty) = request(&router, "/api/projects/none").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(empty["project"]["id"], Value::Null);
+        assert_eq!(empty["project"]["root"], Value::Null);
+        assert_eq!(empty["project"]["session_count"], 0);
+        assert_eq!(empty["sessions"], serde_json::json!([]));
+
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', 'no-cwd', NULL)",
+                [],
+            )
+            .unwrap();
+        let (status, body) = request(&router, "/api/projects/none").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["project"]["session_count"], 1);
+        assert_eq!(body["sessions"][0]["session_id"], "no-cwd");
+        assert_eq!(body["sessions"][0]["project"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_malformed_project_id_is_404() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        for segment in ["9999", "abc", "-1", "None"] {
+            let (status, _) = request(&router, &format!("/api/projects/{segment}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_mixing_recorded_and_estimated_agents_costs_their_sum_as_estimated() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        // Move the Claude Code `demo-app` session (estimated, 0.00012) into
+        // the project of the oh-my-pi `omp-app` session (recorded, 0.0014889).
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE session_projects
+             SET project_id = (SELECT id FROM projects WHERE root = '/Users/demo/code/omp-app')
+             WHERE session_id = '0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f'",
+            [],
+        )
+        .unwrap();
+        let router = router(state_at(&path, Some(test_prices())));
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(body["project"]["session_count"], 2);
+        assert_eq!(body["project"]["cost"]["kind"], "estimated");
+        let usd = body["project"]["cost"]["usd"].as_f64().unwrap();
+        assert!((usd - 0.0016089).abs() < 1e-9, "{usd}");
+    }
+
+    #[tokio::test]
+    async fn a_hidden_project_is_listed_and_served_marked_hidden() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE projects SET hidden = 1 WHERE root = '/Users/demo/code/omp-app'",
+                [],
+            )
+            .unwrap();
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["project"]["hidden"], true);
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn session_rows_and_details_carry_their_project_with_its_worktree() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE session_projects SET worktree = 'feat-x'
+                 WHERE session_id = '0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f'",
+                [],
+            )
+            .unwrap();
+        let router = router(state_at(&path, None));
+        let omp_app_id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+        let demo_app_id = project_id_of(&router, "/Users/demo/code/demo-app").await;
+
+        let (_, rows) = request(&router, "/api/sessions").await;
+        let row_of = |session_id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["session_id"] == session_id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            row_of("01a0d900-1a2b-7000-8000-0a0b0c0d0e0f")["project"],
+            serde_json::json!({
+                "id": omp_app_id,
+                "root": "/Users/demo/code/omp-app",
+                "worktree": null,
+            })
+        );
+        assert_eq!(
+            row_of("0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f")["project"],
+            serde_json::json!({
+                "id": demo_app_id,
+                "root": "/Users/demo/code/demo-app",
+                "worktree": "feat-x",
+            })
+        );
+
+        let (status, detail) = request(
+            &router,
+            "/api/sessions/claude-code/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            detail["project"],
+            row_of("0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f")["project"]
+        );
+    }
+
+    /// A request with a JSON body (`content-type: application/json`) and
+    /// the response's status and raw text: what the write routes answer,
+    /// including their plain-text errors.
+    async fn json_request(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        body: Value,
+    ) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    fn json_body(text: &str) -> Value {
+        serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {text:?}"))
+    }
+
+    #[tokio::test]
+    async fn declaring_a_new_directory_answers_201_with_its_project_and_declaring_it_again_200() {
+        let (temp, path) = temp_archive();
+        let repo = temp.path().join("app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let router = router(state_with_writer_at(&path, None));
+        let typed = serde_json::json!({ "path": repo.to_str().unwrap() });
+
+        let (status, text) = json_request(&router, "POST", "/api/projects", typed.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let created = json_body(&text);
+        assert_eq!(created["root"], repo.to_str().unwrap());
+        assert_eq!(created["declared"], true);
+        assert_eq!(created["hidden"], false);
+        assert_eq!(created["session_count"], 0);
+        assert_eq!(created["cost"]["kind"], "unknown");
+        assert!(created["id"].is_i64());
+
+        let (status, text) = json_request(&router, "POST", "/api/projects", typed).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text), created);
+
+        let (_, listed) = request(&router, "/api/projects").await;
+        assert_eq!(listed, serde_json::json!([created]));
+    }
+
+    #[tokio::test]
+    async fn declaring_a_subdirectory_or_a_worktree_gives_the_repository_project_without_a_new_row()
+    {
+        let (temp, path) = temp_archive();
+        let repo = temp.path().join("app");
+        std::fs::create_dir_all(repo.join(".git/worktrees/feat")).unwrap();
+        std::fs::write(repo.join(".git/worktrees/feat/commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(repo.join("web/src")).unwrap();
+        let worktree = temp.path().join("app-feat");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/feat").display()),
+        )
+        .unwrap();
+        let router = router(state_with_writer_at(&path, None));
+        let declare = |typed: &Path| {
+            json_request(
+                &router,
+                "POST",
+                "/api/projects",
+                serde_json::json!({ "path": typed.to_str().unwrap() }),
+            )
+        };
+
+        let (status, text) = declare(&repo).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let created = json_body(&text);
+
+        for typed in [repo.join("web/src"), worktree] {
+            let (status, text) = declare(&typed).await;
+            assert_eq!(status, StatusCode::OK, "{}: {text}", typed.display());
+            assert_eq!(json_body(&text)["id"], created["id"], "{}", typed.display());
+        }
+        let (_, listed) = request(&router, "/api/projects").await;
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn declaring_a_relative_a_missing_or_a_file_path_answers_400_with_a_message() {
+        let (temp, path) = temp_archive();
+        let file = temp.path().join("notes.txt");
+        std::fs::write(&file, "not a directory").unwrap();
+        let router = router(state_with_writer_at(&path, None));
+
+        for (typed, message) in [
+            ("relative/dir".to_string(), "path must be absolute"),
+            (
+                temp.path().join("missing").to_str().unwrap().to_string(),
+                "path does not exist",
+            ),
+            (
+                file.to_str().unwrap().to_string(),
+                "path is not a directory",
+            ),
+        ] {
+            let (status, text) = json_request(
+                &router,
+                "POST",
+                "/api/projects",
+                serde_json::json!({ "path": typed }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{typed}");
+            assert_eq!(text, message, "{typed}");
+        }
+        let (_, listed) = request(&router, "/api/projects").await;
+        assert_eq!(listed, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn declaring_a_project_requires_a_json_content_type() {
+        let (temp, path) = temp_archive();
+        let router = router(state_with_writer_at(&path, None));
+        let body = serde_json::json!({ "path": temp.path().to_str().unwrap() }).to_string();
+
+        for content_type in [Some("text/plain"), None] {
+            let mut builder = Request::builder().method("POST").uri("/api/projects");
+            if let Some(content_type) = content_type {
+                builder = builder.header("content-type", content_type);
+            }
+            let response = router
+                .clone()
+                .oneshot(builder.body(Body::from(body.clone())).unwrap())
+                .await
+                .unwrap();
+
+            assert_eq!(
+                response.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{content_type:?}"
+            );
+        }
+        let (_, listed) = request(&router, "/api/projects").await;
+        assert_eq!(listed, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn hiding_and_unhiding_a_project_answers_200_with_the_updated_row_keeping_its_sessions() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_with_writer_at(&path, None));
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+        let uri = format!("/api/projects/{id}");
+
+        let (status, text) = json_request(
+            &router,
+            "PATCH",
+            &uri,
+            serde_json::json!({ "hidden": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let hidden = json_body(&text);
+        assert_eq!(hidden["id"], id);
+        assert_eq!(hidden["hidden"], true);
+        assert_eq!(hidden["declared"], false);
+        assert_eq!(hidden["session_count"], 1);
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(detail["project"], hidden);
+
+        let (status, text) = json_request(
+            &router,
+            "PATCH",
+            &uri,
+            serde_json::json!({ "hidden": false }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text)["hidden"], false);
+    }
+
+    #[tokio::test]
+    async fn hiding_an_unknown_project_is_404_and_none_is_400() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_with_writer_at(&path, None));
+        let hide = serde_json::json!({ "hidden": true });
+
+        for segment in ["9999", "abc"] {
+            let (status, _) = json_request(
+                &router,
+                "PATCH",
+                &format!("/api/projects/{segment}"),
+                hide.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
+        let (status, _) = json_request(&router, "PATCH", "/api/projects/none", hide).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn hiding_a_project_requires_a_json_content_type_and_a_boolean() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_with_writer_at(&path, None));
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+        let uri = format!("/api/projects/{id}");
+
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(&uri)
+                    .header("content-type", "text/plain")
+                    .body(Body::from(r#"{"hidden":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        let (status, _) = json_request(
+            &router,
+            "PATCH",
+            &uri,
+            serde_json::json!({ "hidden": "yes" }),
+        )
+        .await;
+        assert!(status.is_client_error(), "{status}");
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(detail["project"]["hidden"], false);
     }
 }

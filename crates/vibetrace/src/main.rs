@@ -227,21 +227,24 @@ fn main() -> Result<()> {
             // during the full index are queued and handled as the writer
             // thread's first batch. `_debouncer` must stay alive for the
             // whole run (dropping it stops watching), so it stays bound
-            // here until the writer thread is joined below. Without
-            // `--watch`, the batch channel is handed over already closed:
-            // the writer thread runs the full index, then ends.
-            let (watched, watching, _debouncer, batch_rx) = if watch {
-                let (rx, debouncer, watched) = watch::start_watching(&adapters(&sources), &home)?;
+            // here until the writer thread is joined below. The debouncer
+            // holds the only sender of the writer's request channel once
+            // `request_tx` is dropped: without `--watch` there is none,
+            // so the channel is handed over already closed and the writer
+            // thread runs the full index, then ends.
+            let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
+            let (watched, watching, _debouncer) = if watch {
+                let (debouncer, watched) =
+                    watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
                 let watching = watching_line(&watched);
-                (watched, Some(watching), Some(debouncer), rx)
+                (watched, Some(watching), Some(debouncer))
             } else {
-                let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
-                drop(tx);
-                (Vec::new(), None, None, rx)
+                (Vec::new(), None, None)
             };
+            drop(request_tx);
 
             let (events_tx, events_rx) = mpsc::channel();
-            let handle = writer::spawn(conn, full_index, watched, batch_rx, events_tx);
+            let handle = writer::spawn(conn, full_index, watched, request_rx, events_tx);
 
             // Session changes of the full index are never printed here
             // (they still count towards each Source's line below); once
@@ -393,7 +396,9 @@ async fn run_serve(
     // Watching starts before the full index below, like `index --watch`
     // (see its own comment): `_debouncer` stays bound here for the whole
     // run, dropped only when this function returns.
-    let (batch_rx, _debouncer, watched) = watch::start_watching(&adapters(&sources), &home)?;
+    let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
+    let (_debouncer, watched) =
+        watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
     let watching = watching_line(&watched);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -404,7 +409,7 @@ async fn run_serve(
     println!("listening on http://{addr}");
 
     let (events_tx, events_rx) = mpsc::channel();
-    let handle = writer::spawn(conn, full_index, watched, batch_rx, events_tx);
+    let handle = writer::spawn(conn, full_index, watched, request_rx, events_tx);
 
     let (changes_tx, _) = broadcast::channel(256);
     let (shutdown_tx, shutdown_rx) = watch_channel::channel(false);
@@ -455,6 +460,7 @@ async fn run_serve(
         prices: prices.map(Arc::new),
         changes: changes_tx,
         shutdown: shutdown_rx.clone(),
+        writer: request_tx,
     };
     let router = api::router(state);
 

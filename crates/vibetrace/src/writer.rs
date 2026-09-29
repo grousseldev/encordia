@@ -1,8 +1,8 @@
 //! The writer thread (ticket #41): the single owner of the Archive's
 //! write connection, shared by `index`, `index --watch` and `serve`.
-//! Driven by channels: a batch of changed paths in, writer
-//! events out, so it can be tested with hand-built channels and no
-//! file-system watcher.
+//! Driven by channels: [`WriterRequest`]s in (batches of changed paths,
+//! declare-project and hide-project requests), writer events out, so it
+//! can be tested with hand-built channels and no file-system watcher.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -42,6 +42,31 @@ pub enum WriterEvent {
     FullIndexDone,
 }
 
+/// One request the writer thread reads off its single input channel, in
+/// arrival order: a request waits behind whatever the thread is doing (a
+/// full index, a batch), which keeps the Archive's single-writer rule.
+/// A request that expects an answer carries its own reply channel; a
+/// failed send on it (the asker gave up) is ignored.
+pub enum WriterRequest {
+    /// Debounced paths a watched Source changed: re-indexed exactly as
+    /// [`watch::handle_batch`] does.
+    Batch(Vec<PathBuf>),
+    /// Declare the project of the directory `path`
+    /// ([`archive::declare_project`]).
+    DeclareProject {
+        path: PathBuf,
+        reply: Sender<Result<archive::DeclaredProject, archive::DeclareError>>,
+    },
+    /// Set project `project_id`'s `hidden` flag
+    /// ([`archive::set_project_hidden`]); the reply is whether such a
+    /// project exists.
+    SetProjectHidden {
+        project_id: i64,
+        hidden: bool,
+        reply: Sender<Result<bool>>,
+    },
+}
+
 /// Spawns the writer thread: it takes ownership of `conn`, the
 /// Archive's one write connection, and returns its [`JoinHandle`]
 /// immediately, without waiting for any work.
@@ -55,22 +80,24 @@ pub enum WriterEvent {
 /// own index is done, a [`WriterEvent::SourceIndexed`] follows; once
 /// every Source is done, one [`WriterEvent::FullIndexDone`] is sent.
 ///
-/// It then reads batches off `batch_rx` (`for batch in batch_rx`, so an
-/// already-closed channel — plain `index`'s case — is simply skipped)
-/// and re-indexes the touched `watched` Sources exactly as
+/// It then reads [`WriterRequest`]s off `request_rx` (`for request in
+/// request_rx`, so an already-closed channel — plain `index`'s case — is
+/// simply skipped), in arrival order. A [`WriterRequest::Batch`]
+/// re-indexes the touched `watched` Sources exactly as
 /// [`watch::handle_batch`] does, sending one `SessionChange` per change
-/// it returns.
+/// it returns. A request that expects an answer gets it on its own reply
+/// channel; its failure is answered, never fatal to the thread.
 ///
-/// The thread ends `Ok(())` once `batch_rx` closes (every
+/// The thread ends `Ok(())` once `request_rx` closes (every
 /// [`std::sync::mpsc::Sender`] on the other end dropped), or `Err` on
-/// the first Archive error, which is also this join handle's result. A
-/// failed send on `events_tx` (nobody listening any more) is ignored:
-/// the thread keeps writing regardless.
+/// the first Archive error while indexing, which is also this join
+/// handle's result. A failed send on `events_tx` (nobody listening any
+/// more) is ignored: the thread keeps writing regardless.
 pub fn spawn(
     mut conn: Connection,
     full_index: Vec<FullIndexSource>,
     watched: Vec<WatchedSource>,
-    batch_rx: Receiver<Vec<PathBuf>>,
+    request_rx: Receiver<WriterRequest>,
     events_tx: Sender<WriterEvent>,
 ) -> JoinHandle<Result<()>> {
     thread::spawn(move || {
@@ -107,9 +134,23 @@ pub fn spawn(
         }
         let _ = events_tx.send(WriterEvent::FullIndexDone);
 
-        for batch in batch_rx {
-            for change in watch::handle_batch(&mut conn, &watched, &batch)? {
-                let _ = events_tx.send(WriterEvent::SessionChange(change));
+        for request in request_rx {
+            match request {
+                WriterRequest::Batch(batch) => {
+                    for change in watch::handle_batch(&mut conn, &watched, &batch)? {
+                        let _ = events_tx.send(WriterEvent::SessionChange(change));
+                    }
+                }
+                WriterRequest::DeclareProject { path, reply } => {
+                    let _ = reply.send(archive::declare_project(&mut conn, &path));
+                }
+                WriterRequest::SetProjectHidden {
+                    project_id,
+                    hidden,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::set_project_hidden(&conn, project_id, hidden));
+                }
             }
         }
         Ok(())
@@ -308,7 +349,9 @@ mod tests {
         let mut content = fs::read_to_string(&session_file).unwrap();
         content.push('\n');
         fs::write(&session_file, content).unwrap();
-        batch_tx.send(vec![session_file]).unwrap();
+        batch_tx
+            .send(WriterRequest::Batch(vec![session_file]))
+            .unwrap();
 
         assert_eq!(
             events_rx.recv().unwrap(),
@@ -350,5 +393,142 @@ mod tests {
         let project = sessions[0].project.as_ref().expect("session is attached");
         assert_eq!(project.root, "/no/such/dir/app");
         assert_eq!(project.worktree, None);
+    }
+
+    /// A writer thread on an empty Archive at `db_path`, no Source to
+    /// index and nothing watched: only the requests a test sends it.
+    fn spawn_idle_writer(db_path: &Path) -> (Sender<WriterRequest>, JoinHandle<Result<()>>) {
+        let conn = archive::open(db_path).unwrap();
+        let (request_tx, request_rx) = mpsc::channel();
+        let (events_tx, _events_rx) = mpsc::channel();
+        let handle = spawn(conn, Vec::new(), Vec::new(), request_rx, events_tx);
+        (request_tx, handle)
+    }
+
+    fn declare(
+        request_tx: &Sender<WriterRequest>,
+        path: &Path,
+    ) -> Result<archive::DeclaredProject, archive::DeclareError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        request_tx
+            .send(WriterRequest::DeclareProject {
+                path: path.to_path_buf(),
+                reply: reply_tx,
+            })
+            .unwrap();
+        reply_rx.recv().unwrap()
+    }
+
+    #[test]
+    fn declaring_a_new_repository_creates_its_project_and_declaring_a_subdirectory_again_returns_the_same_one()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("app");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("web/src")).unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+
+        let first = declare(&request_tx, &repo).unwrap();
+        let again = declare(&request_tx, &repo.join("web/src")).unwrap();
+
+        assert!(first.created);
+        assert!(!again.created);
+        assert_eq!(again.id, first.id);
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+        let read_conn = archive::open_read_only(&db_path).unwrap();
+        let projects = archive::list_projects(&read_conn, None).unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].id, Some(first.id));
+        assert_eq!(
+            projects[0].root.as_deref(),
+            Some(repo.to_str().unwrap()),
+            "the repository's root, not the typed subdirectory"
+        );
+        assert!(projects[0].declared);
+    }
+
+    #[test]
+    fn declaring_a_relative_a_missing_or_a_file_path_is_refused_and_creates_no_project() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let file = temp.path().join("notes.txt");
+        fs::write(&file, "not a directory").unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+
+        for path in [
+            PathBuf::from("relative/dir"),
+            temp.path().join("missing"),
+            file,
+        ] {
+            let result = declare(&request_tx, &path);
+            assert!(
+                matches!(result, Err(archive::DeclareError::Invalid(_))),
+                "{}: {result:?}",
+                path.display()
+            );
+        }
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+        let read_conn = archive::open_read_only(&db_path).unwrap();
+        assert!(archive::list_projects(&read_conn, None).unwrap().is_empty());
+    }
+
+    fn set_hidden(
+        request_tx: &Sender<WriterRequest>,
+        project_id: i64,
+        hidden: bool,
+    ) -> Result<bool> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        request_tx
+            .send(WriterRequest::SetProjectHidden {
+                project_id,
+                hidden,
+                reply: reply_tx,
+            })
+            .unwrap();
+        reply_rx.recv().unwrap()
+    }
+
+    #[test]
+    fn hiding_and_unhiding_only_changes_the_hidden_flag_and_declaring_a_hidden_project_shows_it_again()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("app");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let read_project = || {
+            let read_conn = archive::open_read_only(&db_path).unwrap();
+            let mut projects = archive::list_projects(&read_conn, None).unwrap();
+            assert_eq!(projects.len(), 1);
+            projects.remove(0)
+        };
+        let declared = declare(&request_tx, &repo).unwrap();
+
+        assert!(set_hidden(&request_tx, declared.id, true).unwrap());
+        let hidden = read_project();
+        assert!(hidden.hidden && hidden.declared, "{hidden:?}");
+
+        assert!(set_hidden(&request_tx, declared.id, false).unwrap());
+        let unhidden = read_project();
+        assert!(!unhidden.hidden && unhidden.declared, "{unhidden:?}");
+
+        assert!(set_hidden(&request_tx, declared.id, true).unwrap());
+        let again = declare(&request_tx, &repo).unwrap();
+        assert_eq!(again.id, declared.id);
+        assert!(
+            !read_project().hidden,
+            "declaring shows a hidden project again"
+        );
+
+        assert!(
+            !set_hidden(&request_tx, declared.id + 100, true).unwrap(),
+            "an unknown project id is reported, not an error"
+        );
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
     }
 }
