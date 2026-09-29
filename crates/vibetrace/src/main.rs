@@ -103,9 +103,10 @@ enum Command {
         command: TokenCommand,
     },
     /// Keep the Archive up to date (full index, then watch, like `index
-    /// --watch`) while serving it over a local, read-only HTTP API and
-    /// an SSE stream of Session changes on `127.0.0.1:<port>`, until
-    /// Ctrl-C. Prints the link carrying the access token to open.
+    /// --watch`) while serving it on `127.0.0.1:<port>` until Ctrl-C: a
+    /// local HTTP API (reads, plus declaring and hiding projects), an SSE
+    /// stream of Session changes, and the web UI. Prints the link
+    /// carrying the access token to open.
     Serve {
         /// Port to listen on (`127.0.0.1` only, never the network).
         #[arg(long, default_value_t = 4317)]
