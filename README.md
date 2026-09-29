@@ -159,8 +159,16 @@ the startup full index finishes each source, and stderr gets the
 
 Open the printed URL in a browser for the web UI: a session list, each
 session's Agent graph, and a detail panel showing the selected agent's
-model, tokens, cost and tool calls — it refreshes live as `serve` indexes
-new activity.
+model, tokens, cost, and its Timeline — every Prompt, Reply, thinking
+block, Tool call (with arguments and result) and compaction summary, in
+session order — it refreshes live as `serve` indexes new activity.
+
+**Full content, loopback only.** The UI and every endpoint below return
+session content verbatim — prompts, replies and a Tool call's arguments
+and result included — with nothing redacted or masked, so it may hold
+secrets an agent read, ran or received. `serve` binds `127.0.0.1` only
+(see above): treat that port, and this content, like the session files
+on disk (see Privacy below).
 
 **Endpoints:**
 
@@ -187,8 +195,9 @@ new activity.
 
 - `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
   `claude-code`): the full session, the same JSON as `inspect --json`,
-  plus each agent's resolved cost and the session's total; `404` for an
-  unknown session or source name:
+  plus each agent's resolved cost and the session's total, with every
+  agent's `timeline` sent empty (`[]`) — fetch it from the endpoint below
+  instead; `404` for an unknown session or source name:
 
   ```json
   {
@@ -205,6 +214,44 @@ new activity.
   A cost's `kind` is `recorded`, `estimated` or `unknown` (`usd` is
   `null` only for `unknown`), the JSON counterpart of `inspect`'s `$`,
   `~$` and `$?`.
+
+- `GET /api/sessions/{source}/{session_id}/agents/{agent_id}` (`{agent_id}`
+  is percent-encoded, so an oh-my-pi dotted id like
+  `DemoSubagent.NestedChild` works unchanged): one agent's full Timeline,
+  in session file order, never cut by the server; `404` for an unknown
+  source, session or agent id:
+
+  ```json
+  {
+    "agent_id": "DemoSubagent.NestedChild",
+    "timeline": [
+      {
+        "kind": "prompt",
+        "timestamp": "2026-09-20T10:00:31Z",
+        "text": "Check test coverage for the --verbose flag."
+      },
+      {
+        "kind": "tool_call",
+        "timestamp": "2026-09-20T10:00:33Z",
+        "id": "toolu_read2",
+        "name": "read",
+        "arguments": { "path": "src/config.rs" },
+        "result": { "content": "config.rs diff looks fine", "is_error": false }
+      },
+      {
+        "kind": "reply",
+        "timestamp": "2026-09-20T10:00:36Z",
+        "text": "Coverage looks adequate for the new flag."
+      }
+    ]
+  }
+  ```
+
+  `kind` is `prompt`, `reply`, `thinking`, `tool_call` or
+  `compaction_summary`; every entry carries an optional `timestamp`
+  (local time in the UI, `?` when absent). A `tool_call`'s `arguments`
+  is the Source's own JSON, and its `result` is `{"content", "is_error"}`
+  or `null` when no result was seen yet (still running or interrupted).
 
 - `GET /api/events`: `text/event-stream`, one `session-change` event per
   Session change, including those the startup full index finds:
