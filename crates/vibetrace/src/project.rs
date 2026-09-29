@@ -67,6 +67,31 @@ pub fn resolve(cwd: &Path) -> Resolution {
     }
 }
 
+/// The directory of the git worktree `cwd` ran in: the nearest ancestor
+/// (`cwd` included, normalized like [`resolve`]) whose `.git` is a file
+/// that [`resolve_git_file`] reads as a worktree's. `None` when that
+/// nearest `.git` is a directory (the main checkout), a submodule's file,
+/// or when there is none, which is also what a worktree directory that no
+/// longer exists gives: a directory holding a `.git` entry exists by
+/// construction, and a missing worktree's ancestors hold no such file.
+pub fn worktree_dir(cwd: &Path) -> Option<PathBuf> {
+    let mut dir = normalize(cwd);
+    loop {
+        let git_entry = dir.join(".git");
+        if let Ok(metadata) = std::fs::metadata(&git_entry) {
+            if metadata.is_dir() {
+                return None;
+            }
+            if metadata.is_file() {
+                return resolve_git_file(&dir, &git_entry).worktree.map(|_| dir);
+            }
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
 /// Resolves a `.git` file found in `dir` (its path is `git_file`):
 /// reads its `gitdir: <path>` line (relative paths resolved against
 /// `dir`) and, when the target directory holds a `commondir` file,
