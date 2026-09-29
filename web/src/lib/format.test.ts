@@ -5,6 +5,7 @@ import {
   formatCost,
   formatDuration,
   formatProject,
+  projectPath,
   formatTokens,
 } from './format'
 
@@ -95,7 +96,7 @@ describe('formatAgentId', () => {
 })
 
 describe('formatProject', () => {
-  it('takes the last segment of a working directory', () => {
+  it('takes the last segment of a project root', () => {
     expect(formatProject('/Users/demo/code/my-app')).toBe('my-app')
   })
 
@@ -103,9 +104,22 @@ describe('formatProject', () => {
     expect(formatProject('/Users/demo/code/my-app/')).toBe('my-app')
   })
 
-  it('renders ? when the working directory is absent', () => {
-    expect(formatProject(null)).toBe('?')
-    expect(formatProject(undefined)).toBe('?')
+  it('names the virtual project "No project" when there is no root', () => {
+    expect(formatProject(null)).toBe('No project')
+  })
+
+  it('keeps a root with no segment as it is', () => {
+    expect(formatProject('/')).toBe('/')
+  })
+})
+
+describe('projectPath', () => {
+  it('routes a project to its numeric id', () => {
+    expect(projectPath(12)).toBe('/projects/12')
+  })
+
+  it('routes the virtual "No project" to none', () => {
+    expect(projectPath(null)).toBe('/projects/none')
   })
 })
 

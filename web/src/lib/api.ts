@@ -1,10 +1,15 @@
-// Typed client for the read-only HTTP API `vibetrace serve` exposes
-// (spec #39, #46). Both segments of a session URL are percent-encoded when
-// built, on the way in here and when a screen links to a session.
+// Typed client for the HTTP API `vibetrace serve` exposes (spec #39, #46,
+// #63). Both segments of a session URL are percent-encoded when built, on
+// the way in here and when a screen links to a session. Every call goes
+// through `apiFetch`, so a `401` (missing or stale access token, ADR 0004)
+// reaches the app whichever screen made the call.
 
 import type { AgentTimeline } from '../bindings/AgentTimeline'
+import type { ProjectDetail } from '../bindings/ProjectDetail'
+import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import { markUnauthorized, UnauthorizedError } from './auth'
 
 export const sessionKeys = {
   list: () => ['sessions'] as const,
@@ -16,10 +21,30 @@ export const sessionKeys = {
     ['sessions', source, sessionId, 'agents', agentId] as const,
 }
 
+export const projectKeys = {
+  /** Both the list and every project page: what a declare or a hide
+   * invalidates (prefix match). */
+  all: () => ['projects'] as const,
+  list: () => ['projects'] as const,
+  /** `projectId` is the route segment: a numeric id or `none`. */
+  detail: (projectId: string) => ['projects', projectId] as const,
+}
+
+/** `fetch`, except that a `401` marks the app unauthorized and throws
+ * [`UnauthorizedError`]. */
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(input, init)
+  if (response.status === 401) {
+    markUnauthorized()
+    throw new UnauthorizedError()
+  }
+  return response
+}
+
 /** `GET /api/sessions`: every archived session, most recently started
  * first ([`archive::list_sessions`]'s own order). */
 export async function fetchSessions(): Promise<SessionRow[]> {
-  const response = await fetch('/api/sessions')
+  const response = await apiFetch('/api/sessions')
   if (!response.ok) {
     throw new Error(`GET /api/sessions failed: ${response.status}`)
   }
@@ -37,7 +62,7 @@ export async function fetchSessionDetail(
   source: string,
   sessionId: string,
 ): Promise<SessionDetailResult> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}`,
   )
   if (response.status === 404) {
@@ -58,7 +83,7 @@ export async function fetchAgentTimeline(
   sessionId: string,
   agentId: string,
 ): Promise<AgentTimelineResult> {
-  const response = await fetch(
+  const response = await apiFetch(
     `/api/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(agentId)}`,
   )
   if (response.status === 404) {
@@ -70,4 +95,64 @@ export async function fetchAgentTimeline(
     )
   }
   return { found: true, timeline: (await response.json()) as AgentTimeline }
+}
+
+/** `GET /api/projects`: every project, hidden ones included, most recent
+ * activity first; the caller filters the hidden ones out. */
+export async function fetchProjects(): Promise<ProjectRow[]> {
+  const response = await apiFetch('/api/projects')
+  if (!response.ok) {
+    throw new Error(`GET /api/projects failed: ${response.status}`)
+  }
+  return (await response.json()) as ProjectRow[]
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale
+ * project link is told apart from an empty project. */
+export type ProjectDetailResult = { found: true; detail: ProjectDetail } | { found: false }
+
+/** `GET /api/projects/{project_id}`; `projectId` is a numeric id or `none`. */
+export async function fetchProjectDetail(projectId: string): Promise<ProjectDetailResult> {
+  const response = await apiFetch(`/api/projects/${encodeURIComponent(projectId)}`)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET /api/projects/${projectId} failed: ${response.status}`)
+  }
+  return { found: true, detail: (await response.json()) as ProjectDetail }
+}
+
+/** A `400` is the user's typo, not a failure: its plain-text message is
+ * shown under the "Add project" field. */
+export type DeclareProjectResult = { ok: true; project: ProjectRow } | { ok: false; message: string }
+
+/** `POST /api/projects` `{path}`: `201` (created) and `200` (already known)
+ * both give the project; `400` gives the server's message. */
+export async function declareProject(path: string): Promise<DeclareProjectResult> {
+  const response = await apiFetch('/api/projects', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path }),
+  })
+  if (response.status === 400) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST /api/projects failed: ${response.status}`)
+  }
+  return { ok: true, project: (await response.json()) as ProjectRow }
+}
+
+/** `PATCH /api/projects/{project_id}` `{hidden}`: the updated project. */
+export async function setProjectHidden(projectId: number, hidden: boolean): Promise<ProjectRow> {
+  const response = await apiFetch(`/api/projects/${projectId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ hidden }),
+  })
+  if (!response.ok) {
+    throw new Error(`PATCH /api/projects/${projectId} failed: ${response.status}`)
+  }
+  return (await response.json()) as ProjectRow
 }
