@@ -317,6 +317,46 @@ fn a_repeated_result_replaces_the_earlier_one() {
     );
 }
 
+/// A reshaped tool result `content` or a text block without `text` must
+/// not cost the whole line (CLAUDE.md: parsing stays tolerant): the line
+/// still counts its LLM call and its error flag.
+#[test]
+fn a_reshaped_result_content_or_text_block_keeps_the_rest_of_the_line() {
+    let session = load_synthetic_session(
+        "reshaped-content",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}],\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":{\"unexpected\":\"shape\"}}]}}\n\
+         {\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"id\":\"m2\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Read\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:03Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":[{\"text\":\"no type\"},{\"type\":\"image\"}]}]}}\n",
+    );
+
+    assert_eq!(session.issues, Vec::new());
+    let agent = &session.agents[0];
+    assert_eq!(agent.usage.output, 7);
+    assert!(agent.tool_calls[0].is_error);
+    let results: Vec<&Option<ToolResult>> = agent
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::ToolCall { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            &Some(ToolResult {
+                content: String::new(),
+                is_error: true,
+            }),
+            &Some(ToolResult {
+                content: "[?]\n[image]".to_string(),
+                is_error: false,
+            }),
+        ]
+    );
+}
+
 /// Every file under `dir`, at any depth (subagents live one level deeper
 /// than session files, hence the recursion instead of `discover`'s two
 /// fixed levels).

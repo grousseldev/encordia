@@ -126,9 +126,10 @@ pub struct RawToolResultMessage {
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
     pub is_error: Option<bool>,
-    /// Text blocks joined with a newline, a non-text block replaced by a
-    /// `[<type>]` placeholder, a plain string taken as is (spec #54).
-    pub content: Option<RawToolResultContent>,
+    /// A string or a list of blocks, kept raw (like `details` below) so a
+    /// reshaped `content` never fails the whole line (spec #54).
+    #[serde(default)]
+    pub content: Value,
     /// On a `toolName == "task"` result: `{"progress":[{"id","agent",...}]}`.
     /// Kept as a raw `Value` (like Claude Code's `tool_use_result`) instead
     /// of a typed struct so a missing or reshaped `details`/`progress` never
@@ -137,32 +138,15 @@ pub struct RawToolResultMessage {
     pub details: Value,
 }
 
-/// A tool result's `content`: either a plain string or a list of blocks
-/// (spec #54).
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum RawToolResultContent {
-    Text(String),
-    Blocks(Vec<RawResultBlock>),
-}
-
-/// One block of a tool result's `content` list. Only a `text` block
-/// carries text; any other `type` ("image", "document", ...) becomes a
-/// `[<type>]` placeholder, so its other fields (binary data included) are
-/// never kept.
-#[derive(Debug, Deserialize)]
-pub struct RawResultBlock {
-    #[serde(rename = "type")]
-    pub block_type: String,
-    pub text: Option<String>,
-}
-
 /// One block of a `user` or assistant message's `content[]` (spec #54).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub enum RawBlock {
     #[serde(rename = "text")]
-    Text { text: String },
+    Text {
+        #[serde(default)]
+        text: String,
+    },
     #[serde(rename = "thinking")]
     Thinking {
         #[serde(default)]

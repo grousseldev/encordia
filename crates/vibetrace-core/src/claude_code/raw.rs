@@ -91,6 +91,7 @@ impl RawContent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RawBlock {
     Text {
+        #[serde(default)]
         text: String,
     },
     Thinking {
@@ -107,32 +108,14 @@ pub enum RawBlock {
         tool_use_id: String,
         #[serde(default)]
         is_error: Option<bool>,
+        /// A string or a list of blocks, kept raw so a reshaped `content`
+        /// never fails the line (spec #54).
         #[serde(default)]
-        content: Option<RawToolResultContent>,
+        content: Value,
     },
     /// image, redacted_thinking, ... (not needed yet).
     #[serde(other)]
     Other,
-}
-
-/// A tool result's `content`: either a plain string or a list of blocks
-/// (spec #54).
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum RawToolResultContent {
-    Text(String),
-    Blocks(Vec<RawResultBlock>),
-}
-
-/// One block of a tool result's `content` list. Only `text` blocks carry
-/// text; any other `type` (`image`, `document`, ...) becomes a
-/// `[<type>]` placeholder, so its other fields (binary data included) are
-/// never kept.
-#[derive(Debug, Deserialize)]
-pub struct RawResultBlock {
-    #[serde(rename = "type")]
-    pub block_type: String,
-    pub text: Option<String>,
 }
 
 /// Content of `subagents/agent-<agentId>.meta.json`, written when the
