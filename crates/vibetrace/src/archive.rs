@@ -65,7 +65,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 2] = [SCHEMA_V1_SQL, MIGRATION_V2_SQL];
+const MIGRATIONS: [&str; 3] = [SCHEMA_V1_SQL, MIGRATION_V2_SQL, MIGRATION_V3_SQL];
 
 /// The Archive's schema version this build of vibetrace understands
 /// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
@@ -249,6 +249,22 @@ CREATE TABLE session_projects (
     worktree TEXT,
     PRIMARY KEY (source, session_id),
     FOREIGN KEY (project_id) REFERENCES projects (id)
+);
+";
+
+/// The v2 -> v3 step (spec #72, ADR 0004): Launched sessions, the sessions
+/// that ran in one of vibetrace's Terminals. User data like `projects`:
+/// indexing never writes it, a rebuild of the derived tables never touches
+/// it, and a row is not tied to the session being in the Archive yet (nor
+/// still on disk). `requested_model` is stored but not exposed by the API.
+const MIGRATION_V3_SQL: &str = "
+CREATE TABLE launched_sessions (
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    requested_model TEXT,
+    name TEXT,
+    launched_at TEXT NOT NULL,
+    PRIMARY KEY (source, session_id)
 );
 ";
 
@@ -1181,6 +1197,25 @@ pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bo
     Ok(changed > 0)
 }
 
+/// Test-only stand-in for the writer thread's write of a Launched session
+/// (its production write arrives with the launch ticket, #76): inserts one
+/// `launched_sessions` row with a fixed `launched_at`.
+#[cfg(test)]
+pub(crate) fn insert_launched_session(
+    conn: &Connection,
+    source: &str,
+    session_id: &str,
+    requested_model: Option<&str>,
+    name: Option<&str>,
+) {
+    conn.execute(
+        "INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
+         VALUES (?1, ?2, ?3, ?4, '2026-09-20T09:00:00Z')",
+        params![source, session_id, requested_model, name],
+    )
+    .unwrap();
+}
+
 /// Read-only entry points on the Archive (spec #39 / ticket #42), usable
 /// independently of HTTP: a session list, one archived session, and a
 /// read-only counterpart of [`open`]. Called directly by the API router
@@ -1233,6 +1268,12 @@ mod reads {
         /// The project the session was attached to when first indexed with a
         /// working directory; `None` for "No project".
         pub project: Option<SessionProject>,
+        /// A Launched session row exists for the session (it ran in one of
+        /// vibetrace's Terminals; ADR 0004).
+        pub launched: bool,
+        /// The Session name given at launch or resume; `None` when the
+        /// session is not launched or was launched with no name.
+        pub name: Option<String>,
     }
 
     /// A session's project as its summary carries it: the `projects` row's
@@ -1289,6 +1330,30 @@ mod reads {
         .context("reading the session's project")
     }
 
+    /// What a session's `launched_sessions` row exposes: the Session name.
+    /// `requested_model` is stored but not read (not exposed by the API).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LaunchedSession {
+        pub name: Option<String>,
+    }
+
+    /// A session's Launched session row; `None` when it never ran in one
+    /// of vibetrace's Terminals. Matches on Source and session id whether
+    /// or not the session is archived (a row may come first).
+    pub fn session_launch(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Option<LaunchedSession>> {
+        conn.query_row(
+            "SELECT name FROM launched_sessions WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| Ok(LaunchedSession { name: row.get(0)? }),
+        )
+        .optional()
+        .context("reading the session's launched row")
+    }
+
     /// A session summary next to the cost of each of its agents: what a
     /// project's total cost is computed from (the core's session total
     /// rule applied to every agent of every session of the project).
@@ -1313,9 +1378,10 @@ mod reads {
         let mut loaded = Vec::with_capacity(sessions.len());
         for (source, session_id, cwd) in sessions {
             let project = session_project(conn, &source, &session_id)?;
+            let launch = session_launch(conn, &source, &session_id)?;
             let agents = summary_agent_rows(conn, &source, &session_id)?;
             let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
-            loaded.push(build_session_summary(
+            let mut session = build_session_summary(
                 source,
                 session_id,
                 cwd,
@@ -1323,7 +1389,14 @@ mod reads {
                 agents,
                 parse_issue_count,
                 prices,
-            )?);
+            )?;
+            // Joined here rather than passed to `build_session_summary`,
+            // which already takes as many arguments as clippy allows.
+            if let Some(launch) = launch {
+                session.summary.launched = true;
+                session.summary.name = launch.name;
+            }
+            loaded.push(session);
         }
         Ok(loaded)
     }
@@ -1632,6 +1705,8 @@ mod reads {
                 session_id,
                 cwd,
                 project,
+                launched: false,
+                name: None,
                 started_at,
                 ended_at,
                 main_agent_model,
@@ -1686,9 +1761,9 @@ mod reads {
 }
 
 pub use reads::{
-    ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject, SessionReadOutcome,
-    SessionSummary, list_projects, list_sessions, open_read_only, read_project, read_session,
-    session_project,
+    LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
+    SessionReadOutcome, SessionSummary, list_projects, list_sessions, open_read_only, read_project,
+    read_session, session_launch, session_project,
 };
 
 #[cfg(test)]
@@ -1780,11 +1855,12 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(
             table_names(&conn),
             vec![
                 "agents",
+                "launched_sessions",
                 "parse_issues",
                 "projects",
                 "raw_files",
@@ -1823,7 +1899,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -1846,6 +1922,51 @@ mod tests {
             )
             .unwrap();
         assert_eq!(main_file_path, "/sessions/abc.jsonl");
+    }
+
+    #[test]
+    fn opening_a_v2_archive_migrates_it_in_place_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', 'abc', '/work/app')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_projects (source, session_id, project_id, worktree)
+                 VALUES ('omp', 'abc', 1, NULL)",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("sessions"), 1);
+        assert_eq!(count("projects"), 1);
+        assert_eq!(count("session_projects"), 1);
+        assert_eq!(count("launched_sessions"), 0);
     }
 
     #[test]
@@ -1884,12 +2005,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('3'), "{error}");
+        assert!(error.contains('4'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -2913,6 +3034,8 @@ mod tests {
                 source: "a".to_string(),
                 session_id: "s2".to_string(),
                 cwd: None,
+                launched: false,
+                name: None,
                 started_at: None,
                 ended_at: None,
                 main_agent_model: None,
@@ -3237,6 +3360,136 @@ mod tests {
         rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
         tx.commit().unwrap();
         assert_eq!(summary_of(&conn, "s1").project, attached);
+    }
+
+    // --- Launched sessions (spec #72, ADR 0004): user data joined at read
+    // time. Rows are inserted by `insert_launched_session`, the test-only
+    // stand-in for the writer thread's future write.
+
+    fn launched_session_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM launched_sessions", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_session_with_a_launched_row_is_listed_launched_with_its_name_and_the_others_are_not() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        write_claude_session(&sessions, "s2", None, "2026-09-20T11:00:00Z");
+        write_claude_session(&sessions, "s3", None, "2026-09-20T12:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        insert_launched_session(&conn, CLAUDE_CODE, "s1", Some("opus"), Some("refactor"));
+        insert_launched_session(&conn, CLAUDE_CODE, "s2", None, None);
+
+        let named = summary_of(&conn, "s1");
+        assert!(named.launched);
+        assert_eq!(named.name.as_deref(), Some("refactor"));
+        let unnamed = summary_of(&conn, "s2");
+        assert!(unnamed.launched);
+        assert_eq!(unnamed.name, None);
+        let found_on_disk = summary_of(&conn, "s3");
+        assert!(!found_on_disk.launched);
+        assert_eq!(found_on_disk.name, None);
+    }
+
+    #[test]
+    fn a_launched_row_is_matched_on_the_source_too() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        insert_launched_session(&conn, "omp", "s1", None, Some("other source"));
+
+        let summary = summary_of(&conn, "s1");
+
+        assert!(!summary.launched);
+        assert_eq!(summary.name, None);
+    }
+
+    #[test]
+    fn a_launched_row_for_a_session_not_archived_yet_is_not_listed_until_it_is_indexed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        let mut conn = in_memory_archive();
+        insert_launched_session(&conn, CLAUDE_CODE, "s1", None, Some("early"));
+        assert_eq!(list_sessions(&conn, None).unwrap(), Vec::new());
+
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+
+        let summary = summary_of(&conn, "s1");
+        assert!(summary.launched);
+        assert_eq!(summary.name.as_deref(), Some("early"));
+    }
+
+    #[test]
+    fn a_project_page_lists_its_launched_sessions_marked() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let sessions = temp.path().join("sessions");
+        write_claude_session(&sessions, "s1", Some(&repo), "2026-09-20T10:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        insert_launched_session(&conn, CLAUDE_CODE, "s1", None, Some("feature x"));
+        let project_id = summary_of(&conn, "s1").project.unwrap().id;
+
+        let outcome = read_project(&conn, ProjectKey::Id(project_id), None).unwrap();
+
+        let ProjectReadOutcome::Found { sessions, .. } = outcome else {
+            panic!("project not found");
+        };
+        assert_eq!(sessions.len(), 1);
+        assert!(sessions[0].launched);
+        assert_eq!(sessions[0].name.as_deref(), Some("feature x"));
+    }
+
+    #[test]
+    fn launched_rows_survive_reindexing_a_rebuild_of_the_derived_rows_and_the_file_disappearing() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        let session_file = write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        insert_launched_session(&conn, CLAUDE_CODE, "s1", Some("opus"), Some("refactor"));
+
+        // Indexing writes nothing to the table, whether the session is
+        // unchanged, grown, or another one is new.
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let mut content = std::fs::read_to_string(&session_file).unwrap();
+        content += &claude_line("assistant", "s1", "a2", "2026-09-20T10:05:00Z", None);
+        std::fs::write(&session_file, content).unwrap();
+        let (counts, _) = index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        assert_eq!(counts.updated, 1);
+        write_claude_session(&sessions, "s2", None, "2026-09-20T11:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        assert_eq!(launched_session_count(&conn), 1);
+        let after_reindex = summary_of(&conn, "s1");
+        assert!(after_reindex.launched);
+        assert_eq!(after_reindex.name.as_deref(), Some("refactor"));
+
+        // Rebuilding the derived rows deletes and rewrites `sessions`.
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(launched_session_count(&conn), 1);
+        let after_rebuild = summary_of(&conn, "s1");
+        assert!(after_rebuild.launched);
+        assert_eq!(after_rebuild.name.as_deref(), Some("refactor"));
+
+        // The Source deletes the session file: the archived copy, and the
+        // mark, stay.
+        std::fs::remove_file(&session_file).unwrap();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        assert_eq!(launched_session_count(&conn), 1);
+        let after_delete = summary_of(&conn, "s1");
+        assert!(after_delete.launched);
+        assert_eq!(after_delete.name.as_deref(), Some("refactor"));
     }
 
     // --- list_projects / read_project: summaries computed at read time
@@ -3677,9 +3930,12 @@ mod tests {
         {
             let mut conn = open(&db_path).unwrap();
             index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
-            // Turn it into what a v1 Archive holds: no project tables.
-            conn.execute_batch("DROP TABLE session_projects; DROP TABLE projects;")
-                .unwrap();
+            // Turn it into what a v1 Archive holds: no project or launched
+            // tables.
+            conn.execute_batch(
+                "DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
+            )
+            .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
         // The Source deleted the session file long ago.

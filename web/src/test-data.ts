@@ -31,6 +31,8 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     cost: { kind: 'recorded', usd: 0.25 },
     parse_issue_count: 0,
     project: { id: 1, root: '/Users/demo/code/my-app', worktree: null },
+    launched: false,
+    name: null,
     ...overrides,
   }
 }

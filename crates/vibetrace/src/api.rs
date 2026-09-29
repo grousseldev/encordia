@@ -166,6 +166,11 @@ struct SessionRow {
     cost: CostJson,
     parse_issue_count: u32,
     project: Option<SessionProject>,
+    /// The session ran in one of vibetrace's Terminals (ADR 0004).
+    launched: bool,
+    /// The Session name given at launch or resume; `null` when the session
+    /// is not launched or was launched unnamed.
+    name: Option<String>,
 }
 
 impl From<SessionSummary> for SessionRow {
@@ -183,6 +188,8 @@ impl From<SessionSummary> for SessionRow {
             cost: summary.total_cost.into(),
             parse_issue_count: summary.parse_issue_count,
             project: summary.project.map(SessionProject::from),
+            launched: summary.launched,
+            name: summary.name,
         }
     }
 }
@@ -260,6 +267,11 @@ struct ProjectDetail {
 struct SessionDetail {
     session: Session,
     project: Option<SessionProject>,
+    /// A Launched session row exists (ADR 0004). Same as
+    /// [`SessionRow::launched`].
+    launched: bool,
+    /// The Session name, `null` when not launched or launched unnamed.
+    name: Option<String>,
     /// Typed with optional values in TypeScript (spec #46): a front must
     /// treat an agent missing from this map as an unknown cost.
     #[ts(type = "{ [key in string]?: Cost }")]
@@ -523,10 +535,19 @@ async fn set_project_hidden(
     }
 }
 
+/// A session as [`read_archived_session`] reads it: its re-parse, the
+/// project it is attached to and its Launched session row, if any.
+type ArchivedSession = (
+    Session,
+    Option<archive::SessionProject>,
+    Option<archive::LaunchedSession>,
+);
+
 /// Reads one archived session for a request, as every per-session
 /// endpoint does: `{source}` resolved to its adapter by
 /// [`SourceAdapter::name`], a fresh read-only connection, [`run_blocking`],
-/// one re-parse of the session, and the project it is attached to.
+/// one re-parse of the session, the project it is attached to and its
+/// Launched session row.
 /// `Err` is the response to send (boxed, as clippy asks for such a large
 /// `Err`): `404` for an unknown Source name or a session not archived
 /// under it, `500` on a read failure.
@@ -534,23 +555,24 @@ async fn read_archived_session(
     state: &AppState,
     source: &str,
     session_id: String,
-) -> Result<(Session, Option<archive::SessionProject>), Box<Response>> {
+) -> Result<ArchivedSession, Box<Response>> {
     let Some(adapter) = find_adapter(source) else {
         return Err(Box::new(
             (StatusCode::NOT_FOUND, "unknown source").into_response(),
         ));
     };
     let db_path = Arc::clone(&state.db_path);
-    let (outcome, project) = run_blocking(move || {
+    let (outcome, project, launch) = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let outcome = archive::read_session(&conn, adapter, &session_id)?;
         let project = archive::session_project(&conn, adapter.name(), &session_id)?;
-        Ok((outcome, project))
+        let launch = archive::session_launch(&conn, adapter.name(), &session_id)?;
+        Ok((outcome, project, launch))
     })
     .await?;
 
     match outcome {
-        SessionReadOutcome::Found(session) => Ok((session, project)),
+        SessionReadOutcome::Found(session) => Ok((session, project, launch)),
         SessionReadOutcome::NotArchived => Err(Box::new(
             (StatusCode::NOT_FOUND, "session not archived").into_response(),
         )),
@@ -564,10 +586,11 @@ async fn session_detail(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
 ) -> Response {
-    let (mut session, project) = match read_archived_session(&state, &source, session_id).await {
-        Ok(session) => session,
-        Err(response) => return *response,
-    };
+    let (mut session, project, launch) =
+        match read_archived_session(&state, &source, session_id).await {
+            Ok(session) => session,
+            Err(response) => return *response,
+        };
     // The session detail is refetched on every change of the open
     // session and stays small on purpose: a client fetches an agent's
     // full Timeline from the new per-agent endpoint instead (spec #54).
@@ -600,6 +623,8 @@ async fn session_detail(
     Json(SessionDetail {
         session,
         project: project.map(SessionProject::from),
+        launched: launch.is_some(),
+        name: launch.and_then(|launch| launch.name),
         agent_costs,
         total_cost,
     })
@@ -616,10 +641,11 @@ async fn agent_timeline(
     State(state): State<AppState>,
     Path((source, session_id, agent_id)): Path<(String, String, String)>,
 ) -> Response {
-    let (session, _project) = match read_archived_session(&state, &source, session_id).await {
-        Ok(session) => session,
-        Err(response) => return *response,
-    };
+    let (session, _project, _launch) =
+        match read_archived_session(&state, &source, session_id).await {
+            Ok(session) => session,
+            Err(response) => return *response,
+        };
 
     let Some(agent) = session
         .agents
@@ -1525,6 +1551,67 @@ mod tests {
             detail["project"],
             row_of("0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f")["project"]
         );
+    }
+
+    #[tokio::test]
+    async fn session_rows_project_rows_and_details_carry_launched_and_name() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            archive::insert_launched_session(
+                &conn,
+                "claude-code",
+                "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+                Some("opus"),
+                Some("refactor"),
+            );
+            // A launch row for a session the Archive does not know yet.
+            archive::insert_launched_session(&conn, "omp", "not-archived-yet", None, Some("x"));
+        }
+        let router = router(state_at(&path, None));
+        let demo_app_id = project_id_of(&router, "/Users/demo/code/demo-app").await;
+
+        let (_, rows) = request(&router, "/api/sessions").await;
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let launched = row["session_id"] == "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+            assert_eq!(row["launched"], launched, "{row}");
+            let name = if launched {
+                serde_json::json!("refactor")
+            } else {
+                Value::Null
+            };
+            assert_eq!(row["name"], name, "{row}");
+        }
+        assert!(rows.iter().all(|row| row.get("requested_model").is_none()));
+
+        let (_, detail) = request(
+            &router,
+            "/api/sessions/claude-code/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+        )
+        .await;
+        assert_eq!(detail["launched"], true);
+        assert_eq!(detail["name"], "refactor");
+        assert!(detail.get("requested_model").is_none());
+        let (_, other) = request(
+            &router,
+            "/api/sessions/omp/01a0d900-1a2b-7000-8000-0a0b0c0d0e0f",
+        )
+        .await;
+        assert_eq!(other["launched"], false);
+        assert_eq!(other["name"], Value::Null);
+
+        let (_, project) = request(&router, &format!("/api/projects/{demo_app_id}")).await;
+        let launched_rows: Vec<&Value> = project["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["launched"] == true)
+            .collect();
+        assert_eq!(launched_rows.len(), 1);
+        assert_eq!(launched_rows[0]["name"], "refactor");
     }
 
     /// A request with a JSON body (`content-type: application/json`) and
