@@ -1,9 +1,11 @@
 # vibetrace : besoin fonctionnel
 
-_Affiné le 25/09/2026 par questions-réponses, complété le 27/09/2026 (cap des workflows d'agents)._
+_Affiné le 25/09/2026 par questions-réponses, complété le 27/09/2026 (cap des workflows d'agents) et le 29/09/2026 (pilotage de sessions, ADR 0004)._
 
 ## Vision
 Une web app locale, open source, qui affiche en direct (et en replay) le graph des agents et sous-agents d'une session de dev IA, avec pour chaque agent ses stats (tokens, durée, coût) et le détail de ce qu'il a fait.
+
+**Pilotage** : vibetrace n'est plus seulement un outil d'observation (ADR 0004). C'est l'endroit où l'on développe une feature : depuis un **projet** (le dépôt git dans lequel tournent les sessions, worktrees compris), l'utilisateur lance ou reprend une session sur Claude Code ou oh-my-pi, avec le modèle de son choix, dans un **terminal** de l'interface (l'interface propre de la Source, exécutée côté serveur et relayée au navigateur), à côté du graph d'agents en direct de cette session. Lancer une session n'est donc plus exclu du périmètre. Comme l'API expose des prompts et du code, et lancera un programme, chaque route exige un jeton d'accès et vérifie les en-têtes `Origin` et `Host`. Livré en deux temps (jalon 3 bis) : la vue projet et le jeton d'abord, le lancement dans un terminal ensuite.
 
 **Cap** : vibetrace évolue d'un outil d'observation de sessions vers un outil de workflows d'agents pour une équipe. L'équipe versionne dans son repo un template YAML qui décrit les étapes de son workflow : pour chacune la Source, le modèle, l'effort et les skills, plus les dépendances, le parallélisme, le caractère interactif ou autonome et les entrées/sorties. Chaque étape tourne dans une session indépendante. vibetrace exécute ce workflow, mesure le coût, la durée et les tokens de chaque étape et de chaque exécution, compare deux exécutions du même workflow et suit l'évolution des coûts dans le temps. But : maîtriser les dépenses de l'équipe et avoir des données pour optimiser le workflow (modèle par tâche, skills, fenêtre de contexte). Tout reste local, et le template optionnel : une session sans template reste observable comme aujourd'hui.
 
@@ -12,12 +14,14 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 - **Collecte zéro config** : lecture et suivi (watch) des transcripts/sessions déjà écrits sur disque par les outils, sans modifier le code ni la config de l'utilisateur.
 - **Temporalité** : live (le graph se construit pendant l'exécution) + replay des sessions passées.
 - **Graph** : un nœud = un agent ou un sous-agent. Le détail s'affiche dans un panneau latéral quand on sélectionne un nœud.
-- **Détail par agent** : prompts et réponses, appels d'outils (arguments, résultats, erreurs), fichiers modifiés (diffs).
+- **Détail par agent** : prompts et réponses, appels d'outils (arguments, résultats, erreurs), fichiers modifiés (diffs, reportés : jalon 3c).
 - **Stats par agent** : tokens (input, output, cache read/write), durée, coût.
 - **Coût** : afficher les deux — l'équivalent au tarif API et la consommation du quota d'abonnement.
 - **Analyse** : dashboard multi-sessions (par projet, jour, modèle, outil) + chemin critique (timeline ou flame graph de ce qui a le plus ralenti ou coûté).
-- **Format** : commande qui lance un serveur localhost, interface dans le navigateur. Une commande pour installer vibetrace, une commande pour le lancer.
-- **Stockage** : tout est conservé localement (SQLite), sans limite ni masquage.
+- **Projets** : les sessions sont regroupées par projet (dépôt git, worktrees rattachés à leur dépôt principal, sinon le répertoire de travail). Liste des projets avec sessions, dernière activité et coût total ; page projet ; projets déclarés à la main ou masqués.
+- **Pilotage de sessions** : depuis un projet, lancer ou reprendre une session Claude Code ou oh-my-pi (choix du modèle) dans un terminal interactif du navigateur, avec le graph en direct à côté. Voir ADR 0004.
+- **Format** : commande qui lance un serveur localhost, interface dans le navigateur. Une commande pour installer vibetrace, une commande pour le lancer. L'accès à l'API passe par un jeton persistant (lien affiché par `serve`, puis cookie).
+- **Stockage** : tout est conservé localement (SQLite), sans limite ni masquage. Le magasin contient l'archive des sessions et, à côté, des données utilisateur qu'aucune reconstruction ne touche (projets déclarés ou masqués, puis sessions lancées).
 - **Public** : projet open source, donc packaging, doc et architecture par adaptateurs à soigner.
 
 ## Après le MVP : workflows d'agents
@@ -25,7 +29,7 @@ Le MVP reste le socle (archive, serveur, interface, tableau de bord). Viennent e
 - **Templates de workflow** (jalon 5) : format YAML versionné dans le repo, graph du workflow prévu, rattachement des sessions existantes aux étapes.
 - **Exécution des workflows** (jalon 6) : vibetrace lance chaque étape dans une session indépendante sur Claude Code ou oh-my-pi, depuis la CLI ou l'interface. Étapes autonomes (lancement non interactif) ou interactives (terminal de la Source, puis validation de l'utilisateur dans vibetrace). Entrées/sorties déclarées, transmises, archivées et visibles.
 - **Analyse des coûts par workflow** (jalon 7) : comparaison de deux exécutions étape par étape, évolution du coût d'un workflow dans le temps.
-- **Terminal de la Source dans l'interface** (jalon 8).
+- **Terminal de la Source dans l'interface** (jalon 8) : jalon vidé, livré par le jalon 3 bis b (terminal interactif dans le navigateur, voir « Pilotage » plus haut).
 
 ## V2
 - Pilotage : rejouer un sous-agent (prompt éventuellement modifié) dans un nouveau run isolé et le comparer à l'original.

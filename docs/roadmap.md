@@ -33,11 +33,14 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 2. Surveillance live + API axum + SSE (`vibetrace serve`). Deux features successives, l'indexation live d'abord.
    - [x] 2a indexation live : `vibetrace index --watch` (notify + debounce), ajout incrémental des lignes brutes par offset avec vérification de la dernière ligne, Session changes affichés
    - [x] 2b `vibetrace serve` : API axum en lecture sur l'archive, SSE des Session changes, thread écrivain + channel
-3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs). Trois features successives.
+3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils). Deux features successives ; les diffs (3c) sont reportés, voir les questions ouvertes.
    - [x] 3a liste des sessions, graph d'agents (React Flow + ELK.js), panneau de détail sur les données déjà exposées (stats, appels d'outils sans arguments ni résultats), live via SSE, front embarqué dans le binaire (`rust-embed`), types partagés (`ts-rs`)
    - [x] 3b prompts, réponses et appels d'outils complets (arguments, résultats, erreurs) : `Agent.timeline` (`TimelineEntry`, `ToolResult`, `ts-rs`), adaptateurs Claude Code et oh-my-pi, endpoint `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`, composant Timeline dans le panneau de détail (repliable, liens vers les sous-agents, rafraîchissement live via SSE)
-   - [ ] 3c diffs reconstruits depuis les appels d'outils Edit/Write
-   - [ ] Questions ouvertes : statut live de chaque agent dans le graph (en cours, terminé, en erreur, comme une exécution de pipeline de CI) quand une Source donne un signal fiable ; tests e2e (Playwright) quand l'interface grossira
+   - [ ] Questions ouvertes : statut live de chaque agent dans le graph (en cours, terminé, en erreur, comme une exécution de pipeline de CI) quand une Source donne un signal fiable ; tests e2e (Playwright) quand l'interface grossira ; 3c diffs reconstruits depuis les appels d'outils Edit/Write (reporté : le jalon 3 est terminé sans)
+3 bis. **Projets et sessions lancées** : vibetrace passe de l'observation au pilotage (ADR 0004) : depuis un projet, on lance ou on reprend une session sur Claude Code ou oh-my-pi dans un terminal interactif du navigateur, à côté du graph d'agents en direct. Deux features successives, la vue projet d'abord.
+   - [x] 3 bis a vue projet (spec #63) : résolution du projet depuis la racine git (worktrees rattachés à leur dépôt principal) figée à la première indexation, Archive en schéma v2 (tables `projects` et `session_projects`, données utilisateur que ADR 0003 ne reconstruit pas), projets déclarés et masqués, API `GET/POST /api/projects`, `GET/PATCH /api/projects/{id}`, sécurité de l'API (jeton d'accès persistant, cookie, contrôle des en-têtes `Origin` et `Host`, `vibetrace token rotate`), liste des projets (`/`) et page projet, liste plate des sessions déplacée à `/sessions`
+   - [ ] 3 bis b lancement de sessions (Claude Code, oh-my-pi, choix du modèle) dans un terminal interactif du navigateur (PTY côté serveur, WebSocket, xterm.js), reprise d'une session, écran de pilotage : terminal + graph en direct
+   - [ ] Questions ouvertes : découverte des binaires des Sources, lien entre un terminal et les sessions qu'il produit, enregistrement d'une session lancée (table `launches`, ADR 0004), reprise d'un terminal déjà ouvert (repris du jalon 8), macOS et Linux seulement
 4. Tableau de bord multi-sessions + chemin critique.
 5. **Templates de workflow** : une équipe versionne dans son repo un template YAML qui décrit son workflow d'agents : les étapes avec, pour chacune, la Source, le modèle, l'effort et les skills ; leurs dépendances et leur parallélisme ; les étapes interactives (validation de l'utilisateur) ou autonomes ; les entrées/sorties passées d'une étape à l'autre. vibetrace l'affiche sous forme de graph. Premier pas vers le cap du projet : mesurer et optimiser le coût d'exécution d'un workflow d'équipe. Le template reste optionnel : une session sans template s'observe comme avant.
    - [ ] format du template et validation, avec le workflow `/feature` de ce repo comme cas de référence
@@ -46,7 +49,7 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [ ] Questions ouvertes : vocabulaire (template, exécution, étape ; « harness » contre Source dans `CONTEXT.md`), crate YAML, marqueur de rattachement d'une session lancée à la main, modélisation d'« un agent par ticket », place d'une exécution multi-sessions dans l'archive (ADR 0003)
 6. **Exécution des workflows** : vibetrace lance lui-même un workflow, depuis la CLI ou l'interface. Chaque étape tourne dans une session indépendante sur sa Source (Claude Code ou oh-my-pi), avec le modèle et les skills du template, dans l'ordre des dépendances et en parallèle quand c'est possible. vibetrace sait ainsi sans ambiguïté quelle session appartient à quelle étape de quelle exécution, ce qui fiabilise les coûts du jalon 7.
    - [ ] étapes autonomes : lancement non interactif (`claude -p --output-format stream-json`, protocole RPC NDJSON d'oh-my-pi)
-   - [ ] étapes interactives : ouvertes dans le terminal de la Source, puis validation de l'utilisateur dans vibetrace avant les étapes suivantes
+   - [ ] étapes interactives : ouvertes dans un terminal de la Source affiché dans l'interface (jalon 3 bis), puis validation de l'utilisateur dans vibetrace avant les étapes suivantes
    - [ ] entrées/sorties déclarées, transmises aux étapes suivantes, archivées et visibles
    - [ ] lancement et suivi d'une exécution depuis l'interface
    - [ ] Questions ouvertes : détecter la fin d'une étape interactive, arrêt et reprise d'une exécution, échec d'une étape, étapes parallèles dans le même repo ou un worktree chacune
@@ -54,7 +57,6 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [ ] vue comparative de deux exécutions
    - [ ] évolution du coût par workflow et par étape
    - [ ] Questions ouvertes : comparer un coût enregistré (omp) et un coût estimé (Claude Code) dans une même exécution (ADR 0002), part du quota d'abonnement
-8. **Terminal de la Source dans l'interface** : cliquer sur une étape interactive ouvre le terminal de sa Source dans l'interface, au lieu d'une fenêtre séparée.
-   - [ ] Questions ouvertes : terminal virtuel (PTY) côté serveur et transport vers le navigateur, reprise d'un terminal déjà ouvert
+8. **Terminal de la Source dans l'interface** : jalon vidé, son contenu est livré par le jalon 3 bis b (terminal interactif dans le navigateur). Le numéro est conservé.
 
 V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape, vue d'équipe, autres Sources.
