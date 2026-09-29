@@ -5,7 +5,7 @@
 // when it is on screen (its own default), so this never patches cached
 // data and never disturbs a query nobody is looking at.
 
-import { useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { hashKey, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
@@ -64,13 +64,13 @@ export function queryKeysForEvent(
  * Invalidates every query key `queryKeysForEvent` returns for `event`,
  * given the currently open session and project page.
  *
- * The list keys (`sessionKeys.list()`, `projectKeys.list()`) match only
- * themselves: a `session-change` naming another session must not disturb
- * the open session's own queries, and the project list key is a prefix of
- * every project page's. A detail key uses TanStack Query's prefix match
- * instead, so it also invalidates any query nested under it -- today, the
- * open agent's Timeline (`sessionKeys.agent`, spec #54/#59) -- without
- * `queryKeysForEvent` itself having to know about it.
+ * The list keys (`sessionKeys.list()`, `projectKeys.list()`, see
+ * `LIST_KEYS`) match only themselves: a `session-change` naming another
+ * session must not disturb the open session's own queries, and the project
+ * list key is a prefix of every project page's. A detail key uses TanStack
+ * Query's prefix match instead, so it also invalidates any query nested
+ * under it -- today, the open agent's Timeline (`sessionKeys.agent`, spec
+ * #54/#59) -- without `queryKeysForEvent` itself having to know about it.
  *
  * Exported so `live.test.ts` can exercise it against a real
  * `QueryClient`; `useLiveSync` itself stays the untested `EventSource`
@@ -83,8 +83,15 @@ export function invalidateForEvent(
   openProjectId: string | null,
 ): void {
   for (const queryKey of queryKeysForEvent(event, openSession, openProjectId)) {
-    queryClient.invalidateQueries({ queryKey, exact: queryKey.length === sessionKeys.list().length })
+    queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
   }
+}
+
+/** The list keys `invalidateForEvent` matches exactly, never as a prefix,
+ * by their TanStack Query hash. */
+const LIST_KEYS: Record<string, true> = {
+  [hashKey(sessionKeys.list())]: true,
+  [hashKey(projectKeys.list())]: true,
 }
 
 /** The open session, from a route pathname (`location.pathname`, so
