@@ -46,7 +46,9 @@ pub enum WriterEvent {
 /// Archive's one write connection, and returns its [`JoinHandle`]
 /// immediately, without waiting for any work.
 ///
-/// It first runs the full index over `full_index`, in the given order.
+/// It first attaches every archived session that has a working directory
+/// but no project yet ([`archive::backfill_projects`], before any Source
+/// is scanned), then runs the full index over `full_index`, in the given order.
 /// A root that does not exist gets the same warning on stderr and zero
 /// [`IndexCounts`] as `index` gives today, not an error. Every session
 /// written sends a [`WriterEvent::SessionChange`] first; once a Source's
@@ -72,6 +74,8 @@ pub fn spawn(
     events_tx: Sender<WriterEvent>,
 ) -> JoinHandle<Result<()>> {
     thread::spawn(move || {
+        archive::backfill_projects(&mut conn)
+            .context("attaching archived sessions to their project")?;
         for source in &full_index {
             let counts = if source.root.exists() {
                 let (counts, changes) =
@@ -318,5 +322,33 @@ mod tests {
         drop(batch_tx);
         let result = handle.join().unwrap();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn the_full_index_first_attaches_an_archived_session_with_a_cwd_and_no_project_even_though_its_files_are_gone()
+     {
+        let setup = setup();
+        let conn = archive::open(&setup.db_path).unwrap();
+        // What an Archive created before projects holds for a session whose
+        // Source already deleted its files: a derived row, no attachment.
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd)
+             VALUES ('omp', 'deleted-session', '/no/such/dir/app')",
+            [],
+        )
+        .unwrap();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        drop(batch_tx);
+        let (events_tx, _events_rx) = mpsc::channel();
+
+        let handle = spawn(conn, Vec::new(), Vec::new(), batch_rx, events_tx);
+        handle.join().unwrap().unwrap();
+
+        let read_conn = archive::open_read_only(&setup.db_path).unwrap();
+        let sessions = archive::list_sessions(&read_conn, None).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let project = sessions[0].project.as_ref().expect("session is attached");
+        assert_eq!(project.root, "/no/such/dir/app");
+        assert_eq!(project.worktree, None);
     }
 }

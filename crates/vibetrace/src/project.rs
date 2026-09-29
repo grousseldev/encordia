@@ -3,10 +3,8 @@
 //! worktree name when the directory ran in a git worktree), by walking up
 //! the filesystem to the nearest `.git`. It never runs `git`, so it has no
 //! dependency on a `git` binary and no process per session during a full
-//! index. Not wired into indexing yet (spec #63 attaches it at the
-//! Archive layer, ticket #66 onward): allowed as dead code until then,
-//! verified by its own unit tests in the meantime.
-#![allow(dead_code)]
+//! index. Attached to sessions by the Archive (`archive::attach_session`,
+//! spec #63).
 
 use std::path::{Component, Path, PathBuf};
 
