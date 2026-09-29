@@ -35,7 +35,7 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [x] 2b `vibetrace serve` : API axum en lecture sur l'archive, SSE des Session changes, thread écrivain + channel
 3. Interface : liste des sessions, graph d'agents, panneau de détail (prompts, outils, diffs). Trois features successives.
    - [x] 3a liste des sessions, graph d'agents (React Flow + ELK.js), panneau de détail sur les données déjà exposées (stats, appels d'outils sans arguments ni résultats), live via SSE, front embarqué dans le binaire (`rust-embed`), types partagés (`ts-rs`)
-   - [ ] 3b prompts, réponses et appels d'outils complets (arguments, résultats, erreurs)
+   - [x] 3b prompts, réponses et appels d'outils complets (arguments, résultats, erreurs) : `Agent.timeline` (`TimelineEntry`, `ToolResult`, `ts-rs`), adaptateurs Claude Code et oh-my-pi, endpoint `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`, composant Timeline dans le panneau de détail (repliable, liens vers les sous-agents, rafraîchissement live via SSE)
    - [ ] 3c diffs reconstruits depuis les appels d'outils Edit/Write
    - [ ] Questions ouvertes : statut live de chaque agent dans le graph (en cours, terminé, en erreur, comme une exécution de pipeline de CI) quand une Source donne un signal fiable ; tests e2e (Playwright) quand l'interface grossira
 4. Tableau de bord multi-sessions + chemin critique.
