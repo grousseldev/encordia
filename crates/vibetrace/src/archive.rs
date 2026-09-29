@@ -1366,20 +1366,21 @@ mod reads {
         Ok(summaries)
     }
 
-    /// One `projects` row.
-    struct ProjectRow {
+    /// One stored `projects` row (the API's own `ProjectRow` is a
+    /// [`ProjectSummary`] shaped for JSON).
+    struct StoredProject {
         id: i64,
         root: String,
         declared: bool,
         hidden: bool,
     }
 
-    fn project_rows(conn: &Connection) -> Result<Vec<ProjectRow>> {
+    fn stored_projects(conn: &Connection) -> Result<Vec<StoredProject>> {
         let mut stmt = conn
             .prepare("SELECT id, root, declared, hidden FROM projects")
             .context("preparing the projects query")?;
         stmt.query_map([], |row| {
-            Ok(ProjectRow {
+            Ok(StoredProject {
                 id: row.get(0)?,
                 root: row.get(1)?,
                 declared: row.get(2)?,
@@ -1395,7 +1396,10 @@ mod reads {
     /// its sessions: their count, the latest of their `ended_at` (falling
     /// back to `started_at`), and the core's session total cost rule
     /// applied to every agent of every one of them.
-    fn summarize_project(row: Option<&ProjectRow>, sessions: &[&LoadedSession]) -> ProjectSummary {
+    fn summarize_project(
+        row: Option<&StoredProject>,
+        sessions: &[&LoadedSession],
+    ) -> ProjectSummary {
         let last_activity = sessions
             .iter()
             .filter_map(|s| s.summary.ended_at.or(s.summary.started_at))
@@ -1438,7 +1442,7 @@ mod reads {
             .unchecked_transaction()
             .context("starting the read transaction")?;
         let loaded = load_sessions(&tx, prices)?;
-        let rows = project_rows(&tx)?;
+        let rows = stored_projects(&tx)?;
 
         let mut projects: Vec<ProjectSummary> = rows
             .iter()
@@ -1493,10 +1497,12 @@ mod reads {
             .unchecked_transaction()
             .context("starting the read transaction")?;
         let row = match key {
-            ProjectKey::Id(id) => match project_rows(&tx)?.into_iter().find(|row| row.id == id) {
-                Some(row) => Some(row),
-                None => return Ok(ProjectReadOutcome::NotFound),
-            },
+            ProjectKey::Id(id) => {
+                match stored_projects(&tx)?.into_iter().find(|row| row.id == id) {
+                    Some(row) => Some(row),
+                    None => return Ok(ProjectReadOutcome::NotFound),
+                }
+            }
             ProjectKey::NoProject => None,
         };
         let loaded = load_sessions(&tx, prices)?;
