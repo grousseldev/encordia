@@ -448,6 +448,46 @@ fn a_repeated_result_replaces_the_earlier_one() {
     );
 }
 
+/// A reshaped tool result `content` or a text block without `text` must
+/// not cost the whole line (CLAUDE.md: parsing stays tolerant): the line
+/// still counts its LLM call and its error flag.
+#[test]
+fn a_reshaped_result_content_or_text_block_keeps_the_rest_of_the_line() {
+    let session = load_synthetic_session(
+        "reshaped-content",
+        "{\"type\":\"session\",\"version\":3,\"id\":\"main-agent\",\"cwd\":\"/tmp\"}\n\
+         {\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\"},{\"type\":\"toolCall\",\"id\":\"t1\",\"name\":\"bash\",\"arguments\":{}},{\"type\":\"toolCall\",\"id\":\"t2\",\"name\":\"read\",\"arguments\":{}}],\"usage\":{\"input\":5,\"output\":7,\"cacheRead\":0,\"cacheWrite\":0}}}\n\
+         {\"type\":\"message\",\"id\":\"tr1\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"bash\",\"isError\":true,\"content\":{\"unexpected\":\"shape\"}}}\n\
+         {\"type\":\"message\",\"id\":\"tr2\",\"parentId\":\"tr1\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t2\",\"toolName\":\"read\",\"content\":[{\"text\":\"no type\"},{\"type\":\"image\"}]}}\n",
+    );
+
+    assert_eq!(session.issues, Vec::new());
+    let agent = &session.agents[0];
+    assert_eq!(agent.usage.output, 7);
+    assert!(agent.tool_calls[0].is_error);
+    let results: Vec<&Option<ToolResult>> = agent
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::ToolCall { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            &Some(ToolResult {
+                content: String::new(),
+                is_error: true,
+            }),
+            &Some(ToolResult {
+                content: "[?]\n[image]".to_string(),
+                is_error: false,
+            }),
+        ]
+    );
+}
+
 #[test]
 fn an_abandoned_branch_entry_is_still_present() {
     // Two assistant messages share the same `parentId` ("u1"): "a1b" sits on

@@ -5,8 +5,9 @@ use std::io::BufRead;
 
 use chrono::{DateTime, Utc};
 
-use super::raw::{RawBlock, RawContent, RawLine, RawMessage, RawToolResultContent};
+use super::raw::{RawBlock, RawContent, RawLine, RawMessage};
 use crate::model::{Agent, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use crate::tool_result::tool_result_text;
 
 /// Result of reading one transcript file.
 #[derive(Debug, Default)]
@@ -277,27 +278,6 @@ fn push_prompts(
                 }
             }
         }
-    }
-}
-
-/// A tool result's `content`: text blocks joined with a newline, a
-/// non-text block replaced by a `[<type>]` placeholder, a plain string
-/// taken as is; absent content gives an empty string (spec #54).
-fn tool_result_text(content: &Option<RawToolResultContent>) -> String {
-    match content {
-        None => String::new(),
-        Some(RawToolResultContent::Text(text)) => text.clone(),
-        Some(RawToolResultContent::Blocks(blocks)) => blocks
-            .iter()
-            .map(|block| {
-                if block.block_type == "text" {
-                    block.text.clone().unwrap_or_default()
-                } else {
-                    format!("[{}]", block.block_type)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
     }
 }
 

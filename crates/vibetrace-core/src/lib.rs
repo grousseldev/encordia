@@ -13,6 +13,7 @@ pub mod model;
 pub mod omp;
 pub mod pricing;
 pub mod source;
+mod tool_result;
 
 pub use model::{Agent, Session, SourceKind, TimelineEntry, ToolCall, ToolResult, Usage};
 pub use source::SourceAdapter;
