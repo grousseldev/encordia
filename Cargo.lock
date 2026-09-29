@@ -1586,6 +1586,7 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "getrandom 0.2.17",
  "http-body-util",
  "insta",
  "notify-debouncer-full",
