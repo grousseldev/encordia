@@ -1560,7 +1560,8 @@ mod tests {
     #[tokio::test]
     async fn declaring_a_new_directory_answers_201_with_its_project_and_declaring_it_again_200() {
         let (temp, path) = temp_archive();
-        let repo = temp.path().join("app");
+        // Physical, as declaring resolves symlinks (macOS's temp dir has one).
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("app");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let router = router(state_with_writer_at(&path, None));
         let typed = serde_json::json!({ "path": repo.to_str().unwrap() });
@@ -1587,11 +1588,14 @@ mod tests {
     async fn declaring_a_subdirectory_or_a_worktree_gives_the_repository_project_without_a_new_row()
     {
         let (temp, path) = temp_archive();
-        let repo = temp.path().join("app");
+        // Physical, like the `gitdir` paths git writes and the declared
+        // path once its symlinks are resolved (macOS's temp dir has one).
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let repo = base.join("app");
         std::fs::create_dir_all(repo.join(".git/worktrees/feat")).unwrap();
         std::fs::write(repo.join(".git/worktrees/feat/commondir"), "../..\n").unwrap();
         std::fs::create_dir_all(repo.join("web/src")).unwrap();
-        let worktree = temp.path().join("app-feat");
+        let worktree = base.join("app-feat");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::write(
             worktree.join(".git"),

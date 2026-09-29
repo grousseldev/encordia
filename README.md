@@ -336,7 +336,8 @@ answers `403`, a missing or wrong token `401`):
   the sessions being `GET /api/sessions` rows in the same order; `404` for
   an unknown id.
 - `POST /api/projects` with `{"path": "/abs/dir"}` (JSON): declares the
-  project of that directory, resolved like a session's working directory,
+  project of that directory, resolved like a session's working directory
+  (its symlinks resolved first, as a Source records working directories),
   so a path inside a repository gives the repository's project. `201` with
   the project row when it was created, `200` when it already existed (its
   id and sessions are kept, and it is shown again if it was hidden); `400`

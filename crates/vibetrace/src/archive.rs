@@ -1106,9 +1106,12 @@ pub enum DeclareError {
 
 /// Declares the project of the directory `path` (spec #63). `path` must
 /// be absolute and an existing directory, else
-/// [`DeclareError::Invalid`] with a message for the user. It is resolved
-/// with [`project::resolve`] (so a subdirectory or a worktree declares
-/// its repository, as indexing would attach it); the `projects` row is
+/// [`DeclareError::Invalid`] with a message for the user. Its symlinks
+/// are resolved first (`fs::canonicalize`): a Source records a session's
+/// working directory the same way (`getcwd`), so a path typed through a
+/// symlink declares the project its sessions are attached to. It is then
+/// resolved with [`project::resolve`] (so a subdirectory or a worktree
+/// declares its repository, as indexing would attach it); the `projects` row is
 /// created when the root is new, `declared` is set and `hidden` cleared,
 /// in one transaction. An already known project keeps its id and its
 /// sessions. One of the only two writers of the user data flags (with
@@ -1133,7 +1136,9 @@ pub fn declare_project(
             return Err(DeclareError::Invalid(format!("cannot read path: {err}")));
         }
     }
-    let root = project::resolve(path).root.to_string_lossy().into_owned();
+    let path = fs::canonicalize(path)
+        .map_err(|err| DeclareError::Invalid(format!("cannot read path: {err}")))?;
+    let root = project::resolve(&path).root.to_string_lossy().into_owned();
     let tx = conn
         .transaction()
         .context("starting the declare transaction")
@@ -3687,5 +3692,35 @@ mod tests {
         let summary = summary_of(&conn, "s1");
         assert_eq!(summary.project.map(|p| p.root), Some(path_string(&repo)));
         assert_eq!(summary.agent_count, 1);
+    }
+
+    /// A Source records its working directory with every symlink resolved
+    /// (`getcwd`, e.g. `/private/tmp/...` on macOS for `/tmp/...`), while a
+    /// user may type a path through one: declaring must land on the
+    /// project the sessions run there are attached to.
+    #[cfg(unix)]
+    #[test]
+    fn declaring_a_path_through_a_symlink_gives_the_project_of_the_sessions_run_there() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path().join("repo");
+        make_repo(&repo);
+        let physical_repo = std::fs::canonicalize(&repo).unwrap();
+        let sessions = temp.path().join("sessions");
+        write_claude_session(
+            &sessions,
+            "s1",
+            Some(&physical_repo),
+            "2026-09-20T10:00:00Z",
+        );
+        let link = temp.path().join("link-to-repo");
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let attached = summary_of(&conn, "s1").project.unwrap();
+
+        let declared = declare_project(&mut conn, &link).unwrap();
+
+        assert_eq!(declared.id, attached.id);
+        assert!(!declared.created);
     }
 }
