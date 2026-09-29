@@ -6,6 +6,8 @@ mod front;
 mod prices;
 mod project;
 mod render;
+mod security;
+mod token;
 mod watch;
 mod writer;
 
@@ -95,10 +97,15 @@ enum Command {
         #[command(subcommand)]
         command: PricesCommand,
     },
+    /// Manage the access token every `/api` route requires (ADR 0004).
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
     /// Keep the Archive up to date (full index, then watch, like `index
     /// --watch`) while serving it over a local, read-only HTTP API and
     /// an SSE stream of Session changes on `127.0.0.1:<port>`, until
-    /// Ctrl-C.
+    /// Ctrl-C. Prints the link carrying the access token to open.
     Serve {
         /// Port to listen on (`127.0.0.1` only, never the network).
         #[arg(long, default_value_t = 4317)]
@@ -134,6 +141,13 @@ enum Command {
         #[arg(long)]
         watch: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Replace the access token with a fresh one. A running `serve` keeps
+    /// the old token until it is restarted.
+    Rotate,
 }
 
 #[derive(Subcommand)]
@@ -200,6 +214,14 @@ fn main() -> Result<()> {
             PricesCommand::Update => {
                 let (table, path) = prices::update()?;
                 println!("{} model(s) written to {}", table.len(), path.display());
+            }
+        },
+        Command::Token { command } => match command {
+            TokenCommand::Rotate => {
+                let path = token::default_path()?;
+                token::rotate(&path)?;
+                println!("new access token written to {}", path.display());
+                println!("a running `vibetrace serve` keeps the old token until it is restarted");
             }
         },
         Command::Serve {
@@ -401,12 +423,17 @@ async fn run_serve(
         watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
     let watching = watching_line(&watched);
 
+    let token = token::load_or_create(&token::default_path()?)?;
+
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot listen on {addr}"))?;
+    let addr = listener
+        .local_addr()
+        .context("reading the listening address")?;
     println!("archive: {}", db_path.display());
-    println!("listening on http://{addr}");
+    println!("listening on http://{addr}/?token={token}");
 
     let (events_tx, events_rx) = mpsc::channel();
     let handle = writer::spawn(conn, full_index, watched, request_rx, events_tx);
@@ -461,6 +488,8 @@ async fn run_serve(
         changes: changes_tx,
         shutdown: shutdown_rx.clone(),
         writer: request_tx,
+        token: Arc::new(token),
+        port: addr.port(),
     };
     let router = api::router(state);
 

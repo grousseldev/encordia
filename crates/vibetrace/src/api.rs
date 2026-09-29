@@ -11,7 +11,9 @@
 //! Server-Sent Events, ending on the shared shutdown signal or when the
 //! broadcast channel closes. `Command::Serve` (`main.rs`) builds
 //! [`AppState`] and calls [`router`]; tests call the same function with
-//! a hand-built state, no TCP.
+//! a hand-built state, no TCP. Every `/api` route sits behind the
+//! security layer ([`crate::security`]): `Host`/`Origin` checks and the
+//! access token (ADR 0004).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -20,6 +22,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -46,9 +49,11 @@ use crate::writer::WriterRequest;
 /// graceful shutdown never waits forever on a connected browser tab, and
 /// the writer thread's request channel (declaring or hiding a project
 /// writes to the Archive, so it goes through the writer thread, the
-/// Archive's single writer).
-/// `Clone` is cheap (two `Arc` clones, two `Sender` clones and a `Receiver`
-/// clone): axum clones the state into every handler.
+/// Archive's single writer), and what [`crate::security::guard`] checks
+/// every `/api` request against: the access token (read once at start)
+/// and the port `serve` listens on.
+/// `Clone` is cheap (three `Arc` clones, two `Sender` clones and a
+/// `Receiver` clone): axum clones the state into every handler.
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: Arc<PathBuf>,
@@ -56,6 +61,8 @@ pub struct AppState {
     pub changes: broadcast::Sender<archive::SessionChange>,
     pub shutdown: watch::Receiver<bool>,
     pub writer: std::sync::mpsc::Sender<WriterRequest>,
+    pub token: Arc<String>,
+    pub port: u16,
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
@@ -73,7 +80,9 @@ fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
 /// Builds the API router from `state`, plus the embedded front's fallback
 /// (spec #46, [`crate::front`]) for every path the routes above don't
 /// match: the same router-building function `Command::Serve` uses, so
-/// the front is served, and tested, through this one function.
+/// the front is served, and tested, through this one function. Every
+/// `/api` route sits behind [`crate::security::guard`] (ADR 0004; part
+/// b's WebSocket route goes under it too); the front is public.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
@@ -88,8 +97,12 @@ pub fn router(state: AppState) -> Router {
             get(agent_timeline),
         )
         .route("/api/events", get(events))
-        .with_state(state)
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::security::guard,
+        ))
         .fallback(crate::front::fallback)
+        .with_state(state)
 }
 
 /// [`CostResolution`]'s tag as the API serializes it and TypeScript sees
@@ -708,6 +721,18 @@ mod tests {
     use super::*;
     use crate::archive::index_source;
 
+    const TEST_PORT: u16 = 4317;
+    const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// A request builder as the browser's own API calls or a script's
+    /// (`Authorization: Bearer`) reach the server: the right `Host` and
+    /// the token, so a test only states what it is about.
+    fn authed() -> axum::http::request::Builder {
+        Request::builder()
+            .header("host", format!("127.0.0.1:{TEST_PORT}"))
+            .header("authorization", format!("Bearer {TEST_TOKEN}"))
+    }
+
     fn fixture_root(sub: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
     }
@@ -756,6 +781,8 @@ mod tests {
             changes: broadcast::channel(256).0,
             shutdown: watch::channel(false).1,
             writer: std::sync::mpsc::channel().0,
+            token: Arc::new(TEST_TOKEN.to_string()),
+            port: TEST_PORT,
         }
     }
 
@@ -782,7 +809,7 @@ mod tests {
     async fn request(router: &Router, uri: &str) -> (StatusCode, Value) {
         let response = router
             .clone()
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .oneshot(authed().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -1136,6 +1163,8 @@ mod tests {
             changes,
             shutdown,
             writer: std::sync::mpsc::channel().0,
+            token: Arc::new(TEST_TOKEN.to_string()),
+            port: TEST_PORT,
         }
     }
 
@@ -1158,12 +1187,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/events")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -1197,12 +1221,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/events")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
         let mut body = response.into_body();
@@ -1225,12 +1244,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/events")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
         let mut body = response.into_body();
@@ -1254,12 +1268,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/events")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(changes_tx.receiver_count(), 1);
@@ -1530,7 +1539,7 @@ mod tests {
         let response = router
             .clone()
             .oneshot(
-                Request::builder()
+                authed()
                     .method(method)
                     .uri(uri)
                     .header("content-type", "application/json")
@@ -1651,7 +1660,7 @@ mod tests {
         let body = serde_json::json!({ "path": temp.path().to_str().unwrap() }).to_string();
 
         for content_type in [Some("text/plain"), None] {
-            let mut builder = Request::builder().method("POST").uri("/api/projects");
+            let mut builder = authed().method("POST").uri("/api/projects");
             if let Some(content_type) = content_type {
                 builder = builder.header("content-type", content_type);
             }
@@ -1738,7 +1747,7 @@ mod tests {
         let response = router
             .clone()
             .oneshot(
-                Request::builder()
+                authed()
                     .method("PATCH")
                     .uri(&uri)
                     .header("content-type", "text/plain")
@@ -1759,5 +1768,359 @@ mod tests {
         assert!(status.is_client_error(), "{status}");
         let (_, detail) = request(&router, &uri).await;
         assert_eq!(detail["project"]["hidden"], false);
+    }
+
+    /// One request to `uri` with exactly `headers` (no implicit `Host` or
+    /// token): what the security layer sees. Writes carry a JSON body so
+    /// a request that passes the layer is never refused for its content
+    /// type instead.
+    async fn raw_response(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, String)],
+    ) -> Response {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        let body = match method {
+            "POST" => r#"{"path":"/"}"#,
+            "PATCH" => r#"{"hidden":true}"#,
+            _ => "",
+        };
+        router
+            .clone()
+            .oneshot(builder.body(Body::from(body)).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// Every `/api` route the router serves, events stream included: a
+    /// route added to `router` without a row here escapes the security
+    /// tests below, so add it here too.
+    const API_ROUTES: [(&str, &str); 9] = [
+        ("GET", "/api/sessions"),
+        ("GET", "/api/sessions/omp/some-session"),
+        ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
+        ("GET", "/api/events"),
+        ("GET", "/api/projects"),
+        ("POST", "/api/projects"),
+        ("GET", "/api/projects/1"),
+        ("GET", "/api/projects/none"),
+        ("PATCH", "/api/projects/1"),
+    ];
+
+    fn host() -> (&'static str, String) {
+        ("host", format!("127.0.0.1:{TEST_PORT}"))
+    }
+
+    fn bearer(token: &str) -> (&'static str, String) {
+        ("authorization", format!("Bearer {token}"))
+    }
+
+    fn cookie(value: &str) -> (&'static str, String) {
+        ("cookie", value.to_string())
+    }
+
+    /// The layer let the request through to its handler (whatever the
+    /// handler then answers).
+    fn passed_the_layer(response: &Response) -> bool {
+        response.status() != StatusCode::UNAUTHORIZED && response.status() != StatusCode::FORBIDDEN
+    }
+
+    #[tokio::test]
+    async fn every_api_route_answers_401_with_a_plain_text_body_without_a_token() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            let response = raw_response(&router, method, uri, &[host()]).await;
+
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri}"
+            );
+            let content_type = response.headers().get("content-type").unwrap();
+            assert!(
+                content_type.to_str().unwrap().starts_with("text/plain"),
+                "{method} {uri}"
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(!body.is_empty(), "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_accepts_the_token_as_the_cookie_or_as_a_bearer_header() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            for credential in [
+                cookie(&format!("vibetrace_token={TEST_TOKEN}")),
+                cookie(&format!("a=b; vibetrace_token={TEST_TOKEN}; c=d")),
+                bearer(TEST_TOKEN),
+            ] {
+                let response =
+                    raw_response(&router, method, uri, &[host(), credential.clone()]).await;
+
+                assert!(
+                    passed_the_layer(&response),
+                    "{method} {uri} {credential:?}: {}",
+                    response.status()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_answers_401_for_a_wrong_token() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+        let wrong = "f".repeat(64);
+
+        for (method, uri) in API_ROUTES {
+            for credential in [
+                cookie(&format!("vibetrace_token={wrong}")),
+                cookie(&format!("other={TEST_TOKEN}")),
+                cookie(&format!("vibetrace_token={}", &TEST_TOKEN[..63])),
+                bearer(&wrong),
+                bearer(""),
+                ("authorization", format!("Basic {TEST_TOKEN}")),
+                ("authorization", TEST_TOKEN.to_string()),
+            ] {
+                let response =
+                    raw_response(&router, method, uri, &[host(), credential.clone()]).await;
+
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {uri} {credential:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_answers_403_for_an_unexpected_host_even_with_the_token() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            for hosts in [
+                vec![("host", "evil.example".to_string())],
+                vec![("host", format!("evil.example:{TEST_PORT}"))],
+                vec![("host", format!("127.0.0.1:{}", TEST_PORT + 1))],
+                vec![("host", "127.0.0.1".to_string())],
+                vec![("host", format!("127.0.0.1.evil.example:{TEST_PORT}"))],
+                Vec::new(),
+            ] {
+                let mut headers = hosts.clone();
+                headers.push(bearer(TEST_TOKEN));
+                let response = raw_response(&router, method, uri, &headers).await;
+
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "{method} {uri} {hosts:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_accepts_localhost_as_the_host() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            let headers = [
+                ("host", format!("localhost:{TEST_PORT}")),
+                bearer(TEST_TOKEN),
+            ];
+            let response = raw_response(&router, method, uri, &headers).await;
+
+            assert!(passed_the_layer(&response), "{method} {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_answers_403_for_a_foreign_origin_even_with_the_token() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            for origin in [
+                "http://evil.example".to_string(),
+                format!("http://evil.example:{TEST_PORT}"),
+                format!("http://127.0.0.1:{}", TEST_PORT + 1),
+                "http://127.0.0.1".to_string(),
+                format!("https://127.0.0.1:{TEST_PORT}"),
+                format!("http://127.0.0.1.evil.example:{TEST_PORT}"),
+                "null".to_string(),
+            ] {
+                let headers = [host(), bearer(TEST_TOKEN), ("origin", origin.clone())];
+                let response = raw_response(&router, method, uri, &headers).await;
+
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "{method} {uri} {origin}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_api_route_accepts_its_own_origin_or_none() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (method, uri) in API_ROUTES {
+            for origin in [
+                Some(format!("http://127.0.0.1:{TEST_PORT}")),
+                Some(format!("http://localhost:{TEST_PORT}")),
+                None,
+            ] {
+                let mut headers = vec![host(), bearer(TEST_TOKEN)];
+                if let Some(origin) = &origin {
+                    headers.push(("origin", origin.clone()));
+                }
+                let response = raw_response(&router, method, uri, &headers).await;
+
+                assert!(passed_the_layer(&response), "{method} {uri} {origin:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_host_and_origin_checks_come_before_the_token_check() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let bad_host = raw_response(
+            &router,
+            "GET",
+            "/api/sessions",
+            &[("host", "evil.example".to_string())],
+        )
+        .await;
+        let bad_origin = raw_response(
+            &router,
+            "GET",
+            "/api/sessions",
+            &[host(), ("origin", "http://evil.example".to_string())],
+        )
+        .await;
+
+        assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_route_stays_404_whatever_the_credentials() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let response = raw_response(&router, "GET", "/api/unknown?token=x", &[host()]).await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A page request to `uri` with no credentials at all: what a browser
+    /// sends when the user opens the link `serve` printed.
+    async fn page_response(router: &Router, uri: &str) -> Response {
+        router
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn location(response: &Response) -> &str {
+        response
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_with_the_valid_token_redirects_without_it_and_sets_the_cookie() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for (uri, expected) in [
+            (format!("/?token={TEST_TOKEN}&x=1"), "/?x=1"),
+            (format!("/?x=1&token={TEST_TOKEN}"), "/?x=1"),
+            (format!("/?token={TEST_TOKEN}"), "/"),
+            (
+                format!("/sessions/omp/abc?agent=z&token={TEST_TOKEN}"),
+                "/sessions/omp/abc?agent=z",
+            ),
+        ] {
+            let response = page_response(&router, &uri).await;
+
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+            assert_eq!(location(&response), expected, "{uri}");
+            assert_eq!(
+                response.headers().get("set-cookie").unwrap(),
+                &format!(
+                    "vibetrace_token={TEST_TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"
+                ),
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_with_an_invalid_token_redirects_without_setting_a_cookie() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for uri in [
+            "/?token=wrong&x=1".to_string(),
+            "/?token=".to_string(),
+            format!("/?token={}", &TEST_TOKEN[..63]),
+        ] {
+            let response = page_response(&router, &uri).await;
+
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+            assert!(!location(&response).contains("token"), "{uri}");
+            assert!(response.headers().get("set-cookie").is_none(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_token_redirect_never_leaves_the_server_through_a_double_slash_path() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let response = page_response(&router, "//evil.example/page?token=wrong").await;
+
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(
+            !location(&response).starts_with("//"),
+            "{}",
+            location(&response)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_front_is_served_without_any_token() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        for uri in ["/", "/projects/1", "/index.html"] {
+            let response = page_response(&router, uri).await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        }
     }
 }
