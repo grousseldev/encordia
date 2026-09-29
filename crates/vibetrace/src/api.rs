@@ -243,15 +243,21 @@ async fn list_sessions(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `GET /api/sessions/{source}/{session_id}`: `{source}` resolved to its
-/// adapter by [`SourceAdapter::name`]; an unknown Source name or a
-/// session not archived under it both give `404`.
-async fn session_detail(
-    State(state): State<AppState>,
-    Path((source, session_id)): Path<(String, String)>,
-) -> Response {
-    let Some(adapter) = find_adapter(&source) else {
-        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+/// Reads one archived session for a request, as every per-session
+/// endpoint does: `{source}` resolved to its adapter by
+/// [`SourceAdapter::name`], a fresh read-only connection, `spawn_blocking`,
+/// one re-parse of the session. `Err` is the response to send (boxed, as
+/// clippy asks for such a large `Err`): `404` for an unknown Source name
+/// or a session not archived under it, `500` on a read failure.
+async fn read_archived_session(
+    state: &AppState,
+    source: &str,
+    session_id: String,
+) -> Result<Session, Box<Response>> {
+    let Some(adapter) = find_adapter(source) else {
+        return Err(Box::new(
+            (StatusCode::NOT_FOUND, "unknown source").into_response(),
+        ));
     };
     let db_path = Arc::clone(&state.db_path);
     let result = tokio::task::spawn_blocking(move || -> anyhow::Result<SessionReadOutcome> {
@@ -260,13 +266,26 @@ async fn session_detail(
     })
     .await;
 
-    let mut session = match result {
-        Ok(Ok(SessionReadOutcome::Found(session))) => session,
-        Ok(Ok(SessionReadOutcome::NotArchived)) => {
-            return (StatusCode::NOT_FOUND, "session not archived").into_response();
-        }
-        Ok(Err(err)) => return internal_error(err),
-        Err(join_err) => return internal_error(anyhow::anyhow!(join_err)),
+    match result {
+        Ok(Ok(SessionReadOutcome::Found(session))) => Ok(session),
+        Ok(Ok(SessionReadOutcome::NotArchived)) => Err(Box::new(
+            (StatusCode::NOT_FOUND, "session not archived").into_response(),
+        )),
+        Ok(Err(err)) => Err(Box::new(internal_error(err))),
+        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
+    }
+}
+
+/// `GET /api/sessions/{source}/{session_id}`: `404` for an unknown Source
+/// name or a session not archived under it
+/// ([`read_archived_session`]).
+async fn session_detail(
+    State(state): State<AppState>,
+    Path((source, session_id)): Path<(String, String)>,
+) -> Response {
+    let mut session = match read_archived_session(&state, &source, session_id).await {
+        Ok(session) => session,
+        Err(response) => return *response,
     };
     // The session detail is refetched on every change of the open
     // session and stays small on purpose: a client fetches an agent's
@@ -306,33 +325,18 @@ async fn session_detail(
 }
 
 /// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`: same
-/// read path as [`session_detail`] (a fresh read-only connection,
-/// `spawn_blocking`, one re-parse of the session), so an unknown Source
-/// name or a session not archived under it both give `404`, as does an
-/// agent id not found among that session's agents (spec #54).
-/// `{agent_id}` is one path segment; axum percent-decodes it before this
-/// handler sees it, so an oh-my-pi dotted id works unchanged.
+/// read path as [`session_detail`] ([`read_archived_session`]), so an
+/// unknown Source name or a session not archived under it both give
+/// `404`, as does an agent id not found among that session's agents
+/// (spec #54). `{agent_id}` is one path segment; axum percent-decodes it
+/// before this handler sees it, so an oh-my-pi dotted id works unchanged.
 async fn agent_timeline(
     State(state): State<AppState>,
     Path((source, session_id, agent_id)): Path<(String, String, String)>,
 ) -> Response {
-    let Some(adapter) = find_adapter(&source) else {
-        return (StatusCode::NOT_FOUND, "unknown source").into_response();
-    };
-    let db_path = Arc::clone(&state.db_path);
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<SessionReadOutcome> {
-        let conn = archive::open_read_only(&db_path)?;
-        archive::read_session(&conn, adapter, &session_id)
-    })
-    .await;
-
-    let session = match result {
-        Ok(Ok(SessionReadOutcome::Found(session))) => session,
-        Ok(Ok(SessionReadOutcome::NotArchived)) => {
-            return (StatusCode::NOT_FOUND, "session not archived").into_response();
-        }
-        Ok(Err(err)) => return internal_error(err),
-        Err(join_err) => return internal_error(anyhow::anyhow!(join_err)),
+    let session = match read_archived_session(&state, &source, session_id).await {
+        Ok(session) => session,
+        Err(response) => return *response,
     };
 
     let Some(agent) = session
