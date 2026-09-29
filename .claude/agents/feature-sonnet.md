@@ -1,7 +1,7 @@
 ---
 name: feature-sonnet
-description: "Runs one task of the vibetrace /feature workflow on Sonnet 5: Preflight, Tickets, Branch, one ticket of Implement, PR or Wrap-up. Spawned only by the /feature orchestrator, never for other work."
-model: claude-sonnet-5
+description: "Runs one task of the vibetrace /feature workflow on Sonnet 5.5: Preflight, Tickets, Branch, one ticket of Implement, PR or Wrap-up. Spawned only by the /feature orchestrator, never for other work."
+model: claude-sonnet-5-5
 # Effort: `effort` is read by Claude Code, `thinking-level` by omp.
 effort: high
 thinking-level: high
