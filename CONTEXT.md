@@ -65,8 +65,12 @@ The interactive terminal, shown in vibetrace's interface, in which vibetrace run
 _Avoid_: console, shell, PTY (that is the mechanism)
 
 **Launched session**:
-A session vibetrace started itself in a terminal, as opposed to one it only found on disk.
-_Avoid_: spawned session, managed session
+A session that ran in one of vibetrace's terminals: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk.
+_Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
+
+**Session name**:
+The label the user gives a launched session in vibetrace when launching or resuming it.
+_Avoid_: title (that is the one a Source generates for its sessions)
 
 ### Agents
 
