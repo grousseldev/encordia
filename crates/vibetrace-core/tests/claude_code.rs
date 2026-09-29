@@ -317,6 +317,30 @@ fn a_repeated_result_replaces_the_earlier_one() {
     );
 }
 
+/// The meta rule keeps a line from giving entries, not a result from
+/// reaching its Tool call: the red flag must agree with `tool_calls`.
+#[test]
+fn a_result_on_a_meta_line_still_attaches_to_its_tool_call() {
+    let session = load_synthetic_session(
+        "result-meta",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"is_error\":true,\"content\":\"failed\"}]}}\n",
+    );
+
+    let agent = &session.agents[0];
+    let TimelineEntry::ToolCall { result, .. } = &agent.timeline[0] else {
+        panic!("expected a tool_call entry");
+    };
+    assert_eq!(
+        result,
+        &Some(ToolResult {
+            content: "failed".to_string(),
+            is_error: true,
+        })
+    );
+    assert!(agent.tool_calls[0].is_error);
+}
+
 /// A reshaped tool result `content` or a text block without `text` must
 /// not cost the whole line (CLAUDE.md: parsing stays tolerant): the line
 /// still counts its LLM call and its error flag.
