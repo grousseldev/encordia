@@ -14,8 +14,10 @@ export function SessionListPage() {
 
   return (
     <main className="mx-auto max-w-5xl p-8">
-      <h1 className="text-2xl font-semibold">vibetrace</h1>
-      <p className="mt-2 text-neutral-500">Local observability for AI-assisted dev workflows.</p>
+      <h1 className="text-2xl font-semibold">Sessions</h1>
+      <p className="mt-2 text-neutral-500">
+        Every archived session across projects, most recently started first.
+      </p>
 
       {isPending && <p className="mt-6 text-neutral-500">Loading sessions…</p>}
 
