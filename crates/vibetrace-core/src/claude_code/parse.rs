@@ -190,8 +190,11 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                     if let Some(&index) = tool_index.get(tool_use_id) {
                         agent.tool_calls[index].is_error = is_error.unwrap_or(false);
                     }
-                    if !entry.is_meta
-                        && let Some(&index) = timeline_tool_index.get(tool_use_id)
+                    // Attached even from a meta line: the meta rule stops
+                    // a line from giving entries, and a result is no entry
+                    // of its own, so the red flag always agrees with
+                    // `tool_calls` (spec #54).
+                    if let Some(&index) = timeline_tool_index.get(tool_use_id)
                         && let TimelineEntry::ToolCall { result, .. } = &mut agent.timeline[index]
                     {
                         *result = Some(ToolResult {
