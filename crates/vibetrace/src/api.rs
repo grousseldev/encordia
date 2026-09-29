@@ -321,19 +321,18 @@ impl From<archive::SessionChange> for SessionChangeJson {
 async fn list_sessions(State(state): State<AppState>) -> Response {
     let db_path = Arc::clone(&state.db_path);
     let prices = state.prices.clone();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<SessionSummary>> {
+    let summaries = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         archive::list_sessions(&conn, prices.as_deref())
     })
     .await;
 
-    match result {
-        Ok(Ok(summaries)) => {
+    match summaries {
+        Ok(summaries) => {
             let rows: Vec<SessionRow> = summaries.into_iter().map(SessionRow::from).collect();
             Json(rows).into_response()
         }
-        Ok(Err(err)) => internal_error(err),
-        Err(join_err) => internal_error(anyhow::anyhow!(join_err)),
+        Err(response) => *response,
     }
 }
 
@@ -343,25 +342,23 @@ async fn list_sessions(State(state): State<AppState>) -> Response {
 async fn list_projects(State(state): State<AppState>) -> Response {
     let db_path = Arc::clone(&state.db_path);
     let prices = state.prices.clone();
-    let result =
-        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<archive::ProjectSummary>> {
-            let conn = archive::open_read_only(&db_path)?;
-            archive::list_projects(&conn, prices.as_deref())
-        })
-        .await;
+    let summaries = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::list_projects(&conn, prices.as_deref())
+    })
+    .await;
 
-    match result {
-        Ok(Ok(summaries)) => {
+    match summaries {
+        Ok(summaries) => {
             let rows: Vec<ProjectRow> = summaries.into_iter().map(ProjectRow::from).collect();
             Json(rows).into_response()
         }
-        Ok(Err(err)) => internal_error(err),
-        Err(join_err) => internal_error(anyhow::anyhow!(join_err)),
+        Err(response) => *response,
     }
 }
 
 /// Reads one project for a request, in a fresh read-only connection
-/// inside `spawn_blocking`. `Err` is the response to send (`500` on a
+/// inside [`run_blocking`]. `Err` is the response to send (`500` on a
 /// read failure); an unknown id is the [`archive::ProjectReadOutcome`]
 /// the caller maps.
 async fn read_project_outcome(
@@ -370,17 +367,11 @@ async fn read_project_outcome(
 ) -> Result<archive::ProjectReadOutcome, Box<Response>> {
     let db_path = Arc::clone(&state.db_path);
     let prices = state.prices.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         archive::read_project(&conn, key, prices.as_deref())
     })
-    .await;
-
-    match result {
-        Ok(Ok(outcome)) => Ok(outcome),
-        Ok(Err(err)) => Err(Box::new(internal_error(err))),
-        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
-    }
+    .await
 }
 
 /// `GET /api/projects/{project_id}`: `{project, sessions}`. `{project_id}`
@@ -431,13 +422,12 @@ async fn ask_writer<T: Send + 'static>(
             "the writer thread is gone"
         ))));
     }
-    match tokio::task::spawn_blocking(move || reply_rx.recv()).await {
-        Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(_)) => Err(Box::new(internal_error(anyhow::anyhow!(
-            "the writer thread dropped the request"
-        )))),
-        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
-    }
+    run_blocking(move || {
+        reply_rx
+            .recv()
+            .map_err(|_| anyhow::anyhow!("the writer thread dropped the request"))
+    })
+    .await
 }
 
 /// The [`ProjectRow`] of stored project `id`, read after a write: `Err`
@@ -535,7 +525,7 @@ async fn set_project_hidden(
 
 /// Reads one archived session for a request, as every per-session
 /// endpoint does: `{source}` resolved to its adapter by
-/// [`SourceAdapter::name`], a fresh read-only connection, `spawn_blocking`,
+/// [`SourceAdapter::name`], a fresh read-only connection, [`run_blocking`],
 /// one re-parse of the session, and the project it is attached to.
 /// `Err` is the response to send (boxed, as clippy asks for such a large
 /// `Err`): `404` for an unknown Source name or a session not archived
@@ -551,23 +541,19 @@ async fn read_archived_session(
         ));
     };
     let db_path = Arc::clone(&state.db_path);
-    let result = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(SessionReadOutcome, Option<archive::SessionProject>)> {
-            let conn = archive::open_read_only(&db_path)?;
-            let outcome = archive::read_session(&conn, adapter, &session_id)?;
-            let project = archive::session_project(&conn, adapter.name(), &session_id)?;
-            Ok((outcome, project))
-        },
-    )
-    .await;
+    let (outcome, project) = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let outcome = archive::read_session(&conn, adapter, &session_id)?;
+        let project = archive::session_project(&conn, adapter.name(), &session_id)?;
+        Ok((outcome, project))
+    })
+    .await?;
 
-    match result {
-        Ok(Ok((SessionReadOutcome::Found(session), project))) => Ok((session, project)),
-        Ok(Ok((SessionReadOutcome::NotArchived, _))) => Err(Box::new(
+    match outcome {
+        SessionReadOutcome::Found(session) => Ok((session, project)),
+        SessionReadOutcome::NotArchived => Err(Box::new(
             (StatusCode::NOT_FOUND, "session not archived").into_response(),
         )),
-        Ok(Err(err)) => Err(Box::new(internal_error(err))),
-        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
     }
 }
 
@@ -702,6 +688,20 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
 fn internal_error(err: anyhow::Error) -> Response {
     eprintln!("error: {err:?}");
     (StatusCode::INTERNAL_SERVER_ERROR, "internal server error").into_response()
+}
+
+/// Runs `work` (Archive reads, or a wait on the writer thread's reply) on
+/// a blocking thread, off the async runtime, as every handler does. `Err`
+/// is the response to send (boxed, as clippy asks for such a large
+/// `Err`): `500` when `work` fails or its thread panics.
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Box<Response>> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(Box::new(internal_error(err))),
+        Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
+    }
 }
 
 #[cfg(test)]
