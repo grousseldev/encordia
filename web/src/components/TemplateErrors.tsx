@@ -2,12 +2,13 @@
 // error, with its line when it has one. Shown in place of the step graph.
 
 import type { TemplateError } from '../bindings/TemplateError'
+import { plural } from '../lib/format'
 
 export function TemplateErrors({ errors }: { errors: TemplateError[] }) {
   return (
     <section>
       <h2 className="text-lg font-semibold">
-        {`Invalid template · ${errors.length} error${errors.length === 1 ? '' : 's'}`}
+        {`Invalid template · ${plural(errors.length, 'error')}`}
       </h2>
       <ul className="mt-3 flex flex-col gap-2">
         {errors.map((error, index) => (
