@@ -3,7 +3,36 @@
 // backoff. `TerminalView` owns the `WebSocket` and xterm themselves, which
 // are checked by hand.
 
+import type { SessionRow } from '../bindings/SessionRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+
+/** A Source a Terminal can run: the value of `TerminalRow.source` and of
+ * the launch body's `source`. */
+export type TerminalSource = TerminalRow['source']
+
+/** The Sources the launch form offers, in the order it lists them. */
+export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
+  { value: 'claude-code', label: 'Claude Code' },
+  { value: 'omp', label: 'oh-my-pi' },
+]
+
+/** A Source's display name. */
+export function sourceLabel(source: TerminalSource): string {
+  return TERMINAL_SOURCES.find((entry) => entry.value === source)?.label ?? source
+}
+
+/** The launch form's model suggestions for `source`: the distinct main-agent
+ * models of the Archive's sessions of that Source, in the order of `rows`
+ * (the session list's, most recent first). */
+export function modelSuggestions(
+  rows: Pick<SessionRow, 'source' | 'main_agent_model'>[],
+  source: TerminalSource,
+): string[] {
+  const models = rows
+    .filter((row) => row.source === source)
+    .flatMap((row) => (row.main_agent_model === null ? [] : [row.main_agent_model]))
+  return [...new Set(models)]
+}
 
 /** "running", "exited (code N)", or "killed": an exit with no code means a
  * signal ended the Source (`TerminalRow.exit_code`). */

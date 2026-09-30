@@ -1,16 +1,29 @@
 // The `/projects/{projectId}` route (spec #63): a project's summary and
 // sessions, with Hide/Unhide. `projectId` is a numeric id or `none` (the
 // virtual "No project"); an id the API answers `404` for shows "Project
-// not found".
+// not found". Part b (spec #72) adds the launch of a Terminal, which opens
+// its control screen, and the project's Terminals with their Close.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
-import { fetchProjectDetail, projectKeys, setProjectHidden } from '../lib/api'
+import {
+  closeTerminal,
+  fetchProjectDetail,
+  fetchSessions,
+  fetchTerminals,
+  launchTerminal,
+  projectKeys,
+  sessionKeys,
+  setProjectHidden,
+  terminalKeys,
+} from '../lib/api'
+import { terminalPath } from '../lib/format'
 
 export function ProjectPage() {
   const { projectId = '' } = useParams<{ projectId: string }>()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
 
   const { data, isPending, isError } = useQuery({
     queryKey: projectKeys.detail(projectId),
@@ -20,6 +33,33 @@ export function ProjectPage() {
   const hide = useMutation({
     mutationFn: ({ id, hidden }: { id: number; hidden: boolean }) => setProjectHidden(id, hidden),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: projectKeys.all() }),
+  })
+
+  // "No project" has no Terminal: no launch, nothing to list.
+  const id = data?.found ? data.detail.project.id : null
+
+  const terminals = useQuery({
+    queryKey: terminalKeys.list(id ?? 0),
+    queryFn: () => fetchTerminals(id ?? 0),
+    enabled: id !== null,
+  })
+  // The model suggestions of the launch form: the whole Archive's sessions.
+  const sessions = useQuery({
+    queryKey: sessionKeys.list(),
+    queryFn: fetchSessions,
+    enabled: id !== null,
+  })
+
+  const launch = useMutation({
+    mutationFn: launchTerminal,
+    onSuccess: (result) => {
+      if (result.ok) navigate(terminalPath(result.terminalId))
+    },
+  })
+
+  const close = useMutation({
+    mutationFn: closeTerminal,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: terminalKeys.all() }),
   })
 
   if (isPending) {
@@ -32,7 +72,10 @@ export function ProjectPage() {
     return <ProjectNotFound projectId={projectId} />
   }
 
-  const id = data.detail.project.id
+  let launchError: string | null = null
+  if (launch.data?.ok === false) launchError = launch.data.message
+  else if (launch.isError) launchError = 'Could not start the terminal. Try again.'
+
   return (
     <ProjectView
       detail={data.detail}
@@ -41,6 +84,18 @@ export function ProjectPage() {
       }}
       pending={hide.isPending}
       error={hide.isError ? 'Could not update the project. Try again.' : null}
+      sessions={sessions.data ?? []}
+      terminals={terminals.data ?? []}
+      launch={{
+        error: launchError,
+        pending: launch.isPending,
+        onSubmit: (session) => {
+          if (id !== null) launch.mutate({ ...session, project_id: id })
+        },
+        onReset: () => launch.reset(),
+      }}
+      onCloseTerminal={(terminalId) => close.mutate(terminalId)}
+      closingTerminal={close.isPending}
     />
   )
 }

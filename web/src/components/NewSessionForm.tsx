@@ -1,0 +1,136 @@
+// The project page's "New session" form (spec #72, ADR 0004): Source, model
+// (free text, with the models the Archive already saw for that Source as
+// suggestions), working directory (the project root or one of its
+// worktrees, never a free path) and an optional Session name. The request
+// itself belongs to the page around it (`ProjectPage`); the server's
+// message for a launch it refused is shown under the form.
+
+import { useState, type FormEvent } from 'react'
+import type { SessionRow } from '../bindings/SessionRow'
+import type { Worktree } from '../bindings/Worktree'
+import type { LaunchRequest } from '../lib/api'
+import { modelSuggestions, TERMINAL_SOURCES, type TerminalSource } from '../lib/terminal'
+
+/** What the user chose: the launch body minus the project, which the page
+ * knows. */
+export type NewSession = Omit<LaunchRequest, 'project_id'>
+
+export interface NewSessionFormProps {
+  /** The project's root: the default working directory. */
+  root: string
+  worktrees: Worktree[]
+  /** Every archived session, the source of the model suggestions. */
+  sessions: Pick<SessionRow, 'source' | 'main_agent_model'>[]
+  /** The server's message for the last launch it refused, if any. */
+  error: string | null
+  /** A launch is on its way. */
+  pending: boolean
+  onSubmit: (session: NewSession) => void
+  onCancel: () => void
+}
+
+const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
+
+export function NewSessionForm({
+  root,
+  worktrees,
+  sessions,
+  error,
+  pending,
+  onSubmit,
+  onCancel,
+}: NewSessionFormProps) {
+  const [source, setSource] = useState<TerminalSource>(TERMINAL_SOURCES[0].value)
+  const [model, setModel] = useState('')
+  const [cwd, setCwd] = useState(root)
+  const [name, setName] = useState('')
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    const session: NewSession = { source, cwd }
+    if (model.trim() !== '') session.model = model.trim()
+    if (name.trim() !== '') session.name = name.trim()
+    onSubmit(session)
+  }
+
+  return (
+    <form onSubmit={submit} className="mt-4 rounded border border-neutral-200 p-4">
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="flex flex-col gap-1 text-sm">
+          Source
+          <select
+            value={source}
+            onChange={(event) => setSource(event.target.value as TerminalSource)}
+            className={FIELD}
+          >
+            {TERMINAL_SOURCES.map((entry) => (
+              <option key={entry.value} value={entry.value}>
+                {entry.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Model
+          <input
+            type="text"
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+            list="new-session-models"
+            placeholder="Source's default"
+            aria-label="Model"
+            className={FIELD}
+          />
+          <datalist id="new-session-models">
+            {modelSuggestions(sessions, source).map((suggestion) => (
+              <option key={suggestion} value={suggestion} />
+            ))}
+          </datalist>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Working directory
+          <select value={cwd} onChange={(event) => setCwd(event.target.value)} className={FIELD}>
+            <option value={root}>{`${root} (project root)`}</option>
+            {worktrees.map((worktree) => (
+              <option key={worktree.path} value={worktree.path}>
+                {`${worktree.path} (worktree ${worktree.name})`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          Session name
+          <input
+            type="text"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="optional"
+            aria-label="Session name"
+            className={FIELD}
+          />
+        </label>
+      </div>
+      <div className="mt-4 flex gap-2">
+        <button
+          type="submit"
+          disabled={pending}
+          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+        >
+          Start
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+        >
+          Cancel
+        </button>
+      </div>
+      {error !== null && (
+        <p role="alert" className="mt-2 text-sm text-red-600">
+          {error}
+        </p>
+      )}
+    </form>
+  )
+}

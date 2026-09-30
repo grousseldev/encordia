@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { sessionRow } from '../test-data'
 import {
+  modelSuggestions,
   parseControlMessage,
   reconnectDelay,
   resizeMessage,
@@ -77,5 +79,25 @@ describe('terminalSocketUrl', () => {
     expect(terminalSocketUrl('a/b', { protocol: 'http:', host: 'h' })).toBe(
       'ws://h/api/terminals/a%2Fb/ws',
     )
+  })
+})
+
+describe('modelSuggestions', () => {
+  const rows = [
+    sessionRow({ source: 'claude-code', main_agent_model: 'claude-opus-5-5' }),
+    sessionRow({ source: 'omp', main_agent_model: 'anthropic/claude-sonnet-4-5' }),
+    sessionRow({ source: 'claude-code', main_agent_model: 'claude-opus-5-5' }),
+    sessionRow({ source: 'claude-code', main_agent_model: null }),
+    sessionRow({ source: 'claude-code', main_agent_model: 'claude-haiku-4-5' }),
+    sessionRow({ source: 'omp', main_agent_model: 'gpt-5' }),
+  ]
+
+  it("lists each Source's distinct models, most recent session first", () => {
+    expect(modelSuggestions(rows, 'claude-code')).toEqual(['claude-opus-5-5', 'claude-haiku-4-5'])
+    expect(modelSuggestions(rows, 'omp')).toEqual(['anthropic/claude-sonnet-4-5', 'gpt-5'])
+  })
+
+  it('has nothing for a Source with no session', () => {
+    expect(modelSuggestions([], 'omp')).toEqual([])
   })
 })

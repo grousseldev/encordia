@@ -1,0 +1,69 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { sessionRow } from '../test-data'
+import { NewSessionForm } from './NewSessionForm'
+
+const sessions = [
+  sessionRow({ source: 'claude-code', main_agent_model: 'claude-opus-5-5' }),
+  sessionRow({ source: 'omp', main_agent_model: 'gpt-5' }),
+]
+
+function render(error: string | null = null) {
+  return renderToStaticMarkup(
+    <NewSessionForm
+      root="/Users/demo/code/my-app"
+      worktrees={[{ name: 'feat-x', path: '/Users/demo/code/my-app-feat-x' }]}
+      sessions={sessions}
+      error={error}
+      pending={false}
+      onSubmit={() => {}}
+      onCancel={() => {}}
+    />,
+  )
+}
+
+describe('NewSessionForm', () => {
+  it('offers both Sources', () => {
+    const markup = render()
+
+    expect(markup).toContain('>Claude Code<')
+    expect(markup).toContain('>oh-my-pi<')
+  })
+
+  it("suggests the first Source's models only", () => {
+    const markup = render()
+
+    expect(markup).toContain('value="claude-opus-5-5"')
+    expect(markup).not.toContain('gpt-5')
+  })
+
+  it('offers the project root, then its worktrees, as working directories', () => {
+    const markup = render()
+
+    expect(markup).toContain('value="/Users/demo/code/my-app"')
+    expect(markup).toContain('value="/Users/demo/code/my-app-feat-x"')
+    expect(markup.indexOf('value="/Users/demo/code/my-app"')).toBeLessThan(
+      markup.indexOf('value="/Users/demo/code/my-app-feat-x"'),
+    )
+    expect(markup).toContain('feat-x')
+  })
+
+  it('has an optional model, an optional name and a Start button', () => {
+    const markup = render()
+
+    expect(markup).toContain('aria-label="Model"')
+    expect(markup).toContain('aria-label="Session name"')
+    expect(markup).toContain('Start')
+  })
+
+  it("shows the server's message under the form", () => {
+    const markup = render('invalid model')
+
+    expect(markup).toContain('invalid model')
+    expect(markup.indexOf('Start')).toBeLessThan(markup.indexOf('invalid model'))
+  })
+
+  it('shows no message when there is no error', () => {
+    expect(render()).not.toContain('role="alert"')
+  })
+})

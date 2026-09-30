@@ -2,13 +2,23 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
-import { projectRow, sessionRow } from '../test-data'
+import type { TerminalRow } from '../bindings/TerminalRow'
+import { projectRow, sessionRow, terminalRow } from '../test-data'
 import { ProjectNotFound, ProjectView } from './ProjectView'
 
-function render(detail: Omit<ProjectDetail, 'worktrees'>) {
+function render(detail: Omit<ProjectDetail, 'worktrees'>, terminals: TerminalRow[] = []) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <ProjectView detail={{ ...detail, worktrees: [] }} onSetHidden={() => {}} pending={false} />
+      <ProjectView
+        detail={{ ...detail, worktrees: [] }}
+        onSetHidden={() => {}}
+        pending={false}
+        sessions={[]}
+        terminals={terminals}
+        launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
+        onCloseTerminal={() => {}}
+        closingTerminal={false}
+      />
     </MemoryRouter>,
   )
 }
@@ -76,6 +86,32 @@ describe('ProjectView', () => {
 
     expect(markup).toContain('No session in this project yet')
     expect(markup).not.toContain('<table')
+  })
+})
+
+describe('ProjectView, part b', () => {
+  it('offers a New session button, the form closed until it is clicked', () => {
+    const markup = render({ project: projectRow(), sessions: [] })
+
+    expect(markup).toContain('New session')
+    expect(markup).not.toContain('aria-label="Model"')
+  })
+
+  it('has no New session button and no Terminals section for "No project"', () => {
+    const markup = render({
+      project: projectRow({ id: null, root: null, session_count: 1 }),
+      sessions: [sessionRow({ cwd: null, project: null })],
+    })
+
+    expect(markup).not.toContain('New session')
+    expect(markup).not.toContain('Terminals')
+  })
+
+  it("lists the project's Terminals", () => {
+    const markup = render({ project: projectRow(), sessions: [] }, [terminalRow({ id: 't7' })])
+
+    expect(markup).toContain('Terminals')
+    expect(markup).toContain('href="/terminals/t7"')
   })
 })
 
