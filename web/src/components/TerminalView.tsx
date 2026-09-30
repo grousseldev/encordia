@@ -1,0 +1,149 @@
+// A Terminal's emulator (spec #72, ADR 0004): xterm fitted to its panel,
+// wired to the Terminal's WebSocket. Input and output are binary messages,
+// every fit sends a `resize` control message, an `exit` control message
+// stops the input, and an unexpected close reconnects with a backoff once
+// the Terminal is confirmed to still exist. Each connection starts by
+// clearing the view: the server replays the recent output on attach, so
+// keeping the old screen would show it twice. Not unit-tested (xterm and
+// the WebSocket need a browser): checked by hand, the pure parts are in
+// `lib/terminal.ts`.
+
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { fetchTerminal, terminalKeys } from '../lib/api'
+import { UnauthorizedError } from '../lib/auth'
+import {
+  parseControlMessage,
+  reconnectDelay,
+  resizeMessage,
+  terminalSocketUrl,
+} from '../lib/terminal'
+
+export function TerminalView({ terminalId }: { terminalId: string }) {
+  const queryClient = useQueryClient()
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [reconnecting, setReconnecting] = useState(false)
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (container === null) return
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
+      fontSize: 13,
+      scrollback: 5000,
+    })
+    const fit = new FitAddon()
+    term.loadAddon(fit)
+    term.open(container)
+
+    const encoder = new TextEncoder()
+    let socket: WebSocket | null = null
+    let disposed = false
+    let exited = false
+    let attempt = 0
+    let retryTimer: number | undefined
+
+    // Input and control messages only go out on an open connection.
+    function sendIfOpen(data: string | Uint8Array<ArrayBuffer>) {
+      if (socket !== null && socket.readyState === WebSocket.OPEN) socket.send(data)
+    }
+
+    // The size the Source's interface renders at follows the panel: fit,
+    // then tell the server, whether or not the size changed (a new view
+    // takes the size of the last one that spoke).
+    function fitAndSync() {
+      fit.fit()
+      sendIfOpen(resizeMessage(term.cols, term.rows))
+    }
+
+    function connect() {
+      const ws = new WebSocket(terminalSocketUrl(terminalId, window.location))
+      ws.binaryType = 'arraybuffer'
+      socket = ws
+
+      ws.onopen = () => {
+        attempt = 0
+        setReconnecting(false)
+        term.reset()
+        fitAndSync()
+      }
+      ws.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+          const message = parseControlMessage(event.data)
+          if (message?.type === 'exit') {
+            exited = true
+            term.options.disableStdin = true
+            const code = message.exitCode === null ? 'killed' : `code ${message.exitCode}`
+            term.write(`\r\n\x1b[2m[process exited: ${code}]\x1b[0m\r\n`)
+          }
+        } else {
+          term.write(new Uint8Array(event.data as ArrayBuffer))
+        }
+      }
+      ws.onclose = () => {
+        if (disposed || exited || socket !== ws) return
+        setReconnecting(true)
+        retryTimer = window.setTimeout(reconnectIfStillThere, reconnectDelay(attempt++))
+      }
+    }
+
+    // An unexpected close: reconnect unless the Terminal is gone (closed
+    // from elsewhere, or `serve` restarted), in which case the page's own
+    // query is refetched to show "terminal not found".
+    async function reconnectIfStillThere() {
+      try {
+        const result = await fetchTerminal(terminalId)
+        if (disposed) return
+        if (!result.found) {
+          queryClient.invalidateQueries({ queryKey: terminalKeys.detail(terminalId) })
+          return
+        }
+        connect()
+      } catch (error) {
+        // A `401` cannot be fixed by retrying; anything else (`serve` is
+        // down for a moment) can.
+        if (disposed || error instanceof UnauthorizedError) return
+        retryTimer = window.setTimeout(reconnectIfStillThere, reconnectDelay(attempt++))
+      }
+    }
+
+    const input = term.onData((data) => {
+      if (!exited) sendIfOpen(encoder.encode(data))
+    })
+    // xterm's binary channel (mouse reports in legacy encodings): raw
+    // bytes, one per character code.
+    const binaryInput = term.onBinary((data) => {
+      if (!exited) sendIfOpen(Uint8Array.from(data, (char) => char.charCodeAt(0)))
+    })
+    const observer = new ResizeObserver(fitAndSync)
+    observer.observe(container)
+    fit.fit()
+    connect()
+
+    return () => {
+      disposed = true
+      window.clearTimeout(retryTimer)
+      observer.disconnect()
+      input.dispose()
+      binaryInput.dispose()
+      socket?.close()
+      term.dispose()
+    }
+  }, [terminalId, queryClient])
+
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="h-full w-full" />
+      {reconnecting && (
+        <p className="absolute top-0 right-0 rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">
+          Connection lost, reconnecting…
+        </p>
+      )}
+    </div>
+  )
+}

@@ -1,5 +1,5 @@
 // Typed client for the HTTP API `vibetrace serve` exposes (spec #39, #46,
-// #63). Both segments of a session URL are percent-encoded when built, on
+// #63, #72). Both segments of a session URL are percent-encoded when built, on
 // the way in here and when a screen links to a session. Every call goes
 // through `apiFetch`, so a `401` (missing or stale access token, ADR 0004)
 // reaches the app whichever screen made the call.
@@ -9,6 +9,7 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { TerminalRow } from '../bindings/TerminalRow'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
 export const sessionKeys = {
@@ -28,6 +29,16 @@ export const projectKeys = {
   list: () => ['projects'] as const,
   /** `projectId` is the route segment: a numeric id or `none`. */
   detail: (projectId: string) => ['projects', projectId] as const,
+}
+
+export const terminalKeys = {
+  /** Every Terminal query, lists and details: what a `resync` invalidates
+   * (prefix match). */
+  all: () => ['terminals'] as const,
+  /** One project's Terminals; `projectId` is the numeric project id
+   * (a Terminal always belongs to a real project). */
+  list: (projectId: number) => ['terminals', 'list', projectId] as const,
+  detail: (terminalId: string) => ['terminals', 'detail', terminalId] as const,
 }
 
 /** `fetch`, except that a `401` marks the app unauthorized and throws
@@ -155,4 +166,33 @@ export async function setProjectHidden(projectId: number, hidden: boolean): Prom
     throw new Error(`PATCH /api/projects/${projectId} failed: ${response.status}`)
   }
   return (await response.json()) as ProjectRow
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale
+ * Terminal link (after a restart of `serve` or a Close) is told apart from
+ * a failure. */
+export type TerminalResult = { found: true; terminal: TerminalRow } | { found: false }
+
+/** `GET /api/terminals/{terminal_id}`. */
+export async function fetchTerminal(terminalId: string): Promise<TerminalResult> {
+  const response = await apiFetch(`/api/terminals/${encodeURIComponent(terminalId)}`)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET /api/terminals/${terminalId} failed: ${response.status}`)
+  }
+  return { found: true, terminal: (await response.json()) as TerminalRow }
+}
+
+/** `DELETE /api/terminals/{terminal_id}`: closes the Terminal, killing the
+ * Source if it still runs. A `404` counts as closed: someone else got
+ * there first. */
+export async function closeTerminal(terminalId: string): Promise<void> {
+  const response = await apiFetch(`/api/terminals/${encodeURIComponent(terminalId)}`, {
+    method: 'DELETE',
+  })
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`DELETE /api/terminals/${terminalId} failed: ${response.status}`)
+  }
 }
