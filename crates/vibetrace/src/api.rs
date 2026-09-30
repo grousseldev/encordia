@@ -796,37 +796,14 @@ fn launch_error_response(err: terminal::LaunchError) -> Response {
     }
 }
 
-/// Records a session that runs in a Terminal as a Launched session through
-/// the writer thread. The Terminal is running whatever happens here, so a
-/// failure is reported on stderr instead of hiding a live Terminal's id.
-async fn record_launched_session(
-    state: &AppState,
-    source: crate::Source,
-    session_id: String,
-    model: Option<String>,
-    name: Option<String>,
-) {
-    let recorded = ask_writer(state, |reply| WriterRequest::RecordLaunchedSession {
-        source: source.adapter().name().to_string(),
-        session_id,
-        requested_model: model,
-        name,
-        reply,
-    })
-    .await;
-    if let Ok(Err(err)) = recorded {
-        eprintln!("error: {err:?}");
-    }
-}
-
 /// Launch mode of `POST /api/terminals` `{"project_id", "cwd", "source",
 /// "model"?, "name"?}`. `400` for an invalid model, name or Source, or a
 /// `cwd` that is neither the project's root nor one of its worktrees;
 /// `404` for an unknown project; `422` when the program is not on
 /// `serve`'s `PATH` or the directory is gone; `500` when the PTY or the
 /// process cannot be created; else `201` with the Terminal's id. A Claude
-/// Code launch also records its first session, the id it was given, as a
-/// Launched session.
+/// Code launch's first session, the id it was given, is recorded as a
+/// Launched session by the Terminal itself ([`crate::terminal`]).
 async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
     let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
         Ok(validated) => validated,
@@ -873,25 +850,16 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             project_id: body.project_id,
             source,
             cwd,
-            model: model.clone(),
-            name: name.clone(),
+            model,
+            name,
         })
         .await;
-    let launched = match launched {
-        Ok(launched) => launched,
-        Err(err) => return launch_error_response(err),
-    };
-
-    if let Some(session_id) = launched.session_id {
-        record_launched_session(&state, source, session_id, model, name).await;
+    match launched {
+        Ok(terminal_id) => {
+            (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
+        }
+        Err(err) => launch_error_response(err),
     }
-    (
-        StatusCode::CREATED,
-        Json(LaunchedTerminal {
-            terminal_id: launched.terminal_id,
-        }),
-    )
-        .into_response()
 }
 
 /// Resume mode of `POST /api/terminals` `{"resume": {"source",
@@ -904,8 +872,8 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
 /// cannot be created. `200` with the existing Terminal's id when the
 /// session is the current session of a running Terminal (nothing is
 /// started, the model and name are not applied); else `201` with the new
-/// Terminal's id, and the session is recorded as a Launched session: an
-/// empty or absent name keeps the name it had.
+/// Terminal's id, and the Terminal records the session as a Launched
+/// session: an empty or absent name keeps the name it had.
 async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
     let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
         Ok(validated) => validated,
@@ -951,9 +919,9 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
             project_id,
             source,
             cwd: PathBuf::from(cwd),
-            session_id: session_id.clone(),
-            model: model.clone(),
-            name: name.clone(),
+            session_id,
+            model,
+            name,
         })
         .await;
     let resumed = match resumed {
@@ -964,7 +932,6 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
     let status = if resumed.already_running {
         StatusCode::OK
     } else {
-        record_launched_session(&state, source, session_id, model, name).await;
         StatusCode::CREATED
     };
     (
