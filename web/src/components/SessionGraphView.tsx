@@ -11,8 +11,8 @@ import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
 import { useSessionDetail } from '../lib/useSessionDetail'
-import { AgentGraph } from './AgentGraph'
 import { DetailPanel } from './DetailPanel'
+import { FlowGraph } from './FlowGraph'
 
 export interface SessionGraphViewProps {
   source: string
@@ -93,12 +93,12 @@ export function SessionGraphView({
         {isError && <p className="p-8 text-red-600">Could not load this session. Retrying…</p>}
         {data && !data.found && notFound}
         {currentLaidOut && (
-          <AgentGraph
+          <FlowGraph
             graphKey={graphKey}
             nodes={currentLaidOut.nodes}
             edges={currentLaidOut.edges}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={onSelectAgent}
+            selectedId={selectedAgentId}
+            onSelect={onSelectAgent}
           />
         )}
       </div>

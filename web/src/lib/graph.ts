@@ -5,6 +5,7 @@
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
+import type { Step } from '../bindings/Step'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
 
 export interface GraphNode {
@@ -21,9 +22,47 @@ export interface GraphEdge {
   target: string
 }
 
-export interface GraphModel {
-  nodes: GraphNode[]
+/** Nodes of type `N` (agents by default) and the edges between them: what
+ * `layout.ts` lays out, for any node type that carries an `id`. */
+export interface GraphModel<N extends { id: string } = GraphNode> {
+  nodes: N[]
   edges: GraphEdge[]
+}
+
+/** What a step node shows (milestone 5, spec #87): `forEach` names the
+ * step a `for_each` step iterates over, `null` for any other step. */
+export interface StepGraphNode {
+  id: string
+  source: Step['source']
+  model: string
+  effort: Step['effort']
+  skills: string[]
+  interactive: boolean
+  gate: boolean
+  forEach: string | null
+}
+
+/**
+ * The planned workflow's graph: one node per step, in template order (ELK
+ * keeps it within a layer, so it is also the left-to-right order on
+ * screen), and one edge per `needs` entry, from the needed step to the
+ * step, in template then `needs` order. A step with no `needs` is a root.
+ * Steps are already validated, so every `needs` names a step.
+ */
+export function templateToGraph(steps: Step[]): GraphModel<StepGraphNode> {
+  return {
+    nodes: steps.map((step) => ({
+      id: step.id,
+      source: step.source,
+      model: step.model,
+      effort: step.effort,
+      skills: step.skills,
+      interactive: step.interactive,
+      gate: step.gate,
+      forEach: step.for_each,
+    })),
+    edges: steps.flatMap((step) => step.needs.map((needed) => ({ source: needed, target: step.id }))),
+  }
 }
 
 /**

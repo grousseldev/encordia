@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
-import { sessionToGraph } from './graph'
+import type { Step } from '../bindings/Step'
+import { sessionToGraph, templateToGraph } from './graph'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
   return {
@@ -105,5 +106,111 @@ describe('sessionToGraph', () => {
 
     const { nodes: withoutCost } = sessionToGraph(session([main]), {})
     expect(withoutCost[0].cost).toBe('$?')
+  })
+})
+
+function step(overrides: Partial<Step> & Pick<Step, 'id'>): Step {
+  return {
+    source: 'claude-code',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    interactive: false,
+    gate: false,
+    skills: [],
+    needs: [],
+    for_each: null,
+    prompt: 'Do the thing.',
+    deliverable: null,
+    ...overrides,
+  }
+}
+
+describe('templateToGraph', () => {
+  it('yields one node per step in template order, even when a step is listed before the ones it needs', () => {
+    const { nodes } = templateToGraph([
+      step({ id: 'review', needs: ['build'] }),
+      step({ id: 'build' }),
+      step({ id: 'plan' }),
+    ])
+
+    expect(nodes.map((node) => node.id)).toEqual(['review', 'build', 'plan'])
+  })
+
+  it('adds one edge per needs entry, from the needed step to the step, in template then needs order', () => {
+    const { edges } = templateToGraph([
+      step({ id: 'spec' }),
+      step({ id: 'branch', needs: ['spec'] }),
+      step({ id: 'tickets', needs: ['spec'] }),
+      step({ id: 'implement', needs: ['tickets', 'branch'] }),
+    ])
+
+    expect(edges).toEqual([
+      { source: 'spec', target: 'branch' },
+      { source: 'spec', target: 'tickets' },
+      { source: 'tickets', target: 'implement' },
+      { source: 'branch', target: 'implement' },
+    ])
+  })
+
+  it('leaves a step with no needs as a root: no edge targets it', () => {
+    const { nodes, edges } = templateToGraph([
+      step({ id: 'a' }),
+      step({ id: 'b' }),
+      step({ id: 'c', needs: ['a'] }),
+    ])
+
+    expect(nodes).toHaveLength(3)
+    expect(edges.filter((edge) => edge.target === 'a' || edge.target === 'b')).toEqual([])
+  })
+
+  it('keeps parallel steps, which share the same needs, in template order with their edges in that order too', () => {
+    // ELK keeps the model order within a layer: nodes then edges decide the
+    // left-to-right order of "tickets" and "branch" under "spec".
+    const { nodes, edges } = templateToGraph([
+      step({ id: 'spec' }),
+      step({ id: 'tickets', needs: ['spec'] }),
+      step({ id: 'branch', needs: ['spec'] }),
+    ])
+
+    expect(nodes.map((node) => node.id)).toEqual(['spec', 'tickets', 'branch'])
+    expect(edges.map((edge) => edge.target)).toEqual(['tickets', 'branch'])
+  })
+
+  it('carries what a step node shows: Source, model, effort, skills, badges and the iterated step', () => {
+    const { nodes } = templateToGraph([
+      step({ id: 'tickets' }),
+      step({
+        id: 'implement',
+        source: 'omp',
+        model: 'some-new-model',
+        effort: 'xhigh',
+        skills: ['implement', 'tdd'],
+        interactive: true,
+        gate: true,
+        needs: ['tickets'],
+        for_each: 'tickets',
+      }),
+    ])
+
+    expect(nodes[0]).toEqual({
+      id: 'tickets',
+      source: 'claude-code',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      skills: [],
+      interactive: false,
+      gate: false,
+      forEach: null,
+    })
+    expect(nodes[1]).toEqual({
+      id: 'implement',
+      source: 'omp',
+      model: 'some-new-model',
+      effort: 'xhigh',
+      skills: ['implement', 'tdd'],
+      interactive: true,
+      gate: true,
+      forEach: 'tickets',
+    })
   })
 })

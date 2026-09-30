@@ -5,30 +5,56 @@
 
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js'
 import type { Edge, Node } from '@xyflow/react'
-import type { GraphModel, GraphNode } from './graph'
+import type { GraphModel, GraphNode, StepGraphNode } from './graph'
 
 const elk = new ELK()
 
-// All nodes share one size, so ELK can lay them out without measuring the
-// DOM first.
+// Nodes of one type share one size, so ELK can lay them out without
+// measuring the DOM first.
+interface NodeSize {
+  width: number
+  height: number
+}
+
 export const NODE_WIDTH = 220
 export const NODE_HEIGHT = 88
+const AGENT_SIZE: NodeSize = { width: NODE_WIDTH, height: NODE_HEIGHT }
+// A step node also shows its Source, effort, skills and badges.
+const STEP_SIZE: NodeSize = { width: 260, height: 124 }
 
 // What a node shows: the graph model's node minus its id, which React Flow
 // keeps on the node itself.
 export type AgentNodeData = Omit<GraphNode, 'id'>
+export type StepNodeData = Omit<StepGraphNode, 'id'>
 
 export type AgentFlowNode = Node<AgentNodeData, 'agent'>
+export type StepFlowNode = Node<StepNodeData, 'step'>
 
-export interface LaidOutGraph {
-  nodes: AgentFlowNode[]
+export interface LaidOutGraph<T extends Node = AgentFlowNode> {
+  nodes: T[]
   edges: Edge[]
 }
 
 /** Layered, top-down (spec #46): ELK is told to keep the model's node
  * order within a layer, so sibling order (most recently started first,
  * from `sessionToGraph`) is also the left-to-right order on screen. */
-export async function layoutGraph(graph: GraphModel): Promise<LaidOutGraph> {
+export function layoutGraph(graph: GraphModel): Promise<LaidOutGraph<AgentFlowNode>> {
+  return layoutNodes(graph, 'agent', AGENT_SIZE)
+}
+
+/** The same layout for a template's step graph (milestone 5): the
+ * template's step order is the order within a layer. */
+export function layoutStepGraph(
+  graph: GraphModel<StepGraphNode>,
+): Promise<LaidOutGraph<StepFlowNode>> {
+  return layoutNodes(graph, 'step', STEP_SIZE)
+}
+
+async function layoutNodes<N extends { id: string }, T extends string>(
+  graph: GraphModel<N>,
+  type: T,
+  size: NodeSize,
+): Promise<LaidOutGraph<Node<Omit<N, 'id'>, T>>> {
   if (graph.nodes.length === 0) {
     return { nodes: [], edges: [] }
   }
@@ -43,7 +69,7 @@ export async function layoutGraph(graph: GraphModel): Promise<LaidOutGraph> {
       'elk.spacing.nodeNode': '32',
       'elk.layered.spacing.nodeNodeBetweenLayers': '64',
     },
-    children: graph.nodes.map((node) => ({ id: node.id, width: NODE_WIDTH, height: NODE_HEIGHT })),
+    children: graph.nodes.map((node) => ({ id: node.id, ...size })),
     edges: graph.edges.map((edge) => ({
       id: `${edge.source}->${edge.target}`,
       sources: [edge.source],
@@ -59,9 +85,9 @@ export async function layoutGraph(graph: GraphModel): Promise<LaidOutGraph> {
       const positioned = positionById.get(id)
       return {
         id,
-        type: 'agent',
+        type,
         position: { x: positioned?.x ?? 0, y: positioned?.y ?? 0 },
-        style: { width: NODE_WIDTH, height: NODE_HEIGHT },
+        style: { width: size.width, height: size.height },
         data,
       }
     }),

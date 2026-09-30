@@ -9,6 +9,7 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
@@ -30,6 +31,10 @@ export const projectKeys = {
   list: () => ['projects'] as const,
   /** `projectId` is the route segment: a numeric id or `none`. */
   detail: (projectId: string) => ['projects', projectId] as const,
+  /** One template of one project, read on demand: no SSE event refreshes
+   * it, so it refetches on the query client's usual triggers only. */
+  template: (projectId: string, name: string) =>
+    ['projects', projectId, 'templates', name] as const,
 }
 
 export const terminalKeys = {
@@ -133,6 +138,28 @@ export async function fetchProjectDetail(projectId: string): Promise<ProjectDeta
     throw new Error(`GET /api/projects/${projectId} failed: ${response.status}`)
   }
   return { found: true, detail: (await response.json()) as ProjectDetail }
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale
+ * template link is told apart from an invalid template, which is a normal
+ * `200` whose `errors` the page lists. */
+export type TemplateDetailResult = { found: true; detail: TemplateDetail } | { found: false }
+
+/** `GET /api/projects/{project_id}/templates/{name}`; `projectId` is a
+ * numeric id (`none` has no repository, so it answers `404`). */
+export async function fetchTemplateDetail(
+  projectId: string,
+  name: string,
+): Promise<TemplateDetailResult> {
+  const url = `/api/projects/${encodeURIComponent(projectId)}/templates/${encodeURIComponent(name)}`
+  const response = await apiFetch(url)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return { found: true, detail: (await response.json()) as TemplateDetail }
 }
 
 /** A `400` is the user's typo, not a failure: its plain-text message is
