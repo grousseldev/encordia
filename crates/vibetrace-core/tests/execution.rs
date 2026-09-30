@@ -1,0 +1,234 @@
+//! The rules of a Workflow's execution, on values: which steps can start,
+//! the derived Workflow status, and the prompt a step gets (milestone 6a,
+//! spec #97).
+//!
+//! Prompt wording is fixed by insta snapshots: first run or intended
+//! change, `cargo insta review` to accept them.
+
+use std::collections::HashSet;
+
+use vibetrace_core::execution::{
+    PreviousDeliverable, StepStatus, StopReason, WorkflowStatus, build_prompt, startable_steps,
+    workflow_status,
+};
+use vibetrace_core::workflow::{Step, check};
+
+use StepStatus::{Done, Failed, Pending, Running, Stopped, Waiting};
+
+/// Steps from template text, skills all known.
+fn steps_of(text: &str) -> Vec<Step> {
+    let skills: HashSet<String> = ["grilling", "tdd"].map(String::from).into();
+    check(text, &skills).unwrap().steps
+}
+
+/// `a`, then `b` and `c` in parallel, then `d` needing both.
+fn diamond() -> Vec<Step> {
+    let step = |id: &str, needs: &str| {
+        format!(
+            "  - id: {id}\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n    needs: [{needs}]\n"
+        )
+    };
+    steps_of(&format!(
+        "version: 1\nsteps:\n{}{}{}{}",
+        step("a", ""),
+        step("b", "a"),
+        step("c", "a"),
+        step("d", "b, c"),
+    ))
+}
+
+struct Case {
+    name: &'static str,
+    /// Statuses of a, b, c, d.
+    statuses: [StepStatus; 4],
+    stop: Option<StopReason>,
+    startable: &'static [&'static str],
+    status: WorkflowStatus,
+}
+
+fn cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "nothing started: only the root can start",
+            statuses: [Pending, Pending, Pending, Pending],
+            stop: None,
+            startable: &["a"],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "parallel branches both start once their need is done",
+            statuses: [Done, Pending, Pending, Pending],
+            stop: None,
+            startable: &["b", "c"],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "a running step is not started again, its sibling is",
+            statuses: [Done, Running, Pending, Pending],
+            stop: None,
+            startable: &["c"],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "a step waits for every step it needs",
+            statuses: [Done, Done, Running, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "a failure with a branch still running keeps the workflow running",
+            statuses: [Done, Failed, Running, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "a failure with a branch that can still start keeps it running",
+            statuses: [Done, Failed, Pending, Pending],
+            stop: None,
+            startable: &["c"],
+            status: WorkflowStatus::Running,
+        },
+        Case {
+            name: "a failure with nothing left to start fails the workflow",
+            statuses: [Done, Failed, Done, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Failed,
+        },
+        Case {
+            name: "a waiting gate beside a running step is waiting",
+            statuses: [Done, Waiting, Running, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Waiting,
+        },
+        Case {
+            name: "a waiting gate blocks the steps that need it",
+            statuses: [Waiting, Pending, Pending, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Waiting,
+        },
+        Case {
+            name: "a stop reason beats everything and starts nothing",
+            statuses: [Done, Waiting, Pending, Pending],
+            stop: Some(StopReason::User),
+            startable: &[],
+            status: WorkflowStatus::Stopped,
+        },
+        Case {
+            name: "stopped beats failed",
+            statuses: [Done, Failed, Stopped, Pending],
+            stop: Some(StopReason::Serve),
+            startable: &[],
+            status: WorkflowStatus::Stopped,
+        },
+        Case {
+            name: "a stopped step without a stop reason still reads as stopped",
+            statuses: [Done, Stopped, Done, Pending],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Stopped,
+        },
+        Case {
+            name: "every step done",
+            statuses: [Done, Done, Done, Done],
+            stop: None,
+            startable: &[],
+            status: WorkflowStatus::Done,
+        },
+    ]
+}
+
+#[test]
+fn steps_that_can_start_over_the_status_table() {
+    let steps = diamond();
+    for case in cases() {
+        assert_eq!(
+            startable_steps(&steps, &case.statuses, case.stop),
+            case.startable,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn workflow_status_over_the_status_table() {
+    let steps = diamond();
+    for case in cases() {
+        assert_eq!(
+            workflow_status(&steps, &case.statuses, case.stop),
+            case.status,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// One step `id` with the extra lines, after a first step `spec`.
+fn step_text(extra: &str) -> String {
+    let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+    format!(
+        "version: 1\nsteps:\n  - id: spec\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: spec it\n  - id: tickets\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: split it\n    needs: [spec]\n  - id: implement\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: |\n      Implement the tickets.\n      Keep the commits small.\n    needs: [tickets]\n{extra}"
+    )
+}
+
+fn last_step(extra: &str) -> Step {
+    steps_of(&step_text(extra)).pop().unwrap()
+}
+
+fn previous(step_id: &str, text: &str) -> PreviousDeliverable {
+    PreviousDeliverable {
+        step_id: step_id.to_string(),
+        text: text.to_string(),
+    }
+}
+
+fn paths(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| path.to_string()).collect()
+}
+
+#[test]
+fn prompt_without_skills_nor_deliverable_description() {
+    let step = last_step("deliverables_from: []");
+    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+}
+
+#[test]
+fn prompt_with_skills() {
+    let step = last_step("skills: [grilling, tdd]\ndeliverables_from: []");
+    let skills = paths(&[
+        ".agents/skills/grilling/SKILL.md",
+        ".claude/skills/tdd/SKILL.md",
+    ]);
+    insta::assert_snapshot!(build_prompt(&step, &skills, &[]));
+}
+
+#[test]
+fn prompt_with_a_deliverable_description() {
+    let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
+    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+}
+
+#[test]
+fn prompt_with_several_deliverables_in_the_given_order() {
+    let step = last_step("deliverables_from: [spec, tickets]");
+    let deliverables = [
+        previous("spec", "The spec.\n\nWith two paragraphs."),
+        previous("tickets", "- ticket 1\n- ticket 2"),
+    ];
+    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables));
+}
+
+#[test]
+fn prompt_with_everything() {
+    let step = last_step(
+        "skills: [tdd]\ndeliverable: The list of commits made.\ndeliverables_from: [tickets]",
+    );
+    let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
+    let deliverables = [previous("tickets", "- ticket 1")];
+    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables));
+}
