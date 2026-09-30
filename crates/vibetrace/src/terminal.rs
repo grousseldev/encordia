@@ -570,7 +570,10 @@ struct Terminal {
     /// the pid may belong to another process and must not be signalled.
     reaped: Receiver<()>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// The writer thread's inbox ([`write_input`]): the manager never
+    /// writes to the PTY itself, so a Source that does not read its input
+    /// never holds up the other Terminals.
+    input: Sender<Vec<u8>>,
     /// The last [`REPLAY_CAPACITY`] bytes of output, oldest first.
     replay: VecDeque<u8>,
     views: Vec<ViewSender<ViewEvent>>,
@@ -701,11 +704,8 @@ impl Manager {
                     let _ = reply.send(());
                 }
                 Request::Input { terminal_id, bytes } => {
-                    if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
-                        let _ = terminal
-                            .writer
-                            .write_all(&bytes)
-                            .and_then(|()| terminal.writer.flush());
+                    if let Some(terminal) = self.terminals.get(&terminal_id) {
+                        let _ = terminal.input.send(bytes);
                     }
                 }
                 Request::Resize {
@@ -881,6 +881,8 @@ impl Manager {
             let terminal_id = terminal_id.clone();
             thread::spawn(move || read_output(reader, &terminal_id, &requests));
         }
+        let (input, inputs) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || write_input(writer, &inputs));
         {
             let requests = self.requests.clone();
             let terminal_id = terminal_id.clone();
@@ -916,7 +918,7 @@ impl Manager {
                 tty,
                 reaped,
                 master: pair.master,
-                writer,
+                input,
                 replay: VecDeque::new(),
                 views: Vec::new(),
                 exit: None,
@@ -1113,6 +1115,21 @@ fn read_output(mut reader: Box<dyn Read + Send>, terminal_id: &str, requests: &S
     let _ = requests.send(Request::OutputEnded {
         terminal_id: terminal_id.to_string(),
     });
+}
+
+/// The writer thread of one Terminal: writes the input the views send, in
+/// order, until the Terminal is dropped or the PTY refuses it. A write
+/// blocks while the Source does not read its input; only this thread waits.
+fn write_input(mut writer: Box<dyn Write + Send>, inputs: &Receiver<Vec<u8>>) {
+    for bytes in inputs {
+        if writer
+            .write_all(&bytes)
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 pub(crate) mod state_files;
@@ -1418,5 +1435,49 @@ mod tests {
             }
         }
         assert!(String::from_utf8_lossy(&output).contains("END-OF-FLOOD"));
+    }
+
+    #[tokio::test]
+    async fn input_a_source_does_not_read_never_holds_up_the_other_requests() {
+        let terminals = Terminals::start(
+            TerminalConfig {
+                claude_program: "/bin/cat".to_string(),
+                omp_program: fixture_script("raw-no-read.sh"),
+                ..TerminalConfig::new(Path::new("/nonexistent-home"))
+            },
+            mpsc::channel().0,
+        );
+        let dir = tempfile::TempDir::new().unwrap();
+        let launched = terminals
+            .launch(LaunchRequest {
+                project_id: 1,
+                source: Source::Omp,
+                cwd: dir.path().to_path_buf(),
+                model: None,
+                name: None,
+            })
+            .await
+            .unwrap();
+        let mut view = terminals.attach(&launched.terminal_id).await.unwrap();
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains("raw-ready") {
+            match tokio::time::timeout(Duration::from_secs(5), view.recv()).await {
+                Ok(Some(ViewEvent::Output(bytes))) => output.extend(bytes),
+                other => panic!("no raw-ready from the program: {other:?}"),
+            }
+        }
+
+        // A paste far larger than what the PTY holds for a Source in raw
+        // mode that does not read it.
+        terminals.input(&launched.terminal_id, vec![b'a'; 64 * 1024]);
+
+        let listed = tokio::time::timeout(Duration::from_secs(3), terminals.list(None)).await;
+        assert_eq!(listed.expect("the manager answers").len(), 1);
+        let closed = tokio::time::timeout(
+            Duration::from_secs(3),
+            terminals.close(&launched.terminal_id),
+        )
+        .await;
+        assert_eq!(closed.ok(), Some(true), "the Terminal can still be closed");
     }
 }
