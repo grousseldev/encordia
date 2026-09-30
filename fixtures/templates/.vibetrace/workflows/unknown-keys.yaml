@@ -1,0 +1,20 @@
+version: 1
+descripton: a typo at the top level
+steps:
+  - id: first
+    source: claude-code
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do the first thing.
+    skils: [grilling]
+    need: []
+  - id: second
+    source: omp
+    effort: low
+    prompt: Do the second thing.
+  - model: model-small
+    source: omp
+    effort: high
+    interactive: true
+    prompt: A step without an id.

@@ -1,0 +1,7 @@
+---
+source: crates/vibetrace/tests/template_check.rs
+expression: stdout(&output)
+---
+valid (templates/.vibetrace/workflows/valid.yaml)
+  ok (5 steps)
+1 template(s) checked, 0 invalid

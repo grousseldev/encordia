@@ -5,6 +5,9 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 
 - `claude-code/projects/…` mirrors `~/.claude/projects/…`.
 - `omp/sessions/…` mirrors `~/.omp/agent/sessions/…`.
+- `templates/` is a synthetic repository for `template check`: templates
+  under `.vibetrace/workflows/` (one valid, the others invalid by error
+  family) and stub skills under `.agents/skills/` and `.claude/skills/`.
 - Two kinds: **synthetic** fixtures, written by hand for one scenario, and
   **real** fixtures, anonymized from a session actually produced by an
   agent (see `CONTEXT.md`). Add a real one with the `anonymise-trace` skill

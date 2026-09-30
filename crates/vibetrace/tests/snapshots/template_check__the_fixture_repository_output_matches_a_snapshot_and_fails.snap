@@ -1,0 +1,46 @@
+---
+source: crates/vibetrace/tests/template_check.rs
+expression: stdout(&output)
+---
+Bad_Name (templates/.vibetrace/workflows/Bad_Name.yaml)
+  line 6: step "a": unknown effort "nope", expected one of low, medium, high, xhigh, max
+  malformed template name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+bad-steps (templates/.vibetrace/workflows/bad-steps.yaml)
+  line 2: "description" must be a string, found the number 12
+  line 4: step #1 must be a mapping, found the string "just a string"
+  line 11: step #3 must be a mapping, found a list
+  line 13: step "broken": unknown source "nope", expected one of claude-code, omp
+bad-values (templates/.vibetrace/workflows/bad-values.yaml)
+  line 4: step "a": unknown source "gemini", expected one of claude-code, omp
+  line 6: step "a": unknown effort "ultra", expected one of low, medium, high, xhigh, max
+  line 7: step "a": "interactive" must be true or false, found the string "maybe"
+  line 11: step "b": "model" must not be empty
+  line 14: step "b": "skills" must be a list, found the string "grilling"
+  line 15: step "b": "prompt" must not be empty
+  line 16: step "Bad Id": malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
+  line 21: step "Bad Id": "gate" must be true or false, found the number 1
+  line 23: step "Bad Id": "deliverable" must not be empty
+  line 30: step "d": "needs" must be a list, found a mapping
+  line 31: step "d": "skills" must hold strings, found true
+  line 31: step "d": "skills" must not hold an empty string
+  line 32: step "d": "for_each" must not be empty
+empty-steps (templates/.vibetrace/workflows/empty-steps.yaml)
+  line 2: "steps" must not be empty
+missing-version (templates/.vibetrace/workflows/missing-version.yaml)
+  missing required key "version"
+not-a-mapping (templates/.vibetrace/workflows/not-a-mapping.yaml)
+  line 1: a template must be a mapping with the keys version, description, steps, found a list
+syntax-error (templates/.vibetrace/workflows/syntax-error.yaml)
+  line 5: invalid YAML: illegal placement of ':' indicator
+unknown-keys (templates/.vibetrace/workflows/unknown-keys.yaml)
+  line 2: unknown key "descripton" at the top level, expected version, description, steps
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 12: step "second": missing required key "model"
+  line 12: step "second": missing required key "interactive"
+  line 16: step #3: missing required key "id"
+unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
+  line 1: unsupported version: found the number 2, only version 1 is supported
+valid (templates/.vibetrace/workflows/valid.yaml)
+  ok (5 steps)
+10 template(s) checked, 9 invalid

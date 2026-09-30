@@ -6,6 +6,7 @@
 //! - [`claude_code`]: the Claude Code adapter.
 //! - [`omp`]: the oh-my-pi adapter.
 //! - [`pricing`]: API-equivalent cost from a price table.
+//! - [`workflow`]: template parsing and validation.
 
 pub mod claude_code;
 mod fs_util;
@@ -14,6 +15,7 @@ pub mod omp;
 pub mod pricing;
 pub mod source;
 mod tool_result;
+pub mod workflow;
 
 pub use model::{Agent, Session, SourceKind, TimelineEntry, ToolCall, ToolResult, Usage};
 pub use source::SourceAdapter;
