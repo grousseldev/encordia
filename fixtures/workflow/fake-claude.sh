@@ -5,7 +5,10 @@
 # It checks its arguments (-p --output-format stream-json --verbose
 # --session-id <uuid> --model <m> --effort <e> [--permission-mode <p>] --
 # <prompt>), then writes a session file whose last Reply echoes the flags,
-# the working directory and the prompt (see reply_text).
+# the working directory and the prompt (see reply_text). With --resume
+# <uuid> instead of --session-id, the prompt is a refusal comment: it
+# appends a user turn and a Reply, echoing the same way, to that session's
+# file.
 #
 # Markers in the prompt pick another behaviour:
 #   FAKE_EXIT_3    exit with code 3, writing nothing
@@ -20,7 +23,12 @@ FAKE_NAME=fake-claude
 
 split_args "$@"
 case "$flags" in
-  " -p --output-format stream-json --verbose --session-id "*" --model "*" --effort "*) ;;
+  " -p --output-format stream-json --verbose --session-id "*" --model "*" --effort "*)
+    session_flag=--session-id
+    ;;
+  " -p --output-format stream-json --verbose --resume "*" --model "*" --effort "*)
+    session_flag=--resume
+    ;;
   *) fail "unexpected arguments:$flags" ;;
 esac
 case "$flags" in
@@ -32,7 +40,7 @@ case "$flags" in
     esac
     ;;
 esac
-session_id=$(flag_value --session-id)
+session_id=$(flag_value "$session_flag")
 case "$session_id" in
   ????????-????-????-????-????????????) ;;
   *) fail "session id is not a uuid: $session_id" ;;
@@ -47,6 +55,18 @@ dir="$FAKE_ROOT/-fake-project"
 mkdir -p "$dir"
 file="$dir/$session_id.jsonl"
 cwd=$(json_escape "$PWD")
+
+if [ "$session_flag" = --resume ]; then
+  [ -f "$file" ] || fail "no session to resume: $session_id"
+  {
+    printf '{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"%s","timestamp":"2026-09-20T10:10:00.000Z","cwd":"%s","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' \
+      "$session_id" "$cwd" "$(json_escape "$prompt")"
+    printf '{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"%s","timestamp":"2026-09-20T10:10:05.000Z","cwd":"%s","isSidechain":false,"requestId":"req_2","message":{"id":"msg_2","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+      "$session_id" "$cwd" "$(json_escape "$(reply_text)")"
+  } >>"$file"
+  echo '{"type":"result","subtype":"success"}'
+  exit 0
+fi
 # write_session <reply>: the session file, whose last Reply is <reply>
 # (none with FAKE_NO_REPLY).
 write_session() {

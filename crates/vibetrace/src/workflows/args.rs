@@ -82,6 +82,63 @@ pub fn omp_step_args(step: &Step, prompt: &str) -> Vec<String> {
     args
 }
 
+/// Claude Code's arguments to resume the session of a step whose gate was
+/// refused: the same print mode, model, effort and permission flag as the
+/// first run, the comment as the prompt.
+pub fn claude_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--resume",
+        session_id,
+        "--model",
+        &step.model,
+        "--effort",
+        effort_name(step.effort),
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    match step.permissions {
+        Permissions::Default => {}
+        Permissions::Edits => args.extend(["--permission-mode", "acceptEdits"].map(String::from)),
+        Permissions::All => {
+            args.extend(["--permission-mode", "bypassPermissions"].map(String::from));
+        }
+    }
+    args.extend(["--".to_string(), comment.to_string()]);
+    args
+}
+
+/// oh-my-pi's arguments to resume the session of a step whose gate was
+/// refused: the same JSON print mode, model, thinking level and approval
+/// mode as the first run, the comment as the prompt. The session id is
+/// attached to the flag (`--resume=<id>`): it is an optional-value flag.
+pub fn omp_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--mode",
+        "json",
+        &format!("--resume={session_id}"),
+        "--model",
+        &step.model,
+        "--thinking",
+        effort_name(step.effort),
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    match step.permissions {
+        Permissions::Default => {}
+        Permissions::Edits => args.extend(["--approval-mode", "write"].map(String::from)),
+        Permissions::All => args.extend(["--approval-mode", "yolo"].map(String::from)),
+    }
+    args.extend(["--".to_string(), comment.to_string()]);
+    args
+}
+
 /// The session id in oh-my-pi's first output line,
 /// `{"type":"session","id":"<id>",…}`; `None` for any other line.
 pub fn parse_session_line(line: &[u8]) -> Option<String> {
@@ -222,6 +279,124 @@ mod tests {
                     assert_eq!(args[at + 1], mode);
                     assert_eq!(args[at - 2], "--thinking");
                     assert_eq!(args[at + 2], "--");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_claude_code_resume_continues_the_session_with_the_same_model_effort_and_the_comment_after_two_dashes()
+     {
+        for (effort, name) in EFFORTS {
+            let step = step(StepSource::ClaudeCode, effort, Permissions::Default);
+
+            let args = claude_resume_args("the-id", &step, "Fix the title.");
+
+            assert_eq!(
+                args,
+                [
+                    "-p",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--resume",
+                    "the-id",
+                    "--model",
+                    "some-model",
+                    "--effort",
+                    name,
+                    "--",
+                    "Fix the title."
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_oh_my_pi_resume_continues_the_session_with_the_same_model_thinking_and_the_comment_after_two_dashes()
+     {
+        for (effort, name) in EFFORTS {
+            let step = step(StepSource::Omp, effort, Permissions::Default);
+
+            let args = omp_resume_args("the-id", &step, "Fix the title.");
+
+            assert_eq!(
+                args,
+                [
+                    "-p",
+                    "--mode",
+                    "json",
+                    "--resume=the-id",
+                    "--model",
+                    "some-model",
+                    "--thinking",
+                    name,
+                    "--",
+                    "Fix the title."
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_resume_keeps_the_permission_flag_of_the_first_run() {
+        for (permissions, claude_mode, omp_mode) in [
+            (Permissions::Default, None, None),
+            (Permissions::Edits, Some("acceptEdits"), Some("write")),
+            (Permissions::All, Some("bypassPermissions"), Some("yolo")),
+        ] {
+            let claude_step = step(StepSource::ClaudeCode, Effort::High, permissions);
+            let omp_step = step(StepSource::Omp, Effort::High, permissions);
+
+            let claude = claude_resume_args("id", &claude_step, "c");
+            let omp = omp_resume_args("id", &omp_step, "c");
+
+            for (args, flag, value, before) in [
+                (claude, "--permission-mode", claude_mode, "--effort"),
+                (omp, "--approval-mode", omp_mode, "--thinking"),
+            ] {
+                let at = args.iter().position(|arg| arg == flag);
+                match value {
+                    None => assert_eq!(at, None, "{args:?}"),
+                    Some(value) => {
+                        let at = at.unwrap_or_else(|| panic!("no flag in {args:?}"));
+                        assert_eq!(args[at + 1], value);
+                        assert_eq!(args[at - 2], before);
+                        assert_eq!(args[at + 2], "--");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_is_the_last_argument_of_a_resume_whatever_it_looks_like() {
+        for comment in [
+            "-starts with a dash",
+            "--model=other",
+            "--resume=x",
+            "--",
+            "@file.md",
+            "two\nlines",
+        ] {
+            for permissions in [Permissions::Default, Permissions::All] {
+                let claude = claude_resume_args(
+                    "id",
+                    &step(StepSource::ClaudeCode, Effort::Low, permissions),
+                    comment,
+                );
+                let omp = omp_resume_args(
+                    "id",
+                    &step(StepSource::Omp, Effort::Low, permissions),
+                    comment,
+                );
+
+                for args in [claude, omp] {
+                    assert_eq!(args.last().map(String::as_str), Some(comment));
+                    assert_eq!(args[args.len() - 2], "--");
+                    assert_eq!(args.iter().filter(|arg| *arg == "--").count(), {
+                        if comment == "--" { 2 } else { 1 }
+                    });
                 }
             }
         }
