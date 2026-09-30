@@ -72,6 +72,32 @@ _Avoid_: spawned session, managed session, resumed session (a resumed session ru
 The label the user gives a launched session in vibetrace when launching or resuming it.
 _Avoid_: title (that is the one a Source generates for its sessions)
 
+### Workflows
+
+**Template**:
+A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, and whether it is interactive or gated.
+_Avoid_: workflow (that is one execution of a template), pipeline, definition
+
+**Workflow**:
+One execution of a template: the sessions linked together, one per step.
+_Avoid_: run, execution, pipeline, job
+
+**Step**:
+One stage of a template, run as its own session with its own Source, model, effort and skills. A step starts once every step it needs is done; steps that do not need each other run in parallel.
+_Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
+
+**Deliverable**:
+The text a step hands to the steps that need it: the final message of its session. The template tells the step what it must contain.
+_Avoid_: output, handoff, artifact, result
+
+**Interactive step**:
+A step whose session the user talks to, in a terminal. The other steps are autonomous: they run without the user.
+_Avoid_: manual step
+
+**Gate**:
+The user's approval of a step's deliverable, required before the steps that need it start. An autonomous step can have a gate.
+_Avoid_: checkpoint, validation, review
+
 ### Agents
 
 **Main agent**:

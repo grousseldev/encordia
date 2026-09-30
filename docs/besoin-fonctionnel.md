@@ -26,7 +26,7 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 
 ## Après le MVP : workflows d'agents
 Le MVP reste le socle (archive, serveur, interface, tableau de bord). Viennent ensuite, dans `docs/roadmap.md` :
-- **Templates de workflow** (jalon 5) : format YAML versionné dans le repo, graph du workflow prévu, rattachement des sessions existantes aux étapes.
+- **Templates de workflow** (jalon 5) : format YAML versionné dans le repo (`.vibetrace/workflows/`), validé strictement (ADR 0007), graph du workflow prévu. Chaque étape a son prompt initial et un livrable transmis aux étapes qui en dépendent, et tournera dans sa propre session (ADR 0006) : le template remplacera la skill `/feature`.
 - **Exécution des workflows** (jalon 6) : vibetrace lance chaque étape dans une session indépendante sur Claude Code ou oh-my-pi, depuis la CLI ou l'interface. Étapes autonomes (lancement non interactif) ou interactives (terminal de la Source, puis validation de l'utilisateur dans vibetrace). Entrées/sorties déclarées, transmises, archivées et visibles.
 - **Analyse des coûts par workflow** (jalon 7) : comparaison de deux exécutions étape par étape, évolution du coût d'un workflow dans le temps.
 - **Terminal de la Source dans l'interface** (jalon 8) : jalon vidé, son contenu passe au jalon 3 bis b (terminal interactif dans le navigateur, voir « Pilotage » plus haut).
