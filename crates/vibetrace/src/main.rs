@@ -489,10 +489,10 @@ async fn run_serve(
         prices: prices.map(Arc::new),
         changes: changes_tx,
         shutdown: shutdown_rx,
-        writer: request_tx,
+        writer: request_tx.clone(),
         token: Arc::new(token),
         port: addr.port(),
-        terminals: terminal::Terminals::start(terminal::TerminalConfig::default()),
+        terminals: terminal::Terminals::start(terminal::TerminalConfig::new(&home), request_tx),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

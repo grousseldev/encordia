@@ -3,7 +3,8 @@
 //! a WebSocket. The pure functions here (validation, argv, ids) build what
 //! is launched; [`Terminals`] owns the running ones, lists them, closes
 //! them (`SIGHUP`, then `SIGKILL` after [`CLOSE_GRACE`]) and announces every
-//! open, exit and close on a broadcast channel.
+//! open, exit, close and change of current session on a broadcast channel.
+//! [`state_files`] tells which session each Terminal runs.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -19,6 +20,15 @@ use tokio::sync::mpsc::Sender as ViewSender;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::Source;
+use crate::writer::WriterRequest;
+
+/// The requested model and Session name of a session; none for a session
+/// begun after a `/clear`.
+#[derive(Debug, Default)]
+struct Labels {
+    model: Option<String>,
+    name: Option<String>,
+}
 
 /// The output a new view is replayed: the last 256 KiB.
 const REPLAY_CAPACITY: usize = 256 * 1024;
@@ -41,6 +51,9 @@ const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
 /// How many Terminal changes a subscriber may lag behind.
 const CHANGES_CAPACITY: usize = 64;
+
+/// How often a running Terminal's state file is read.
+const STATE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Longest model accepted, in characters.
 const MAX_MODEL_LEN: usize = 200;
@@ -197,19 +210,32 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The program each Source runs, by name (looked up in `PATH`) or by path:
-/// configuration of the [`Terminals`] so tests inject a fake program.
+/// What the [`Terminals`] run and read, injectable so tests use a fake
+/// program and temporary state-file directories: the program each Source
+/// runs, by name (looked up in `PATH`) or by path, the directories of the
+/// Sources' runtime state files ([`state_files`]) and how often they are
+/// polled.
 #[derive(Debug, Clone)]
 pub struct TerminalConfig {
     pub claude_program: String,
     pub omp_program: String,
+    /// Claude Code's `<pid>.json` state files.
+    pub claude_state_dir: PathBuf,
+    /// oh-my-pi's `<tty>` state files.
+    pub omp_state_dir: PathBuf,
+    pub poll_interval: Duration,
 }
 
-impl Default for TerminalConfig {
-    fn default() -> Self {
+impl TerminalConfig {
+    /// The real programs (`claude`, `omp`) and their state directories
+    /// under `home`, polled every [`STATE_POLL_INTERVAL`].
+    pub fn new(home: &Path) -> TerminalConfig {
         TerminalConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
+            claude_state_dir: home.join(".claude").join("sessions"),
+            omp_state_dir: home.join(".omp").join("agent").join("terminal-sessions"),
+            poll_interval: STATE_POLL_INTERVAL,
         }
     }
 }
@@ -285,7 +311,8 @@ pub struct TerminalInfo {
     pub previous_sessions: Vec<String>,
 }
 
-/// A Terminal was opened, closed or its Source exited: what
+/// A Terminal was opened, closed, its Source exited or its current
+/// session changed: what
 /// [`Terminals::subscribe`] receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalChange {
@@ -367,6 +394,15 @@ enum Request {
     ExitGrace {
         terminal_id: String,
     },
+    /// From the poller thread, every [`TerminalConfig::poll_interval`]:
+    /// read the Terminals' state files.
+    Poll,
+    /// From the helper thread of [`Manager::record_launched_session`]: the
+    /// writer thread answered, so the Terminal's session change can be
+    /// announced.
+    SessionRecorded {
+        terminal_id: String,
+    },
 }
 
 /// The handle on the running Terminals: cheap to clone, every method talks
@@ -380,21 +416,30 @@ pub struct Terminals {
 
 impl Terminals {
     /// Starts the manager thread.
-    pub fn start(config: TerminalConfig) -> Terminals {
+    pub fn start(config: TerminalConfig, writer: Sender<WriterRequest>) -> Terminals {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
+        let poll_interval = config.poll_interval;
         let manager = Manager {
             config,
             requests: requests.clone(),
             changes: changes.clone(),
             terminals: HashMap::new(),
             launched: 0,
+            writer,
         };
         thread::spawn(move || manager.run(inbox));
+        let poller = requests.clone();
+        thread::spawn(move || {
+            while poller.send(Request::Poll).is_ok() {
+                thread::sleep(poll_interval);
+            }
+        });
         Terminals { requests, changes }
     }
 
-    /// Every open, exit and close of a Terminal from now on.
+    /// Every open, exit, close and change of current session of a
+    /// Terminal from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<TerminalChange> {
         self.changes.subscribe()
     }
@@ -519,6 +564,12 @@ struct Terminal {
     launch_order: u64,
     current_session: Option<String>,
     previous_sessions: Vec<String>,
+    /// The requested model and Session name, kept for the first session
+    /// the state file names when the launch did not know its id (oh-my-pi).
+    first_session_labels: Option<Labels>,
+    /// The name of the Source's state file for this PTY (oh-my-pi's
+    /// per-tty file), unless the system did not say.
+    tty: Option<String>,
     /// The Source's process id, unless the system did not say.
     pid: Option<u32>,
     /// Disconnected once the waiter thread reaped the child: after that
@@ -536,6 +587,15 @@ struct Terminal {
 }
 
 impl Terminal {
+    /// The path of the state file the Source keeps for this Terminal's
+    /// process: `None` when the system told neither its pid nor its tty.
+    fn state_file(&self, config: &TerminalConfig) -> Option<PathBuf> {
+        match self.source {
+            Source::ClaudeCode => Some(config.claude_state_dir.join(format!("{}.json", self.pid?))),
+            Source::Omp => Some(config.omp_state_dir.join(self.tty.as_ref()?)),
+        }
+    }
+
     fn info(&self, terminal_id: &str) -> TerminalInfo {
         TerminalInfo {
             id: terminal_id.to_string(),
@@ -615,6 +675,8 @@ struct Manager {
     terminals: HashMap<String, Terminal>,
     /// How many Terminals were launched so far.
     launched: u64,
+    /// The writer thread, which records the sessions the Terminals run.
+    writer: Sender<WriterRequest>,
 }
 
 impl Manager {
@@ -691,6 +753,12 @@ impl Manager {
                         terminal.finish_if_exited(true);
                     }
                 }
+                Request::Poll => self.poll_state_files(),
+                Request::SessionRecorded { terminal_id } => {
+                    if let Some(terminal) = self.terminals.get(&terminal_id) {
+                        self.announce(terminal_id, terminal.project_id);
+                    }
+                }
             }
         }
     }
@@ -708,12 +776,19 @@ impl Manager {
             }
             Source::Omp => (omp_launch_args(request.model.as_deref()), None),
         };
+        // Only an oh-my-pi launch (no session id yet) hands its model and
+        // name to the session its state file names first.
+        let labels = Labels {
+            model: request.model,
+            name: request.name,
+        };
         let terminal_id = self.spawn(
             request.project_id,
             request.source,
             request.cwd,
             &args,
             session_id.clone(),
+            labels,
         )?;
         Ok(Launched {
             terminal_id,
@@ -747,6 +822,7 @@ impl Manager {
             request.cwd,
             &args,
             Some(request.session_id),
+            Labels::default(),
         )?;
         Ok(Resumed {
             terminal_id,
@@ -764,6 +840,7 @@ impl Manager {
         cwd: PathBuf,
         args: &[String],
         session_id: Option<String>,
+        first_session_labels: Labels,
     ) -> std::result::Result<String, LaunchError> {
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
@@ -788,6 +865,9 @@ impl Manager {
         command.args(args);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
+        // Taken before the child exists: any state file it writes is at
+        // least this recent.
+        let started_at = Utc::now();
         let mut child = pair
             .slave
             .spawn_command(command)
@@ -796,6 +876,10 @@ impl Manager {
         // of the output once the child is gone.
         drop(pair.slave);
         let pid = child.process_id();
+        let tty = pair
+            .master
+            .tty_name()
+            .and_then(|device| state_files::tty_state_name(&device));
         let (reaped_tx, reaped) = mpsc::channel::<()>();
 
         {
@@ -829,11 +913,13 @@ impl Manager {
                 project_id,
                 source,
                 cwd,
-                started_at: Utc::now(),
+                started_at,
                 launch_order: self.launched,
+                first_session_labels: session_id.is_none().then_some(first_session_labels),
                 current_session: session_id,
                 previous_sessions: Vec::new(),
                 pid,
+                tty,
                 reaped,
                 master: pair.master,
                 writer,
@@ -848,13 +934,100 @@ impl Manager {
         Ok(terminal_id)
     }
 
-    /// Tells the subscribers a Terminal opened, exited or closed.
+    /// Tells the subscribers a Terminal opened, exited, closed or changed
+    /// its current session.
     fn announce(&self, terminal_id: String, project_id: i64) {
         // No subscriber is not an error.
         let _ = self.changes.send(TerminalChange {
             terminal_id,
             project_id,
         });
+    }
+
+    /// Reads the state file of every running Terminal ([`state_files`])
+    /// and follows the session it names.
+    fn poll_state_files(&mut self) {
+        let seen: Vec<(String, String)> = self
+            .terminals
+            .iter()
+            .filter(|(_, terminal)| terminal.exit.is_none())
+            .filter_map(|(terminal_id, terminal)| {
+                let path = terminal.state_file(&self.config)?;
+                let session_id = state_files::read_current_session(
+                    terminal.source,
+                    &path,
+                    terminal.started_at.into(),
+                )?;
+                Some((terminal_id.clone(), session_id))
+            })
+            .collect();
+        for (terminal_id, session_id) in seen {
+            self.follow_session(&terminal_id, session_id);
+        }
+    }
+
+    /// The Terminal now runs `session_id`: unless that is already its
+    /// current session, the current one becomes the most recent previous
+    /// session and the new one is recorded as a Launched session (with the
+    /// launch's model and name if it is the Terminal's first). The change
+    /// is announced once the writer thread recorded it
+    /// ([`Request::SessionRecorded`]), so a subscriber that reacts to it
+    /// finds the session launched.
+    fn follow_session(&mut self, terminal_id: &str, session_id: String) {
+        let Some(terminal) = self.terminals.get_mut(terminal_id) else {
+            return;
+        };
+        if terminal.current_session.as_deref() == Some(session_id.as_str()) {
+            return;
+        }
+        if let Some(current) = terminal.current_session.take() {
+            terminal.previous_sessions.insert(0, current);
+        }
+        terminal
+            .previous_sessions
+            .retain(|previous| *previous != session_id);
+        terminal.current_session = Some(session_id.clone());
+        let labels = terminal.first_session_labels.take().unwrap_or_default();
+        let project_id = terminal.project_id;
+        let source = terminal.source;
+
+        if !self.record_launched_session(terminal_id, source, session_id, labels) {
+            self.announce(terminal_id.to_string(), project_id);
+        }
+    }
+
+    /// Asks the writer thread to record a session that runs in a Terminal;
+    /// a helper thread waits for its answer, tells the manager
+    /// ([`Request::SessionRecorded`]) and reports a failure on stderr (the
+    /// Terminal runs whatever happens). `false` when the writer thread is
+    /// gone: nothing will be recorded or reported.
+    fn record_launched_session(
+        &self,
+        terminal_id: &str,
+        source: Source,
+        session_id: String,
+        labels: Labels,
+    ) -> bool {
+        let (reply, answer) = mpsc::channel();
+        let sent = self.writer.send(WriterRequest::RecordLaunchedSession {
+            source: source.adapter().name().to_string(),
+            session_id,
+            requested_model: labels.model,
+            name: labels.name,
+            reply,
+        });
+        if sent.is_err() {
+            return false;
+        }
+        let requests = self.requests.clone();
+        let terminal_id = terminal_id.to_string();
+        thread::spawn(move || {
+            if let Ok(Err(err)) = answer.recv() {
+                eprintln!("error: {err:?}");
+            }
+            let _ = requests.send(Request::SessionRecorded { terminal_id });
+        });
+        true
     }
 
     fn list(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
@@ -947,6 +1120,8 @@ fn read_output(mut reader: Box<dyn Read + Send>, terminal_id: &str, requests: &S
         terminal_id: terminal_id.to_string(),
     });
 }
+
+pub(crate) mod state_files;
 
 pub(crate) mod relay;
 
@@ -1184,10 +1359,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_view_that_falls_behind_is_disconnected_and_a_new_one_gets_the_end_from_the_replay() {
-        let terminals = Terminals::start(TerminalConfig {
-            claude_program: "/bin/cat".to_string(),
-            omp_program: fixture_script("flood.sh"),
-        });
+        let terminals = Terminals::start(
+            TerminalConfig {
+                claude_program: "/bin/cat".to_string(),
+                omp_program: fixture_script("flood.sh"),
+                ..TerminalConfig::new(Path::new("/nonexistent-home"))
+            },
+            mpsc::channel().0,
+        );
         let dir = tempfile::TempDir::new().unwrap();
         let launched = terminals
             .launch(LaunchRequest {

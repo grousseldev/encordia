@@ -5,6 +5,8 @@
  * (spec #72): [`terminal::TerminalInfo`] shaped for JSON. `exit_code` is
  * `null` while the Source runs and when a signal killed it (`state`
  * tells which). A Claude Code launch has its generated session id as
- * `current_session` from the start; an oh-my-pi launch has none yet.
+ * `current_session` from the start; an oh-my-pi launch has none until
+ * the Source's state file names one, and every later change of session
+ * (`previous_sessions`, most recent first) follows the state file too.
  */
 export type TerminalRow = { id: string, project_id: number, source: "claude-code" | "omp", cwd: string, started_at: string, state: "running" | "exited", exit_code: number | null, current_session: string | null, previous_sessions: Array<string>, };

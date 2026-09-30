@@ -401,7 +401,9 @@ enum TerminalState {
 /// (spec #72): [`terminal::TerminalInfo`] shaped for JSON. `exit_code` is
 /// `null` while the Source runs and when a signal killed it (`state`
 /// tells which). A Claude Code launch has its generated session id as
-/// `current_session` from the start; an oh-my-pi launch has none yet.
+/// `current_session` from the start; an oh-my-pi launch has none until
+/// the Source's state file names one, and every later change of session
+/// (`previous_sessions`, most recent first) follows the state file too.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct TerminalRow {
@@ -439,7 +441,8 @@ impl From<terminal::TerminalInfo> for TerminalRow {
 
 /// A [`terminal::TerminalChange`] as the `terminal-change` SSE event's
 /// `data`: `{"terminal_id": ..., "project_id": ...}`, sent when a Terminal
-/// is opened, closed or exits. Exported to TypeScript as `TerminalChange`.
+/// is opened, closed or exits, or when its current session changes.
+/// Exported to TypeScript as `TerminalChange`.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export, rename = "TerminalChange")]
 struct TerminalChangeJson {
@@ -1327,16 +1330,23 @@ mod tests {
     /// receiver): every test but the SSE ones below and the project
     /// writes only cares about `db_path` and `prices`.
     fn state_at(path: &Path, prices: Option<PriceTable>) -> AppState {
+        let writer = std::sync::mpsc::channel().0;
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: prices.map(Arc::new),
             changes: broadcast::channel(256).0,
             shutdown: watch::channel(false).1,
-            writer: std::sync::mpsc::channel().0,
+            writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(TerminalConfig::default()),
+            terminals: Terminals::start(terminal_config(), writer),
         }
+    }
+
+    /// The real program names, with state files looked up under a home that
+    /// does not exist: no test reads the developer's real ones.
+    fn terminal_config() -> TerminalConfig {
+        TerminalConfig::new(Path::new("/nonexistent-home"))
     }
 
     /// [`state_at`] with a real writer thread on the Archive at `path`
@@ -1354,6 +1364,7 @@ mod tests {
             events_tx,
         );
         AppState {
+            terminals: Terminals::start(terminal_config(), request_tx.clone()),
             writer: request_tx,
             ..state_at(path, prices)
         }
@@ -1710,15 +1721,16 @@ mod tests {
         changes: broadcast::Sender<archive::SessionChange>,
         shutdown: watch::Receiver<bool>,
     ) -> AppState {
+        let writer = std::sync::mpsc::channel().0;
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: None,
             changes,
             shutdown,
-            writer: std::sync::mpsc::channel().0,
+            writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(TerminalConfig::default()),
+            terminals: Terminals::start(terminal_config(), writer),
         }
     }
 
@@ -2284,12 +2296,17 @@ mod tests {
     /// A router whose Terminals run `omp_program` and `claude_program`
     /// (names looked up in `PATH`, or paths) over a writer thread.
     fn terminal_router(path: &Path, claude_program: &str, omp_program: &str) -> Router {
+        let state = state_with_writer_at(path, None);
         router(AppState {
-            terminals: Terminals::start(TerminalConfig {
-                claude_program: claude_program.to_string(),
-                omp_program: omp_program.to_string(),
-            }),
-            ..state_with_writer_at(path, None)
+            terminals: Terminals::start(
+                TerminalConfig {
+                    claude_program: claude_program.to_string(),
+                    omp_program: omp_program.to_string(),
+                    ..terminal_config()
+                },
+                state.writer.clone(),
+            ),
+            ..state
         })
     }
 

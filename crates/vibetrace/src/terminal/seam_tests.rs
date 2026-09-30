@@ -52,6 +52,10 @@ struct Server {
     /// The task running [`api::serve`]: it ends once the server has
     /// stopped and closed every Terminal.
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// Where the fake Claude Code / oh-my-pi programs' runtime state files
+    /// are looked for.
+    claude_state_dir: PathBuf,
+    omp_state_dir: PathBuf,
     _temp: tempfile::TempDir,
 }
 
@@ -61,6 +65,10 @@ impl Server {
         let db_path = temp.path().join("archive.db");
         let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let claude_state_dir = temp.path().join("claude-sessions");
+        let omp_state_dir = temp.path().join("omp-terminal-sessions");
+        std::fs::create_dir_all(&claude_state_dir).unwrap();
+        std::fs::create_dir_all(&omp_state_dir).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -79,13 +87,19 @@ impl Server {
             prices: None,
             changes: tokio::sync::broadcast::channel(16).0,
             shutdown: shutdown_rx,
-            writer: request_tx,
+            writer: request_tx.clone(),
             token: std::sync::Arc::new(TOKEN.to_string()),
             port,
-            terminals: Terminals::start(TerminalConfig {
-                claude_program: claude_program.to_string(),
-                omp_program: omp_program.to_string(),
-            }),
+            terminals: Terminals::start(
+                TerminalConfig {
+                    claude_program: claude_program.to_string(),
+                    omp_program: omp_program.to_string(),
+                    claude_state_dir: claude_state_dir.clone(),
+                    omp_state_dir: omp_state_dir.clone(),
+                    poll_interval: Duration::from_millis(50),
+                },
+                request_tx.clone(),
+            ),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));
@@ -98,6 +112,8 @@ impl Server {
             router,
             shutdown: shutdown_tx,
             serving,
+            claude_state_dir,
+            omp_state_dir,
             _temp: temp,
         };
         let (status, body) = server
@@ -809,4 +825,319 @@ async fn the_upgrade_of_an_unknown_terminal_is_a_404() {
         .await;
 
     assert_eq!(refused_with(result), StatusCode::NOT_FOUND);
+}
+
+/// The process id and tty device path a `pid-tty-and-cat.sh` fake program
+/// printed.
+async fn read_pid_and_tty(ws: &mut Ws) -> (u32, String) {
+    let mut output = String::new();
+    loop {
+        if let Some((_, after_tty)) = output.split_once("tty:/dev/")
+            && let Some((tty, _)) = after_tty.split_once(['\r', '\n'])
+        {
+            let pid = output
+                .split_once("pid:")
+                .and_then(|(_, rest)| rest.split_once(['\r', '\n']))
+                .and_then(|(pid, _)| pid.parse().ok())
+                .expect("a process id");
+            return (pid, format!("/dev/{tty}"));
+        }
+        if let Message::Binary(bytes) = next_message(ws).await {
+            output.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+}
+
+/// The name of a tty's oh-my-pi state file, spelled out from the spec:
+/// the device path without `/dev/`, `/` replaced by `-`.
+fn omp_state_name(device: &str) -> String {
+    device.strip_prefix("/dev/").unwrap().replace('/', "-")
+}
+
+impl Server {
+    /// Writes Claude Code's state file for process `pid`.
+    fn write_claude_state(&self, pid: u32, session_id: &str) -> PathBuf {
+        let path = self.claude_state_dir.join(format!("{pid}.json"));
+        std::fs::write(
+            &path,
+            json!({ "pid": pid, "sessionId": session_id, "cwd": self.project_root, "status": "idle" })
+                .to_string(),
+        )
+        .unwrap();
+        path
+    }
+
+    /// Writes oh-my-pi's state file for the terminal `device`, naming the
+    /// (not necessarily existing) session file of `session_id`.
+    fn write_omp_state(&self, device: &str, session_id: &str) -> PathBuf {
+        let path = self.omp_state_dir.join(omp_state_name(device));
+        std::fs::write(
+            &path,
+            format!(
+                "{root}\n{root}/.omp/sessions/2026-09-30T08-00-00-000Z_{session_id}.jsonl\nextra line\n",
+                root = self.project_root
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    async fn terminal_row(&self, terminal_id: &str) -> Value {
+        let (status, row) = self.get(&format!("/api/terminals/{terminal_id}")).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        row
+    }
+
+    /// The `launched_sessions` rows as `(source, session_id, requested_model,
+    /// name)`, ordered by session id.
+    fn launched_rows(&self) -> Vec<(String, String, Option<String>, Option<String>)> {
+        let conn = Connection::open(&self.db_path).unwrap();
+        conn.prepare(
+            "SELECT source, session_id, requested_model, name FROM launched_sessions ORDER BY session_id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+}
+
+/// Waits for a `terminal-change` event of `terminal_id`.
+async fn expect_terminal_change(events: &mut Body, terminal_id: &str) {
+    assert_eq!(
+        next_event(events).await.1["terminal_id"],
+        terminal_id,
+        "a terminal-change event of the Terminal"
+    );
+}
+
+/// Asserts that no event arrives for a moment.
+async fn expect_no_event(events: &mut Body) {
+    let more = tokio::time::timeout(Duration::from_millis(600), next_event(events)).await;
+    assert!(more.is_err(), "unexpected event {more:?}");
+}
+
+#[tokio::test]
+async fn a_claude_code_state_file_moves_the_terminal_to_its_new_session() {
+    let server = Server::start("/bin/cat", &fixture_script("pid-and-cat.sh")).await;
+    let mut events = server.events().await;
+    let id = server
+        .launch("claude-code", json!({ "model": "opus", "name": "first" }))
+        .await;
+    expect_terminal_change(&mut events, &id).await;
+    let mut ws = server.connect(&id).await;
+    let pid = read_pid(&mut ws).await;
+    let first = server.terminal_row(&id).await["current_session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A state file naming the session it already runs changes nothing.
+    server.write_claude_state(pid, &first);
+    expect_no_event(&mut events).await;
+    assert_eq!(
+        server.terminal_row(&id).await["previous_sessions"],
+        json!([])
+    );
+
+    // `/clear`: the state file names another session.
+    server.write_claude_state(pid, "after-clear");
+    expect_terminal_change(&mut events, &id).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], "after-clear");
+    assert_eq!(row["previous_sessions"], json!([first]));
+
+    // Again: most recent first.
+    server.write_claude_state(pid, "after-second-clear");
+    expect_terminal_change(&mut events, &id).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], "after-second-clear");
+    assert_eq!(row["previous_sessions"], json!(["after-clear", first]));
+
+    // Back to an earlier session: it is not listed twice.
+    server.write_claude_state(pid, &first);
+    expect_terminal_change(&mut events, &id).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], first.as_str());
+    assert_eq!(
+        row["previous_sessions"],
+        json!(["after-second-clear", "after-clear"])
+    );
+
+    // Every session the Terminal ran is a Launched session; the requested
+    // model and name belong to the first one only.
+    let mut expected = vec![
+        (
+            "claude-code".to_string(),
+            first.clone(),
+            Some("opus".to_string()),
+            Some("first".to_string()),
+        ),
+        (
+            "claude-code".to_string(),
+            "after-clear".to_string(),
+            None,
+            None,
+        ),
+        (
+            "claude-code".to_string(),
+            "after-second-clear".to_string(),
+            None,
+            None,
+        ),
+    ];
+    expected.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(server.launched_rows(), expected);
+}
+
+#[tokio::test]
+async fn an_oh_my_pi_state_file_attaches_the_first_session_with_the_launch_model_and_name() {
+    let server = Server::start(&fixture_script("pid-tty-and-cat.sh"), "/bin/cat").await;
+    let mut events = server.events().await;
+    let id = server
+        .launch("omp", json!({ "model": "opus", "name": "my session" }))
+        .await;
+    expect_terminal_change(&mut events, &id).await;
+    let mut ws = server.connect(&id).await;
+    let (_, tty) = read_pid_and_tty(&mut ws).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], Value::Null);
+    assert!(server.launched_rows().is_empty());
+
+    server.write_omp_state(&tty, "omp-first");
+
+    expect_terminal_change(&mut events, &id).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], "omp-first");
+    assert_eq!(row["previous_sessions"], json!([]));
+    assert_eq!(
+        server.launched_rows(),
+        [(
+            "omp".to_string(),
+            "omp-first".to_string(),
+            Some("opus".to_string()),
+            Some("my session".to_string())
+        )]
+    );
+
+    // After a clear, the new session carries neither model nor name.
+    server.write_omp_state(&tty, "omp-second");
+    expect_terminal_change(&mut events, &id).await;
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], "omp-second");
+    assert_eq!(row["previous_sessions"], json!(["omp-first"]));
+    assert_eq!(
+        server.launched_rows(),
+        [
+            (
+                "omp".to_string(),
+                "omp-first".to_string(),
+                Some("opus".to_string()),
+                Some("my session".to_string())
+            ),
+            ("omp".to_string(), "omp-second".to_string(), None, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_session_a_terminal_ran_is_launched_once_it_is_indexed() {
+    let server = Server::start(&fixture_script("pid-tty-and-cat.sh"), "/bin/cat").await;
+    let mut events = server.events().await;
+    let id = server.launch("omp", json!({ "name": "named" })).await;
+    expect_terminal_change(&mut events, &id).await;
+    let mut ws = server.connect(&id).await;
+    let (_, tty) = read_pid_and_tty(&mut ws).await;
+
+    server.write_omp_state(&tty, "omp-first");
+    expect_terminal_change(&mut events, &id).await;
+    archive_session(&server, "omp", "omp-first");
+
+    let (status, list) = server.get("/api/sessions").await;
+    assert_eq!(status, StatusCode::OK);
+    let row = &list.as_array().unwrap()[0];
+    assert_eq!(row["session_id"], "omp-first");
+    assert_eq!(row["launched"], true);
+    assert_eq!(row["name"], "named");
+}
+
+#[tokio::test]
+async fn a_state_file_older_than_the_program_is_ignored() {
+    let server = Server::start(
+        &fixture_script("pid-tty-and-cat.sh"),
+        &fixture_script("pid-and-cat.sh"),
+    )
+    .await;
+    let mut events = server.events().await;
+    let omp = server.launch("omp", json!({})).await;
+    expect_terminal_change(&mut events, &omp).await;
+    let claude = server.launch("claude-code", json!({})).await;
+    expect_terminal_change(&mut events, &claude).await;
+    let mut omp_ws = server.connect(&omp).await;
+    let mut claude_ws = server.connect(&claude).await;
+    let (_, tty) = read_pid_and_tty(&mut omp_ws).await;
+    let claude_pid = read_pid(&mut claude_ws).await;
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+
+    // Files left by an earlier process with the same pid or tty.
+    let omp_file = server.write_omp_state(&tty, "stale-omp");
+    std::fs::File::options()
+        .write(true)
+        .open(&omp_file)
+        .unwrap()
+        .set_modified(an_hour_ago)
+        .unwrap();
+    let claude_file = server.write_claude_state(claude_pid, "stale-claude");
+    std::fs::File::options()
+        .write(true)
+        .open(&claude_file)
+        .unwrap()
+        .set_modified(an_hour_ago)
+        .unwrap();
+
+    expect_no_event(&mut events).await;
+    let row = server.terminal_row(&omp).await;
+    assert_eq!(row["current_session"], Value::Null);
+    let previous_claude_session = server.terminal_row(&claude).await;
+    assert_ne!(previous_claude_session["current_session"], "stale-claude");
+    assert!(
+        server
+            .launched_rows()
+            .iter()
+            .all(|(_, session_id, _, _)| !session_id.starts_with("stale-")),
+        "{:?}",
+        server.launched_rows()
+    );
+
+    // The same file, written now, is ours.
+    server.write_omp_state(&tty, "fresh-omp");
+    expect_terminal_change(&mut events, &omp).await;
+    assert_eq!(
+        server.terminal_row(&omp).await["current_session"],
+        "fresh-omp"
+    );
+}
+
+#[tokio::test]
+async fn unreadable_state_files_leave_the_terminal_without_a_new_session() {
+    let server = Server::start(&fixture_script("pid-tty-and-cat.sh"), "/bin/cat").await;
+    let mut events = server.events().await;
+    let id = server.launch("omp", json!({})).await;
+    expect_terminal_change(&mut events, &id).await;
+    let mut ws = server.connect(&id).await;
+    let (_, tty) = read_pid_and_tty(&mut ws).await;
+
+    for contents in ["", "/work/only-one-line", "/work\n/s/no-underscore.jsonl\n"] {
+        std::fs::write(server.omp_state_dir.join(omp_state_name(&tty)), contents).unwrap();
+        expect_no_event(&mut events).await;
+    }
+
+    assert_eq!(
+        server.terminal_row(&id).await["current_session"],
+        Value::Null
+    );
+    assert!(server.launched_rows().is_empty());
 }

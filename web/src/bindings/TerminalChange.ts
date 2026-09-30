@@ -3,6 +3,7 @@
 /**
  * A [`terminal::TerminalChange`] as the `terminal-change` SSE event's
  * `data`: `{"terminal_id": ..., "project_id": ...}`, sent when a Terminal
- * is opened, closed or exits. Exported to TypeScript as `TerminalChange`.
+ * is opened, closed or exits, or when its current session changes.
+ * Exported to TypeScript as `TerminalChange`.
  */
 export type TerminalChange = { terminal_id: string, project_id: number, };
