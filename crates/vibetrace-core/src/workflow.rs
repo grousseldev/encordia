@@ -8,6 +8,7 @@
 //! its position (serde-saphyr's [`Spanned`]), and keys, types and values
 //! are then checked by hand, one error per occurrence.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::Deserialize;
@@ -106,8 +107,9 @@ pub fn is_valid_id(id: &str) -> bool {
 
 /// Validates a template's text. A template with any error is invalid as a
 /// whole: the result is the template, or every error, sorted by line with
-/// the errors that have no line last.
-pub fn check(text: &str) -> Result<Template, Vec<TemplateError>> {
+/// the errors that have no line last. `skills` is the set of skill names
+/// the repository has: this module never touches the disk.
+pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<TemplateError>> {
     let options = serde_saphyr::options! { strict_booleans: true };
     let root = match serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options) {
         Ok(root) => root,
@@ -123,7 +125,7 @@ pub fn check(text: &str) -> Result<Template, Vec<TemplateError>> {
     };
 
     let mut checker = Checker::default();
-    let template = checker.template(&root);
+    let template = checker.template(&root, skills);
     let mut errors = checker.errors;
     match template {
         Some(template) if errors.is_empty() => Ok(template),
@@ -266,6 +268,32 @@ struct Scope {
     line: Option<u32>,
 }
 
+/// A name written in a list (or as `for_each`) and the line it is on.
+struct Located {
+    name: String,
+    line: Option<u32>,
+}
+
+/// Where a valid step's references sit, for the checks across steps.
+struct Refs {
+    needs: Vec<Located>,
+    skills: Vec<Located>,
+    for_each: Option<Located>,
+}
+
+/// What the cross-step checks need to know of one entry of `steps`.
+struct Parsed {
+    /// `step "id"` (or `step #n`), as in the step's own messages.
+    label: String,
+    line: Option<u32>,
+    /// The id when it follows the id rule, even if the step has other
+    /// errors: such a step is still a reference target.
+    id: Option<String>,
+    /// The step, when it has no error of its own; its references are only
+    /// checked then.
+    step: Option<(Step, Refs)>,
+}
+
 #[derive(Default)]
 struct Checker {
     errors: Vec<TemplateError>,
@@ -276,7 +304,7 @@ impl Checker {
         self.errors.push(TemplateError { line, message });
     }
 
-    fn template(&mut self, root: &Spanned<Node>) -> Option<Template> {
+    fn template(&mut self, root: &Spanned<Node>, skills: &HashSet<String>) -> Option<Template> {
         let Node::Map(entries) = &root.value else {
             self.error(
                 line_of(&root.referenced),
@@ -338,11 +366,17 @@ impl Checker {
             },
         };
 
-        let steps = self.steps(entries);
+        let parsed = self.steps(entries);
+        self.references(&parsed, skills);
+        self.cycles(&parsed);
+        let steps = parsed
+            .into_iter()
+            .filter_map(|parsed| parsed.step.map(|(step, _)| step))
+            .collect();
         Some(Template { description, steps })
     }
 
-    fn steps(&mut self, entries: &[Entry]) -> Vec<Step> {
+    fn steps(&mut self, entries: &[Entry]) -> Vec<Parsed> {
         let Some(entry) = find(entries, "steps") else {
             self.error(None, "missing required key \"steps\"".to_string());
             return Vec::new();
@@ -364,13 +398,13 @@ impl Checker {
         items
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| self.step(index + 1, item))
+            .map(|(index, item)| self.step(index + 1, item))
             .collect()
     }
 
     /// One step. Every field is checked even when an earlier one failed;
-    /// the step itself is returned only when it has no error.
-    fn step(&mut self, number: usize, node: &Spanned<Node>) -> Option<Step> {
+    /// the step itself is kept only when it has no error.
+    fn step(&mut self, number: usize, node: &Spanned<Node>) -> Parsed {
         let line = line_of(&node.referenced);
         let Node::Map(entries) = &node.value else {
             self.error(
@@ -380,7 +414,12 @@ impl Checker {
                     describe(&node.value)
                 ),
             );
-            return None;
+            return Parsed {
+                label: format!("step #{number}"),
+                line,
+                id: None,
+                step: None,
+            };
         };
 
         let label = match find(entries, "id").map(|entry| &entry.value.value) {
@@ -417,19 +456,67 @@ impl Checker {
         let for_each = self.optional_text(entries, "for_each", &scope);
         let deliverable = self.optional_text(entries, "deliverable", &scope);
 
-        Some(Step {
-            id: id?,
-            source: source?,
-            model: model?,
-            effort: effort?,
-            interactive: interactive?,
-            gate: gate?,
-            skills: skills?,
-            needs: needs?,
-            for_each: for_each?,
-            prompt: prompt?,
-            deliverable: deliverable?,
-        })
+        let for_each_line = find(entries, "for_each").and_then(|e| line_of(&e.value.referenced));
+        let step = match (
+            id.clone(),
+            source,
+            model,
+            effort,
+            interactive,
+            gate,
+            skills,
+            needs,
+            for_each,
+            prompt,
+            deliverable,
+        ) {
+            (
+                Some(id),
+                Some(source),
+                Some(model),
+                Some(effort),
+                Some(interactive),
+                Some(gate),
+                Some(skills),
+                Some(needs),
+                Some(for_each),
+                Some(prompt),
+                Some(deliverable),
+            ) => {
+                let names = |located: &[Located]| -> Vec<String> {
+                    located.iter().map(|item| item.name.clone()).collect()
+                };
+                let step = Step {
+                    id,
+                    source,
+                    model,
+                    effort,
+                    interactive,
+                    gate,
+                    skills: names(&skills),
+                    needs: names(&needs),
+                    for_each: for_each.clone(),
+                    prompt,
+                    deliverable,
+                };
+                let refs = Refs {
+                    needs,
+                    skills,
+                    for_each: for_each.map(|name| Located {
+                        name,
+                        line: for_each_line,
+                    }),
+                };
+                Some((step, refs))
+            }
+            _ => None,
+        };
+        Parsed {
+            label: scope.label,
+            line,
+            id,
+            step,
+        }
     }
 
     /// Reports `id` when it does not follow the id rule.
@@ -569,7 +656,7 @@ impl Checker {
 
     /// An optional list of non-empty strings, empty when absent. Every bad
     /// item is reported at its own line.
-    fn list(&mut self, entries: &[Entry], key: &str, scope: &Scope) -> Option<Vec<String>> {
+    fn list(&mut self, entries: &[Entry], key: &str, scope: &Scope) -> Option<Vec<Located>> {
         let Some(entry) = find(entries, key) else {
             return Some(Vec::new());
         };
@@ -582,7 +669,7 @@ impl Checker {
         for item in items {
             let line = line_of(&item.referenced);
             match text_of(&item.value) {
-                Some(text) if !text.trim().is_empty() => values.push(text),
+                Some(text) if !text.trim().is_empty() => values.push(Located { name: text, line }),
                 Some(_) => {
                     valid = false;
                     self.error(
@@ -607,12 +694,279 @@ impl Checker {
     }
 }
 
+impl Checker {
+    /// The checks that need the other steps or the repository's skills:
+    /// duplicate ids, unknown or repeated names in `needs`, `for_each` and
+    /// `skills`, `for_each` missing from `needs`.
+    fn references(&mut self, steps: &[Parsed], skills: &HashSet<String>) {
+        let mut ids: HashMap<String, Option<u32>> = HashMap::new();
+        for parsed in steps {
+            let Some(id) = &parsed.id else { continue };
+            match ids.get(id) {
+                Some(Some(first)) => self.error(
+                    parsed.line,
+                    format!(
+                        "{}: duplicate step id, already used at line {first}",
+                        parsed.label
+                    ),
+                ),
+                Some(None) => {
+                    self.error(parsed.line, format!("{}: duplicate step id", parsed.label))
+                }
+                None => {
+                    ids.insert(id.clone(), parsed.line);
+                }
+            }
+        }
+
+        for parsed in steps {
+            let Some((step, refs)) = &parsed.step else {
+                continue;
+            };
+            let label = &parsed.label;
+
+            let mut seen = HashSet::new();
+            for need in &refs.needs {
+                if !seen.insert(need.name.clone()) {
+                    self.error(
+                        need.line,
+                        format!("{label}: \"needs\" lists {:?} twice", need.name),
+                    );
+                } else if !ids.contains_key(&need.name) {
+                    self.error(
+                        need.line,
+                        format!(
+                            "{label}: \"needs\" names {:?}, which is not a step",
+                            need.name
+                        ),
+                    );
+                }
+            }
+
+            if let Some(for_each) = &refs.for_each {
+                if !ids.contains_key(&for_each.name) {
+                    self.error(
+                        for_each.line,
+                        format!(
+                            "{label}: \"for_each\" names {:?}, which is not a step",
+                            for_each.name
+                        ),
+                    );
+                } else if !step.needs.contains(&for_each.name) {
+                    self.error(
+                        for_each.line,
+                        format!(
+                            "{label}: \"for_each\" names {:?}, which must also be listed in \"needs\"",
+                            for_each.name
+                        ),
+                    );
+                }
+            }
+
+            let mut seen = HashSet::new();
+            for skill in &refs.skills {
+                if !seen.insert(skill.name.clone()) {
+                    self.error(
+                        skill.line,
+                        format!("{label}: \"skills\" lists {:?} twice", skill.name),
+                    );
+                } else if !skills.contains(&skill.name) {
+                    self.error(
+                        skill.line,
+                        format!(
+                            "{label}: skill {:?} not found in .agents/skills/ or .claude/skills/",
+                            skill.name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// One error per dependency cycle among the steps that parsed, naming
+    /// its steps from the first of them in template order.
+    fn cycles(&mut self, steps: &[Parsed]) {
+        let nodes: Vec<&Parsed> = steps.iter().filter(|p| p.step.is_some()).collect();
+        let mut index_of: HashMap<String, usize> = HashMap::new();
+        for (index, parsed) in nodes.iter().enumerate() {
+            if let Some((step, _)) = &parsed.step {
+                index_of.entry(step.id.clone()).or_insert(index);
+            }
+        }
+        let edges: Vec<Vec<usize>> = nodes
+            .iter()
+            .map(|parsed| {
+                let mut targets = Vec::new();
+                if let Some((step, _)) = &parsed.step {
+                    for need in &step.needs {
+                        if let Some(target) = index_of.get(need)
+                            && !targets.contains(target)
+                        {
+                            targets.push(*target);
+                        }
+                    }
+                }
+                targets
+            })
+            .collect();
+
+        let mut search = CycleSearch {
+            edges,
+            state: vec![Visit::New; nodes.len()],
+            stack: Vec::new(),
+            cycles: Vec::new(),
+        };
+        for start in 0..nodes.len() {
+            search.visit(start);
+        }
+
+        for mut cycle in search.cycles {
+            let first = cycle.iter().enumerate().min_by_key(|(_, node)| **node);
+            if let Some((position, _)) = first {
+                cycle.rotate_left(position);
+            }
+            let mut names: Vec<String> = cycle
+                .iter()
+                .map(|node| nodes[*node].id.clone().unwrap_or_default())
+                .collect();
+            names.push(names[0].clone());
+            self.error(
+                nodes[cycle[0]].line,
+                format!(
+                    "dependency cycle: {} (each step needs the next one)",
+                    names.join(" -> ")
+                ),
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Visit {
+    New,
+    OnStack,
+    Done,
+}
+
+/// Depth-first search for the cycles of the `needs` graph: each edge back
+/// to a step still on the stack closes one cycle.
+struct CycleSearch {
+    edges: Vec<Vec<usize>>,
+    state: Vec<Visit>,
+    stack: Vec<usize>,
+    cycles: Vec<Vec<usize>>,
+}
+
+impl CycleSearch {
+    fn visit(&mut self, node: usize) {
+        if self.state[node] != Visit::New {
+            return;
+        }
+        self.state[node] = Visit::OnStack;
+        self.stack.push(node);
+        for target in self.edges[node].clone() {
+            match self.state[target] {
+                Visit::New => self.visit(target),
+                Visit::OnStack => {
+                    if let Some(from) = self.stack.iter().position(|n| *n == target) {
+                        self.cycles.push(self.stack[from..].to_vec());
+                    }
+                }
+                Visit::Done => {}
+            }
+        }
+        self.stack.pop();
+        self.state[node] = Visit::Done;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn errors_of(text: &str) -> Vec<TemplateError> {
-        check(text).unwrap_err()
+        check(text, &HashSet::new()).unwrap_err()
+    }
+
+    /// A step with every required key valid; `extra` adds lines to it.
+    fn step(id: &str, extra: &str) -> String {
+        let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+        format!(
+            "  - id: {id}\n{extra}    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n"
+        )
+    }
+
+    fn template_of(steps: &[String]) -> String {
+        format!("version: 1\nsteps:\n{}", steps.concat())
+    }
+
+    fn messages(errors: &[TemplateError]) -> Vec<String> {
+        errors
+            .iter()
+            .map(|error| match error.line {
+                Some(line) => format!("{line}: {}", error.message),
+                None => error.message.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn several_cycles_are_reported_separately_each_at_its_first_step_in_template_order() {
+        // b -> c -> b, then a -> a (a needs itself), then d -> e -> f -> d.
+        let text = template_of(&[
+            step("b", "needs: [c]"),
+            step("c", "needs: [b]"),
+            step("a", "needs: [a]"),
+            step("f", "needs: [d]"),
+            step("d", "needs: [e]"),
+            step("e", "needs: [f]"),
+        ]);
+        let errors = errors_of(&text);
+
+        let cycles: Vec<&TemplateError> = errors
+            .iter()
+            .filter(|error| error.message.contains("cycle"))
+            .collect();
+        assert_eq!(cycles.len(), 3, "{errors:?}");
+        assert_eq!(cycles[0].line, Some(3), "{cycles:?}");
+        assert!(cycles[0].message.contains("b -> c -> b"), "{cycles:?}");
+        assert_eq!(cycles[1].line, Some(17), "{cycles:?}");
+        assert!(cycles[1].message.contains("a -> a"), "{cycles:?}");
+        // Named from the first of its steps in template order: f, not d.
+        assert_eq!(cycles[2].line, Some(24), "{cycles:?}");
+        assert!(cycles[2].message.contains("f -> d -> e -> f"), "{cycles:?}");
+    }
+
+    #[test]
+    fn a_step_with_errors_still_provides_its_id_and_does_not_hide_reference_errors_elsewhere() {
+        let text = template_of(&[
+            // Bad effort, but a valid id: `b` may need it.
+            step("a", "effort: nope").replace("    effort: low\n", ""),
+            step("b", "needs: [a, ghost]"),
+        ]);
+        let errors = errors_of(&text);
+
+        let found = messages(&errors);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("unknown effort"), "{found:?}");
+        assert!(
+            found[1].contains("ghost") && !found[1].contains("\"a\""),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_with_an_invalid_id_does_not_provide_a_reference_target() {
+        let text = template_of(&[step("Bad Id", ""), step("b", "needs: [\"Bad Id\"]")]);
+        let errors = errors_of(&text);
+
+        let found = messages(&errors);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("malformed id"), "{found:?}");
+        assert!(
+            found[1].contains("\"Bad Id\"") && found[1].contains("not a step"),
+            "{found:?}"
+        );
     }
 
     #[test]
@@ -686,7 +1040,7 @@ steps:
     interactive: false
     prompt: Do it.
 ";
-        let template = check(text).unwrap();
+        let template = check(text, &HashSet::new()).unwrap();
 
         assert_eq!(template.description, None);
         assert_eq!(

@@ -3,6 +3,7 @@
 //! `vibetrace_core::workflow` on each, and renders `template check`'s
 //! report.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,9 @@ use vibetrace_core::workflow::{self, Template, TemplateError};
 
 /// Where a repository keeps its templates, relative to its root.
 const WORKFLOWS_DIR: &str = ".vibetrace/workflows";
+
+/// Where a repository keeps its skills, relative to its root.
+const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
 /// One template file, read and validated.
 pub struct TemplateReport {
@@ -30,23 +34,25 @@ pub struct CheckOutcome {
 /// `template check [--project <dir>] [<file>]`. `cwd` is the directory the
 /// command runs in. Errors (nothing to check, a missing file) are for the
 /// caller to print; a template with errors is not one: it is part of the
-/// outcome.
+/// outcome. Templates (unless `<file>` is given) and skills both come from
+/// the repository directory.
 pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Result<CheckOutcome> {
-    let reports = match file {
-        Some(file) => {
-            fs::metadata(&file).with_context(|| format!("cannot find {}", file.display()))?;
-            vec![check_file(&file)]
-        }
+    if let Some(file) = &file {
+        fs::metadata(file).with_context(|| format!("cannot find {}", file.display()))?;
+    }
+    let repo = match project {
+        Some(project) => project,
+        None => working_tree_root(cwd).with_context(|| {
+            format!(
+                "{} is not inside a git working tree; pass --project <dir>",
+                cwd.display()
+            )
+        })?,
+    };
+    let skills = list_skills(&repo)?;
+    let files = match file {
+        Some(file) => vec![file],
         None => {
-            let repo = match project {
-                Some(project) => project,
-                None => working_tree_root(cwd).with_context(|| {
-                    format!(
-                        "{} is not inside a git working tree; pass --project <dir>",
-                        cwd.display()
-                    )
-                })?,
-            };
             let files = list_files(&repo)?;
             if files.is_empty() {
                 bail!(
@@ -54,13 +60,42 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
                     repo.join(WORKFLOWS_DIR).display()
                 );
             }
-            files.iter().map(|path| check_file(path)).collect()
+            files
         }
     };
+    let reports: Vec<TemplateReport> = files.iter().map(|path| check_file(path, &skills)).collect();
     Ok(CheckOutcome {
         output: render(&reports),
         all_valid: reports.iter().all(|report| report.result.is_ok()),
     })
+}
+
+/// The names of the repository's skills: the directories of
+/// `.agents/skills/` and `.claude/skills/` holding a `SKILL.md`. Names
+/// are only compared, never turned back into a path.
+fn list_skills(repo: &Path) -> Result<HashSet<String>> {
+    let mut skills = HashSet::new();
+    for location in SKILLS_DIRS {
+        let dir = repo.join(location);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(err).with_context(|| format!("cannot read {}", dir.display()));
+            }
+        };
+        for entry in entries {
+            let path = entry
+                .with_context(|| format!("cannot read {}", dir.display()))?
+                .path();
+            if path.join("SKILL.md").is_file()
+                && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            {
+                skills.insert(name.to_string());
+            }
+        }
+    }
+    Ok(skills)
 }
 
 /// The root of the working tree holding `cwd`: the nearest ancestor
@@ -98,14 +133,14 @@ fn list_files(repo: &Path) -> Result<Vec<PathBuf>> {
 /// follow the step id rule, otherwise the template is invalid (its other
 /// errors are still reported). A file that cannot be read is invalid with
 /// one error without a line.
-fn check_file(path: &Path) -> TemplateReport {
+fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
     let name = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let result = match fs::read_to_string(path) {
         Ok(text) => {
-            let result = workflow::check(&text);
+            let result = workflow::check(&text, skills);
             if workflow::is_valid_id(&name) {
                 result
             } else {

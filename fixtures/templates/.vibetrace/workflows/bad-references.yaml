@@ -1,0 +1,44 @@
+version: 1
+description: Errors about ids and references
+steps:
+  - id: first
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: first
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: second
+    needs: [first, first, ghost]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: third
+    needs: [first]
+    for_each: phantom
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: fourth
+    for_each: first
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: fifth
+    skills: [grilling, grilling]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.

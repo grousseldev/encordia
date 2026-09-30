@@ -1,0 +1,52 @@
+version: 1
+description: Dependency cycles
+steps:
+  - id: a
+    needs: [c]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: b
+    needs: [a]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: c
+    needs: [b]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: d
+    needs: [d]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: e
+    needs: [f]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: f
+    needs: [e]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: g
+    needs: [a]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
