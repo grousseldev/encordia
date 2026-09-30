@@ -1,0 +1,148 @@
+version: 1
+description: Develop one feature from idea to PR (the /feature workflow)
+steps:
+  - id: preflight
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    prompt: |
+      Run the preflight of the /feature workflow and report it in one short
+      list. Check that docs/agents/issue-tracker.md exists; that
+      .agents/skills/ holds grilling, domain-modeling, tdd and code-review;
+      that the working tree is clean, on main and up to date with
+      origin/main; and that cargo test passes on main, so later failures are
+      ours. If a check fails, stop and say what is missing and how to fix it.
+    deliverable: |
+      The preflight report: one line per check with its result, and the
+      failing checks with their fix, if any.
+
+  - id: grill
+    needs: [preflight]
+    source: claude-code
+    model: claude-opus-5-5
+    effort: high
+    skills: [grilling, domain-modeling]
+    interactive: true
+    gate: true
+    prompt: |
+      Grill the maintainer on the feature idea, then record what you learn.
+      Read docs/besoin-fonctionnel.md, docs/architecture.md and
+      docs/roadmap.md first: the feature must fit a milestone or explicitly
+      say it changes the plan. Settle which milestone it belongs to and what
+      is out of scope, which SourceAdapter and model types it touches, the
+      test seams (prefer the existing ones: the inspect CLI output and insta
+      snapshots on fixtures/), and whether a new crate is needed. Record new
+      terms in CONTEXT.md and decisions in docs/adr/.
+    deliverable: |
+      Every decision taken: the milestone, the scope and what is out of it,
+      the touched types, the test seams, whether a new crate is needed, and
+      the terms and ADRs recorded.
+
+  - id: spec
+    needs: [grill]
+    source: claude-code
+    model: claude-opus-5-5
+    effort: high
+    skills: [to-spec]
+    interactive: false
+    gate: true
+    prompt: |
+      Write the spec of the feature as a GitHub issue, following the to-spec
+      skill. There is no conversation to synthesise: work from the grill
+      deliverable, CONTEXT.md and docs/adr/. Label the issue enhancement and
+      ready-for-agent.
+    deliverable: The spec issue number and its link.
+
+  - id: tickets
+    needs: [spec]
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    skills: [to-tickets]
+    interactive: true
+    gate: true
+    prompt: |
+      Split the spec issue into tickets, following the to-tickets skill. Each
+      ticket must keep cargo fmt, clippy and the tests green on its own.
+      Create the tickets as GitHub sub-issues of the spec when possible. Run
+      the skill's quiz with the maintainer on the proposed breakdown.
+    deliverable: |
+      The ticket numbers, one per line, in dependency order.
+
+  - id: branch
+    needs: [spec]
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    prompt: |
+      Create the feature branch from an up-to-date main:
+      git switch -c feat/<spec-number>-<slug>.
+    deliverable: The branch name.
+
+  - id: implement
+    needs: [tickets, branch]
+    for_each: tickets
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    skills: [implement, tdd]
+    interactive: false
+    gate: true
+    prompt: |
+      Implement one ticket on the feature branch, following the implement
+      skill and the tdd skill. Red first: write the failing test at the seam
+      chosen in the spec, run it and show the failure. Green: the minimal
+      code that passes, respecting the CLAUDE.md Rust rules. Then run cargo
+      fmt, cargo clippy --all-targets -- -D warnings and cargo test (and
+      npm run lint and npm run build in web/ if it changed). Commit on the
+      branch, Conventional Commits, Refs #<ticket>.
+    deliverable: |
+      A recap of what changed (files, key functions), the commit, and the
+      new snapshots to accept, if any.
+
+  - id: review
+    needs: [implement]
+    source: claude-code
+    model: claude-opus-5-5
+    effort: high
+    skills: [code-review]
+    interactive: true
+    gate: true
+    prompt: |
+      Review the work of the whole branch against main, with the spec issue
+      as the spec source, following the code-review skill. Present both
+      axes. For each finding, propose a fix and ask; apply only the accepted
+      ones, each as its own commit, checks re-run. Then give the maintainer a
+      short manual test checklist (3 to 6 steps, each a copy-pastable action
+      and its expected result).
+    deliverable: |
+      The accepted fixes and their commits, and the manual test checklist.
+
+  - id: pr
+    needs: [review]
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: true
+    prompt: |
+      Ask the maintainer before pushing. Then git push -u origin HEAD and
+      open the PR with gh pr create: a Conventional Commits style title; a
+      body with the summary, Closes #<ticket> for each ticket, Refs #<spec>
+      and the test plan (the manual checklist as a task list). Report the CI
+      status. The maintainer merges; never enable auto-merge.
+    deliverable: The PR link and its CI status.
+
+  - id: wrap-up
+    needs: [pr]
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: true
+    prompt: |
+      After the merge: if the feature completes a milestone item, propose the
+      checkbox update in docs/roadmap.md. Close the spec issue only when all
+      its tickets are closed, and only after asking.
+    deliverable: |
+      What was updated (roadmap, spec issue), or that nothing was.
