@@ -8,7 +8,8 @@
 //! - unknown fields are ignored (serde's default behaviour),
 //! - unknown line types, message roles and content blocks fall into an
 //!   `Unknown`/`Other` variant thanks to `#[serde(other)]` instead of
-//!   failing.
+//!   failing; a content block without `type`, or missing a field its
+//!   variant requires, also becomes `Other` (see `lenient_blocks`).
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -100,6 +101,7 @@ pub struct RawUserMessage {
 #[serde(untagged)]
 pub enum RawContent {
     Text(String),
+    #[serde(deserialize_with = "lenient_blocks")]
     Blocks(Vec<RawBlock>),
 }
 
@@ -114,7 +116,7 @@ impl Default for RawContent {
 pub struct RawAssistantMessage {
     pub provider: Option<String>,
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_blocks")]
     pub content: Vec<RawBlock>,
     pub usage: Option<RawUsage>,
     pub stop_reason: Option<String>,
@@ -163,6 +165,20 @@ pub enum RawBlock {
     /// "image", ... (not needed yet).
     #[serde(other)]
     Other,
+}
+
+/// Reads a `content[]` list block by block: a block that does not fit
+/// `RawBlock` (no `type`, or a known `type` missing a required field)
+/// becomes `RawBlock::Other` instead of failing the whole line (issue #62).
+fn lenient_blocks<'de, D>(deserializer: D) -> Result<Vec<RawBlock>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|value| RawBlock::deserialize(value).unwrap_or(RawBlock::Other))
+        .collect())
 }
 
 /// Token counters and, when oh-my-pi billed the call, its cost.
