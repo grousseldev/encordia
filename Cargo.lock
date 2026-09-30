@@ -1877,6 +1877,7 @@ dependencies = [
  "getrandom 0.2.17",
  "http-body-util",
  "insta",
+ "libc",
  "notify-debouncer-full",
  "portable-pty",
  "rusqlite",

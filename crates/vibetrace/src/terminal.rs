@@ -1,24 +1,31 @@
 //! Terminals (ADR 0004, spec #72): a Source's own interactive interface
 //! running as the direct child of a server-side PTY, driven by views over
 //! a WebSocket. The pure functions here (validation, argv, ids) build what
-//! is launched; [`Terminals`] owns the running ones.
+//! is launched; [`Terminals`] owns the running ones, lists them, closes
+//! them (`SIGHUP`, then `SIGKILL` after [`CLOSE_GRACE`]) and announces every
+//! open, exit and close on a broadcast channel.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
+use tokio::sync::mpsc::Sender as ViewSender;
+use tokio::sync::{broadcast, oneshot};
 
 use crate::Source;
 
 /// The output a new view is replayed: the last 256 KiB.
 const REPLAY_CAPACITY: usize = 256 * 1024;
+
+/// How many events a view may have waiting before it counts as stuck and
+/// is disconnected.
+const VIEW_CAPACITY: usize = 512;
 
 /// The size of a new PTY, until a view sends a resize.
 const INITIAL_COLS: u16 = 80;
@@ -27,6 +34,13 @@ const INITIAL_ROWS: u16 = 24;
 /// How long after the child exited the views are told anyway, when
 /// something else (a grandchild) still holds the PTY open.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// How long a closed Terminal's Source has to end after `SIGHUP` before
+/// it gets `SIGKILL`.
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How many Terminal changes a subscriber may lag behind.
+const CHANGES_CAPACITY: usize = 64;
 
 /// Longest model accepted, in characters.
 const MAX_MODEL_LEN: usize = 200;
@@ -170,10 +184,11 @@ impl Default for TerminalConfig {
     }
 }
 
-/// What to start: a new session of `source` in the directory `cwd`, with
-/// the model and Session name already validated ([`validate_model`],
-/// [`validate_name`]).
+/// What to start: a new session of `source` in the directory `cwd` for
+/// project `project_id`, with the model and Session name already validated
+/// ([`validate_model`], [`validate_name`]).
 pub struct LaunchRequest {
+    pub project_id: i64,
     pub source: Source,
     pub cwd: PathBuf,
     pub model: Option<String>,
@@ -204,6 +219,30 @@ impl From<anyhow::Error> for LaunchError {
     }
 }
 
+/// What is known of a Terminal, as [`Terminals::list`] and
+/// [`Terminals::get`] report it.
+#[derive(Debug, Clone)]
+pub struct TerminalInfo {
+    pub id: String,
+    pub project_id: i64,
+    pub source: Source,
+    pub cwd: PathBuf,
+    pub started_at: DateTime<Utc>,
+    /// `None` while the Source runs; `Some(code)` once it exited, `code`
+    /// being `None` when a signal killed it.
+    pub exit: Option<Option<i32>>,
+    pub current_session: Option<String>,
+    pub previous_sessions: Vec<String>,
+}
+
+/// A Terminal was opened, closed or its Source exited: what
+/// [`Terminals::subscribe`] receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalChange {
+    pub terminal_id: String,
+    pub project_id: i64,
+}
+
 /// What a view attached to a Terminal receives, in order: the replay of
 /// the buffered output (when there is any), the live output, and once the
 /// Source is gone, its exit code (`None` when a signal killed it).
@@ -213,8 +252,10 @@ pub enum ViewEvent {
     Exit(Option<i32>),
 }
 
-/// One view's end of a Terminal: it ends when the Terminal is gone.
-pub type View = tokio::sync::mpsc::UnboundedReceiver<ViewEvent>;
+/// One view's end of a Terminal: it ends when the Terminal is gone or when
+/// the view fell more than [`VIEW_CAPACITY`] events behind (it is then
+/// disconnected and reconnects, to get its output back from the replay).
+pub type View = tokio::sync::mpsc::Receiver<ViewEvent>;
 
 /// Everything the manager thread reads off its one channel: requests from
 /// the async side, and what the PTY threads of each Terminal report.
@@ -226,6 +267,23 @@ enum Request {
     Attach {
         terminal_id: String,
         reply: oneshot::Sender<Option<View>>,
+    },
+    List {
+        project_id: Option<i64>,
+        reply: oneshot::Sender<Vec<TerminalInfo>>,
+    },
+    Get {
+        terminal_id: String,
+        reply: oneshot::Sender<Option<TerminalInfo>>,
+    },
+    /// Closes a Terminal: `true` when it existed.
+    Close {
+        terminal_id: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Closes every Terminal and answers once no Source is left running.
+    Shutdown {
+        reply: oneshot::Sender<()>,
     },
     Input {
         terminal_id: String,
@@ -263,19 +321,76 @@ enum Request {
 #[derive(Clone)]
 pub struct Terminals {
     requests: Sender<Request>,
+    changes: broadcast::Sender<TerminalChange>,
 }
 
 impl Terminals {
     /// Starts the manager thread.
     pub fn start(config: TerminalConfig) -> Terminals {
         let (requests, inbox) = mpsc::channel();
+        let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let manager = Manager {
             config,
             requests: requests.clone(),
+            changes: changes.clone(),
             terminals: HashMap::new(),
+            launched: 0,
         };
         thread::spawn(move || manager.run(inbox));
-        Terminals { requests }
+        Terminals { requests, changes }
+    }
+
+    /// Every open, exit and close of a Terminal from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<TerminalChange> {
+        self.changes.subscribe()
+    }
+
+    /// The Terminals of project `project_id` (every Terminal for `None`),
+    /// most recently started first.
+    pub async fn list(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .send(Request::List { project_id, reply })
+            .is_err()
+        {
+            return Vec::new();
+        }
+        answer.await.unwrap_or_default()
+    }
+
+    /// Terminal `terminal_id`: `None` when there is no such Terminal.
+    pub async fn get(&self, terminal_id: &str) -> Option<TerminalInfo> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Get {
+                terminal_id: terminal_id.to_string(),
+                reply,
+            })
+            .ok()?;
+        answer.await.ok()?
+    }
+
+    /// Closes Terminal `terminal_id`: its views end, it is forgotten, and
+    /// its Source gets `SIGHUP` then, still running [`CLOSE_GRACE`] later,
+    /// `SIGKILL`. `false` when there is no such Terminal.
+    pub async fn close(&self, terminal_id: &str) -> bool {
+        let (reply, answer) = oneshot::channel();
+        let sent = self.requests.send(Request::Close {
+            terminal_id: terminal_id.to_string(),
+            reply,
+        });
+        sent.is_ok() && answer.await.unwrap_or(false)
+    }
+
+    /// Closes every Terminal like [`Terminals::close`], but returns only
+    /// once every Source is gone (at most [`CLOSE_GRACE`]), so the process
+    /// may exit right after without leaving one behind.
+    pub async fn shutdown(&self) {
+        let (reply, answer) = oneshot::channel();
+        if self.requests.send(Request::Shutdown { reply }).is_ok() {
+            let _ = answer.await;
+        }
     }
 
     /// Starts a Terminal running the Source's program as the direct child
@@ -328,11 +443,24 @@ fn manager_gone() -> LaunchError {
 
 /// One running Terminal, owned by the manager thread.
 struct Terminal {
+    project_id: i64,
+    source: Source,
+    cwd: PathBuf,
+    started_at: DateTime<Utc>,
+    /// Launch order, to list the newest first.
+    launch_order: u64,
+    current_session: Option<String>,
+    previous_sessions: Vec<String>,
+    /// The Source's process id, unless the system did not say.
+    pid: Option<u32>,
+    /// Disconnected once the waiter thread reaped the child: after that
+    /// the pid may belong to another process and must not be signalled.
+    reaped: Receiver<()>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     /// The last [`REPLAY_CAPACITY`] bytes of output, oldest first.
     replay: VecDeque<u8>,
-    views: Vec<UnboundedSender<ViewEvent>>,
+    views: Vec<ViewSender<ViewEvent>>,
     /// `Some(code)` once the child exited.
     exit: Option<Option<i32>>,
     output_ended: bool,
@@ -340,8 +468,39 @@ struct Terminal {
 }
 
 impl Terminal {
+    fn info(&self, terminal_id: &str) -> TerminalInfo {
+        TerminalInfo {
+            id: terminal_id.to_string(),
+            project_id: self.project_id,
+            source: self.source,
+            cwd: self.cwd.clone(),
+            started_at: self.started_at,
+            exit: self.exit,
+            current_session: self.current_session.clone(),
+            previous_sessions: self.previous_sessions.clone(),
+        }
+    }
+
+    /// Sends `SIGHUP` to the Source if it still runs. Returns what is
+    /// needed to `SIGKILL` it later, and the Terminal's views end as the
+    /// rest of the Terminal is dropped.
+    fn hang_up(self) -> Option<Kill> {
+        let pid = self.pid?;
+        if !matches!(self.reaped.try_recv(), Err(TryRecvError::Empty)) {
+            return None;
+        }
+        signal(pid, libc::SIGHUP);
+        Some(Kill {
+            pid,
+            reaped: self.reaped,
+        })
+    }
+
+    /// Never waits: a view whose queue is full is dropped (its end of the
+    /// channel then ends once it read what it had), like a closed one.
     fn send_to_views(&mut self, event: &ViewEvent) {
-        self.views.retain(|view| view.send(event.clone()).is_ok());
+        self.views
+            .retain(|view| view.try_send(event.clone()).is_ok());
     }
 
     /// Tells the views the Source is gone, once, when the child exited
@@ -357,11 +516,37 @@ impl Terminal {
     }
 }
 
+/// What it takes to `SIGKILL` a Source that ignored `SIGHUP`.
+struct Kill {
+    pid: u32,
+    reaped: Receiver<()>,
+}
+
+impl Kill {
+    /// `SIGKILL` unless the Source is gone within `wait`.
+    fn after(self, wait: Duration) {
+        if let Err(RecvTimeoutError::Timeout) = self.reaped.recv_timeout(wait) {
+            signal(self.pid, libc::SIGKILL);
+        }
+    }
+}
+
+fn signal(pid: u32, sig: libc::c_int) {
+    // SAFETY: `kill` only sends a signal; a failure (no such process) is
+    // the normal outcome when the Source just ended, and is ignored.
+    unsafe {
+        libc::kill(pid as libc::pid_t, sig);
+    }
+}
+
 struct Manager {
     config: TerminalConfig,
     /// Handed to the PTY threads of each Terminal to report back.
     requests: Sender<Request>,
+    changes: broadcast::Sender<TerminalChange>,
     terminals: HashMap<String, Terminal>,
+    /// How many Terminals were launched so far.
+    launched: u64,
 }
 
 impl Manager {
@@ -373,6 +558,20 @@ impl Manager {
                 }
                 Request::Attach { terminal_id, reply } => {
                     let _ = reply.send(self.attach(&terminal_id));
+                }
+                Request::List { project_id, reply } => {
+                    let _ = reply.send(self.list(project_id));
+                }
+                Request::Get { terminal_id, reply } => {
+                    let info = self.terminals.get(&terminal_id);
+                    let _ = reply.send(info.map(|terminal| terminal.info(&terminal_id)));
+                }
+                Request::Close { terminal_id, reply } => {
+                    let _ = reply.send(self.close(&terminal_id));
+                }
+                Request::Shutdown { reply } => {
+                    self.shutdown();
+                    let _ = reply.send(());
                 }
                 Request::Input { terminal_id, bytes } => {
                     if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
@@ -412,6 +611,8 @@ impl Manager {
                     if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
                         terminal.exit = Some(exit_code);
                         terminal.finish_if_exited(false);
+                        let project_id = terminal.project_id;
+                        self.announce(terminal_id, project_id);
                     }
                 }
                 Request::ExitGrace { terminal_id } => {
@@ -466,6 +667,8 @@ impl Manager {
         // Only the child holds the slave end now: the reader sees the end
         // of the output once the child is gone.
         drop(pair.slave);
+        let pid = child.process_id();
+        let (reaped_tx, reaped) = mpsc::channel::<()>();
 
         {
             let requests = self.requests.clone();
@@ -480,6 +683,8 @@ impl Manager {
                     Ok(status) if status.signal().is_none() => Some(status.exit_code() as i32),
                     _ => None,
                 };
+                // Reaped: the pid is no longer ours to signal.
+                drop(reaped_tx);
                 let _ = requests.send(Request::Exited {
                     terminal_id: terminal_id.clone(),
                     exit_code,
@@ -489,9 +694,19 @@ impl Manager {
             });
         }
 
+        self.launched += 1;
         self.terminals.insert(
             terminal_id.clone(),
             Terminal {
+                project_id: request.project_id,
+                source: request.source,
+                cwd: request.cwd,
+                started_at: Utc::now(),
+                launch_order: self.launched,
+                current_session: session_id.clone(),
+                previous_sessions: Vec::new(),
+                pid,
+                reaped,
                 master: pair.master,
                 writer,
                 replay: VecDeque::new(),
@@ -501,23 +716,75 @@ impl Manager {
                 exit_sent: false,
             },
         );
+        self.announce(terminal_id.clone(), request.project_id);
         Ok(Launched {
             terminal_id,
             session_id,
         })
     }
 
+    /// Tells the subscribers a Terminal opened, exited or closed.
+    fn announce(&self, terminal_id: String, project_id: i64) {
+        // No subscriber is not an error.
+        let _ = self.changes.send(TerminalChange {
+            terminal_id,
+            project_id,
+        });
+    }
+
+    fn list(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
+        let mut terminals: Vec<(&String, &Terminal)> = self
+            .terminals
+            .iter()
+            .filter(|(_, terminal)| project_id.is_none_or(|id| terminal.project_id == id))
+            .collect();
+        terminals.sort_by_key(|(_, terminal)| std::cmp::Reverse(terminal.launch_order));
+        terminals
+            .into_iter()
+            .map(|(id, terminal)| terminal.info(id))
+            .collect()
+    }
+
+    /// Forgets the Terminal (its views end) and `SIGHUP`s its Source, which
+    /// a helper thread `SIGKILL`s if it is still there [`CLOSE_GRACE`]
+    /// later. `false` when there is no such Terminal.
+    fn close(&mut self, terminal_id: &str) -> bool {
+        let Some(terminal) = self.terminals.remove(terminal_id) else {
+            return false;
+        };
+        let project_id = terminal.project_id;
+        if let Some(kill) = terminal.hang_up() {
+            thread::spawn(move || kill.after(CLOSE_GRACE));
+        }
+        self.announce(terminal_id.to_string(), project_id);
+        true
+    }
+
+    /// Closes every Terminal and waits until their Sources are gone, at
+    /// most [`CLOSE_GRACE`] in all.
+    fn shutdown(&mut self) {
+        let kills: Vec<Kill> = self
+            .terminals
+            .drain()
+            .filter_map(|(_, terminal)| terminal.hang_up())
+            .collect();
+        let deadline = Instant::now() + CLOSE_GRACE;
+        for kill in kills {
+            kill.after(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+
     fn attach(&mut self, terminal_id: &str) -> Option<View> {
         let terminal = self.terminals.get_mut(terminal_id)?;
-        let (view, events) = tokio::sync::mpsc::unbounded_channel();
+        let (view, events) = tokio::sync::mpsc::channel(VIEW_CAPACITY);
         if !terminal.replay.is_empty() {
             let replay: Vec<u8> = terminal.replay.iter().copied().collect();
-            let _ = view.send(ViewEvent::Output(replay));
+            let _ = view.try_send(ViewEvent::Output(replay));
         }
         if terminal.exit_sent
             && let Some(code) = terminal.exit
         {
-            let _ = view.send(ViewEvent::Exit(code));
+            let _ = view.try_send(ViewEvent::Exit(code));
         }
         terminal.views.push(view);
         Some(events)
@@ -752,5 +1019,78 @@ mod tests {
         );
         assert_eq!(find_program(not_executable.to_str().unwrap(), None), None);
         assert_eq!(find_program("/nonexistent/tool", None), None);
+    }
+
+    fn fixture_script(name: &str) -> String {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/terminal")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_view_that_falls_behind_is_disconnected_and_a_new_one_gets_the_end_from_the_replay() {
+        let terminals = Terminals::start(TerminalConfig {
+            claude_program: "/bin/cat".to_string(),
+            omp_program: fixture_script("flood.sh"),
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let launched = terminals
+            .launch(LaunchRequest {
+                project_id: 1,
+                source: Source::Omp,
+                cwd: dir.path().to_path_buf(),
+                model: None,
+                name: None,
+            })
+            .await
+            .unwrap();
+        // Attached before the flood, and never read while it runs.
+        let mut stuck = terminals.attach(&launched.terminal_id).await.unwrap();
+
+        // The manager is not held up by it: the Source's exit gets recorded.
+        let mut exited = false;
+        for _ in 0..600 {
+            let info = terminals.get(&launched.terminal_id).await.unwrap();
+            if info.exit == Some(Some(0)) {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(exited, "the manager never blocks on the stuck view");
+
+        // The stuck view was cut off: it holds a bounded number of events,
+        // then its end of the channel ends.
+        let mut buffered = 0;
+        while tokio::time::timeout(Duration::from_secs(5), stuck.recv())
+            .await
+            .expect("a disconnected view ends instead of waiting")
+            .is_some()
+        {
+            buffered += 1;
+        }
+        assert!(buffered <= VIEW_CAPACITY, "{buffered} events buffered");
+
+        // Reconnecting gets the end of the output back through the replay
+        // (a view that lags again while the flood is still coming is cut
+        // off again: it reconnects until it reaches the exit).
+        let mut output = Vec::new();
+        'reconnect: for _ in 0..50 {
+            output.clear();
+            let mut view = terminals.attach(&launched.terminal_id).await.unwrap();
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(10), view.recv())
+                    .await
+                    .expect("a view gets its events");
+                match event {
+                    Some(ViewEvent::Output(bytes)) => output.extend(bytes),
+                    Some(ViewEvent::Exit(_)) => break 'reconnect,
+                    None => continue 'reconnect,
+                }
+            }
+        }
+        assert!(String::from_utf8_lossy(&output).contains("END-OF-FLOOD"));
     }
 }

@@ -6,7 +6,7 @@
 //! same router, so both see the same Terminals.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -47,8 +47,12 @@ struct Server {
     project_id: i64,
     project_root: String,
     router: Router,
+    /// Flip it to stop the server, as Ctrl-C does.
+    shutdown: watch::Sender<bool>,
+    /// The task running [`api::serve`]: it ends once the server has
+    /// stopped and closed every Terminal.
+    serving: tokio::task::JoinHandle<std::io::Result<()>>,
     _temp: tempfile::TempDir,
-    _shutdown: watch::Sender<bool>,
 }
 
 impl Server {
@@ -70,7 +74,7 @@ impl Server {
             events_tx,
         );
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let router = api::router(AppState {
+        let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: None,
             changes: tokio::sync::broadcast::channel(16).0,
@@ -82,13 +86,9 @@ impl Server {
                 claude_program: claude_program.to_string(),
                 omp_program: omp_program.to_string(),
             }),
-        });
-        tokio::spawn({
-            let router = router.clone();
-            async move {
-                axum::serve(listener, router).await.unwrap();
-            }
-        });
+        };
+        let router = api::router(state.clone());
+        let serving = tokio::spawn(api::serve(listener, state));
 
         let mut server = Server {
             port,
@@ -96,8 +96,9 @@ impl Server {
             project_id: 0,
             project_root: String::new(),
             router,
+            shutdown: shutdown_tx,
+            serving,
             _temp: temp,
-            _shutdown: shutdown_tx,
         };
         let (status, body) = server
             .post("/api/projects", json!({ "path": repo.to_str().unwrap() }))
@@ -108,20 +109,23 @@ impl Server {
         server
     }
 
-    async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+    async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", format!("127.0.0.1:{}", self.port))
+            .header("authorization", format!("Bearer {TOKEN}"));
+        let body = match body {
+            Some(body) => {
+                builder = builder.header("content-type", "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
         let response = self
             .router
             .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(uri)
-                    .header("host", format!("127.0.0.1:{}", self.port))
-                    .header("authorization", format!("Bearer {TOKEN}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
+            .oneshot(builder.body(body).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -129,6 +133,40 @@ impl Server {
         let body = serde_json::from_slice(&bytes)
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
         (status, body)
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        self.send("POST", uri, Some(body)).await
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        self.send("GET", uri, None).await
+    }
+
+    /// Closes a Terminal (`DELETE`): the status answered.
+    async fn close(&self, terminal_id: &str) -> StatusCode {
+        self.send("DELETE", &format!("/api/terminals/{terminal_id}"), None)
+            .await
+            .0
+    }
+
+    /// The body of a `GET /api/events` stream, subscribed from now on.
+    async fn events(&self) -> Body {
+        let response = self
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/events")
+                    .header("host", format!("127.0.0.1:{}", self.port))
+                    .header("authorization", format!("Bearer {TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body()
     }
 
     /// Launches a Terminal in the project root on `source` and returns
@@ -218,6 +256,83 @@ async fn type_text(ws: &mut Ws, text: &str) {
     ws.send(Message::Binary(text.as_bytes().to_vec().into()))
         .await
         .unwrap();
+}
+
+/// The next event of an SSE stream: its name and JSON data.
+async fn next_event(events: &mut Body) -> (String, Value) {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), events.frame())
+            .await
+            .expect("an event arrives within 10 seconds")
+            .expect("the event stream is still open")
+            .expect("the event stream read succeeds");
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        let text = String::from_utf8(data.to_vec()).unwrap();
+        let mut name = None;
+        let mut payload = None;
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix("event: ") {
+                name = Some(value.to_string());
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                payload = Some(serde_json::from_str(value).unwrap());
+            }
+        }
+        if let (Some(name), Some(payload)) = (name, payload) {
+            return (name, payload);
+        }
+    }
+}
+
+/// Reads until the server closed the WebSocket.
+async fn read_until_closed(ws: &mut Ws) {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("the WebSocket is closed within 10 seconds");
+        match message {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+/// The process id a `pid:<n>` fake program printed.
+async fn read_pid(ws: &mut Ws) -> u32 {
+    let output = read_until(ws, "pid:").await;
+    let mut digits = String::new();
+    let mut rest = output.split("pid:").nth(1).unwrap().to_string();
+    while !rest.contains(['\r', '\n']) {
+        // The number may arrive in the next chunk.
+        let Message::Binary(bytes) = next_message(ws).await else {
+            continue;
+        };
+        rest.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    digits.push_str(rest.split(['\r', '\n']).next().unwrap());
+    digits.parse().expect("a process id")
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// Waits (at most `within`) until process `pid` is gone.
+async fn wait_until_dead(pid: u32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while process_is_alive(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
 }
 
 #[tokio::test]
@@ -348,6 +463,173 @@ async fn views_are_told_when_the_program_exits_and_the_output_stays_readable() {
     };
     let control: Value = serde_json::from_str(control.as_str()).unwrap();
     assert_eq!(control, json!({ "type": "exit", "exit_code": 3 }));
+
+    let (status, row) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row["state"], "exited");
+    assert_eq!(row["exit_code"], 3);
+    let (_, all) = server.get("/api/terminals").await;
+    assert_eq!(all[0]["id"], id.as_str());
+}
+
+#[tokio::test]
+async fn a_program_killed_by_a_signal_reports_no_exit_code() {
+    let server = Server::start(&fixture_script("kill-self.sh"), "/bin/cat").await;
+    let id = server.launch("omp", json!({})).await;
+    let mut ws = server.connect(&id).await;
+
+    read_until(&mut ws, "dying").await;
+    let Message::Text(control) = next_message(&mut ws).await else {
+        panic!("the exit message follows the output");
+    };
+    let control: Value = serde_json::from_str(control.as_str()).unwrap();
+    assert_eq!(control, json!({ "type": "exit", "exit_code": null }));
+
+    let (_, row) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(row["state"], "exited");
+    assert_eq!(row["exit_code"], Value::Null);
+}
+
+#[tokio::test]
+async fn closing_a_running_terminal_kills_the_program_closes_its_views_and_removes_it() {
+    let server = Server::start(&fixture_script("pid-and-cat.sh"), "/bin/cat").await;
+    let id = server.launch("omp", json!({})).await;
+    let mut ws = server.connect(&id).await;
+    let pid = read_pid(&mut ws).await;
+    assert!(process_is_alive(pid));
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+
+    read_until_closed(&mut ws).await;
+    let (status, _) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(wait_until_dead(pid, Duration::from_secs(5)).await);
+    // The id is not attachable any more either.
+    let result = server.try_connect(&id, &server.own_headers()).await;
+    assert_eq!(refused_with(result), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_program_that_ignores_sighup_is_killed_three_seconds_after_close() {
+    let server = Server::start(&fixture_script("ignore-hup.sh"), "/bin/cat").await;
+    let id = server.launch("omp", json!({})).await;
+    let mut ws = server.connect(&id).await;
+    let pid = read_pid(&mut ws).await;
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(process_is_alive(pid), "SIGHUP alone does not end it");
+    assert!(wait_until_dead(pid, Duration::from_secs(4)).await);
+}
+
+#[tokio::test]
+async fn a_closed_terminal_is_removed_even_after_its_program_exited() {
+    let server = Server::start(&fixture_script("exit-3.sh"), "/bin/cat").await;
+    let id = server.launch("omp", json!({})).await;
+    let mut ws = server.connect(&id).await;
+    read_until(&mut ws, "bye").await;
+    let Message::Text(_) = next_message(&mut ws).await else {
+        panic!("the exit message follows the output");
+    };
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+
+    read_until_closed(&mut ws).await;
+    let (status, _) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn stopping_serve_closes_every_websocket_and_kills_every_program() {
+    let server = Server::start(&fixture_script("pid-and-cat.sh"), "/bin/cat").await;
+    let first = server.launch("omp", json!({})).await;
+    let second = server.launch("omp", json!({})).await;
+    let mut first_ws = server.connect(&first).await;
+    let mut second_ws = server.connect(&second).await;
+    let first_pid = read_pid(&mut first_ws).await;
+    let second_pid = read_pid(&mut second_ws).await;
+
+    let started = Instant::now();
+    server.shutdown.send(true).unwrap();
+
+    read_until_closed(&mut first_ws).await;
+    read_until_closed(&mut second_ws).await;
+    tokio::time::timeout(Duration::from_secs(5), server.serving)
+        .await
+        .expect("serve returns even with WebSockets connected")
+        .unwrap()
+        .unwrap();
+    assert!(wait_until_dead(first_pid, Duration::from_secs(2)).await);
+    assert!(wait_until_dead(second_pid, Duration::from_secs(2)).await);
+    assert!(started.elapsed() < Duration::from_secs(3), "promptly");
+}
+
+#[tokio::test]
+async fn stopping_serve_kills_a_program_that_ignores_sighup_before_returning() {
+    let server = Server::start(&fixture_script("ignore-hup.sh"), "/bin/cat").await;
+    let id = server.launch("omp", json!({})).await;
+    let mut ws = server.connect(&id).await;
+    let pid = read_pid(&mut ws).await;
+
+    server.shutdown.send(true).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(8), server.serving)
+        .await
+        .expect("serve returns")
+        .unwrap()
+        .unwrap();
+    assert!(
+        wait_until_dead(pid, Duration::from_secs(2)).await,
+        "no program is left behind once serve returned"
+    );
+}
+
+#[tokio::test]
+async fn opening_exiting_and_closing_a_terminal_each_send_a_terminal_change_event() {
+    let server = Server::start(&fixture_script("exit-3.sh"), "/bin/cat").await;
+    let mut events = server.events().await;
+
+    let id = server.launch("omp", json!({})).await;
+    let expected = json!({ "terminal_id": id, "project_id": server.project_id });
+    assert_eq!(
+        next_event(&mut events).await,
+        ("terminal-change".to_string(), expected.clone()),
+        "opened"
+    );
+
+    assert_eq!(
+        next_event(&mut events).await,
+        ("terminal-change".to_string(), expected.clone()),
+        "exited"
+    );
+    let (_, row) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(row["state"], "exited");
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        next_event(&mut events).await,
+        ("terminal-change".to_string(), expected),
+        "closed"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_running_terminal_sends_one_event_and_no_exit_event_after_it() {
+    let server = Server::start("/bin/cat", "/bin/cat").await;
+    let mut events = server.events().await;
+    let id = server.launch("omp", json!({})).await;
+    let (name, _) = next_event(&mut events).await;
+    assert_eq!(name, "terminal-change");
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+    let (name, payload) = next_event(&mut events).await;
+    assert_eq!(name, "terminal-change");
+    assert_eq!(payload["terminal_id"], id.as_str());
+
+    // The killed program's exit is nobody's news any more.
+    let more = tokio::time::timeout(Duration::from_millis(800), next_event(&mut events)).await;
+    assert!(more.is_err(), "unexpected event {more:?}");
 }
 
 #[tokio::test]

@@ -21,12 +21,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -101,7 +101,11 @@ pub fn router(state: AppState) -> Router {
             get(agent_timeline),
         )
         .route("/api/events", get(events))
-        .route("/api/terminals", post(launch_terminal))
+        .route("/api/terminals", get(list_terminals).post(launch_terminal))
+        .route(
+            "/api/terminals/{terminal_id}",
+            get(terminal_detail).delete(close_terminal),
+        )
         .route("/api/terminals/{terminal_id}/ws", get(terminal_ws))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -109,6 +113,35 @@ pub fn router(state: AppState) -> Router {
         ))
         .fallback(crate::front::fallback)
         .with_state(state)
+}
+
+/// Serves [`router`]`(state)` on `listener` until the shutdown signal in
+/// `state` fires, as `Command::Serve` does. Every Terminal is closed on the
+/// signal, and again once the server stopped: `serve` returns only when no
+/// Source process is left, so the process may exit right after.
+pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
+    let terminals = state.terminals.clone();
+    let mut graceful = state.shutdown.clone();
+    let mut signalled = state.shutdown.clone();
+    // Kills the Sources as soon as the signal fires, without waiting for
+    // the connections to drain.
+    let early = tokio::spawn({
+        let terminals = terminals.clone();
+        async move {
+            let _ = signalled.changed().await;
+            terminals.shutdown().await;
+        }
+    });
+    let served = axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            let _ = graceful.changed().await;
+        })
+        .await;
+    // Also when the server stopped on an error, or a Terminal was launched
+    // meanwhile: queued behind an early shutdown still running.
+    terminals.shutdown().await;
+    early.abort();
+    served
 }
 
 /// [`CostResolution`]'s tag as the API serializes it and TypeScript sees
@@ -342,6 +375,74 @@ impl From<archive::SessionChange> for SessionChangeJson {
                 archive::SessionChangeKind::New => SessionChangeKind::New,
                 archive::SessionChangeKind::Updated => SessionChangeKind::Updated,
             },
+        }
+    }
+}
+
+/// Whether a Terminal's Source still runs, as the API serializes it and
+/// TypeScript sees it: inlined into [`TerminalRow`]'s binding.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+enum TerminalState {
+    Running,
+    Exited,
+}
+
+/// One Terminal of `GET /api/terminals` and `GET /api/terminals/{id}`
+/// (spec #72): [`terminal::TerminalInfo`] shaped for JSON. `exit_code` is
+/// `null` while the Source runs and when a signal killed it (`state`
+/// tells which). A Claude Code launch has its generated session id as
+/// `current_session` from the start; an oh-my-pi launch has none yet.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TerminalRow {
+    id: String,
+    project_id: i64,
+    #[ts(type = "\"claude-code\" | \"omp\"")]
+    source: String,
+    cwd: String,
+    started_at: DateTime<Utc>,
+    #[ts(inline)]
+    state: TerminalState,
+    exit_code: Option<i32>,
+    current_session: Option<String>,
+    previous_sessions: Vec<String>,
+}
+
+impl From<terminal::TerminalInfo> for TerminalRow {
+    fn from(info: terminal::TerminalInfo) -> Self {
+        TerminalRow {
+            id: info.id,
+            project_id: info.project_id,
+            source: info.source.adapter().name().to_string(),
+            cwd: info.cwd.to_string_lossy().into_owned(),
+            started_at: info.started_at,
+            state: match info.exit {
+                None => TerminalState::Running,
+                Some(_) => TerminalState::Exited,
+            },
+            exit_code: info.exit.flatten(),
+            current_session: info.current_session,
+            previous_sessions: info.previous_sessions,
+        }
+    }
+}
+
+/// A [`terminal::TerminalChange`] as the `terminal-change` SSE event's
+/// `data`: `{"terminal_id": ..., "project_id": ...}`, sent when a Terminal
+/// is opened, closed or exits. Exported to TypeScript as `TerminalChange`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "TerminalChange")]
+struct TerminalChangeJson {
+    terminal_id: String,
+    project_id: i64,
+}
+
+impl From<terminal::TerminalChange> for TerminalChangeJson {
+    fn from(change: terminal::TerminalChange) -> Self {
+        TerminalChangeJson {
+            terminal_id: change.terminal_id,
+            project_id: change.project_id,
         }
     }
 }
@@ -672,6 +773,7 @@ async fn launch_terminal(State(state): State<AppState>, Json(body): Json<LaunchB
     let launched = state
         .terminals
         .launch(terminal::LaunchRequest {
+            project_id: body.project_id,
             source,
             cwd,
             model: model.clone(),
@@ -721,6 +823,53 @@ async fn launch_terminal(State(state): State<AppState>, Json(body): Json<LaunchB
         }),
     )
         .into_response()
+}
+
+/// Query of `GET /api/terminals`.
+#[derive(Debug, Deserialize)]
+struct TerminalsQuery {
+    project_id: Option<i64>,
+}
+
+/// `GET /api/terminals[?project_id=<id>]`: that project's Terminals, or
+/// every Terminal without `project_id`, most recently started first;
+/// `400` for a `project_id` that is not a number.
+async fn list_terminals(
+    State(state): State<AppState>,
+    Query(query): Query<TerminalsQuery>,
+) -> Response {
+    let rows: Vec<TerminalRow> = state
+        .terminals
+        .list(query.project_id)
+        .await
+        .into_iter()
+        .map(TerminalRow::from)
+        .collect();
+    Json(rows).into_response()
+}
+
+/// `GET /api/terminals/{terminal_id}`: one Terminal, `404` if unknown.
+async fn terminal_detail(
+    State(state): State<AppState>,
+    Path(terminal_id): Path<String>,
+) -> Response {
+    match state.terminals.get(&terminal_id).await {
+        Some(info) => Json(TerminalRow::from(info)).into_response(),
+        None => (StatusCode::NOT_FOUND, "unknown terminal").into_response(),
+    }
+}
+
+/// `DELETE /api/terminals/{terminal_id}`: closes the Terminal
+/// ([`Terminals::close`]): `204`, `404` if unknown.
+async fn close_terminal(
+    State(state): State<AppState>,
+    Path(terminal_id): Path<String>,
+) -> Response {
+    if state.terminals.close(&terminal_id).await {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "unknown terminal").into_response()
+    }
 }
 
 /// `GET /api/terminals/{terminal_id}/ws`: upgrades to the WebSocket of one
@@ -885,6 +1034,7 @@ async fn agent_timeline(
 /// Keep-alive comments are axum's default.
 async fn events(State(state): State<AppState>) -> impl IntoResponse {
     let mut changes = state.changes.subscribe();
+    let mut terminal_changes = state.terminals.subscribe();
     let mut shutdown = state.shutdown.clone();
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
     tokio::spawn(async move {
@@ -905,6 +1055,21 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
                             .event("session-change")
                             .json_data(SessionChangeJson::from(change))
                             .expect("SessionChangeJson always serializes"),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Event::default().event("resync").data("{}")
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+                received = terminal_changes.recv() => {
+                    let event = match received {
+                        Ok(change) => Event::default()
+                            .event("terminal-change")
+                            .json_data(TerminalChangeJson::from(change))
+                            .expect("TerminalChangeJson always serializes"),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             Event::default().event("resync").data("{}")
                         }
@@ -2197,6 +2362,174 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
+    impl LaunchSetup {
+        /// Declares a second project on a fresh repository and returns its
+        /// id and root.
+        async fn another_project(&self) -> (i64, PathBuf) {
+            let repo = self.repo.parent().unwrap().join("other");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            let (status, text) = json_request(
+                &self.router,
+                "POST",
+                "/api/projects",
+                serde_json::json!({ "path": repo.to_str().unwrap() }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{text}");
+            (json_body(&text)["id"].as_i64().unwrap(), repo)
+        }
+
+        /// Launches on `source` in `cwd`, a directory of project `project_id`.
+        async fn launch_in(&self, project_id: i64, cwd: &Path, source: &str) -> String {
+            let (status, text) = json_request(
+                &self.router,
+                "POST",
+                "/api/terminals",
+                serde_json::json!({
+                    "project_id": project_id,
+                    "cwd": cwd.to_str().unwrap(),
+                    "source": source,
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{text}");
+            json_body(&text)["terminal_id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    }
+
+    fn ids(rows: &Value) -> Vec<&str> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn listing_terminals_gives_the_most_recently_started_first_and_filters_by_project() {
+        let setup = launch_setup().await;
+        let (other_id, other_repo) = setup.another_project().await;
+        let first = setup.launch_in(setup.project_id, &setup.repo, "omp").await;
+        let second = setup.launch_in(other_id, &other_repo, "omp").await;
+        let third = setup
+            .launch_in(setup.project_id, &setup.repo, "claude-code")
+            .await;
+
+        let (status, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ids(&all), [third.as_str(), second.as_str(), first.as_str()]);
+
+        let (_, mine) = request(
+            &setup.router,
+            &format!("/api/terminals?project_id={}", setup.project_id),
+        )
+        .await;
+        assert_eq!(ids(&mine), [third.as_str(), first.as_str()]);
+        let (_, others) = request(
+            &setup.router,
+            &format!("/api/terminals?project_id={other_id}"),
+        )
+        .await;
+        assert_eq!(ids(&others), [second.as_str()]);
+        let (status, none) = request(&setup.router, "/api/terminals?project_id=999999").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(none, serde_json::json!([]));
+        let (status, _) = request(&setup.router, "/api/terminals?project_id=abc").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_row_describes_where_and_how_it_runs() {
+        let setup = launch_setup().await;
+        let omp = setup.launch_in(setup.project_id, &setup.repo, "omp").await;
+        let claude = setup
+            .launch_in(setup.project_id, &setup.repo, "claude-code")
+            .await;
+
+        let (status, row) = request(&setup.router, &format!("/api/terminals/{omp}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(row["id"], omp);
+        assert_eq!(row["project_id"], setup.project_id);
+        assert_eq!(row["source"], "omp");
+        assert_eq!(row["cwd"], setup.repo.to_str().unwrap());
+        assert!(
+            DateTime::parse_from_rfc3339(row["started_at"].as_str().unwrap()).is_ok(),
+            "{row}"
+        );
+        assert_eq!(row["state"], "running");
+        assert_eq!(row["exit_code"], Value::Null);
+        // oh-my-pi has no session until session following lands.
+        assert_eq!(row["current_session"], Value::Null);
+        assert_eq!(row["previous_sessions"], serde_json::json!([]));
+
+        // A Claude Code launch has its generated session id from the start,
+        // the one recorded as a Launched session.
+        let (_, row) = request(&setup.router, &format!("/api/terminals/{claude}")).await;
+        assert_eq!(row["source"], "claude-code");
+        let session_id = row["current_session"].as_str().unwrap();
+        let conn = Connection::open(&setup.path).unwrap();
+        let recorded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM launched_sessions WHERE source = 'claude-code' AND session_id = ?1",
+                [session_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_terminal_is_404_to_get_and_to_close() {
+        let setup = launch_setup().await;
+        let unknown = "0123456789abcdef0123456789abcdef";
+
+        let (status, _) = request(&setup.router, &format!("/api/terminals/{unknown}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = json_request(
+            &setup.router,
+            "DELETE",
+            &format!("/api/terminals/{unknown}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn closing_a_terminal_answers_204_removes_it_and_never_reuses_its_id() {
+        let setup = launch_setup().await;
+        let id = setup.launch_in(setup.project_id, &setup.repo, "omp").await;
+        let other = setup.launch_in(setup.project_id, &setup.repo, "omp").await;
+
+        let (status, text) = json_request(
+            &setup.router,
+            "DELETE",
+            &format!("/api/terminals/{id}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(text.is_empty());
+
+        let (status, _) = request(&setup.router, &format!("/api/terminals/{id}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(ids(&all), [other.as_str()]);
+        let (status, _) = json_request(
+            &setup.router,
+            "DELETE",
+            &format!("/api/terminals/{id}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let again = setup.launch_in(setup.project_id, &setup.repo, "omp").await;
+        assert_ne!(again, id);
+    }
+
     #[tokio::test]
     async fn declaring_a_new_directory_answers_201_with_its_project_and_declaring_it_again_200() {
         let (temp, path) = temp_archive();
@@ -2446,7 +2779,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 11] = [
+    const API_ROUTES: [(&str, &str); 14] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -2454,6 +2787,9 @@ mod tests {
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
         ("POST", "/api/terminals"),
+        ("GET", "/api/terminals"),
+        ("GET", "/api/terminals/some-terminal"),
+        ("DELETE", "/api/terminals/some-terminal"),
         ("GET", "/api/terminals/some-terminal/ws"),
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
