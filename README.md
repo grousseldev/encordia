@@ -210,7 +210,9 @@ that runs it, so a silently ignored typo would run a step with the wrong
 model, skills or order (ADR 0007). Everything else is an error, reported
 with its line: an unknown key (`skils`, `need`), a missing required key
 (`version`, `steps`, and per step `id`, `source`, `model`, `effort`,
-`interactive`, `prompt`), a value of the wrong type or an empty string, an
+`interactive`, `prompt`), a value of the wrong type or an empty string (an
+unquoted number is not text: write `id: "12"`, since YAML would read
+`model: 0x10` as 16), an
 unknown `source` or `effort` (the message lists the accepted values), a
 malformed or duplicate step id or template name, a duplicate entry in
 `needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each`

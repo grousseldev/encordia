@@ -279,12 +279,24 @@ fn describe(node: &Node) -> String {
     }
 }
 
-/// A string or an integer, as text: `id: 12` is the id `12`.
+/// A string's text. A number is not text, even where a string is expected:
+/// YAML reads `0x10` as 16 and `007` as 7, so taking it as text would
+/// silently change what the template says (ADR 0007).
 fn text_of(node: &Node) -> Option<String> {
     match node {
         Node::Str(text) => Some(text.clone()),
-        Node::Int(value) => Some(value.to_string()),
         _ => None,
+    }
+}
+
+/// [`describe`] for a value found where text is expected, with the way
+/// out for a number: quoting it.
+fn describe_as_text(node: &Node) -> String {
+    match node {
+        Node::Int(_) | Node::Float => {
+            format!("{} (quote it to use it as text)", describe(node))
+        }
+        other => describe(other),
     }
 }
 
@@ -593,7 +605,14 @@ impl Checker {
             }
             Some(text) => Some(text),
             None => {
-                self.wrong_type(key, "a string", entry, scope);
+                self.error(
+                    line_of(&entry.value.referenced),
+                    format!(
+                        "{}: {key:?} must be a string, found {}",
+                        scope.label,
+                        describe_as_text(&entry.value.value)
+                    ),
+                );
                 None
             }
         }
@@ -712,7 +731,7 @@ impl Checker {
                         format!(
                             "{}: {key:?} must hold strings, found {}",
                             scope.label,
-                            describe(&item.value)
+                            describe_as_text(&item.value)
                         ),
                     );
                 }
@@ -1054,6 +1073,29 @@ steps:
 
         let lines: Vec<Option<u32>> = errors.iter().map(|error| error.line).collect();
         assert_eq!(lines, vec![Some(4), Some(12)]);
+    }
+
+    #[test]
+    fn an_unquoted_number_in_a_text_field_is_a_type_error_never_rewritten() {
+        // YAML reads `0x10` as 16 and `12` as 12: taken as text, the step
+        // would silently run model "16" (ADR 0007).
+        let text = template_of(&[
+            step("a", "").replace("model: m", "model: 0x10"),
+            step("12", "needs: [a]"),
+            step("b", "needs: [7]").replace("prompt: do", "prompt: 42"),
+        ]);
+        let errors = errors_of(&text);
+
+        let found = messages(&errors);
+        assert_eq!(found.len(), 4, "{found:?}");
+        for (error, key) in found.iter().zip(["model", "id", "needs", "prompt"]) {
+            assert!(
+                error.contains(&format!("{key:?} must"))
+                    && error.contains("the number")
+                    && error.contains("quote it"),
+                "{found:?}"
+            );
+        }
     }
 
     #[test]
