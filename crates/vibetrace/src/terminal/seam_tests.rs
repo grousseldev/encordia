@@ -727,7 +727,7 @@ async fn a_resume_runs_each_sources_resume_command_and_records_the_session() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let mut ws = server.connect(body["terminal_id"].as_str().unwrap()).await;
-    let output = read_until(&mut ws, "arg:back again").await;
+    let output = read_until(&mut ws, "arg:back again\r\n").await;
     assert!(
         output.contains("arg:--resume\r\narg:claude-sid\r\narg:--model\r\narg:opus[1m]\r\narg:--name\r\narg:back again\r\n"),
         "{output:?}"
@@ -746,7 +746,7 @@ async fn a_resume_runs_each_sources_resume_command_and_records_the_session() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let id = body["terminal_id"].as_str().unwrap().to_string();
     let mut ws = server.connect(&id).await;
-    let output = read_until(&mut ws, "arg:opus").await;
+    let output = read_until(&mut ws, "arg:opus\r\n").await;
     assert!(
         output.contains("arg:--resume=omp-sid\r\narg:--model\r\narg:opus\r\n"),
         "{output:?}"
