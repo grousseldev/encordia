@@ -7,8 +7,10 @@ vibetrace is a local, open-source tool to observe and drive AI-assisted dev
 workflows: it reads the session files written by coding agents (Claude Code,
 then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
-and resumes sessions from the browser, and (milestone 5, ADRs 0006/0007)
-reads and validates workflow Templates versioned in a repository. Design
+and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
+reads and validates workflow Templates versioned in a repository, and
+(milestone 6a, ADR 0008) runs their autonomous steps: a Workflow is one
+execution of a Template, run inside `serve`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -37,7 +39,8 @@ milestones and their status: `docs/roadmap.md`.
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C:
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
-  `GET /api/events` SSE (`session-change`, `terminal-change`, `resync`), the
+  `GET /api/events` SSE (`session-change`, `terminal-change`,
+  `workflow-change`, `resync`), the
   project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`,
   `PATCH /api/projects/{id}` (declare/hide, through the writer thread), and
   the Terminal routes (launch or resume a session in a server-side PTY):
@@ -51,8 +54,35 @@ milestones and their status: `docs/roadmap.md`.
   `GET /api/projects/{id}/templates/{name}` (`{name, description, steps,
   errors}`, `200` even when invalid; `404` for an unknown project, `none` or
   an unlisted name) read `.vibetrace/workflows/` from the project root at
-  each request (no cache, no Archive table, no SSE event). Every `/api`
-  route needs the access token (`vibetrace_token` cookie or
+  each request (no cache, no Archive table, no SSE event). `serve` also
+  runs Workflows (ADR 0008) from those templates, through the routes
+  `POST /api/projects/{id}/workflows` (`{template, name?, cwd}`: `201
+  {id}`; `400` for a bad name or a `cwd` that is neither the project's
+  root nor one of its worktrees; `404` for an unknown project, `none` or
+  an unlisted template; `422` for an invalid template, a template with an
+  `interactive` or `for_each` step (refused in 6a) or a directory that is
+  gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
+  status, started_at, ended_at}]`, newest first), `GET /api/workflows/{id}`
+  (`{id, name, project_id, template_name, cwd, status, stop_reason,
+  started_at, ended_at, steps: [{step, status, session, deliverable,
+  failure, started_at, ended_at}]}`, steps in the frozen template's
+  order), `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
+  when the step is not `waiting`; `404` for an unknown Workflow or step),
+  `POST .../refuse` (`{comment}`: `204`; `400` for an empty comment; `409`
+  and `404` as for approve) and `POST /api/workflows/{id}/stop` (`204`;
+  `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
+  The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
+  every change of a Workflow. Session rows and the session detail carry
+  `workflow: {id, name, step_id} | null`. The engine runs each autonomous
+  step as its own process: `claude -p --output-format stream-json
+  --verbose --session-id/--resume` or `omp -p --mode json [--resume=<id>]`,
+  the prompt last after `--`, from `serve`'s `PATH` and environment, in the
+  Workflow's directory. It reads the deliverable (last Reply of the main
+  agent) from the Archive once the process exited, and **kills every
+  running step's process group on shutdown** (`SIGTERM`, then `SIGKILL`
+  after 3 s), as it does for Terminals; a Workflow left in progress by a
+  previous `serve` is marked stopped (reason `serve`) at startup. Every
+  `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
   `listening on http://127.0.0.1:<port>/?token=<token>`: open that link once.
@@ -65,6 +95,16 @@ milestones and their status: `docs/roadmap.md`.
   file (its stem is its name). Exit status: non-zero when any template is
   invalid, when `<file>` does not exist or when no template is found.
   `cargo test` checks this repository's `.vibetrace/workflows/feature.yaml`.
+  A Step also takes two optional fields (spec #97). `permissions:
+  default|edits|all` is what its session may do unattended: `default`
+  passes no flag (the Source's own settings apply), `edits` is Claude
+  Code's `--permission-mode acceptEdits` / oh-my-pi's `--approval-mode
+  write` (which still refuses `bash` in a non-interactive run: a step that
+  runs commands needs `all`), `all` is `--permission-mode
+  bypassPermissions` / `--approval-mode yolo`. Permissions come from the
+  repository, so review templates like code. `deliverables_from: [<step
+  id>, …]` names the steps whose deliverables the prompt gets (default the
+  direct `needs`, `[]` none, only ancestors by `needs`).
 - `cargo run -- token rotate`: replace the access token (file `token` in the
   data dir, next to the Archive). A running `serve` keeps the old token until
   restarted.
