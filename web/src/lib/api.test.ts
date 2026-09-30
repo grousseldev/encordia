@@ -9,6 +9,7 @@ import {
   fetchSessions,
   fetchTerminals,
   launchTerminal,
+  resumeTerminal,
   setProjectHidden,
 } from './api'
 import { isUnauthorized, resetUnauthorized, UnauthorizedError } from './auth'
@@ -47,16 +48,20 @@ describe('a 401 from any API call', () => {
     ['setProjectHidden', () => setProjectHidden(12, true)],
     ['fetchTerminals', () => fetchTerminals(12)],
     ['launchTerminal', () => launchTerminal({ project_id: 12, cwd: '/x', source: 'omp' })],
+    ['resumeTerminal', () => resumeTerminal({ source: 'omp', sessionId: 's1' })],
   ]
 
-  it.each(calls)('%s rejects with UnauthorizedError and marks the app unauthorized', async (_name, call) => {
-    stubFetch(new Response('missing or invalid access token', { status: 401 }))
-    expect(isUnauthorized()).toBe(false)
+  it.each(calls)(
+    '%s rejects with UnauthorizedError and marks the app unauthorized',
+    async (_name, call) => {
+      stubFetch(new Response('missing or invalid access token', { status: 401 }))
+      expect(isUnauthorized()).toBe(false)
 
-    await expect(call()).rejects.toBeInstanceOf(UnauthorizedError)
+      await expect(call()).rejects.toBeInstanceOf(UnauthorizedError)
 
-    expect(isUnauthorized()).toBe(true)
-  })
+      expect(isUnauthorized()).toBe(true)
+    },
+  )
 })
 
 describe('fetchProjectDetail', () => {
@@ -92,7 +97,10 @@ describe('declareProject', () => {
   it('returns the project the server already knew', async () => {
     stubFetch(Response.json(project, { status: 200 }))
 
-    expect(await declareProject('/Users/demo/code/my-app')).toEqual({ ok: true, project })
+    expect(await declareProject('/Users/demo/code/my-app')).toEqual({
+      ok: true,
+      project,
+    })
   })
 
   it("returns the server's message on a 400", async () => {
@@ -161,12 +169,63 @@ describe('launchTerminal', () => {
   it.each([400, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('invalid model', { status }))
 
-    expect(await launchTerminal(request)).toEqual({ ok: false, message: 'invalid model' })
+    expect(await launchTerminal(request)).toEqual({
+      ok: false,
+      message: 'invalid model',
+    })
   })
 
   it('fails on any other status', async () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(launchTerminal(request)).rejects.toThrow('500')
+  })
+})
+
+describe('resumeTerminal', () => {
+  it("posts the resume and returns the Terminal's id, new or already running", async () => {
+    const stub = stubFetch(Response.json({ terminal_id: 'abc' }, { status: 200 }))
+
+    const result = await resumeTerminal({
+      source: 'claude-code',
+      sessionId: 's 1',
+      model: 'opus[1m]',
+      name: 'spike',
+    })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/terminals')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({
+      resume: { source: 'claude-code', session_id: 's 1' },
+      model: 'opus[1m]',
+      name: 'spike',
+    })
+    expect(result).toEqual({ ok: true, terminalId: 'abc' })
+  })
+
+  it('leaves out the model and the name when there are none', async () => {
+    const stub = stubFetch(Response.json({ terminal_id: 'abc' }, { status: 201 }))
+
+    await resumeTerminal({ source: 'omp', sessionId: 's1' })
+
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({
+      resume: { source: 'omp', session_id: 's1' },
+    })
+  })
+
+  it.each([400, 404, 422])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('no working directory', { status }))
+
+    expect(await resumeTerminal({ source: 'omp', sessionId: 's1' })).toEqual({
+      ok: false,
+      message: 'no working directory',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(resumeTerminal({ source: 'omp', sessionId: 's1' })).rejects.toThrow('500')
   })
 })

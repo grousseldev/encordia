@@ -1,20 +1,45 @@
 // The `/sessions/{source}/{sessionId}` route: the session's Agent graph
 // (spec #46) with the side panel (spec #49): an agent's full detail when
-// `?agent=<id>` selects a node, else the session summary.
+// `?agent=<id>` selects a node, else the session summary. Part b (spec #72)
+// adds the session's Resume, which opens the control screen of its Terminal.
 
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { LaunchedMark } from '../components/LaunchedMark'
 import { SessionGraphView } from '../components/SessionGraphView'
-import { formatProject, projectPath } from '../lib/format'
+import { SessionResume } from '../components/SessionResume'
+import { fetchTerminals, resumeTerminal, terminalKeys } from '../lib/api'
+import { formatProject, projectPath, terminalPath } from '../lib/format'
+import type { TerminalSource } from '../lib/terminal'
 import { useSessionDetail } from '../lib/useSessionDetail'
 
 export function SessionPage() {
-  const { source, sessionId } = useParams<{ source: string; sessionId: string }>()
+  const { source, sessionId } = useParams<{
+    source: string
+    sessionId: string
+  }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedAgentId = searchParams.get('agent')
 
   const { data } = useSessionDetail(source, sessionId)
+  const navigate = useNavigate()
+
+  // A session with no project has no working directory to resume in and no
+  // Terminal to list.
+  const projectId = data?.found ? (data.detail.project?.id ?? null) : null
+  const terminals = useQuery({
+    queryKey: terminalKeys.list(projectId ?? 0),
+    queryFn: () => fetchTerminals(projectId ?? 0),
+    enabled: projectId !== null,
+  })
+
+  const resume = useMutation({
+    mutationFn: resumeTerminal,
+    onSuccess: (result) => {
+      if (result.ok) navigate(terminalPath(result.terminalId))
+    },
+  })
 
   const selectAgent = useCallback(
     (agentId: string | null) => {
@@ -59,9 +84,13 @@ export function SessionPage() {
       }
     : { to: '/sessions', label: '← Sessions' }
 
+  let resumeError: string | null = null
+  if (resume.data?.ok === false) resumeError = resume.data.message
+  else if (resume.isError) resumeError = 'Could not resume the session. Try again.'
+
   return (
     <div className="flex h-full flex-col">
-      <header className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
+      <header className="flex shrink-0 flex-wrap items-center gap-4 border-b border-neutral-200 px-4 py-2">
         <Link to={backLink.to} className="text-sm underline">
           {backLink.label}
         </Link>
@@ -72,6 +101,26 @@ export function SessionPage() {
           <span className="text-sm">
             <LaunchedMark launched={data.detail.launched} name={data.detail.name} />
           </span>
+        )}
+        {data?.found && source !== undefined && sessionId !== undefined && (
+          <div className="ml-auto">
+            <SessionResume
+              hasProject={data.detail.project !== null}
+              source={source}
+              sessionId={sessionId}
+              terminals={terminals.data ?? []}
+              error={resumeError}
+              pending={resume.isPending}
+              onSubmit={(choice) =>
+                resume.mutate({
+                  source: source as TerminalSource,
+                  sessionId,
+                  ...choice,
+                })
+              }
+              onReset={() => resume.reset()}
+            />
+          </div>
         )}
       </header>
 
