@@ -1,13 +1,29 @@
-// A project page's content (spec #63): the project's summary, its Hide or
-// Unhide button, and its sessions. The data fetching and the hide mutation
-// belong to the page around it (`ProjectPage`). Built as a plain component
-// so part b can add the project's Terminals and a "New session" button
-// next to the summary.
+// A project page's content (spec #63, #72): the project's summary, its Hide
+// or Unhide button, its "New session" button and form, its Terminals and
+// its sessions. The data fetching, the hide, launch and close mutations
+// belong to the page around it (`ProjectPage`). The "No project" pseudo-
+// project has no directory, so it has neither the button nor the section.
 
+import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
+import type { SessionRow } from '../bindings/SessionRow'
+import type { TerminalRow } from '../bindings/TerminalRow'
 import { formatCost, formatProject, formatTimestamp } from '../lib/format'
+import { NewSessionForm, type NewSession } from './NewSessionForm'
+import { ProjectTerminals } from './ProjectTerminals'
 import { SessionTable } from './SessionTable'
+
+/** The launch form's state, owned by the page. */
+export interface LaunchState {
+  /** The server's message for the last launch it refused, if any. */
+  error: string | null
+  /** A launch is on its way. */
+  pending: boolean
+  onSubmit: (session: NewSession) => void
+  /** Forgets the last error: the form was closed. */
+  onReset: () => void
+}
 
 export interface ProjectViewProps {
   detail: ProjectDetail
@@ -17,12 +33,36 @@ export interface ProjectViewProps {
   pending: boolean
   /** Why the last hide or unhide failed, if it did. */
   error?: string | null
+  /** Every archived session, the source of the model suggestions. */
+  sessions: SessionRow[]
+  /** The project's Terminals. */
+  terminals: TerminalRow[]
+  launch: LaunchState
+  onCloseTerminal: (terminalId: string) => void
+  /** A Terminal close is on its way. */
+  closingTerminal: boolean
 }
 
-export function ProjectView({ detail, onSetHidden, pending, error = null }: ProjectViewProps) {
+export function ProjectView({
+  detail,
+  onSetHidden,
+  pending,
+  error = null,
+  sessions: archivedSessions,
+  terminals,
+  launch,
+  onCloseTerminal,
+  closingTerminal,
+}: ProjectViewProps) {
   const { project, sessions } = detail
   const count = project.session_count
   const canHide = project.id !== null
+  const [formOpen, setFormOpen] = useState(false)
+
+  function closeForm() {
+    launch.onReset()
+    setFormOpen(false)
+  }
 
   return (
     <main className="mx-auto max-w-5xl p-8">
@@ -56,6 +96,39 @@ export function ProjectView({ detail, onSetHidden, pending, error = null }: Proj
         <span>{`Last activity ${formatTimestamp(project.last_activity)}`}</span>
         <span>{`Cost ${formatCost(project.cost)}`}</span>
       </p>
+
+      {project.id !== null && project.root !== null && (
+        <section className="mt-6">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="text-lg font-semibold">Terminals</h2>
+            {!formOpen && (
+              <button
+                type="button"
+                onClick={() => setFormOpen(true)}
+                className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+              >
+                New session
+              </button>
+            )}
+          </div>
+          {formOpen && (
+            <NewSessionForm
+              root={project.root}
+              worktrees={detail.worktrees}
+              sessions={archivedSessions}
+              error={launch.error}
+              pending={launch.pending}
+              onSubmit={launch.onSubmit}
+              onCancel={closeForm}
+            />
+          )}
+          <ProjectTerminals
+            terminals={terminals}
+            onClose={onCloseTerminal}
+            closing={closingTerminal}
+          />
+        </section>
+      )}
 
       {sessions.length === 0 ? (
         <p className="mt-6 text-neutral-500">

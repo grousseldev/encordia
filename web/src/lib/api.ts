@@ -10,6 +10,7 @@ import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
 export const sessionKeys = {
@@ -166,6 +167,49 @@ export async function setProjectHidden(projectId: number, hidden: boolean): Prom
     throw new Error(`PATCH /api/projects/${projectId} failed: ${response.status}`)
   }
   return (await response.json()) as ProjectRow
+}
+
+/** `GET /api/terminals?project_id=`: the project's Terminals, most
+ * recently started first. */
+export async function fetchTerminals(projectId: number): Promise<TerminalRow[]> {
+  const response = await apiFetch(`/api/terminals?project_id=${projectId}`)
+  if (!response.ok) {
+    throw new Error(`GET /api/terminals?project_id=${projectId} failed: ${response.status}`)
+  }
+  return (await response.json()) as TerminalRow[]
+}
+
+/** Body of a launch (`POST /api/terminals`): `cwd` is the project's root
+ * or one of its worktrees; an absent `model` or `name` means the Source's
+ * default and no Session name. */
+export interface LaunchRequest {
+  project_id: number
+  cwd: string
+  source: TerminalSource
+  model?: string
+  name?: string
+}
+
+/** A `400` (invalid model, name or directory) or `422` (program or
+ * directory missing) is the user's to fix, not a failure: its plain-text
+ * message is shown under the launch form. */
+export type LaunchResult = { ok: true; terminalId: string } | { ok: false; message: string }
+
+/** `POST /api/terminals`: `201` gives the new Terminal's id. */
+export async function launchTerminal(request: LaunchRequest): Promise<LaunchResult> {
+  const response = await apiFetch('/api/terminals', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(request),
+  })
+  if (response.status === 400 || response.status === 422) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST /api/terminals failed: ${response.status}`)
+  }
+  const { terminal_id } = (await response.json()) as { terminal_id: string }
+  return { ok: true, terminalId: terminal_id }
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale

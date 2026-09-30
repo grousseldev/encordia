@@ -84,6 +84,11 @@ export function projectPath(projectId: number | null): string {
   return `/projects/${projectId ?? 'none'}`
 }
 
+/** The front route of a Terminal's control screen. */
+export function terminalPath(terminalId: string): string {
+  return `/terminals/${encodeURIComponent(terminalId)}`
+}
+
 /** The front route of a session's page. */
 export function sessionPath(source: string, sessionId: string): string {
   return `/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}`

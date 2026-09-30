@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatProject,
   projectPath,
+  terminalPath,
   formatTokens,
 } from './format'
 
@@ -140,5 +141,12 @@ describe('agentLabel', () => {
     expect(
       agentLabel({ id: '01a0d900-1a2b-7000-8000-0a0b0c0d0e0f', description: null, agent_type: null }),
     ).toBe('01a0d900')
+  })
+})
+
+describe('terminalPath', () => {
+  it("is the Terminal's control screen route, the id percent-encoded", () => {
+    expect(terminalPath('3f2a')).toBe('/terminals/3f2a')
+    expect(terminalPath('a/b')).toBe('/terminals/a%2Fb')
   })
 })

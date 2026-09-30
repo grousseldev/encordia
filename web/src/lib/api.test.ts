@@ -7,6 +7,8 @@ import {
   fetchProjects,
   fetchSessionDetail,
   fetchSessions,
+  fetchTerminals,
+  launchTerminal,
   setProjectHidden,
 } from './api'
 import { isUnauthorized, resetUnauthorized, UnauthorizedError } from './auth'
@@ -43,6 +45,8 @@ describe('a 401 from any API call', () => {
     ['fetchProjectDetail', () => fetchProjectDetail('12')],
     ['declareProject', () => declareProject('/Users/demo/code/my-app')],
     ['setProjectHidden', () => setProjectHidden(12, true)],
+    ['fetchTerminals', () => fetchTerminals(12)],
+    ['launchTerminal', () => launchTerminal({ project_id: 12, cwd: '/x', source: 'omp' })],
   ]
 
   it.each(calls)('%s rejects with UnauthorizedError and marks the app unauthorized', async (_name, call) => {
@@ -112,5 +116,57 @@ describe('setProjectHidden', () => {
     expect(init.method).toBe('PATCH')
     expect(JSON.parse(init.body)).toEqual({ hidden: true })
     expect(result).toEqual({ ...project, hidden: true })
+  })
+})
+
+describe('fetchTerminals', () => {
+  it("reads one project's Terminals", async () => {
+    const stub = stubFetch(Response.json([]))
+
+    const result = await fetchTerminals(12)
+
+    expect(stub.mock.calls[0][0]).toBe('/api/terminals?project_id=12')
+    expect(result).toEqual([])
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(fetchTerminals(12)).rejects.toThrow('500')
+  })
+})
+
+describe('launchTerminal', () => {
+  const request = {
+    project_id: 12,
+    cwd: '/Users/demo/code/my-app',
+    source: 'claude-code' as const,
+    model: 'opus[1m]',
+    name: 'spike',
+  }
+
+  it("posts the launch and returns the new Terminal's id", async () => {
+    const stub = stubFetch(Response.json({ terminal_id: 'abc' }, { status: 201 }))
+
+    const result = await launchTerminal(request)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/terminals')
+    expect(init.method).toBe('POST')
+    expect(init.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(init.body)).toEqual(request)
+    expect(result).toEqual({ ok: true, terminalId: 'abc' })
+  })
+
+  it.each([400, 422])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('invalid model', { status }))
+
+    expect(await launchTerminal(request)).toEqual({ ok: false, message: 'invalid model' })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(launchTerminal(request)).rejects.toThrow('500')
   })
 })
