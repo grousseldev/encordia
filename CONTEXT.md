@@ -79,15 +79,27 @@ A YAML file versioned in a project's repository that describes the steps of a wo
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
-One execution of a template: the sessions linked together, one per step.
+One execution of a template, launched by vibetrace: the sessions linked together, one or more per step (one per item of a repeated step, a new one when a failed step is run again).
 _Avoid_: run, execution, pipeline, job
+
+**Workflow name**:
+The label of a workflow, given by the user when launching it or generated from the template name and the launch date and time. Two workflows can share a name.
+_Avoid_: title, run name
+
+**Workflow status**:
+Where a workflow stands, derived from its step statuses: running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because vibetrace's server stopped) or done.
+_Avoid_: state, phase, paused (vibetrace never suspends a running session)
+
+**Step status**:
+Where one step of a workflow stands: pending, running, waiting (for its gate, or for the user in its terminal), done, failed or stopped. A step whose needed step failed stays pending.
+_Avoid_: state, phase
 
 **Step**:
 One stage of a template, run as its own session with its own Source, model, effort and skills. A step starts once every step it needs is done; steps that do not need each other run in parallel.
 _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 
 **Deliverable**:
-The text a step hands to the steps that need it: the final message of its session. The template tells the step what it must contain.
+The text a step hands to later steps: the final message of its session. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
 _Avoid_: output, handoff, artifact, result
 
 **Interactive step**:
@@ -95,8 +107,16 @@ A step whose session the user talks to, in a terminal. The other steps are auton
 _Avoid_: manual step
 
 **Gate**:
-The user's approval of a step's deliverable, required before the steps that need it start. An autonomous step can have a gate.
+The user's approval of a step's deliverable, required before the steps that need it start. An autonomous step can have a gate. Refusing it sends the user's comment back to the same session, which produces a new deliverable.
 _Avoid_: checkpoint, validation, review
+
+**Takeover**:
+The user resuming, in a terminal, the session of an autonomous step that failed or waits for its gate, and finishing the step by hand.
+_Avoid_: manual mode, fallback
+
+**Permissions**:
+What a step's session may do without asking the user, as its template says: the Source's own settings, file edits, or everything.
+_Avoid_: approval mode, permission mode (those are the Sources' own settings)
 
 ### Agents
 
