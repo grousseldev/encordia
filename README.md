@@ -2,13 +2,12 @@
 
 **Local tool to observe and drive AI-assisted dev workflows.** See your coding
 agents and their subagents as a live graph, with tokens, duration and cost for
-each of them, grouped by project. The next step (milestone 3 bis b, see
-Roadmap) is launching and resuming sessions from a project, in a terminal shown
-in the browser next to that graph.
+each of them, grouped by project, and launch or resume sessions from a project
+in a terminal shown in the browser next to that graph.
 
 > Status: early work in progress (milestone 3 bis). The CLI and a local web UI
-> (project list, sessions, agent graph) are available; launching sessions from
-> the browser is not yet.
+> (project list, sessions, agent graph, launching and resuming sessions in a
+> browser terminal) are available.
 
 - **Zero config**: reads the session files your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
@@ -16,6 +15,8 @@ in the browser next to that graph.
 - **Sources**: Claude Code and oh-my-pi, picked with `--source` (`omp` by default).
 - **Projects**: sessions are grouped by the git repository they ran in (worktrees
   count with their main repository), see Serve below.
+- **Drive sessions**: launch a new session or resume one in the Source's own
+  interface, in a terminal of the web UI (macOS and Linux), see Serve below.
 
 ## Try it
 
@@ -138,9 +139,10 @@ Archive half-written.
 
 `vibetrace serve` replaces `index`/`index --watch` with one long-running
 process: the same full index, then watching, while also serving the
-Archive over a local HTTP API (reads, plus two small writes to declare and
-hide projects) with a Server-Sent Events stream of Session changes — this
-is what the web UI reads from.
+Archive over a local HTTP API (reads, plus small writes to declare and
+hide projects and to launch, resume and close Terminals) with a
+Server-Sent Events stream of Session and Terminal changes and one
+WebSocket per open Terminal — this is what the web UI reads from.
 
 ```sh
 # Full index, then watch, then listen on http://127.0.0.1:4317 (default)
@@ -172,12 +174,18 @@ project" to declare a project before it has any session (a path inside a
 repository declares that repository), and tick "Show hidden" (`?hidden=1`)
 to list hidden projects. `/projects/:projectId` is a project's page, its
 sessions (marked "worktree x" when they ran in a git worktree) with a
-"Hide project" / "Unhide project" button, and `/projects/none` groups the
-sessions with no working directory. `/sessions` is the flat list of every
+"Hide project" / "Unhide project" button, a "New session" button and its
+Terminals (see below); `/projects/none` groups the sessions with no
+working directory, and has neither. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
-compaction summary, in session order — and links back to its project.
+compaction summary, in session order — links back to its project, and a
+"Resume" button. A session that ran in one of vibetrace's Terminals
+(launched, resumed, or begun there after `/clear`) is marked "launched" in
+every session list and on its page, next to the Session name if you gave
+one; that mark and name are kept even if the Source deletes the session
+file.
 
 **Access token.** Every `/api` route, read routes included, requires a
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
@@ -208,13 +216,80 @@ secrets an agent read, ran or received. `serve` binds `127.0.0.1` only
 (see above) and requires the access token: treat that port, the token
 and this content like the session files on disk (see Privacy below).
 
+**Launching and resuming sessions.** On a project page, "New session"
+opens a form: Source (Claude Code or oh-my-pi), model (free text, with
+suggestions from the models already seen in the Archive for that Source;
+empty means the Source's own default), working directory (the project root
+or one of the project's worktrees known from its sessions and still on
+disk, never a free path) and an optional Session name. Submitting starts
+the Source's own interactive interface in a **Terminal** and opens its
+control screen. "Resume" on a session page does the same for that
+session: `--resume` on the same session (never a fork), in the working
+directory it recorded, with an optional model and Session name (an empty
+name keeps the name the session already had). It is offered for sessions
+that have a project; when the session is already the current session of a
+running Terminal, the page shows "Open terminal" instead, and resuming it
+through the API starts no second process.
+
+What runs is `claude` or `omp`, found in the `PATH` of the shell that
+started `serve` (it is looked up at each launch, so installing it while
+`serve` runs is enough), as the direct child of a pseudo-terminal, with
+`serve`'s environment plus `TERM=xterm-256color`. There is no shell in
+between: the model, name and session id are passed as separate arguments
+(Claude Code gets `--session-id <uuid>` for a new session, `--model`, and
+`--name` with the Session name; oh-my-pi gets `--model` or `--resume=<id>`,
+and has no flag for a name or a session id, so its Session name is only
+kept and shown by vibetrace). A model is 1 to 200 characters from letters,
+digits and `._-:/@[]`, not starting with `-`; a Session name is at most
+100 characters, without control characters. Launching needs a Unix
+pseudo-terminal: macOS and Linux only.
+
+**Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
+real terminal emulator: colours, cursor, keyboard, paste, resized to its
+panel), the live Agent graph of the Terminal's current session on the
+right, with its detail panel collapsed until you pick an agent. The header
+shows the project link, Source, working directory, state (running, or
+exited with its code) and a Close button. The graph shows "waiting for
+session" until the Terminal's session is known and archived, and switches
+to the new session when you clear the conversation; a strip lists the
+Terminal's previous sessions as links to their session pages. A stale link
+shows "Terminal not found" with a link back. A project page lists its
+Terminals (Source, working directory, current session, state, link to the
+control screen, Close), live.
+
+**Terminal lifetime.** A Terminal lives in `serve`, not in the tab: closing
+or reloading the tab, or opening the control screen in a second tab,
+reattaches to the same Terminal and replays its last 256 KiB of output, and
+you can type in any tab (the PTY starts at 80x24 and takes the size of the
+last view that resized). When the Source exits, the Terminal stays visible
+with its exit code until you click Close, which also kills the Source if it
+still runs (`SIGHUP`, then `SIGKILL` 3 seconds later). Stopping `serve`
+(Ctrl-C) does the same to every Source it started, so none is left
+running. Terminals are never persisted: after a restart of `serve` they are
+gone (their sessions stay in the Archive and can be resumed). A view that
+cannot keep up with the output is disconnected and reconnects by itself,
+getting the replay again, as the browser does after a network hiccup.
+
+**Following sessions.** Which session a Terminal runs is read, about once a
+second, from the Source's own runtime state files: Claude Code's
+`~/.claude/sessions/<pid>.json` (its process id) and oh-my-pi's
+`~/.omp/agent/terminal-sessions/<tty>`. A file last modified before the
+Terminal started is ignored (pids and tty names are reused). Every session
+a Terminal runs is recorded in the Archive as a **Launched session**: at
+launch for Claude Code (it is given its `--session-id`), when the state
+file names it for oh-my-pi and for any session begun after `/clear`. The
+requested model and the Session name go to the Terminal's first session
+only; the requested model is stored but not shown.
+
 **Endpoints** (all need the token, see above; a foreign `Host` or `Origin`
 answers `403`, a missing or wrong token `401`):
 
 - `GET /api/sessions`: every archived session, most recently started
   first; `project` is the session's project (`null` when it has no working
   directory) and `worktree` the worktree's name when it ran in a git
-  worktree:
+  worktree; `launched` says whether the session ran in a Terminal and
+  `name` is its Session name (`null` when not launched or launched
+  unnamed):
 
   ```json
   [
@@ -230,22 +305,27 @@ answers `403`, a missing or wrong token `401`):
       "usage": { "input": 89, "output": 310, "cache_read": 29500, "cache_write": 300 },
       "cost": { "kind": "recorded", "usd": 0.0014889 },
       "parse_issue_count": 0,
-      "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null }
+      "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
+      "launched": true,
+      "name": "graph fix"
     }
   ]
   ```
 
 - `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
   `claude-code`): the full session, the same JSON as `inspect --json`,
-  plus its `project` (same shape as above, `null` for none), each agent's
-  resolved cost and the session's total, with every agent's `timeline`
-  sent empty (`[]`) — fetch it from the endpoint below instead; `404` for
-  an unknown session or source name:
+  plus its `project` (same shape as above, `null` for none), its
+  `launched` and `name` (as above), each agent's resolved cost and the
+  session's total, with every agent's `timeline` sent empty (`[]`) — fetch
+  it from the endpoint below instead; `404` for an unknown session or
+  source name:
 
   ```json
   {
     "session": { "...": "the inspect --json Session" },
     "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
+    "launched": true,
+    "name": "graph fix",
     "agent_costs": {
       "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f": { "kind": "recorded", "usd": 0.001272 },
       "SmokeOpus": { "kind": "unknown", "usd": null },
@@ -305,10 +385,19 @@ answers `403`, a missing or wrong token `401`):
   data: {"source":"omp","session_id":"01a0d900-1a2b-7000-8000-0a0b0c0d0e0f","kind":"updated"}
   ```
 
+  and one `terminal-change` event whenever a Terminal is opened, closed,
+  exits, or its current session changes (for a change of session, once the
+  Launched session is recorded):
+
+  ```text
+  event: terminal-change
+  data: {"terminal_id":"9c1f5e0a7b2d4c6e8a0b1c2d3e4f5a6b","project_id":3}
+  ```
+
   A `resync` event (`event: resync`, `data: {}`) means your connection
-  fell behind the stream: refetch `/api/sessions` and `/api/projects` instead of trusting
-  further changes. Idle connections get axum's default keep-alive
-  comments.
+  fell behind the stream: refetch `/api/sessions`, `/api/projects` and
+  `/api/terminals` instead of trusting further changes. Idle connections
+  get axum's default keep-alive comments.
 
 - `GET /api/projects`: every project, hidden ones included, most recent
   activity first (a declared project with no session last), plus a "No
@@ -332,9 +421,17 @@ answers `403`, a missing or wrong token `401`):
   ```
 
 - `GET /api/projects/{project_id}` (`{project_id}` is the numeric id, or
-  `none` for "No project"): `{ "project": <row above>, "sessions": [...] }`,
-  the sessions being `GET /api/sessions` rows in the same order; `404` for
-  an unknown id.
+  `none` for "No project"): `{ "project": <row above>, "sessions": [...],
+  "worktrees": [...] }`, the sessions being `GET /api/sessions` rows in the
+  same order and `worktrees` the git worktrees of the project's sessions
+  that still exist on disk (each once, sorted by name), the directories a
+  Terminal may run in besides the project root (`[]` for "No project"):
+
+  ```json
+  "worktrees": [{ "name": "feat-graph", "path": "/Users/demo/code/omp-app-feat-graph" }]
+  ```
+
+  `404` for an unknown id.
 - `POST /api/projects` with `{"path": "/abs/dir"}` (JSON): declares the
   project of that directory, resolved like a session's working directory
   (its symlinks resolved first, as a Source records working directories),
@@ -347,10 +444,65 @@ answers `403`, a missing or wrong token `401`):
   hides or unhides a project, nothing else changes and its sessions stay in
   the Archive and in `/api/sessions`. `200` with the project row; `404` for
   an unknown id; `400` for `none`, which cannot be hidden.
+- `POST /api/terminals` (JSON, like the other writes): starts a Terminal
+  and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
+  launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |
+  "omp", "model"?: "...", "name"?: "..."}`: `cwd` must be the project's
+  root or one of its `worktrees`. A resume, `{"resume": {"source":
+  "omp", "session_id": "..."}, "model"?: "...", "name"?: "..."}`: the
+  session runs in its recorded working directory. Answers: `201` a
+  Terminal started; `200` (resume only) the session is the current
+  session of a running Terminal, that Terminal's id is returned, nothing
+  is started and the model and name are ignored; `400` invalid model,
+  name or source, or a `cwd` outside the project; `404` unknown project,
+  or session not archived; `422` the program is not on `serve`'s `PATH`,
+  the directory does not exist, or (resume) the session has no recorded
+  working directory or no project; `500` the PTY or process could not be
+  created. Error messages are plain text.
+- `GET /api/terminals[?project_id=3]`: the project's Terminals (every
+  Terminal without `project_id`), most recently started first; `GET
+  /api/terminals/{terminal_id}` one of them, `404` if unknown:
+
+  ```json
+  {
+    "id": "9c1f5e0a7b2d4c6e8a0b1c2d3e4f5a6b",
+    "project_id": 3,
+    "source": "claude-code",
+    "cwd": "/Users/demo/code/omp-app",
+    "started_at": "2026-09-30T09:12:44Z",
+    "state": "running",
+    "exit_code": null,
+    "current_session": "5b0c6d1e-7f2a-4c3b-8d4e-9f0a1b2c3d4e",
+    "previous_sessions": []
+  }
+  ```
+
+  `state` is `running` or `exited`; `exit_code` is `null` while it runs
+  and when a signal killed the Source. `current_session` is `null` until
+  the Source's state file names one (at once for Claude Code, which is
+  given its session id); `previous_sessions` lists the earlier ones, most
+  recent first.
+- `DELETE /api/terminals/{terminal_id}`: closes the Terminal (kills the
+  Source if it still runs, then forgets the Terminal): `204`, `404` if
+  unknown.
+- `GET /api/terminals/{terminal_id}/ws`: WebSocket upgrade to attach a view
+  to the Terminal (`404` for an unknown Terminal, before upgrading).
+  Besides the token, `Host` and `Origin` checks, the request must carry an
+  `Origin` header (`403` without): a WebSocket has no CORS, and a browser
+  always sends one, so only vibetrace's own page can attach. The browser
+  sends the `vibetrace_token` cookie itself; scripts use `Authorization:
+  Bearer`. Server to client: binary messages are terminal output (the
+  buffered replay first, then live output); a text message
+  `{"type": "exit", "exit_code": 3}` says the Source is gone
+  (`exit_code` is `null` when a signal killed it). Client to server:
+  binary messages are input bytes for the PTY; a text message
+  `{"type": "resize", "cols": 120, "rows": 40}` resizes it (non-zero
+  sizes). Any other text message is ignored.
 
 Ctrl-C shuts `serve` down gracefully, including any open `/api/events`
-connection. A real Archive error while indexing or watching makes it
-print the error, shut down and exit non-zero, like `index --watch`.
+connection and Terminal WebSocket, and stops every Terminal's Source (see
+Terminal lifetime). A real Archive error while indexing or watching makes
+it print the error, shut down and exit non-zero, like `index --watch`.
 
 ## Roadmap
 
@@ -374,12 +526,13 @@ cargo clippy --all-targets
 ```
 
 Front loop: run the server, then Vite's dev server against it (it proxies
-`/api` there, see `web/vite.config.ts`), and run the front's own tests. The
-proxy adds the access token to what it forwards, from your environment:
-export the token `serve` printed in its link (or `vibetrace token rotate`'s
-file) as `VIBETRACE_TOKEN` before `npm run dev`, or every `/api` call
-answers `401`. It also rewrites `Host` and `Origin` to the server's own and
-refuses a request from a foreign `Origin`.
+`/api`, and the Terminal WebSocket with it, there, see
+`web/vite.config.ts`), and run the front's own tests. The proxy adds the
+access token to what it forwards, from your environment: export the token
+`serve` printed in its link (or `vibetrace token rotate`'s file) as
+`VIBETRACE_TOKEN` before `npm run dev`, or every `/api` call answers `401`.
+It also rewrites `Host` and `Origin` to the server's own and refuses a
+request from a foreign `Origin`, WebSocket upgrades included.
 
 ```sh
 cargo run -- serve                     # prints http://127.0.0.1:4317/?token=<token>
@@ -409,8 +562,10 @@ loopback is not the whole protection: any web page open in your browser
 could otherwise reach `localhost` (DNS rebinding, cross-site requests).
 Every `/api` route therefore checks the `Host` and `Origin` headers and
 requires the access token, a `0600` file in the data directory (see Serve).
-Keep the token file, and any link `serve` printed, private; if it leaks,
-run `vibetrace token rotate` and restart `serve`.
+That includes what starts a process: launching a Terminal and typing into
+one (its WebSocket) are behind the same checks, and the WebSocket also
+requires an `Origin`. Keep the token file, and any link `serve` printed,
+private; if it leaks, run `vibetrace token rotate` and restart `serve`.
 
 ## License
 
