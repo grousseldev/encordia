@@ -7,8 +7,11 @@
 //! - [`omp`]: the oh-my-pi adapter.
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
+//! - [`execution`]: the rules of a Workflow's execution (startable steps,
+//!   Workflow status, step prompt).
 
 pub mod claude_code;
+pub mod execution;
 mod fs_util;
 pub mod model;
 pub mod omp;
