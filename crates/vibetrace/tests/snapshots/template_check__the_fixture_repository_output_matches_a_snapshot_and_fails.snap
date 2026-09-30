@@ -5,6 +5,17 @@ expression: stdout(&output)
 Bad_Name (templates/.vibetrace/workflows/Bad_Name.yaml)
   line 6: step "a": unknown effort "nope", expected one of low, medium, high, xhigh, max
   malformed template name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+bad-deliverables (templates/.vibetrace/workflows/bad-deliverables.yaml)
+  line 19: step "second": "deliverables_from" names "side", which is not a step this step depends on
+  line 20: step "second": "deliverables_from" names "ghost", which is not a step
+  line 21: step "second": "deliverables_from" lists "first" twice
+  line 22: step "second": "deliverables_from" names "second", which is not a step this step depends on
+  line 30: step "third": "deliverables_from" must be a list, found the string "first"
+  line 38: step "fourth": "deliverables_from" must hold strings, found the number 7 (quote it to use it as text)
+bad-permissions (templates/.vibetrace/workflows/bad-permissions.yaml)
+  line 8: step "a": unknown permissions "root", expected one of default, edits, all
+  line 15: step "b": "permissions" must be one of default, edits, all, found the number 3
+  line 22: step "c": "permissions" must be one of default, edits, all, found a list
 bad-references (templates/.vibetrace/workflows/bad-references.yaml)
   line 10: step "first": duplicate step id, already used at line 4
   line 17: step "second": "needs" lists "first" twice
@@ -49,8 +60,8 @@ syntax-error (templates/.vibetrace/workflows/syntax-error.yaml)
   line 5: invalid YAML: illegal placement of ':' indicator
 unknown-keys (templates/.vibetrace/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"
@@ -58,4 +69,4 @@ unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
   line 1: unsupported version: found the number 2, only version 1 is supported
 valid (templates/.vibetrace/workflows/valid.yaml)
   ok (5 steps)
-13 template(s) checked, 12 invalid
+15 template(s) checked, 14 invalid

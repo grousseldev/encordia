@@ -121,6 +121,8 @@ function step(overrides: Partial<Step> & Pick<Step, 'id'>): Step {
     for_each: null,
     prompt: 'Do the thing.',
     deliverable: null,
+    permissions: 'default',
+    deliverables_from: [],
     ...overrides,
   }
 }
