@@ -30,30 +30,14 @@ fn effort_name(effort: Effort) -> &'static str {
 /// vibetrace chose, the step's model and effort, the permission flag its
 /// `permissions` ask for, then the prompt.
 pub fn claude_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--session-id",
-        session_id,
-        "--model",
-        &step.model,
-        "--effort",
-        effort_name(step.effort),
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
-    match step.permissions {
-        Permissions::Default => {}
-        Permissions::Edits => args.extend(["--permission-mode", "acceptEdits"].map(String::from)),
-        Permissions::All => {
-            args.extend(["--permission-mode", "bypassPermissions"].map(String::from));
-        }
-    }
-    args.extend(["--".to_string(), prompt.to_string()]);
-    args
+    claude_args(["--session-id", session_id], step, prompt)
+}
+
+/// Claude Code's arguments to resume the session of a step whose gate was
+/// refused: the same print mode, model, effort and permission flag as the
+/// first run, the comment as the prompt.
+pub fn claude_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
+    claude_args(["--resume", session_id], step, comment)
 }
 
 /// oh-my-pi's arguments for a new step session: print mode with JSON
@@ -61,55 +45,7 @@ pub fn claude_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<Stri
 /// step's model and thinking level, the approval mode its `permissions`
 /// ask for, then the prompt. oh-my-pi has no flag for a session id.
 pub fn omp_step_args(step: &Step, prompt: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "--mode",
-        "json",
-        "--model",
-        &step.model,
-        "--thinking",
-        effort_name(step.effort),
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
-    match step.permissions {
-        Permissions::Default => {}
-        Permissions::Edits => args.extend(["--approval-mode", "write"].map(String::from)),
-        Permissions::All => args.extend(["--approval-mode", "yolo"].map(String::from)),
-    }
-    args.extend(["--".to_string(), prompt.to_string()]);
-    args
-}
-
-/// Claude Code's arguments to resume the session of a step whose gate was
-/// refused: the same print mode, model, effort and permission flag as the
-/// first run, the comment as the prompt.
-pub fn claude_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--resume",
-        session_id,
-        "--model",
-        &step.model,
-        "--effort",
-        effort_name(step.effort),
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
-    match step.permissions {
-        Permissions::Default => {}
-        Permissions::Edits => args.extend(["--permission-mode", "acceptEdits"].map(String::from)),
-        Permissions::All => {
-            args.extend(["--permission-mode", "bypassPermissions"].map(String::from));
-        }
-    }
-    args.extend(["--".to_string(), comment.to_string()]);
-    args
+    omp_args(None, step, prompt)
 }
 
 /// oh-my-pi's arguments to resume the session of a step whose gate was
@@ -117,25 +53,54 @@ pub fn claude_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<S
 /// mode as the first run, the comment as the prompt. The session id is
 /// attached to the flag (`--resume=<id>`): it is an optional-value flag.
 pub fn omp_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "-p",
-        "--mode",
-        "json",
-        &format!("--resume={session_id}"),
-        "--model",
-        &step.model,
-        "--thinking",
-        effort_name(step.effort),
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect();
-    match step.permissions {
-        Permissions::Default => {}
-        Permissions::Edits => args.extend(["--approval-mode", "write"].map(String::from)),
-        Permissions::All => args.extend(["--approval-mode", "yolo"].map(String::from)),
+    omp_args(Some(session_id), step, comment)
+}
+
+/// Claude Code's command line, new session or resume: `session` is the
+/// flag naming the session and its value.
+fn claude_args(session: [&str; 2], step: &Step, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
+        .into_iter()
+        .chain(session)
+        .chain(["--model", &step.model, "--effort", effort_name(step.effort)])
+        .map(String::from)
+        .collect();
+    let mode = match step.permissions {
+        Permissions::Default => None,
+        Permissions::Edits => Some("acceptEdits"),
+        Permissions::All => Some("bypassPermissions"),
+    };
+    if let Some(mode) = mode {
+        args.extend(["--permission-mode", mode].map(String::from));
     }
-    args.extend(["--".to_string(), comment.to_string()]);
+    args.extend(["--".to_string(), prompt.to_string()]);
+    args
+}
+
+/// oh-my-pi's command line, new session (`resume` `None`) or resume.
+fn omp_args(resume: Option<&str>, step: &Step, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["-p", "--mode", "json"].map(String::from).to_vec();
+    if let Some(session_id) = resume {
+        args.push(format!("--resume={session_id}"));
+    }
+    args.extend(
+        [
+            "--model",
+            &step.model,
+            "--thinking",
+            effort_name(step.effort),
+        ]
+        .map(String::from),
+    );
+    let mode = match step.permissions {
+        Permissions::Default => None,
+        Permissions::Edits => Some("write"),
+        Permissions::All => Some("yolo"),
+    };
+    if let Some(mode) = mode {
+        args.extend(["--approval-mode", mode].map(String::from));
+    }
+    args.extend(["--".to_string(), prompt.to_string()]);
     args
 }
 
