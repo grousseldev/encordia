@@ -14,8 +14,9 @@ use vibetrace_core::workflow::{self, Template, TemplateError};
 /// Where a repository keeps its templates, relative to its root.
 const WORKFLOWS_DIR: &str = ".vibetrace/workflows";
 
-/// Where a repository keeps its skills, relative to its root.
-const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
+/// Where a repository keeps its skills, relative to its root, in lookup
+/// order.
+pub(crate) const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
 
 /// One template file, read and validated.
 pub struct TemplateReport {

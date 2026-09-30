@@ -8,6 +8,12 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 - `templates/` is a synthetic repository for `template check`: templates
   under `.vibetrace/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.
+- `workflow/` holds the fake Source programs of the Workflow seam
+  (`fake-claude.sh`, `fake-omp.sh`, sharing `common.sh`): they check the
+  arguments of a step's command line, print oh-my-pi's first line, write a
+  synthetic session file and reply with what they received. Markers in a
+  step's prompt (`FAKE_EXIT_3`, `FAKE_NO_REPLY`, …) pick another behaviour;
+  each script's header lists them.
 - Two kinds: **synthetic** fixtures, written by hand for one scenario, and
   **real** fixtures, anonymized from a session actually produced by an
   agent (see `CONTEXT.md`). Add a real one with the `anonymise-trace` skill

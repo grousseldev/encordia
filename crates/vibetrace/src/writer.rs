@@ -1,8 +1,8 @@
 //! The writer thread (ticket #41): the single owner of the Archive's
 //! write connection, shared by `index`, `index --watch` and `serve`.
 //! Driven by channels: [`WriterRequest`]s in (batches of changed paths,
-//! declare-project, hide-project, record-launched-session and
-//! create-workflow requests),
+//! declare-project, hide-project, record-launched-session,
+//! create-workflow, update-workflow-step and index-now requests),
 //! writer events out, so it can be tested with hand-built channels and no
 //! file-system watcher.
 
@@ -83,6 +83,17 @@ pub enum WriterRequest {
         workflow: archive::NewWorkflow,
         reply: Sender<Result<i64>>,
     },
+    /// Record a change of a step of a Workflow
+    /// ([`archive::update_workflow_step`], at now).
+    UpdateWorkflowStep {
+        update: archive::StepUpdate,
+        reply: Sender<Result<()>>,
+    },
+    /// Re-index every watched Source now, as a [`WriterRequest::Batch`]
+    /// touching each of their roots would; answered once it is done, so
+    /// whatever a Source wrote before the request is in the Archive then.
+    /// A failure is answered, never fatal.
+    IndexNow { reply: Sender<Result<()>> },
 }
 
 /// Spawns the writer thread: it takes ownership of `conn`, the
@@ -191,6 +202,23 @@ pub fn spawn(
                         &workflow,
                         chrono::Utc::now(),
                     ));
+                }
+                WriterRequest::UpdateWorkflowStep { update, reply } => {
+                    let _ = reply.send(archive::update_workflow_step(
+                        &mut conn,
+                        &update,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::IndexNow { reply } => {
+                    let roots: Vec<PathBuf> =
+                        watched.iter().map(|source| source.root.clone()).collect();
+                    let indexed = watch::handle_batch(&mut conn, &watched, &roots).map(|changes| {
+                        for change in changes {
+                            let _ = events_tx.send(WriterEvent::SessionChange(change));
+                        }
+                    });
+                    let _ = reply.send(indexed);
                 }
             }
         }

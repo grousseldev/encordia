@@ -100,7 +100,11 @@ impl Server {
                 },
                 request_tx.clone(),
             ),
-            workflows: crate::workflows::Workflows::start(request_tx),
+            workflows: crate::workflows::Workflows::start(
+                crate::workflows::WorkflowConfig::unavailable(),
+                db_path.clone(),
+                request_tx,
+            ),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

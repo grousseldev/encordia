@@ -518,7 +518,7 @@ async fn run_serve(
     }
 
     let state = api::AppState {
-        db_path: Arc::new(db_path),
+        db_path: Arc::new(db_path.clone()),
         prices: prices.map(Arc::new),
         changes: changes_tx,
         shutdown: shutdown_rx,
@@ -529,7 +529,11 @@ async fn run_serve(
             terminal::TerminalConfig::new(&home),
             request_tx.clone(),
         ),
-        workflows: workflows::Workflows::start(request_tx),
+        workflows: workflows::Workflows::start(
+            workflows::WorkflowConfig::default(),
+            db_path,
+            request_tx,
+        ),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

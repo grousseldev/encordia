@@ -1,0 +1,68 @@
+#!/bin/sh
+# Fake Claude Code in print mode, for the Workflow seam. The test's wrapper
+# sets FAKE_ROOT to the Claude Code projects directory it watches.
+#
+# It checks its arguments (-p --output-format stream-json --verbose
+# --session-id <uuid> --model <m> --effort <e> [--permission-mode <p>] --
+# <prompt>), then writes a session file whose last Reply echoes the flags,
+# the working directory and the prompt (see reply_text).
+#
+# Markers in the prompt pick another behaviour:
+#   FAKE_EXIT_3    exit with code 3, writing nothing
+#   FAKE_NO_REPLY  write a session with no Reply
+#   FAKE_NO_FILE   write no session file, exit 0
+#   FAKE_SLEEP     sleep a second before writing the session file
+#   FAKE_DRAFT     write the session with the Reply "early draft", wait two
+#                  seconds (long enough for the watch to index it), then
+#                  write the final one and exit at once
+FAKE_NAME=fake-claude
+. "$(dirname "$0")/common.sh"
+
+split_args "$@"
+case "$flags" in
+  " -p --output-format stream-json --verbose --session-id "*" --model "*" --effort "*) ;;
+  *) fail "unexpected arguments:$flags" ;;
+esac
+case "$flags" in
+  *" --permission-mode "*)
+    mode=$(flag_value --permission-mode)
+    case "$mode" in
+      acceptEdits | bypassPermissions) ;;
+      *) fail "unexpected permission mode: $mode" ;;
+    esac
+    ;;
+esac
+session_id=$(flag_value --session-id)
+case "$session_id" in
+  ????????-????-????-????-????????????) ;;
+  *) fail "session id is not a uuid: $session_id" ;;
+esac
+
+has_marker FAKE_EXIT_3 && exit 3
+echo '{"type":"system","subtype":"init"}'
+has_marker FAKE_NO_FILE && exit 0
+has_marker FAKE_SLEEP && sleep 1
+
+dir="$FAKE_ROOT/-fake-project"
+mkdir -p "$dir"
+file="$dir/$session_id.jsonl"
+cwd=$(json_escape "$PWD")
+# write_session <reply>: the session file, whose last Reply is <reply>
+# (none with FAKE_NO_REPLY).
+write_session() {
+  {
+    printf '{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"%s","timestamp":"2026-09-20T10:00:00.000Z","cwd":"%s","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' \
+      "$session_id" "$cwd" "$(json_escape "$prompt")"
+    if ! has_marker FAKE_NO_REPLY; then
+      printf '{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"%s","timestamp":"2026-09-20T10:00:05.000Z","cwd":"%s","isSidechain":false,"requestId":"req_1","message":{"id":"msg_1","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+        "$session_id" "$cwd" "$(json_escape "$1")"
+    fi
+  } >"$file"
+}
+
+if has_marker FAKE_DRAFT; then
+  write_session "early draft"
+  sleep 2
+fi
+write_session "$(reply_text)"
+echo '{"type":"result","subtype":"success"}'
