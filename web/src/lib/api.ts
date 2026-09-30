@@ -144,9 +144,6 @@ export async function fetchProjectDetail(projectId: string): Promise<ProjectDeta
   return { found: true, detail: (await response.json()) as ProjectDetail }
 }
 
-/** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale
- * template link is told apart from an invalid template, which is a normal
- * `200` whose `errors` the page lists. */
 /** `GET /api/projects/{project_id}/templates`: the project's templates in
  * name order, `[]` when it has none. */
 export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> {
@@ -161,7 +158,10 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
 export type TemplateDetailResult = { found: true; detail: TemplateDetail } | { found: false }
 
 /** `GET /api/projects/{project_id}/templates/{name}`; `projectId` is a
- * numeric id (`none` has no repository, so it answers `404`). */
+ * numeric id (`none` has no repository, so it answers `404`). Same `404`
+ * -> distinct result shape as [`fetchSessionDetail`]: a stale template
+ * link is told apart from an invalid template, which is a normal `200`
+ * whose `errors` the page lists. */
 export async function fetchTemplateDetail(
   projectId: string,
   name: string,
