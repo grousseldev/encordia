@@ -6,7 +6,9 @@
 //! - every field is optional or has a default,
 //! - unknown fields are ignored (serde's default behaviour),
 //! - unknown line types and content blocks fall into an `Unknown`/`Other`
-//!   variant thanks to `#[serde(other)]` instead of failing.
+//!   variant thanks to `#[serde(other)]` instead of failing; a content block
+//!   without `type`, or missing a field its variant requires, also becomes
+//!   `Other` (see `lenient_blocks`).
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -69,6 +71,7 @@ pub struct RawMessage {
 #[serde(untagged)]
 pub enum RawContent {
     Text(String),
+    #[serde(deserialize_with = "lenient_blocks")]
     Blocks(Vec<RawBlock>),
 }
 
@@ -116,6 +119,20 @@ pub enum RawBlock {
     /// image, redacted_thinking, ... (not needed yet).
     #[serde(other)]
     Other,
+}
+
+/// Reads a `content[]` list block by block: a block that does not fit
+/// `RawBlock` (no `type`, or a known `type` missing a required field)
+/// becomes `RawBlock::Other` instead of failing the whole line (issue #62).
+fn lenient_blocks<'de, D>(deserializer: D) -> Result<Vec<RawBlock>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|value| RawBlock::deserialize(value).unwrap_or(RawBlock::Other))
+        .collect())
 }
 
 /// Content of `subagents/agent-<agentId>.meta.json`, written when the

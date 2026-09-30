@@ -376,4 +376,50 @@ mod tests {
 
         assert!(spawns.by_child_id.is_empty());
     }
+
+    /// Parses one agent from `input`, asserting no line was dropped.
+    fn agent_without_issues(input: &str) -> Agent {
+        let parsed = parse_lines(input.as_bytes(), "test.jsonl");
+        assert_eq!(parsed.issues, Vec::new());
+        build_agent("main", None, &parsed.lines).0
+    }
+
+    #[test]
+    fn user_block_without_type_is_skipped_and_its_text_block_kept() {
+        let input = r#"{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"do it"},{"text":"no type"}]}}"#;
+
+        let agent = agent_without_issues(input);
+
+        assert_eq!(
+            agent.timeline,
+            vec![TimelineEntry::Prompt {
+                timestamp: None,
+                text: "do it".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn assistant_block_without_type_keeps_the_llm_call_and_other_blocks() {
+        let with_block = r#"{"type":"message","id":"a1","message":{"role":"assistant","provider":"anthropic","model":"m","content":[{"type":"text","text":"hi"},{"text":"no type"},{"type":"toolCall","id":"t1","name":"bash"}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}"#;
+        let without_block = r#"{"type":"message","id":"a1","message":{"role":"assistant","provider":"anthropic","model":"m","content":[{"type":"text","text":"hi"},{"type":"toolCall","id":"t1","name":"bash"}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}"#;
+
+        let agent = agent_without_issues(with_block);
+
+        assert_eq!(agent.llm_calls, 1);
+        assert_eq!(agent.timeline.len(), 2);
+        assert_eq!(agent, agent_without_issues(without_block));
+    }
+
+    #[test]
+    fn tool_call_missing_id_or_name_is_skipped() {
+        let with_blocks = r#"{"type":"message","id":"a1","message":{"role":"assistant","model":"m","content":[{"type":"toolCall","name":"bash"},{"type":"text","text":"hi"},{"type":"toolCall","id":"t0"},{"type":"toolCall","id":"t1","name":"read"}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}"#;
+        let without_blocks = r#"{"type":"message","id":"a1","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"hi"},{"type":"toolCall","id":"t1","name":"read"}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.01}}}}"#;
+
+        let agent = agent_without_issues(with_blocks);
+
+        assert_eq!(agent.llm_calls, 1);
+        assert_eq!(agent.tool_calls.len(), 1);
+        assert_eq!(agent, agent_without_issues(without_blocks));
+    }
 }

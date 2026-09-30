@@ -290,4 +290,53 @@ mod tests {
         assert_eq!(agent.usage.output, 6);
         assert_eq!(agent.tool_calls.len(), 1);
     }
+
+    /// Parses one agent from `input`, asserting no line was dropped.
+    fn agent_without_issues(input: &str) -> Agent {
+        let parsed = parse_lines(input.as_bytes(), "test.jsonl");
+        assert_eq!(parsed.issues, Vec::new());
+        build_agent("main", None, &parsed.lines).0
+    }
+
+    #[test]
+    fn assistant_block_without_type_keeps_the_llm_call_and_other_blocks() {
+        let with_block = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","content":[{"type":"text","text":"hi"},{"text":"no type"},{"type":"tool_use","id":"t1","name":"Read","input":{}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+        let without_block = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"Read","input":{}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+
+        let agent = agent_without_issues(with_block);
+
+        assert_eq!(agent.llm_calls, 1);
+        assert_eq!(agent.timeline.len(), 2);
+        assert_eq!(agent, agent_without_issues(without_block));
+    }
+
+    #[test]
+    fn tool_use_missing_id_or_name_is_skipped() {
+        let with_blocks = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","content":[{"type":"tool_use","name":"Bash","input":{}},{"type":"text","text":"hi"},{"type":"tool_use","id":"t0","input":{}},{"type":"tool_use","id":"t1","name":"Read","input":{}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+        let without_blocks = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"Read","input":{}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+
+        let agent = agent_without_issues(with_blocks);
+
+        assert_eq!(agent.llm_calls, 1);
+        assert_eq!(agent.tool_calls.len(), 1);
+        assert_eq!(agent, agent_without_issues(without_blocks));
+    }
+
+    #[test]
+    fn tool_result_missing_tool_use_id_is_skipped() {
+        let call = r#"{"type":"assistant","message":{"id":"m1","model":"claude-x","content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}],"usage":{"input_tokens":10,"output_tokens":5}}}"#;
+        let with_block = format!(
+            "{call}\n{}",
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":false,"content":"stray"},{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"boom"}]}}"#
+        );
+        let without_block = format!(
+            "{call}\n{}",
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"boom"}]}}"#
+        );
+
+        let agent = agent_without_issues(&with_block);
+
+        assert!(agent.tool_calls[0].is_error);
+        assert_eq!(agent, agent_without_issues(&without_block));
+    }
 }
