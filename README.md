@@ -5,9 +5,10 @@ agents and their subagents as a live graph, with tokens, duration and cost for
 each of them, grouped by project, and launch or resume sessions from a project
 in a terminal shown in the browser next to that graph.
 
-> Status: early work in progress (milestone 5). The CLI and a local web UI
+> Status: early work in progress (milestone 6a). The CLI and a local web UI
 > (project list, sessions, agent graph, launching and resuming sessions in a
-> browser terminal, workflow templates and their step graph) are available.
+> browser terminal, workflow templates and their step graph, running a
+> template's autonomous steps and following the run) are available.
 
 - **Zero config**: reads the session files your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
@@ -19,8 +20,10 @@ in a terminal shown in the browser next to that graph.
   interface, in a terminal of the web UI (macOS and Linux), see Serve below.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
   versioned in the repository, validate it with `vibetrace template check`
-  and see it as a graph, see Templates below (describing and showing only:
-  vibetrace does not run templates yet).
+  and see it as a graph, see Templates below.
+- **Run workflows**: run a template from its page in the web UI, one session
+  per step, each step's final message handed to the next ones, with
+  approval gates; see Workflows below (autonomous steps only for now).
 
 ## Try it
 
@@ -191,6 +194,8 @@ steps:                          # required, not empty, in the order you want the
     prompt: Create the feature branch.
   - id: implement
     needs: [tickets, branch]
+    deliverables_from: [spec, tickets, branch]   # optional: whose deliverables the prompt gets
+    permissions: edits          # optional: default | edits | all
     for_each: tickets           # optional: once per item of that step's deliverable; must be in `needs`
     source: claude-code
     model: claude-sonnet-5-5
@@ -203,6 +208,15 @@ Steps that do not need each other are parallel: parallelism follows from
 `needs`, it is never declared. `source` is written like the CLI's
 `--source`. A skill is a directory holding a `SKILL.md` in
 `.agents/skills/<name>/` or `.claude/skills/<name>/` of the repository.
+
+Two optional fields matter when the template is run (see Workflows below).
+`permissions` is `default` (the default), `edits` or `all`: how freely the
+step's session may act with nobody to answer its permission prompts.
+`deliverables_from` lists the steps whose **Deliverables** the step's prompt
+receives: absent means the steps in its own `needs`, `[]` means none, and
+every entry must be a step this one depends on, directly or through other
+`needs` (so a late step, a review say, can also get the spec from the
+start of the chain), without duplicate.
 
 **Strict validation.** Unlike session files, which vibetrace reads
 tolerantly (their formats are not stable), a template is written by the team
@@ -253,8 +267,8 @@ and a template with errors (`fixtures/templates/.vibetrace/workflows/unknown-key
 ```text
 unknown-keys (fixtures/templates/.vibetrace/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"
@@ -269,16 +283,134 @@ when the current directory is not in a git working tree and `--project` is
 not given.
 
 The web UI shows the same templates without the command: see Serve below
-(a project page lists them, a template page draws its steps as a graph).
+(a project page lists them, a template page draws its steps as a graph and
+runs the template).
+
+## Workflows
+
+A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
+This version runs **autonomous** steps; a template with an `interactive`
+step or a `for_each` step is refused at launch, and so is this repository's
+own `feature.yaml` (it has both).
+
+**Running one.** A valid template's page in the web UI has a "Run" button.
+It opens a form: an optional **Workflow name** (left empty, it becomes
+`<template> <YYYY-MM-DD HH:MM>` in the local time of `serve`; names need not
+be unique) and the working directory, the project's root or one of its
+worktrees. Submitting records the Workflow in the Archive, with the
+template's text **frozen** as it was (editing the file later changes
+nothing for that Workflow), starts every step whose `needs` are done and
+opens the Workflow's page. Several Workflows can run at once. Every step,
+parallel ones included, runs in that one directory.
+
+**What a step runs.** Each step is its own session (ADR 0006), started as
+a non-interactive process of its Source, in the Workflow's directory, with
+`serve`'s environment, in its own process group, without input. `claude`
+or `omp` is looked up in the `PATH` of `serve` at each launch. The prompt
+is always the last argument, after `--`, and every value is its own
+argument (no shell):
+
+| Source | New step | Resume (refused gate) |
+|---|---|---|
+| `claude-code` | `claude -p --output-format stream-json --verbose --session-id <uuid> --model <model> --effort <effort> [permission flag] -- <prompt>` | `claude -p --output-format stream-json --verbose --resume <id> --model … --effort … [permission flag] -- <comment>` |
+| `omp` | `omp -p --mode json --model <model> --thinking <effort> [permission flag] -- <prompt>` | `omp -p --mode json --resume=<id> --model … --thinking … [permission flag] -- <comment>` |
+
+`<effort>` is the template's level as written (`low` to `max`). oh-my-pi
+has no flag to choose a session id: it prints `{"type":"session","id":…}`
+as its first output line, and vibetrace reads the id there (a process that
+exits without printing it fails the step).
+
+**Permissions per Source.** With nobody to answer a permission prompt, the
+step's `permissions` decide what it may do. They come from the repository,
+not from vibetrace: `permissions: all` lets a step run any command
+unattended, so review templates like code.
+
+| `permissions` | Claude Code | oh-my-pi |
+|---|---|---|
+| `default` (absent) | no flag: the Source's own settings apply (in print mode, what they do not allow is denied) | no flag: its own default approval mode applies |
+| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` |
+| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` |
+
+On oh-my-pi, `--approval-mode write` does not approve a `bash` call of a
+non-interactive run (the tool answers that it needs approval and no
+interactive UI is available, and the run goes on without the command), so a
+step that must run commands needs `permissions: all`.
+
+**The prompt** of a step is, in this order: the step's `prompt` as written;
+for each skill, the line ``Read and follow the skill at `<path>`.`` (the
+path of its `SKILL.md`, relative to the repository root, looked up in
+`.agents/skills/` then `.claude/skills/` of the project's root when the
+step starts; a skill found in neither fails the step); a note that the
+session's final message is its deliverable, followed by the step's
+`deliverable` description; then, if the step receives any, `## Deliverables
+of previous steps` with one `### <step id>` heading per step of
+`deliverables_from`, in that order, holding that step's deliverable.
+
+**Deliverables.** A step ends when its process exits. After a clean exit,
+vibetrace asks the writer thread to index the Sources right away and reads
+the session from the Archive (never from an earlier index): the step's
+**Deliverable** is the last non-blank Reply of the session's main agent. It
+is copied into the Workflow's record, so it stays visible even if the
+Source deletes the session file. A session still missing from the Archive
+after 10 seconds, or with no Reply, fails the step.
+
+**Gates.** A step with `gate: true` is `waiting` once its deliverable is
+read; nothing that needs it starts. On the Workflow's page, you read the
+deliverable and **approve** it (the step is `done`, the steps that need it
+start) or **refuse** it with a comment: the same session is resumed
+non-interactively (same flags, see the table) with the comment as its
+prompt, the step is `running` again, and the new deliverable replaces the
+old one and is gated again. An empty comment is rejected.
+
+**Status.** A step is `pending`, `running`, `waiting` (for its gate),
+`done`, `failed` or `stopped`. The Workflow's status is derived from its
+steps, never stored, with this precedence: `stopped` (it has a stop reason),
+`waiting` (a gate waits for you), `running` (a step runs or can start),
+`failed` (a step failed and nothing else can start), `done`.
+
+**Failure.** A step fails, with a one-line reason shown on its page, when
+its process exits non-zero (`exit code N`) or is killed (`killed by signal
+N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
+session id, when its session is not found in the Archive, when it has no
+Reply, or when a skill it lists is gone. The steps that need a failed step
+stay `pending`; branches that do not need it keep running. There is no retry
+in this version.
+
+**Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
+to the process group of each running step (`SIGKILL` 3 seconds later if it
+is still there), marks the running and waiting steps `stopped` (pending ones
+stay pending) and records the stop reason `user`. Stopping `serve` (Ctrl-C)
+does the same to every Workflow, with the reason `serve`, so no step runs
+unattended once vibetrace is gone. A Workflow still in progress when `serve`
+starts (a crash, a `kill -9`) is marked stopped with the reason `serve`
+before any request is served: a stopped Workflow is not resumed.
+
+**Storage.** Workflows live in the Archive (schema version 4, migrated in
+place from version 3 without losing a row): `workflows` (id, project,
+template name and frozen text, name, directory, start and end dates, stop
+reason) and `workflow_steps` (one row per step: Source, session id, status,
+deliverable, failure reason, dates). Like projects and launched sessions
+they are user data: `index` and the live indexing never read, rebuild or
+delete them. The session of a step is an ordinary archived session, not a
+launched one (no Terminal ran it); its rows carry a `workflow` field (see
+Endpoints).
+
+**Known limits.** Parallel steps share one directory, so they can collide
+on the same files. A resume whose process ends without a new Reply makes
+the step read the previous last Reply again. `serve --source <one>` only
+indexes that Source, so the steps of the other Source fail with "session
+not found in the Archive": run Workflows with the default (both Sources).
 
 ## Serve
 
 `vibetrace serve` replaces `index`/`index --watch` with one long-running
 process: the same full index, then watching, while also serving the
 Archive over a local HTTP API (reads, plus small writes to declare and
-hide projects and to launch, resume and close Terminals) with a
-Server-Sent Events stream of Session and Terminal changes and one
-WebSocket per open Terminal — this is what the web UI reads from.
+hide projects, to launch, resume and close Terminals and to launch, stop
+and gate Workflows) with a Server-Sent Events stream of Session, Terminal
+and Workflow changes and one WebSocket per open Terminal — this is what the
+web UI reads from. It also runs the Workflows (see above): their step
+processes are children of `serve`.
 
 ```sh
 # Full index, then watch, then listen on http://127.0.0.1:4317 (default)
@@ -311,9 +443,9 @@ repository declares that repository), and tick "Show hidden" (`?hidden=1`)
 to list hidden projects. `/projects/:projectId` is a project's page, its
 sessions (marked "worktree x" when they ran in a git worktree) with a
 "Hide project" / "Unhide project" button, a "New session" button and its
-Terminals (see below) and its "Templates" section (see below);
+Terminals (see below), its "Templates" section and its "Workflows" section (see below);
 `/projects/none` groups the sessions with no working directory, and has
-neither Terminals nor Templates. `/sessions` is the flat list of every
+neither Terminals, Templates nor Workflows. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
@@ -341,6 +473,24 @@ lines, instead of the graph; an unknown template shows "template not
 found". Templates are read from disk at each request: nothing is
 archived, and the page does not refresh by itself (reload it after editing
 a file).
+
+**Running and following Workflows in the UI.** A valid template's page has
+a "Run" button (name and directory form, see Workflows above); on success
+you land on `/workflows/:workflowId`, and a refusal shows the server's
+message (the template's errors, or the steps that cannot run yet). That page
+shows the frozen template's graph with a status badge on each step node,
+and a header with the name, the template (link to its page), the project,
+the directory, the status (with the stop reason when stopped), the dates
+and a "Stop" button while it runs or waits. Clicking a step opens a panel:
+its status and dates, a link to its session page (the live Agent graph, so
+you can watch the step while it runs), its failure reason, its deliverable
+as plain text (never interpreted as HTML) and, for a `waiting` step,
+"Approve" and "Refuse with a comment". The project page's "Workflows"
+section lists the project's Workflows, newest first (name, template,
+status, launch date); when there is none it says Workflows are launched from
+a template's page. A session that ran a step shows "Workflow <name> · step
+<id>", a link to its Workflow, in the session lists and on its page. Every
+view updates live, from the `workflow-change` event.
 
 **Access token.** Every `/api` route, read routes included, requires a
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
@@ -462,10 +612,17 @@ answers `403`, a missing or wrong token `401`):
       "parse_issue_count": 0,
       "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
       "launched": true,
-      "name": "graph fix"
+      "name": "graph fix",
+      "workflow": null
     }
   ]
   ```
+
+  `workflow` is `{"id": 7, "name": "feature 2026-09-30 09:12", "step_id":
+  "spec"}` when the session was run by a step of a Workflow (the latest
+  Workflow when several name it), `null` for every other session. It is
+  read when the list is served, from the Workflow tables, and is also on
+  the session detail below and on a project's session rows.
 
 - `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
   `claude-code`): the full session, the same JSON as `inspect --json`,
@@ -481,6 +638,7 @@ answers `403`, a missing or wrong token `401`):
     "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
     "launched": true,
     "name": "graph fix",
+    "workflow": null,
     "agent_costs": {
       "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f": { "kind": "recorded", "usd": 0.001272 },
       "SmokeOpus": { "kind": "unknown", "usd": null },
@@ -550,9 +708,19 @@ answers `403`, a missing or wrong token `401`):
   data: {"terminal_id":"9c1f5e0a7b2d4c6e8a0b1c2d3e4f5a6b","project_id":3}
   ```
 
+  and one `workflow-change` event whenever a Workflow is launched, or one
+  of its steps changes (starts, gets its session, is read, waits, is
+  decided, fails) or it is stopped:
+
+  ```text
+  event: workflow-change
+  data: {"workflow_id":7,"project_id":3}
+  ```
+
   A `resync` event (`event: resync`, `data: {}`) means your connection
-  fell behind the stream: refetch `/api/sessions`, `/api/projects` and
-  `/api/terminals` instead of trusting further changes. Idle connections
+  fell behind the stream (of sessions, Terminals or Workflows): refetch
+  `/api/sessions`, `/api/projects`, `/api/terminals` and the Workflows you
+  show instead of trusting further changes. Idle connections
   get axum's default keep-alive comments.
 
 - `GET /api/projects`: every project, hidden ones included, most recent
@@ -658,7 +826,9 @@ answers `403`, a missing or wrong token `401`):
         "needs": ["preflight"],
         "for_each": null,
         "prompt": "Grill the maintainer on the feature idea…\n",
-        "deliverable": "Every decision taken: the milestone, the scope…\n"
+        "deliverable": "Every decision taken: the milestone, the scope…\n",
+        "permissions": "default",
+        "deliverables_from": ["preflight"]
       }
     ],
     "errors": []
@@ -667,6 +837,86 @@ answers `403`, a missing or wrong token `401`):
 
   `source` is `claude-code` or `omp`, `effort` is `low`, `medium`, `high`,
   `xhigh` or `max`.
+- `POST /api/projects/{project_id}/workflows` (JSON, like the other writes):
+  runs a template of the project's repository as a Workflow, body
+  `{"template": "feature", "name"?: "…", "cwd": "/abs/dir"}`, answer `201`
+  `{"id": 7}`. `name` follows the Session name rule (at most 100
+  characters, no control character); empty or absent, it becomes
+  `<template> <YYYY-MM-DD HH:MM>` in `serve`'s local time. `cwd` must be the
+  project's root or one of its `worktrees` (as for `POST /api/terminals`).
+  The template is read and frozen at that moment; the first steps are
+  started before the answer, the rest go on by themselves. Answers: `400`
+  invalid name, or a `cwd` outside the project; `404` unknown project,
+  `none`, or a template not in the project's listing; `422` the directory
+  is gone, the template is invalid (the body lists its errors, one per line
+  with its line number) or it has an `interactive` or `for_each` step (the
+  body names them: `this template cannot run yet: it has interactive steps
+  (grill, …) and for_each steps (implement)`). A Source program missing
+  from `PATH` is not a launch error: the step fails. Messages are plain
+  text.
+- `GET /api/projects/{project_id}/workflows`: the project's Workflows,
+  newest first, `[]` when it has none; `404` for an unknown id and for
+  `none`. `status` is `running`, `waiting`, `failed`, `stopped` or `done`:
+
+  ```json
+  [
+    {
+      "id": 7,
+      "name": "feature 2026-09-30 09:12",
+      "template_name": "feature",
+      "status": "waiting",
+      "started_at": "2026-09-30T09:12:44Z",
+      "ended_at": null
+    }
+  ]
+  ```
+
+- `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
+  frozen template's order (`404` for an unknown id). `step` is the same
+  object as a template's step above, read from the frozen text; `status` is
+  `pending`, `running`, `waiting`, `done`, `failed` or `stopped`; `session`
+  is `null` until the step has one; `stop_reason` is `user` or `serve` when
+  the Workflow was stopped, else `null`; `failure` is the one-line reason
+  of a failed step:
+
+  ```json
+  {
+    "id": 7,
+    "name": "feature 2026-09-30 09:12",
+    "project_id": 3,
+    "template_name": "feature",
+    "cwd": "/Users/demo/code/omp-app",
+    "status": "waiting",
+    "stop_reason": null,
+    "started_at": "2026-09-30T09:12:44Z",
+    "ended_at": null,
+    "steps": [
+      {
+        "step": { "id": "spec", "gate": true, "...": "as in a template's steps" },
+        "status": "waiting",
+        "session": { "source": "claude-code", "session_id": "5b0c6d1e-7f2a-4c3b-8d4e-9f0a1b2c3d4e" },
+        "deliverable": "The spec is issue #97.",
+        "failure": null,
+        "started_at": "2026-09-30T09:12:44Z",
+        "ended_at": null
+      }
+    ]
+  }
+  ```
+
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/approve`: approves the
+  deliverable of a `waiting` step and starts the steps that need it. `204`;
+  `409` when the step is not `waiting`; `404` for an unknown Workflow or
+  step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
+  `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
+  the comment (trimmed). `204`; `400` for an empty comment (after
+  trimming); `409` when the step is not `waiting`; `404` for an unknown
+  Workflow or step.
+- `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
+  Workflow (see Workflows above), answering once the step processes are
+  gone. `204`; `409` when it is already `done`, `failed` or `stopped`;
+  `404` for an unknown id.
 - `POST /api/terminals` (JSON, like the other writes): starts a Terminal
   and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
   launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |
@@ -723,8 +973,9 @@ answers `403`, a missing or wrong token `401`):
   sizes). Any other text message is ignored.
 
 Ctrl-C shuts `serve` down gracefully, including any open `/api/events`
-connection and Terminal WebSocket, and stops every Terminal's Source (see
-Terminal lifetime). A real Archive error while indexing or watching makes
+connection and Terminal WebSocket, and stops every Terminal's Source and
+every Workflow's running steps (see Terminal lifetime and Workflows).
+A real Archive error while indexing or watching makes
 it print the error, shut down and exit non-zero, like `index --watch`.
 
 ## Roadmap
@@ -739,10 +990,15 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    use the cost of each workflow step).
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
-   (done). Running them is milestone 6.
+   (done).
+6. Running workflows, in three features: 6a autonomous steps, deliverables
+   handed from step to step, approval gates, launch, stop and follow-up from
+   the UI (this version); 6b interactive steps and taking over a running
+   step; 6c `for_each`, retry of a failed step and resume of a stopped
+   workflow.
 
-Later: running workflow templates (one session per step), the cost of each
-step, re-run a subagent with an edited prompt, control a running agent.
+Later: the cost of each step, re-run a subagent with an edited prompt,
+control a running agent.
 
 ## Development
 
@@ -791,8 +1047,12 @@ could otherwise reach `localhost` (DNS rebinding, cross-site requests).
 Every `/api` route therefore checks the `Host` and `Origin` headers and
 requires the access token, a `0600` file in the data directory (see Serve).
 That includes what starts a process: launching a Terminal and typing into
-one (its WebSocket) are behind the same checks, and the WebSocket also
-requires an `Origin`. Keep the token file, and any link `serve` printed,
+one (its WebSocket), and launching, stopping or gating a Workflow, are
+behind the same checks, and the WebSocket also requires an `Origin`. A
+Workflow's steps run `claude` or `omp` with the `permissions` their
+template grants (`all` lets a step run any command unattended), and
+a template comes from the repository, so review templates like code. Keep
+the token file, and any link `serve` printed,
 private; if it leaks, run `vibetrace token rotate` and restart `serve`.
 
 ## License
