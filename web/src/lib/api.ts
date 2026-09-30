@@ -1,5 +1,5 @@
 // Typed client for the HTTP API `vibetrace serve` exposes (spec #39, #46,
-// #63, #72). Both segments of a session URL are percent-encoded when built, on
+// #63, #72, #97). Both segments of a session URL are percent-encoded when built, on
 // the way in here and when a screen links to a session. Every call goes
 // through `apiFetch`, so a `401` (missing or stale access token, ADR 0004)
 // reaches the app whichever screen made the call.
@@ -12,6 +12,8 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { WorkflowDetail } from '../bindings/WorkflowDetail'
+import type { WorkflowRow } from '../bindings/WorkflowRow'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
@@ -54,6 +56,18 @@ export const terminalKeys = {
    * (a Terminal always belongs to a real project). */
   list: (projectId: number) => ['terminals', 'list', projectId] as const,
   detail: (terminalId: string) => ['terminals', 'detail', terminalId] as const,
+}
+
+/** Workflow queries (milestone 6, spec #97). `workflow-change` (`live.ts`)
+ * refreshes a project's list and the open Workflow's detail. */
+export const workflowKeys = {
+  /** Every Workflow query, lists and details: what a `resync` invalidates
+   * (prefix match). */
+  all: () => ['workflows'] as const,
+  /** One project's Workflows; `projectId` is the numeric project id
+   * (`none` has no Workflows). */
+  list: (projectId: number) => ['workflows', 'list', projectId] as const,
+  detail: (workflowId: number) => ['workflows', 'detail', workflowId] as const,
 }
 
 /** `fetch`, except that a `401` marks the app unauthorized and throws
@@ -316,4 +330,71 @@ export async function closeTerminal(terminalId: string): Promise<void> {
   if (!response.ok && response.status !== 404) {
     throw new Error(`DELETE /api/terminals/${terminalId} failed: ${response.status}`)
   }
+}
+
+/** `GET /api/projects/{project_id}/workflows`: the project's Workflows,
+ * newest first, `[]` when it has none. */
+export async function fetchWorkflows(projectId: number): Promise<WorkflowRow[]> {
+  const url = `/api/projects/${projectId}/workflows`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as WorkflowRow[]
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
+export type WorkflowResult = { found: true; workflow: WorkflowDetail } | { found: false }
+
+/** `GET /api/workflows/{workflow_id}`. */
+export async function fetchWorkflow(workflowId: number): Promise<WorkflowResult> {
+  const url = `/api/workflows/${workflowId}`
+  const response = await apiFetch(url)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return { found: true, workflow: (await response.json()) as WorkflowDetail }
+}
+
+/** What a launch needs: the project and template to run, the directory
+ * (the project's root or one of its worktrees) and an optional name (the
+ * server generates one when it is absent). */
+export interface LaunchWorkflowRequest {
+  projectId: number
+  template: string
+  cwd: string
+  name?: string
+}
+
+/** A `400` (name or directory), `404` (project or template) or `422`
+ * (invalid template, a step that cannot run yet, a directory that is gone)
+ * is the user's to fix, not a failure: its plain-text message, several
+ * lines for an invalid template's errors, is shown under the Run form. */
+export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: false; message: string }
+
+/** `POST /api/projects/{project_id}/workflows`: `201` gives the new
+ * Workflow's id. */
+export async function launchWorkflow({
+  projectId,
+  template,
+  cwd,
+  name,
+}: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
+  const url = `/api/projects/${projectId}/workflows`
+  const response = await apiFetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ template, cwd, name }),
+  })
+  if ([400, 404, 422].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  const { id } = (await response.json()) as { id: number }
+  return { ok: true, workflowId: id }
 }

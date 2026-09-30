@@ -4,13 +4,15 @@ import { describe, expect, it } from 'vitest'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
-import { projectRow, sessionRow, templateRow, terminalRow } from '../test-data'
+import type { WorkflowRow } from '../bindings/WorkflowRow'
+import { projectRow, sessionRow, templateRow, terminalRow, workflowRow } from '../test-data'
 import { ProjectNotFound, ProjectView } from './ProjectView'
 
 function render(
   detail: Omit<ProjectDetail, 'worktrees'>,
   terminals: TerminalRow[] = [],
   templates: TemplateRow[] | null = [],
+  workflows: WorkflowRow[] | null = [],
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -21,6 +23,7 @@ function render(
         sessions={[]}
         terminals={terminals}
         templates={templates}
+        workflows={workflows}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         onCloseTerminal={() => {}}
         closingTerminal={false}
@@ -145,6 +148,39 @@ describe('ProjectView, templates (spec #87)', () => {
 
     expect(markup).not.toContain('Templates')
     expect(markup).not.toContain('.vibetrace/workflows')
+  })
+})
+
+describe('ProjectView, workflows (spec #97)', () => {
+  it("lists the project's Workflows in a Workflows section", () => {
+    const markup = render({ project: projectRow({ id: 4 }), sessions: [] }, [], [], [
+      workflowRow({ id: 9, name: 'Release 1.2' }),
+    ])
+
+    expect(markup).toContain('Workflows')
+    expect(markup).toContain('href="/workflows/9"')
+    expect(markup).toContain('Release 1.2')
+  })
+
+  it("says Workflows are launched from a template's page when the project has none", () => {
+    const markup = render({ project: projectRow({ id: 4 }), sessions: [] })
+
+    expect(markup).toContain('Workflows are launched from a template')
+  })
+
+  it('has no Workflows section for "No project"', () => {
+    const markup = render(
+      {
+        project: projectRow({ id: null, root: null, session_count: 1 }),
+        sessions: [sessionRow({ cwd: null, project: null })],
+      },
+      [],
+      [],
+      [workflowRow()],
+    )
+
+    expect(markup).not.toContain('Workflows')
+    expect(markup).not.toContain('href="/workflows/')
   })
 })
 

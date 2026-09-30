@@ -6,6 +6,9 @@ import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
+import type { WorkflowDetail } from './bindings/WorkflowDetail'
+import type { WorkflowRow } from './bindings/WorkflowRow'
+import type { WorkflowStepRow } from './bindings/WorkflowStepRow'
 
 export function projectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
   return {
@@ -61,6 +64,67 @@ export function terminalRow(overrides: Partial<TerminalRow> = {}): TerminalRow {
     exit_code: null,
     current_session: null,
     previous_sessions: [],
+    ...overrides,
+  }
+}
+
+export function workflowRow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
+  return {
+    id: 1,
+    name: 'feature 2026-01-01 10:00',
+    template_name: 'feature',
+    status: 'running',
+    started_at: '2026-01-01T10:00:00Z',
+    ended_at: null,
+    ...overrides,
+  }
+}
+
+/** A pending step row of an autonomous step, overridden field by field
+ * (the step's own fields through `step`). */
+export function workflowStepRow(
+  overrides: Partial<Omit<WorkflowStepRow, 'step'>> & { step?: Partial<WorkflowStepRow['step']> } = {},
+): WorkflowStepRow {
+  const { step, ...row } = overrides
+  return {
+    step: {
+      id: 'spec',
+      source: 'omp',
+      model: 'demo-model',
+      effort: 'high',
+      interactive: false,
+      gate: false,
+      skills: [],
+      needs: [],
+      for_each: null,
+      prompt: 'Write the spec.',
+      deliverable: null,
+      permissions: 'default',
+      deliverables_from: [],
+      ...step,
+    },
+    status: 'pending',
+    session: null,
+    deliverable: null,
+    failure: null,
+    started_at: null,
+    ended_at: null,
+    ...row,
+  }
+}
+
+export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): WorkflowDetail {
+  return {
+    id: 1,
+    name: 'feature 2026-01-01 10:00',
+    project_id: 1,
+    template_name: 'feature',
+    cwd: '/Users/demo/code/my-app',
+    status: 'running',
+    stop_reason: null,
+    started_at: '2026-01-01T10:00:00Z',
+    ended_at: null,
+    steps: [workflowStepRow()],
     ...overrides,
   }
 }

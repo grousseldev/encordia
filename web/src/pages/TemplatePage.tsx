@@ -3,20 +3,30 @@
 // the repository), then its step graph with a side panel for the step
 // `?step=<id>` selects, or, for an invalid template, its error list; a
 // `404` shows "template not found". Templates are read on demand: no live
-// refresh.
+// refresh. A valid template has a "Run" button (milestone 6, spec #97): its
+// form launches a Workflow and opens its page.
 
-import { useQuery } from '@tanstack/react-query'
-import { useCallback } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useCallback, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
-import { fetchProjectDetail, fetchTemplateDetail, projectKeys, templateKeys } from '../lib/api'
-import { formatProject, projectPath } from '../lib/format'
+import {
+  fetchProjectDetail,
+  fetchTemplateDetail,
+  launchWorkflow,
+  projectKeys,
+  templateKeys,
+} from '../lib/api'
+import { formatProject, projectPath, workflowPath } from '../lib/format'
 
 export function TemplatePage() {
   const { projectId = '', name = '' } = useParams<{ projectId: string; name: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedStepId = searchParams.get('step')
+  const navigate = useNavigate()
+  const [runFormOpen, setRunFormOpen] = useState(false)
 
   const template = useQuery({
     queryKey: templateKeys.detail(projectId, name),
@@ -26,6 +36,13 @@ export function TemplatePage() {
   const project = useQuery({
     queryKey: projectKeys.detail(projectId),
     queryFn: () => fetchProjectDetail(projectId),
+  })
+
+  const run = useMutation({
+    mutationFn: launchWorkflow,
+    onSuccess: (result) => {
+      if (result.ok) navigate(workflowPath(result.workflowId))
+    },
   })
 
   const selectStep = useCallback(
@@ -73,6 +90,22 @@ export function TemplatePage() {
   const projectLink =
     project.data?.found === true ? projectPath(project.data.detail.project.id) : backTo
 
+  // A Workflow runs in the project's root or one of its worktrees: the
+  // button waits for the project, and only a valid template can run.
+  const runnableProject =
+    project.data?.found === true && project.data.detail.project.id !== null
+      ? project.data.detail
+      : null
+  const projectRoot = runnableProject?.project.root ?? null
+  let runError: string | null = null
+  if (run.data?.ok === false) runError = run.data.message
+  else if (run.isError) runError = 'Could not start the workflow. Try again.'
+
+  function closeRunForm() {
+    run.reset()
+    setRunFormOpen(false)
+  }
+
   return (
     <div className="flex h-full flex-col">
       <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
@@ -84,11 +117,41 @@ export function TemplatePage() {
           <span className="font-mono text-xs text-neutral-500">
             {`.vibetrace/workflows/${detail.name}.yaml`}
           </span>
+          {detail.steps !== null && projectRoot !== null && !runFormOpen && (
+            <button
+              type="button"
+              onClick={() => setRunFormOpen(true)}
+              className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+            >
+              Run
+            </button>
+          )}
         </div>
         {detail.description !== null && (
           <p className="mt-1 text-sm text-neutral-600">{detail.description}</p>
         )}
       </header>
+
+      {runFormOpen && runnableProject !== null && projectRoot !== null && (
+        <RunWorkflowForm
+          templateName={detail.name}
+          root={projectRoot}
+          worktrees={runnableProject.worktrees}
+          error={runError}
+          pending={run.isPending}
+          onSubmit={(choice) => {
+            if (runnableProject.project.id !== null) {
+              run.mutate({
+                projectId: runnableProject.project.id,
+                template: detail.name,
+                cwd: choice.cwd,
+                name: choice.name,
+              })
+            }
+          }}
+          onCancel={closeRunForm}
+        />
+      )}
 
       {detail.steps === null ? (
         <main className="overflow-y-auto p-6">

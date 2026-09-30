@@ -6,6 +6,8 @@ import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
+import type { StepStatus } from '../bindings/StepStatus'
+import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
 
 export interface GraphNode {
@@ -30,7 +32,9 @@ export interface GraphModel<N extends { id: string } = GraphNode> {
 }
 
 /** What a step node shows (milestone 5, spec #87): `forEach` names the
- * step a `for_each` step iterates over, `null` for any other step. */
+ * step a `for_each` step iterates over, `null` for any other step.
+ * `status` is what a Workflow's run recorded for the step (milestone 6,
+ * spec #97): absent on the planned template's graph. */
 export interface StepGraphNode {
   id: string
   source: Step['source']
@@ -40,6 +44,7 @@ export interface StepGraphNode {
   interactive: boolean
   gate: boolean
   forEach: string | null
+  status?: StepStatus
 }
 
 /**
@@ -62,6 +67,18 @@ export function templateToGraph(steps: Step[]): GraphModel<StepGraphNode> {
       forEach: step.for_each,
     })),
     edges: steps.flatMap((step) => step.needs.map((needed) => ({ source: needed, target: step.id }))),
+  }
+}
+
+/**
+ * A Workflow's graph: the frozen template's (`templateToGraph`, steps in
+ * template order), each node carrying its step's recorded status.
+ */
+export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNode> {
+  const graph = templateToGraph(rows.map((row) => row.step))
+  return {
+    nodes: graph.nodes.map((node, index) => ({ ...node, status: rows[index].status })),
+    edges: graph.edges,
   }
 }
 
