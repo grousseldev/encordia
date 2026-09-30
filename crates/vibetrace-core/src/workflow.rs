@@ -102,8 +102,12 @@ const STEP_KEYS: [&str; 11] = [
     "deliverable",
 ];
 
-/// Whether `id` follows the step id rule: one or more of `a-z`, `0-9`
-/// and `-`, not starting with `-`. Template names follow it too.
+/// The step id rule, as error messages state it. Template names follow it
+/// too.
+pub const ID_RULE: &str = "use a-z, 0-9 and \"-\", not starting with \"-\"";
+
+/// Whether `id` follows the step id rule ([`ID_RULE`]): one or more of
+/// `a-z`, `0-9` and `-`, not starting with `-`.
 pub fn is_valid_id(id: &str) -> bool {
     !id.starts_with('-')
         && !id.is_empty()
@@ -117,8 +121,7 @@ pub fn is_valid_id(id: &str) -> bool {
 /// the errors that have no line last. `skills` is the set of skill names
 /// the repository has: this module never touches the disk.
 pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<TemplateError>> {
-    let options = serde_saphyr::options! { strict_booleans: true };
-    let root = match serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options) {
+    let root = match parse(text) {
         Ok(root) => root,
         Err(err) => {
             return Err(vec![TemplateError {
@@ -149,8 +152,7 @@ pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<Templ
 /// for a text that is not YAML, not a mapping, or whose `description` is
 /// absent or not a string. Pure, like [`check`].
 pub fn description_of(text: &str) -> Option<String> {
-    let options = serde_saphyr::options! { strict_booleans: true };
-    let root = serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options).ok()?;
+    let root = parse(text).ok()?;
     let Node::Map(entries) = &root.value else {
         return None;
     };
@@ -158,6 +160,12 @@ pub fn description_of(text: &str) -> Option<String> {
         Node::Str(text) => Some(text.clone()),
         _ => None,
     }
+}
+
+/// The text read leniently, with booleans only `true` and `false`.
+fn parse(text: &str) -> Result<Spanned<Node>, serde_saphyr::Error> {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options)
 }
 
 fn line_of(location: &serde_saphyr::Location) -> Option<u32> {
@@ -549,10 +557,7 @@ impl Checker {
             let line = find(entries, "id").and_then(|entry| line_of(&entry.value.referenced));
             self.error(
                 line,
-                format!(
-                    "{}: malformed id {id:?}, use a-z, 0-9 and \"-\", not starting with \"-\"",
-                    scope.label
-                ),
+                format!("{}: malformed id {id:?}, {ID_RULE}", scope.label),
             );
         }
         valid

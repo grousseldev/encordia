@@ -165,9 +165,7 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
                 let mut errors = result.err().unwrap_or_default();
                 errors.push(TemplateError {
                     line: None,
-                    message: format!(
-                        "malformed template name {name:?}, use a-z, 0-9 and \"-\", not starting with \"-\""
-                    ),
+                    message: format!("malformed template name {name:?}, {}", workflow::ID_RULE),
                 });
                 (description, Err(errors))
             }
