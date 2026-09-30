@@ -157,8 +157,9 @@ pub fn omp_resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
     args
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N]> {
-    let mut bytes = [0u8; N];
+/// 16 random bytes: what a session id and a Terminal id are made of.
+fn random_16_bytes() -> Result<[u8; 16]> {
+    let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes)
         .map_err(|err| anyhow::anyhow!("cannot get random bytes: {err}"))?;
     Ok(bytes)
@@ -167,7 +168,7 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 /// A fresh session id for a Claude Code launch: a random UUID, v4 layout
 /// (lowercase, `8-4-4-4-12`).
 pub fn new_session_id() -> Result<String> {
-    let mut bytes = random_bytes::<16>()?;
+    let mut bytes = random_16_bytes()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -183,7 +184,7 @@ pub fn new_session_id() -> Result<String> {
 
 /// A Terminal id: 16 random bytes as 32 lowercase hex characters.
 pub fn new_terminal_id() -> Result<String> {
-    Ok(random_bytes::<16>()?
+    Ok(random_16_bytes()?
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
