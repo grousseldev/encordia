@@ -145,6 +145,23 @@ pub fn is_valid_id(id: &str) -> bool {
 /// the errors that have no line last. `skills` is the set of skill names
 /// the repository has: this module never touches the disk.
 pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<TemplateError>> {
+    check_against(text, Some(skills))
+}
+
+/// Reads the text of a template that was valid when it was frozen (a
+/// Workflow keeps it as it was at launch): every check of [`check`] but
+/// the existence of its skills, which belong to the repository as it is
+/// now, not as it was.
+pub fn check_frozen(text: &str) -> Result<Template, Vec<TemplateError>> {
+    check_against(text, None)
+}
+
+/// [`check`] and [`check_frozen`]: `skills` `None` does not look for the
+/// skills a step lists.
+fn check_against(
+    text: &str,
+    skills: Option<&HashSet<String>>,
+) -> Result<Template, Vec<TemplateError>> {
     let root = match parse(text) {
         Ok(root) => root,
         Err(err) => {
@@ -373,7 +390,11 @@ impl Checker {
         self.errors.push(TemplateError { line, message });
     }
 
-    fn template(&mut self, root: &Spanned<Node>, skills: &HashSet<String>) -> Option<Template> {
+    fn template(
+        &mut self,
+        root: &Spanned<Node>,
+        skills: Option<&HashSet<String>>,
+    ) -> Option<Template> {
         let Node::Map(entries) = &root.value else {
             self.error(
                 line_of(&root.referenced),
@@ -812,7 +833,7 @@ impl Checker {
     /// duplicate ids, unknown or repeated names in `needs`, `for_each`,
     /// `skills` and `deliverables_from`, `for_each` missing from `needs`,
     /// a `deliverables_from` step that is not an ancestor.
-    fn references(&mut self, steps: &[Parsed], skills: &HashSet<String>) {
+    fn references(&mut self, steps: &[Parsed], skills: Option<&HashSet<String>>) {
         let mut ids: HashMap<String, Option<u32>> = HashMap::new();
         for parsed in steps {
             let Some(id) = &parsed.id else { continue };
@@ -924,7 +945,7 @@ impl Checker {
                         skill.line,
                         format!("{label}: \"skills\" lists {:?} twice", skill.name),
                     );
-                } else if !skills.contains(&skill.name) {
+                } else if skills.is_some_and(|skills| !skills.contains(&skill.name)) {
                     self.error(
                         skill.line,
                         format!(
@@ -1238,6 +1259,24 @@ steps:
                 deliverables_from: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn a_frozen_template_is_read_without_the_repository_having_its_skills() {
+        let text = template_of(&[step("a", "skills: [tdd, grilling]")]);
+
+        assert_eq!(errors_of(&text).len(), 2, "skills the repository lacks");
+        let frozen = check_frozen(&text).unwrap();
+        assert_eq!(frozen.steps[0].skills, vec!["tdd", "grilling"]);
+    }
+
+    #[test]
+    fn a_frozen_template_still_reports_its_other_errors() {
+        let text = template_of(&[step("a", "needs: [missing]")]);
+
+        let errors = check_frozen(&text).unwrap_err();
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     fn only_step_of(text: &str) -> Step {

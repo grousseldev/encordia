@@ -35,6 +35,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
+use vibetrace_core::execution::{StepStatus, StopReason, WorkflowStatus};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{Step, TemplateError};
@@ -44,6 +45,7 @@ use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
 use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
+use crate::workflows::{self, Workflows};
 use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
@@ -71,6 +73,7 @@ pub struct AppState {
     pub token: Arc<String>,
     pub port: u16,
     pub terminals: Terminals,
+    pub workflows: Workflows,
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
@@ -113,6 +116,11 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/templates/{name}",
             get(template_detail),
         )
+        .route(
+            "/api/projects/{project_id}/workflows",
+            get(list_workflows).post(launch_workflow),
+        )
+        .route("/api/workflows/{workflow_id}", get(workflow_detail))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -695,6 +703,35 @@ fn project_worktrees(sessions: &[SessionSummary]) -> Vec<Worktree> {
     worktrees
 }
 
+/// `cwd` when it is the project's root or one of its worktrees (the ones
+/// [`project_worktrees`] finds among `sessions`), as a Terminal or a
+/// Workflow may run there; `Err` is the `400` to send.
+async fn allowed_cwd(
+    project: &archive::ProjectSummary,
+    sessions: Vec<SessionSummary>,
+    cwd: &str,
+) -> Result<PathBuf, Box<Response>> {
+    let worktrees = run_blocking(move || Ok(project_worktrees(&sessions))).await?;
+    let cwd = PathBuf::from(cwd);
+    let allowed = project
+        .root
+        .iter()
+        .map(|root| root.as_str())
+        .chain(worktrees.iter().map(|worktree| worktree.path.as_str()))
+        .any(|allowed| std::path::Path::new(allowed) == cwd);
+    if allowed {
+        Ok(cwd)
+    } else {
+        Err(Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                "cwd must be the project's root or one of its worktrees",
+            )
+                .into_response(),
+        ))
+    }
+}
+
 /// A `{project_id}` URL segment: the literal `none` or an id made of
 /// ASCII digits only (no sign); anything else is `None`, which the routes
 /// answer with `404` (`400` for `PATCH`'s `none`, see [`set_project_hidden`]).
@@ -940,24 +977,10 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             }
             Err(response) => return *response,
         };
-    let worktrees = match run_blocking(move || Ok(project_worktrees(&sessions))).await {
-        Ok(worktrees) => worktrees,
+    let cwd = match allowed_cwd(&project, sessions, &body.cwd).await {
+        Ok(cwd) => cwd,
         Err(response) => return *response,
     };
-    let cwd = PathBuf::from(&body.cwd);
-    let allowed = project
-        .root
-        .iter()
-        .map(|root| root.as_str())
-        .chain(worktrees.iter().map(|worktree| worktree.path.as_str()))
-        .any(|allowed| std::path::Path::new(allowed) == cwd);
-    if !allowed {
-        return (
-            StatusCode::BAD_REQUEST,
-            "cwd must be the project's root or one of its worktrees",
-        )
-            .into_response();
-    }
 
     let launched = state
         .terminals
@@ -1129,6 +1152,315 @@ async fn terminal_ws(
     })
 }
 
+/// One Workflow of `GET /api/projects/{project_id}/workflows`: its status
+/// is derived from its steps ([`workflows::view`]).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowRow {
+    id: i64,
+    name: String,
+    template_name: String,
+    status: WorkflowStatus,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+}
+
+/// Body of `GET /api/workflows/{id}`: one Workflow, its steps in the
+/// frozen template's order.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowDetail {
+    id: i64,
+    name: String,
+    project_id: i64,
+    template_name: String,
+    cwd: String,
+    status: WorkflowStatus,
+    stop_reason: Option<StopReason>,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    steps: Vec<WorkflowStepRow>,
+}
+
+/// One step of a [`WorkflowDetail`]: the template API's `Step`, read from
+/// the frozen text, and what the run recorded for it.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowStepRow {
+    step: Step,
+    status: StepStatus,
+    session: Option<WorkflowSession>,
+    deliverable: Option<String>,
+    failure: Option<String>,
+    started_at: Option<DateTime<Utc>>,
+    ended_at: Option<DateTime<Utc>>,
+}
+
+/// The session a step ran.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowSession {
+    #[ts(type = "\"claude-code\" | \"omp\"")]
+    source: String,
+    session_id: String,
+}
+
+/// A [`workflows::WorkflowChange`] as the `workflow-change` SSE event's
+/// `data`: `{"workflow_id": ..., "project_id": ...}`, sent whenever a
+/// Workflow is created or changes. Exported to TypeScript as
+/// `WorkflowChange`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "WorkflowChange")]
+struct WorkflowChangeJson {
+    workflow_id: i64,
+    project_id: i64,
+}
+
+impl From<workflows::WorkflowChange> for WorkflowChangeJson {
+    fn from(change: workflows::WorkflowChange) -> Self {
+        WorkflowChangeJson {
+            workflow_id: change.workflow_id,
+            project_id: change.project_id,
+        }
+    }
+}
+
+fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow> {
+    Ok(WorkflowRow {
+        id: stored.id,
+        name: stored.name.clone(),
+        template_name: stored.template_name.clone(),
+        status: workflows::view(stored)?.status,
+        started_at: stored.started_at,
+        ended_at: stored.ended_at,
+    })
+}
+
+fn workflow_detail_json(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowDetail> {
+    let view = workflows::view(stored)?;
+    Ok(WorkflowDetail {
+        id: stored.id,
+        name: stored.name.clone(),
+        project_id: stored.project_id,
+        template_name: stored.template_name.clone(),
+        cwd: stored.cwd.clone(),
+        status: view.status,
+        stop_reason: stored.stop_reason,
+        started_at: stored.started_at,
+        ended_at: stored.ended_at,
+        steps: view
+            .steps
+            .into_iter()
+            .map(|(step, row)| WorkflowStepRow {
+                step,
+                status: row.status,
+                session: row.session_id.map(|session_id| WorkflowSession {
+                    source: row.source,
+                    session_id,
+                }),
+                deliverable: row.deliverable,
+                failure: row.failure,
+                started_at: row.started_at,
+                ended_at: row.ended_at,
+            })
+            .collect(),
+    })
+}
+
+/// A `{workflow_id}` URL segment: ASCII digits only (no sign); anything
+/// else is `None`, which the routes answer with `404`.
+fn parse_workflow_id(segment: &str) -> Option<i64> {
+    if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    segment.parse().ok()
+}
+
+/// The message of the `422` for an invalid template: its name, then one
+/// line per error, as `template check` prints them.
+fn invalid_template_message(name: &str, errors: &[TemplateError]) -> String {
+    let mut message = format!("template {name:?} is invalid");
+    for error in errors {
+        match error.line {
+            Some(line) => message.push_str(&format!("\n  line {line}: {}", error.message)),
+            None => message.push_str(&format!("\n  {}", error.message)),
+        }
+    }
+    message
+}
+
+/// Body of `POST /api/projects/{project_id}/workflows`.
+#[derive(Debug, Deserialize)]
+struct LaunchWorkflowBody {
+    template: String,
+    name: Option<String>,
+    cwd: String,
+}
+
+/// Answer of `POST /api/projects/{project_id}/workflows`.
+#[derive(Debug, Serialize)]
+struct LaunchedWorkflow {
+    id: i64,
+}
+
+/// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
+/// "cwd"}`: records a Workflow of the project's template, frozen as it is
+/// now, every step pending (nothing runs yet). `201` with its id. `400`
+/// for a name that is not a valid Session name, or a `cwd` that is
+/// neither the project's root nor one of its worktrees; `404` for an
+/// unknown project, `none` or a template that is not in the project's
+/// listing; `422` for a directory that is gone, an invalid template (its
+/// errors in the body) or a template with an interactive or `for_each`
+/// step (named in the body). An empty or absent name becomes
+/// `<template> <YYYY-MM-DD HH:MM>` in local time.
+async fn launch_workflow(
+    State(state): State<AppState>,
+    Path(project_segment): Path<String>,
+    Json(body): Json<LaunchWorkflowBody>,
+) -> Response {
+    let Some(archive::ProjectKey::Id(project_id)) = parse_project_key(&project_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    let name = match terminal::validate_name(body.name.as_deref().unwrap_or("")) {
+        Ok(name) => name,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
+    let (project, sessions) =
+        match read_project_outcome(&state, archive::ProjectKey::Id(project_id)).await {
+            Ok(archive::ProjectReadOutcome::Found { project, sessions }) => (project, sessions),
+            Ok(archive::ProjectReadOutcome::NotFound) => {
+                return (StatusCode::NOT_FOUND, "unknown project").into_response();
+            }
+            Err(response) => return *response,
+        };
+    let cwd = match allowed_cwd(&project, sessions, &body.cwd).await {
+        Ok(cwd) => cwd,
+        Err(response) => return *response,
+    };
+    let is_dir = {
+        let cwd = cwd.clone();
+        run_blocking(move || Ok(cwd.is_dir())).await
+    };
+    match is_dir {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("directory {} does not exist", cwd.display()),
+            )
+                .into_response();
+        }
+        Err(response) => return *response,
+    }
+
+    let reports = match read_project_templates(&state, &project_segment).await {
+        Ok(reports) => reports,
+        Err(response) => return *response,
+    };
+    let Some(report) = reports
+        .into_iter()
+        .find(|report| report.name == body.template)
+    else {
+        return (StatusCode::NOT_FOUND, "unknown template").into_response();
+    };
+    let steps = match report.result {
+        Ok(template) => template.steps,
+        Err(errors) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                invalid_template_message(&report.name, &errors),
+            )
+                .into_response();
+        }
+    };
+    if let Some(message) = workflows::unsupported_steps(&steps) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
+    }
+    let template_text = report
+        .text
+        .expect("a valid template was read from its file");
+
+    let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
+    let launched = state
+        .workflows
+        .launch(archive::NewWorkflow {
+            project_id,
+            template_name: report.name,
+            template_text,
+            name,
+            cwd: cwd.to_string_lossy().into_owned(),
+            steps: steps
+                .iter()
+                .map(|step| archive::NewWorkflowStep {
+                    step_id: step.id.clone(),
+                    source: workflows::source_name(step.source).to_string(),
+                })
+                .collect(),
+        })
+        .await;
+    match launched {
+        Ok(id) => (StatusCode::CREATED, Json(LaunchedWorkflow { id })).into_response(),
+        Err(err) => internal_error(err),
+    }
+}
+
+/// `GET /api/projects/{project_id}/workflows`: the project's Workflows,
+/// newest first (`[]` when it has none); `404` for an unknown project or
+/// `none`, which has no repository to run a template from.
+async fn list_workflows(
+    State(state): State<AppState>,
+    Path(project_segment): Path<String>,
+) -> Response {
+    let Some(archive::ProjectKey::Id(project_id)) = parse_project_key(&project_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    match read_project_outcome(&state, archive::ProjectKey::Id(project_id)).await {
+        Ok(archive::ProjectReadOutcome::Found { .. }) => {}
+        Ok(archive::ProjectReadOutcome::NotFound) => {
+            return (StatusCode::NOT_FOUND, "unknown project").into_response();
+        }
+        Err(response) => return *response,
+    }
+    let db_path = Arc::clone(&state.db_path);
+    let rows = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::list_workflows(&conn, project_id)?
+            .iter()
+            .map(workflow_row)
+            .collect::<anyhow::Result<Vec<_>>>()
+    })
+    .await;
+    match rows {
+        Ok(rows) => Json(rows).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
+/// frozen template's order; `404` for an unknown id.
+async fn workflow_detail(
+    State(state): State<AppState>,
+    Path(workflow_segment): Path<String>,
+) -> Response {
+    let Some(id) = parse_workflow_id(&workflow_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let detail = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::read_workflow(&conn, id)?
+            .as_ref()
+            .map(workflow_detail_json)
+            .transpose()
+    })
+    .await;
+    match detail {
+        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => *response,
+    }
+}
+
 /// A session as [`read_archived_session`] reads it: its re-parse, the
 /// project it is attached to and its Launched session row, if any.
 type ArchivedSession = (
@@ -1268,6 +1600,7 @@ async fn agent_timeline(
 async fn events(State(state): State<AppState>) -> impl IntoResponse {
     let mut changes = state.changes.subscribe();
     let mut terminal_changes = state.terminals.subscribe();
+    let mut workflow_changes = state.workflows.subscribe();
     let mut shutdown = state.shutdown.clone();
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
     tokio::spawn(async move {
@@ -1303,6 +1636,21 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
                             .event("terminal-change")
                             .json_data(TerminalChangeJson::from(change))
                             .expect("TerminalChangeJson always serializes"),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Event::default().event("resync").data("{}")
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+                received = workflow_changes.recv() => {
+                    let event = match received {
+                        Ok(change) => Event::default()
+                            .event("workflow-change")
+                            .json_data(WorkflowChangeJson::from(change))
+                            .expect("WorkflowChangeJson always serializes"),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             Event::default().event("resync").data("{}")
                         }
@@ -1421,7 +1769,8 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(terminal_config(), writer),
+            terminals: Terminals::start(terminal_config(), writer.clone()),
+            workflows: Workflows::start(writer),
         }
     }
 
@@ -1447,6 +1796,7 @@ mod tests {
         );
         AppState {
             terminals: Terminals::start(terminal_config(), request_tx.clone()),
+            workflows: Workflows::start(request_tx.clone()),
             writer: request_tx,
             ..state_at(path, prices)
         }
@@ -1812,7 +2162,8 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(terminal_config(), writer),
+            terminals: Terminals::start(terminal_config(), writer.clone()),
+            workflows: Workflows::start(writer),
         }
     }
 
@@ -3643,7 +3994,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 16] = [
+    const API_ROUTES: [(&str, &str); 19] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -3660,6 +4011,9 @@ mod tests {
         ("PATCH", "/api/projects/1"),
         ("GET", "/api/projects/1/templates"),
         ("GET", "/api/projects/1/templates/some-template"),
+        ("POST", "/api/projects/1/workflows"),
+        ("GET", "/api/projects/1/workflows"),
+        ("GET", "/api/workflows/1"),
     ];
 
     fn host() -> (&'static str, String) {

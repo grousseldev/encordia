@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use vibetrace_core::execution::{StepStatus, StopReason};
 use vibetrace_core::model::{Session, Usage};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
@@ -65,7 +66,12 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 3] = [SCHEMA_V1_SQL, MIGRATION_V2_SQL, MIGRATION_V3_SQL];
+const MIGRATIONS: [&str; 4] = [
+    SCHEMA_V1_SQL,
+    MIGRATION_V2_SQL,
+    MIGRATION_V3_SQL,
+    MIGRATION_V4_SQL,
+];
 
 /// The Archive's schema version this build of vibetrace understands
 /// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
@@ -266,6 +272,48 @@ CREATE TABLE launched_sessions (
     launched_at TEXT NOT NULL,
     PRIMARY KEY (source, session_id)
 );
+";
+
+/// The v3 -> v4 step (spec #97, ADR 0008): Workflows, the executions of a
+/// Template. User data like `projects` and `launched_sessions`: indexing
+/// never reads, rebuilds or deletes them, and a row is not tied to its
+/// session being in the Archive (nor still on disk). `workflows` holds the
+/// template's text as it was at launch; `workflow_steps` one row per step
+/// of that text (its order is the text's), created `pending`. `status` is
+/// a step status and `stop_reason` a stop reason as `vibetrace_core::execution`
+/// spells them. `source` is a session source name (`claude-code` | `omp`),
+/// so `(source, session_id)` joins a step to its session.
+const MIGRATION_V4_SQL: &str = "
+CREATE TABLE workflows (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    template_name TEXT NOT NULL,
+    template_text TEXT NOT NULL,
+    name TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    stop_reason TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects (id)
+);
+
+CREATE INDEX workflows_by_project ON workflows (project_id);
+
+CREATE TABLE workflow_steps (
+    workflow_id INTEGER NOT NULL,
+    step_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    session_id TEXT,
+    status TEXT NOT NULL,
+    deliverable TEXT,
+    failure TEXT,
+    started_at TEXT,
+    ended_at TEXT,
+    PRIMARY KEY (workflow_id, step_id),
+    FOREIGN KEY (workflow_id) REFERENCES workflows (id)
+);
+
+CREATE INDEX workflow_steps_by_session ON workflow_steps (source, session_id);
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1230,6 +1278,64 @@ pub fn record_launched_session(
     Ok(())
 }
 
+/// A Workflow to record (spec #97, ADR 0008): its template frozen as text
+/// and one step per step of that text, in template order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkflow {
+    pub project_id: i64,
+    pub template_name: String,
+    pub template_text: String,
+    pub name: String,
+    pub cwd: String,
+    pub steps: Vec<NewWorkflowStep>,
+}
+
+/// One step of a [`NewWorkflow`]: its id in the template and the name of
+/// the Source it runs on (`claude-code` | `omp`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorkflowStep {
+    pub step_id: String,
+    pub source: String,
+}
+
+/// Records a Workflow and its steps, every step `pending` with nothing
+/// else known yet, in one transaction; returns its id. Written by the
+/// writer thread only. User data, like the project flags: indexing and
+/// rebuilds never touch it (ADR 0003, 0004).
+pub fn create_workflow(
+    conn: &mut Connection,
+    workflow: &NewWorkflow,
+    started_at: DateTime<Utc>,
+) -> Result<i64> {
+    let tx = conn
+        .transaction()
+        .context("starting the workflow transaction")?;
+    tx.execute(
+        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            workflow.project_id,
+            workflow.template_name,
+            workflow.template_text,
+            workflow.name,
+            workflow.cwd,
+            started_at.to_rfc3339()
+        ],
+    )
+    .context("recording the workflow")?;
+    let id = tx.last_insert_rowid();
+    for step in &workflow.steps {
+        tx.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, step.step_id, step.source, StepStatus::Pending.as_str()],
+        )
+        .context("recording a workflow step")?;
+    }
+    tx.commit().context("committing the workflow")?;
+    Ok(id)
+}
+
 /// Test helper: [`record_launched_session`] at a fixed `launched_at`.
 #[cfg(test)]
 pub(crate) fn insert_launched_session(
@@ -1818,12 +1924,159 @@ mod reads {
             .with_context(|| format!("re-parsing archived session {source}/{session_id}"))?;
         Ok(SessionReadOutcome::Found(session))
     }
+
+    /// A Workflow as the Archive holds it. Its status is not stored: it is
+    /// derived from `steps` and `stop_reason` by the core's rules, with the
+    /// steps of `template_text` (the template as it was at launch).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredWorkflow {
+        pub id: i64,
+        pub project_id: i64,
+        pub template_name: String,
+        pub template_text: String,
+        pub name: String,
+        pub cwd: String,
+        pub started_at: DateTime<Utc>,
+        pub ended_at: Option<DateTime<Utc>>,
+        pub stop_reason: Option<StopReason>,
+        /// One per step of the template, in the order they were recorded.
+        pub steps: Vec<StoredWorkflowStep>,
+    }
+
+    /// One row of `workflow_steps`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredWorkflowStep {
+        pub step_id: String,
+        /// `claude-code` | `omp`.
+        pub source: String,
+        pub session_id: Option<String>,
+        pub status: StepStatus,
+        pub deliverable: Option<String>,
+        pub failure: Option<String>,
+        pub started_at: Option<DateTime<Utc>>,
+        pub ended_at: Option<DateTime<Utc>>,
+    }
+
+    /// The Workflow `id`; `None` when there is none.
+    pub fn read_workflow(conn: &Connection, id: i64) -> Result<Option<StoredWorkflow>> {
+        let mut workflows = read_workflows_where(conn, "id = ?1", id)?;
+        Ok(workflows.pop())
+    }
+
+    /// The Workflows of project `project_id`, newest first (ids grow with
+    /// every launch); empty when it has none.
+    pub fn list_workflows(conn: &Connection, project_id: i64) -> Result<Vec<StoredWorkflow>> {
+        read_workflows_where(conn, "project_id = ?1", project_id)
+    }
+
+    /// The Workflows matching `condition` (one `?1` parameter), newest
+    /// first, with their steps.
+    fn read_workflows_where(
+        conn: &Connection,
+        condition: &str,
+        parameter: i64,
+    ) -> Result<Vec<StoredWorkflow>> {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, project_id, template_name, template_text, name, cwd,
+                        started_at, ended_at, stop_reason
+                 FROM workflows WHERE {condition} ORDER BY id DESC"
+            ))
+            .context("preparing the workflows read")?;
+        let rows = stmt
+            .query_map(params![parameter], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                ))
+            })
+            .context("reading the workflows")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading a workflow row")?;
+
+        let mut workflows = Vec::new();
+        for (id, project_id, template_name, template_text, name, cwd, started, ended, reason) in
+            rows
+        {
+            let stop_reason = match reason {
+                None => None,
+                Some(text) => Some(
+                    StopReason::parse(&text)
+                        .with_context(|| format!("workflow {id} has the stop reason {text:?}"))?,
+                ),
+            };
+            workflows.push(StoredWorkflow {
+                id,
+                project_id,
+                template_name,
+                template_text,
+                name,
+                cwd,
+                started_at: parse_timestamp(Some(&started))?.expect("a start date was given"),
+                ended_at: parse_timestamp(ended.as_deref())?,
+                stop_reason,
+                steps: read_workflow_steps(conn, id)?,
+            });
+        }
+        Ok(workflows)
+    }
+
+    fn read_workflow_steps(conn: &Connection, workflow_id: i64) -> Result<Vec<StoredWorkflowStep>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT step_id, source, session_id, status, deliverable, failure,
+                        started_at, ended_at
+                 FROM workflow_steps WHERE workflow_id = ?1 ORDER BY rowid",
+            )
+            .context("preparing the workflow steps read")?;
+        let rows = stmt
+            .query_map(params![workflow_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .context("reading the workflow steps")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading a workflow step row")?;
+
+        let mut steps = Vec::new();
+        for (step_id, source, session_id, status, deliverable, failure, started, ended) in rows {
+            steps.push(StoredWorkflowStep {
+                status: StepStatus::parse(&status).with_context(|| {
+                    format!("step {step_id} of workflow {workflow_id} has the status {status:?}")
+                })?,
+                step_id,
+                source,
+                session_id,
+                deliverable,
+                failure,
+                started_at: parse_timestamp(started.as_deref())?,
+                ended_at: parse_timestamp(ended.as_deref())?,
+            });
+        }
+        Ok(steps)
+    }
 }
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, list_projects, list_sessions, open_read_only, read_project,
-    read_session, session_launch, session_project, session_resume_target,
+    SessionReadOutcome, SessionSummary, StoredWorkflow, StoredWorkflowStep, list_projects,
+    list_sessions, list_workflows, open_read_only, read_project, read_session, read_workflow,
+    session_launch, session_project, session_resume_target,
 };
 
 #[cfg(test)]
@@ -1915,7 +2168,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -1929,6 +2182,8 @@ mod tests {
                 "session_projects",
                 "sessions",
                 "tool_calls",
+                "workflow_steps",
+                "workflows",
             ]
         );
     }
@@ -1959,7 +2214,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -2016,7 +2271,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -2027,6 +2282,53 @@ mod tests {
         assert_eq!(count("projects"), 1);
         assert_eq!(count("session_projects"), 1);
         assert_eq!(count("launched_sessions"), 0);
+    }
+
+    #[test]
+    fn opening_a_v3_archive_migrates_it_in_place_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', 'abc', '/work/app')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
+                 VALUES ('omp', 'abc', 'opus', 'my run', '2026-09-20T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("sessions"), 1);
+        assert_eq!(count("projects"), 1);
+        assert_eq!(count("launched_sessions"), 1);
+        assert_eq!(count("workflows"), 0);
+        assert_eq!(count("workflow_steps"), 0);
     }
 
     #[test]
@@ -2065,12 +2367,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.pragma_update(None, "user_version", 5).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('4'), "{error}");
+        assert!(error.contains('5'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -4099,10 +4401,11 @@ mod tests {
         {
             let mut conn = open(&db_path).unwrap();
             index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
-            // Turn it into what a v1 Archive holds: no project or launched
-            // tables.
+            // Turn it into what a v1 Archive holds: no project, launched
+            // session or workflow tables.
             conn.execute_batch(
-                "DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
+                "DROP TABLE workflow_steps; DROP TABLE workflows; \
+                 DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
@@ -4147,5 +4450,130 @@ mod tests {
 
         assert_eq!(declared.id, attached.id);
         assert!(!declared.created);
+    }
+
+    // --- Workflows (ticket #100): user data, written by the writer thread.
+
+    fn new_workflow(project_id: i64, name: &str, step_ids: &[&str]) -> NewWorkflow {
+        NewWorkflow {
+            project_id,
+            template_name: "feature".to_string(),
+            template_text: "version: 1\nsteps: []\n".to_string(),
+            name: name.to_string(),
+            cwd: "/work/app".to_string(),
+            steps: step_ids
+                .iter()
+                .map(|id| NewWorkflowStep {
+                    step_id: id.to_string(),
+                    source: if *id == "spec" { "omp" } else { "claude-code" }.to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A `projects` row (the Archive enforces the foreign key): its id.
+    fn add_project(conn: &Connection, root: &str) -> i64 {
+        conn.execute("INSERT INTO projects (root) VALUES (?1)", params![root])
+            .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn a_created_workflow_is_read_back_with_every_step_pending_and_nothing_else_known() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let started_at = "2026-09-20T09:00:00Z".parse().unwrap();
+
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "my run", &["spec", "tickets"]),
+            started_at,
+        )
+        .unwrap();
+
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(workflow.project_id, project);
+        assert_eq!(workflow.template_name, "feature");
+        assert_eq!(workflow.template_text, "version: 1\nsteps: []\n");
+        assert_eq!(workflow.name, "my run");
+        assert_eq!(workflow.cwd, "/work/app");
+        assert_eq!(workflow.started_at, started_at);
+        assert_eq!(workflow.ended_at, None);
+        assert_eq!(workflow.stop_reason, None);
+        let steps: Vec<(&str, &str, StepStatus)> = workflow
+            .steps
+            .iter()
+            .map(|step| (step.step_id.as_str(), step.source.as_str(), step.status))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                ("spec", "omp", StepStatus::Pending),
+                ("tickets", "claude-code", StepStatus::Pending),
+            ]
+        );
+        for step in &workflow.steps {
+            assert_eq!(step.session_id, None);
+            assert_eq!(step.deliverable, None);
+            assert_eq!(step.failure, None);
+            assert_eq!(step.started_at, None);
+            assert_eq!(step.ended_at, None);
+        }
+        assert_eq!(read_workflow(&conn, id + 1).unwrap(), None);
+    }
+
+    #[test]
+    fn a_project_lists_its_own_workflows_newest_first_even_when_two_share_a_name() {
+        let mut conn = in_memory_archive();
+        let (one, two) = (add_project(&conn, "/one"), add_project(&conn, "/two"));
+        let at = |text: &str| text.parse().unwrap();
+        let first = create_workflow(
+            &mut conn,
+            &new_workflow(one, "same", &["spec"]),
+            at("2026-09-20T09:00:00Z"),
+        )
+        .unwrap();
+        let other_project = create_workflow(
+            &mut conn,
+            &new_workflow(two, "elsewhere", &["spec"]),
+            at("2026-09-20T09:30:00Z"),
+        )
+        .unwrap();
+        let second = create_workflow(
+            &mut conn,
+            &new_workflow(one, "same", &["spec"]),
+            at("2026-09-20T10:00:00Z"),
+        )
+        .unwrap();
+
+        let ids = |project_id: i64| -> Vec<i64> {
+            list_workflows(&conn, project_id)
+                .unwrap()
+                .iter()
+                .map(|workflow| workflow.id)
+                .collect()
+        };
+
+        assert_eq!(ids(one), vec![second, first]);
+        assert_eq!(ids(two), vec![other_project]);
+        assert_eq!(ids(two + 1), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn reindexing_leaves_the_workflow_tables_untouched() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["spec", "tickets"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let before = read_workflow(&conn, id).unwrap();
+
+        index_fixtures(&mut conn);
+
+        assert_eq!(read_workflow(&conn, id).unwrap(), before);
+        assert_eq!(list_workflows(&conn, project).unwrap().len(), 1);
     }
 }

@@ -168,6 +168,29 @@ fn workflow_status_over_the_status_table() {
     }
 }
 
+/// The names the Archive stores (a persisted format, so spelled out here
+/// and not derived from the code under test).
+#[test]
+fn statuses_and_stop_reasons_are_read_back_from_the_names_the_archive_stores() {
+    for (status, name) in [
+        (Pending, "pending"),
+        (Running, "running"),
+        (Waiting, "waiting"),
+        (Done, "done"),
+        (Failed, "failed"),
+        (Stopped, "stopped"),
+    ] {
+        assert_eq!(status.as_str(), name);
+        assert_eq!(StepStatus::parse(name), Some(status));
+    }
+    for (reason, name) in [(StopReason::User, "user"), (StopReason::Serve, "serve")] {
+        assert_eq!(reason.as_str(), name);
+        assert_eq!(StopReason::parse(name), Some(reason));
+    }
+    assert_eq!(StepStatus::parse("Done"), None);
+    assert_eq!(StopReason::parse(""), None);
+}
+
 /// One step `id` with the extra lines, after a first step `spec`.
 fn step_text(extra: &str) -> String {
     let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
