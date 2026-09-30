@@ -81,6 +81,15 @@ fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
         .find(|adapter| adapter.name() == name)
 }
 
+/// Resolves a Source name (as [`SourceAdapter::name`] gives it) to the
+/// [`crate::Source`] the Terminals run.
+fn find_source(name: &str) -> Option<crate::Source> {
+    crate::Source::value_variants()
+        .iter()
+        .find(|source| source.adapter().name() == name)
+        .copied()
+}
+
 /// Builds the API router from `state`, plus the embedded front's fallback
 /// (spec #46, [`crate::front`]) for every path the routes above don't
 /// match: the same router-building function `Command::Serve` uses, so
@@ -101,7 +110,7 @@ pub fn router(state: AppState) -> Router {
             get(agent_timeline),
         )
         .route("/api/events", get(events))
-        .route("/api/terminals", get(list_terminals).post(launch_terminal))
+        .route("/api/terminals", get(list_terminals).post(open_terminal))
         .route(
             "/api/terminals/{terminal_id}",
             get(terminal_detail).delete(close_terminal),
@@ -696,7 +705,17 @@ async fn set_project_hidden(
     }
 }
 
-/// Body of `POST /api/terminals` (launch mode).
+/// Body of `POST /api/terminals`: a launch (`project_id`, `cwd`, `source`)
+/// or a resume (`resume`), each with an optional `model` and `name`.
+/// Untagged: the body with a `resume` member is a resume.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum TerminalBody {
+    Resume(ResumeBody),
+    Launch(LaunchBody),
+}
+
+/// Launch mode of [`TerminalBody`].
 #[derive(Debug, Deserialize)]
 struct LaunchBody {
     project_id: i64,
@@ -706,36 +725,111 @@ struct LaunchBody {
     name: Option<String>,
 }
 
+/// Resume mode of [`TerminalBody`].
+#[derive(Debug, Deserialize)]
+struct ResumeBody {
+    resume: ResumedSession,
+    model: Option<String>,
+    name: Option<String>,
+}
+
+/// The archived session a resume picks up.
+#[derive(Debug, Deserialize)]
+struct ResumedSession {
+    source: String,
+    session_id: String,
+}
+
 /// Answer of `POST /api/terminals`.
 #[derive(Debug, Serialize)]
 struct LaunchedTerminal {
     terminal_id: String,
 }
 
-/// `POST /api/terminals` `{"project_id", "cwd", "source", "model"?,
-/// "name"?}`: starts the Source's own interactive interface in a new
-/// Terminal ([`crate::terminal`], ADR 0004). `400` for an invalid model,
-/// name or Source, or a `cwd` that is neither the project's root nor one
-/// of its worktrees; `404` for an unknown project; `422` when the
-/// program is not on `serve`'s `PATH` or the directory is gone; `500` when
-/// the PTY or the process cannot be created; else `201` with the
-/// Terminal's id. A Claude Code launch also records its first session, the
-/// id it was given, as a Launched session through the writer thread. The
-/// JSON extractor answers `415` for any other content type.
-async fn launch_terminal(State(state): State<AppState>, Json(body): Json<LaunchBody>) -> Response {
-    let model = match terminal::validate_model(body.model.as_deref().unwrap_or("")) {
-        Ok(model) => model,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+/// `POST /api/terminals`: starts the Source's own interactive interface in
+/// a Terminal ([`crate::terminal`], ADR 0004), either a new session
+/// ([`launch_terminal`]) or an archived one ([`resume_terminal`]). The
+/// JSON extractor answers `415` for any other content type and `422` for
+/// a body that is neither.
+async fn open_terminal(State(state): State<AppState>, Json(body): Json<TerminalBody>) -> Response {
+    match body {
+        TerminalBody::Launch(body) => launch_terminal(state, body).await,
+        TerminalBody::Resume(body) => resume_terminal(state, body).await,
+    }
+}
+
+/// A model and a Session name as the body gave them, validated
+/// ([`terminal::validate_model`], [`terminal::validate_name`]); `Err` is
+/// the `400`.
+fn validate_model_and_name(
+    model: Option<&str>,
+    name: Option<&str>,
+) -> Result<(Option<String>, Option<String>), Box<Response>> {
+    let model = terminal::validate_model(model.unwrap_or(""))
+        .map_err(|message| Box::new((StatusCode::BAD_REQUEST, message).into_response()))?;
+    let name = terminal::validate_name(name.unwrap_or(""))
+        .map_err(|message| Box::new((StatusCode::BAD_REQUEST, message).into_response()))?;
+    Ok((model, name))
+}
+
+/// The response to a Terminal that did not start: `422` when the program
+/// is not on `serve`'s `PATH` or the directory is gone, `500` when the
+/// PTY or the process cannot be created.
+fn launch_error_response(err: terminal::LaunchError) -> Response {
+    match err {
+        terminal::LaunchError::ProgramNotFound(program) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "`{program}` was not found: it must be on the PATH of the shell that started `vibetrace serve`"
+            ),
+        )
+            .into_response(),
+        terminal::LaunchError::DirectoryMissing(dir) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("directory {} does not exist", dir.display()),
+        )
+            .into_response(),
+        terminal::LaunchError::Failed(err) => internal_error(err),
+    }
+}
+
+/// Records a session that runs in a Terminal as a Launched session through
+/// the writer thread. The Terminal is running whatever happens here, so a
+/// failure is reported on stderr instead of hiding a live Terminal's id.
+async fn record_launched_session(
+    state: &AppState,
+    source: crate::Source,
+    session_id: String,
+    model: Option<String>,
+    name: Option<String>,
+) {
+    let recorded = ask_writer(state, |reply| WriterRequest::RecordLaunchedSession {
+        source: source.adapter().name().to_string(),
+        session_id,
+        requested_model: model,
+        name,
+        reply,
+    })
+    .await;
+    if let Ok(Err(err)) = recorded {
+        eprintln!("error: {err:?}");
+    }
+}
+
+/// Launch mode of `POST /api/terminals` `{"project_id", "cwd", "source",
+/// "model"?, "name"?}`. `400` for an invalid model, name or Source, or a
+/// `cwd` that is neither the project's root nor one of its worktrees;
+/// `404` for an unknown project; `422` when the program is not on
+/// `serve`'s `PATH` or the directory is gone; `500` when the PTY or the
+/// process cannot be created; else `201` with the Terminal's id. A Claude
+/// Code launch also records its first session, the id it was given, as a
+/// Launched session.
+async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
+    let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
+        Ok(validated) => validated,
+        Err(response) => return *response,
     };
-    let name = match terminal::validate_name(body.name.as_deref().unwrap_or("")) {
-        Ok(name) => name,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-    };
-    let Some(source) = crate::Source::value_variants()
-        .iter()
-        .find(|source| source.adapter().name() == body.source)
-        .copied()
-    else {
+    let Some(source) = find_source(&body.source) else {
         return (
             StatusCode::BAD_REQUEST,
             "source must be \"claude-code\" or \"omp\"",
@@ -782,44 +876,98 @@ async fn launch_terminal(State(state): State<AppState>, Json(body): Json<LaunchB
         .await;
     let launched = match launched {
         Ok(launched) => launched,
-        Err(terminal::LaunchError::ProgramNotFound(program)) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "`{program}` was not found: it must be on the PATH of the shell that started `vibetrace serve`"
-                ),
-            )
-                .into_response();
-        }
-        Err(terminal::LaunchError::DirectoryMissing(dir)) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("directory {} does not exist", dir.display()),
-            )
-                .into_response();
-        }
-        Err(terminal::LaunchError::Failed(err)) => return internal_error(err),
+        Err(err) => return launch_error_response(err),
     };
 
     if let Some(session_id) = launched.session_id {
-        let recorded = ask_writer(&state, |reply| WriterRequest::RecordLaunchedSession {
-            source: source.adapter().name().to_string(),
-            session_id,
-            requested_model: model,
-            name,
-            reply,
-        })
-        .await;
-        // The Terminal is running whatever happens here: report the
-        // failure on stderr instead of hiding a live Terminal's id.
-        if let Ok(Err(err)) = recorded {
-            eprintln!("error: {err:?}");
-        }
+        record_launched_session(&state, source, session_id, model, name).await;
     }
     (
         StatusCode::CREATED,
         Json(LaunchedTerminal {
             terminal_id: launched.terminal_id,
+        }),
+    )
+        .into_response()
+}
+
+/// Resume mode of `POST /api/terminals` `{"resume": {"source",
+/// "session_id"}, "model"?, "name"?}`: the archived session runs again in
+/// a new Terminal of its project, in the working directory it recorded.
+/// `400` for an invalid model or name; `404` for an unknown Source or a
+/// session not archived under it; `422` for a session with no recorded
+/// working directory or no project, a directory that is gone, or a
+/// program not on `serve`'s `PATH`; `500` when the PTY or the process
+/// cannot be created. `200` with the existing Terminal's id when the
+/// session is the current session of a running Terminal (nothing is
+/// started, the model and name are not applied); else `201` with the new
+/// Terminal's id, and the session is recorded as a Launched session: an
+/// empty or absent name keeps the name it had.
+async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
+    let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
+        Ok(validated) => validated,
+        Err(response) => return *response,
+    };
+    let ResumedSession { source, session_id } = body.resume;
+    let (Some(source), Some(adapter)) = (find_source(&source), find_adapter(&source)) else {
+        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+
+    let db_path = Arc::clone(&state.db_path);
+    let lookup = {
+        let session_id = session_id.clone();
+        run_blocking(move || {
+            let conn = archive::open_read_only(&db_path)?;
+            archive::session_resume_target(&conn, adapter.name(), &session_id)
+        })
+        .await
+    };
+    let target = match lookup {
+        Ok(Some(target)) => target,
+        Ok(None) => return (StatusCode::NOT_FOUND, "session not archived").into_response(),
+        Err(response) => return *response,
+    };
+    let Some(cwd) = target.cwd.filter(|cwd| !cwd.is_empty()) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the session has no recorded working directory",
+        )
+            .into_response();
+    };
+    let Some(project_id) = target.project_id else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the session belongs to no project",
+        )
+            .into_response();
+    };
+
+    let resumed = state
+        .terminals
+        .resume(terminal::ResumeRequest {
+            project_id,
+            source,
+            cwd: PathBuf::from(cwd),
+            session_id: session_id.clone(),
+            model: model.clone(),
+            name: name.clone(),
+        })
+        .await;
+    let resumed = match resumed {
+        Ok(resumed) => resumed,
+        Err(err) => return launch_error_response(err),
+    };
+
+    let status = if resumed.already_running {
+        StatusCode::OK
+    } else {
+        record_launched_session(&state, source, session_id, model, name).await;
+        StatusCode::CREATED
+    };
+    (
+        status,
+        Json(LaunchedTerminal {
+            terminal_id: resumed.terminal_id,
         }),
     )
         .into_response()
@@ -2156,11 +2304,23 @@ mod tests {
     }
 
     async fn launch_setup() -> LaunchSetup {
+        launch_setup_running("/bin/cat").await
+    }
+
+    /// Like [`launch_setup`] for resume tests: both Sources run the
+    /// argument-echoing fake, which stays alive on any argument (`cat`
+    /// would exit on `--resume`, and a Terminal that exited is not running).
+    async fn resume_setup() -> LaunchSetup {
+        let program = fixture_root("terminal/args-and-cat.sh");
+        launch_setup_running(program.to_str().unwrap()).await
+    }
+
+    async fn launch_setup_running(program: &str) -> LaunchSetup {
         let (temp, path) = temp_archive();
         // Physical, as declaring resolves symlinks (macOS's temp dir has one).
         let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
-        let router = terminal_router(&path, "/bin/cat", "/bin/cat");
+        let router = terminal_router(&path, program, program);
         let (status, text) = json_request(
             &router,
             "POST",
@@ -2530,6 +2690,393 @@ mod tests {
         assert_ne!(again, id);
     }
 
+    const CLAUDE_SESSION: &str = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+
+    impl LaunchSetup {
+        /// Indexes the fixtures, then moves the Claude Code fixture session
+        /// and one oh-my-pi fixture session (its id is returned) into this
+        /// project, working directory and all: sessions that can be resumed.
+        fn adopt_fixture_sessions(&self) -> String {
+            index_fixtures_at(&self.path);
+            let conn = Connection::open(&self.path).unwrap();
+            let omp_session: String = conn
+                .query_row(
+                    "SELECT session_id FROM sessions WHERE source = 'omp' LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            for (source, session_id) in [("claude-code", CLAUDE_SESSION), ("omp", &omp_session)] {
+                conn.execute(
+                    "UPDATE sessions SET cwd = ?1 WHERE source = ?2 AND session_id = ?3",
+                    rusqlite::params![self.repo.to_str().unwrap(), source, session_id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT OR REPLACE INTO session_projects (source, session_id, project_id, worktree)
+                     VALUES (?1, ?2, ?3, NULL)",
+                    rusqlite::params![source, session_id, self.project_id],
+                )
+                .unwrap();
+            }
+            omp_session
+        }
+
+        /// `POST /api/terminals` in resume mode, `extra` (model, name) merged in.
+        async fn resume(
+            &self,
+            source: &str,
+            session_id: &str,
+            extra: Value,
+        ) -> (StatusCode, String) {
+            let mut body = serde_json::json!({
+                "resume": { "source": source, "session_id": session_id },
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            json_request(&self.router, "POST", "/api/terminals", body).await
+        }
+
+        async fn close_terminal(&self, terminal_id: &str) {
+            let (status, text) = json_request(
+                &self.router,
+                "DELETE",
+                &format!("/api/terminals/{terminal_id}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        }
+
+        /// The session's `name` on its detail (`launched` must be true).
+        async fn launched_name(&self, source: &str, session_id: &str) -> Value {
+            let (_, detail) = request(
+                &self.router,
+                &format!("/api/sessions/{source}/{session_id}"),
+            )
+            .await;
+            assert_eq!(detail["launched"], true, "{detail}");
+            detail["name"].clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn resuming_a_session_answers_201_with_a_terminal_of_its_project_running_it() {
+        let setup = resume_setup().await;
+        let omp_session = setup.adopt_fixture_sessions();
+
+        for (source, session_id) in [
+            ("claude-code", CLAUDE_SESSION),
+            ("omp", omp_session.as_str()),
+        ] {
+            let (status, text) = setup
+                .resume(source, session_id, serde_json::json!({}))
+                .await;
+
+            assert_eq!(status, StatusCode::CREATED, "{source}: {text}");
+            let id = json_body(&text)["terminal_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (_, row) = request(&setup.router, &format!("/api/terminals/{id}")).await;
+            assert_eq!(row["project_id"], setup.project_id, "{row}");
+            assert_eq!(row["source"], source);
+            assert_eq!(row["cwd"], setup.repo.to_str().unwrap());
+            assert_eq!(row["current_session"], session_id);
+            assert_eq!(row["state"], "running", "{row}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resumed_session_shows_launched_with_the_name_and_an_empty_name_keeps_it() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+        let (_, before) = request(
+            &setup.router,
+            &format!("/api/sessions/claude-code/{CLAUDE_SESSION}"),
+        )
+        .await;
+        assert_eq!(before["launched"], false);
+
+        let (status, text) = setup
+            .resume(
+                "claude-code",
+                CLAUDE_SESSION,
+                serde_json::json!({ "model": "opus", "name": " first name " }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (_, list) = request(&setup.router, "/api/sessions").await;
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == CLAUDE_SESSION)
+            .unwrap();
+        assert_eq!(row["launched"], true);
+        assert_eq!(row["name"], "first name");
+        assert_eq!(
+            setup.launched_name("claude-code", CLAUDE_SESSION).await,
+            "first name"
+        );
+
+        // Resuming again (once the Terminal is closed: it would only be
+        // opened otherwise), with no name and with an empty one: kept.
+        let id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        setup.close_terminal(&id).await;
+        for extra in [
+            serde_json::json!({}),
+            serde_json::json!({ "name": "" }),
+            serde_json::json!({ "name": "  " }),
+        ] {
+            let (status, again) = setup.resume("claude-code", CLAUDE_SESSION, extra).await;
+            assert_eq!(status, StatusCode::CREATED, "{again}");
+            assert_eq!(
+                setup.launched_name("claude-code", CLAUDE_SESSION).await,
+                "first name"
+            );
+            let id = json_body(&again)["terminal_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            setup.close_terminal(&id).await;
+        }
+
+        // A non-empty name replaces it.
+        let (status, again) = setup
+            .resume(
+                "claude-code",
+                CLAUDE_SESSION,
+                serde_json::json!({ "name": "second name" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{again}");
+        assert_eq!(
+            setup.launched_name("claude-code", CLAUDE_SESSION).await,
+            "second name"
+        );
+    }
+
+    #[tokio::test]
+    async fn resuming_a_session_that_runs_in_a_terminal_opens_that_terminal_instead() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+        let (status, text) = setup
+            .resume(
+                "claude-code",
+                CLAUDE_SESSION,
+                serde_json::json!({ "name": "kept" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (status, again) = setup
+            .resume(
+                "claude-code",
+                CLAUDE_SESSION,
+                serde_json::json!({ "name": "ignored", "model": "sonnet" }),
+            )
+            .await;
+
+        // Nothing is started and the name is not applied.
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(json_body(&again)["terminal_id"], id.as_str());
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(ids(&all), [id.as_str()]);
+        assert_eq!(
+            setup.launched_name("claude-code", CLAUDE_SESSION).await,
+            "kept"
+        );
+
+        // Once that Terminal is closed, the session can be resumed again.
+        setup.close_terminal(&id).await;
+        let (status, fresh) = setup
+            .resume("claude-code", CLAUDE_SESSION, serde_json::json!({}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{fresh}");
+        assert_ne!(json_body(&fresh)["terminal_id"], id.as_str());
+    }
+
+    #[tokio::test]
+    async fn a_session_of_the_same_id_under_another_source_is_not_the_running_one() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+        let conn = Connection::open(&setup.path).unwrap();
+        // The same id under the other Source, in the same project.
+        conn.execute(
+            "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', ?1, ?2)",
+            rusqlite::params![CLAUDE_SESSION, setup.repo.to_str().unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_projects (source, session_id, project_id, worktree)
+             VALUES ('omp', ?1, ?2, NULL)",
+            rusqlite::params![CLAUDE_SESSION, setup.project_id],
+        )
+        .unwrap();
+        drop(conn);
+        let (status, first) = setup
+            .resume("claude-code", CLAUDE_SESSION, serde_json::json!({}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{first}");
+
+        let (status, second) = setup
+            .resume("omp", CLAUDE_SESSION, serde_json::json!({}))
+            .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+    }
+
+    #[tokio::test]
+    async fn resuming_with_an_invalid_model_or_name_answers_400() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+
+        for extra in [
+            serde_json::json!({ "model": "--dangerous" }),
+            serde_json::json!({ "model": "a b" }),
+            serde_json::json!({ "name": "line\nbreak" }),
+            serde_json::json!({ "name": "x".repeat(101) }),
+        ] {
+            let (status, text) = setup
+                .resume("claude-code", CLAUDE_SESSION, extra.clone())
+                .await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}: {text}");
+            assert!(!text.is_empty(), "{extra}: the reason is given");
+        }
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert!(all.as_array().unwrap().is_empty(), "nothing was started");
+    }
+
+    #[tokio::test]
+    async fn resuming_an_unknown_session_or_source_answers_404() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+
+        for (source, session_id) in [
+            ("claude-code", "no-such-session"),
+            // Known under the other Source only.
+            ("omp", CLAUDE_SESSION),
+            ("no-such-source", CLAUDE_SESSION),
+        ] {
+            let (status, text) = setup
+                .resume(source, session_id, serde_json::json!({}))
+                .await;
+
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{source} {session_id}: {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resuming_a_session_that_cannot_run_anywhere_answers_422() {
+        let setup = resume_setup().await;
+        setup.adopt_fixture_sessions();
+        let conn = Connection::open(&setup.path).unwrap();
+        let elsewhere = setup.repo.parent().unwrap().join("not-a-project");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for (session_id, cwd, project) in [
+            ("no-cwd", None, true),
+            ("empty-cwd", Some(String::new()), true),
+            (
+                "no-project",
+                Some(elsewhere.to_string_lossy().into_owned()),
+                false,
+            ),
+            (
+                "gone",
+                Some(setup.repo.join("gone").to_string_lossy().into_owned()),
+                true,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('claude-code', ?1, ?2)",
+                rusqlite::params![session_id, cwd],
+            )
+            .unwrap();
+            if project {
+                conn.execute(
+                    "INSERT INTO session_projects (source, session_id, project_id, worktree)
+                     VALUES ('claude-code', ?1, ?2, NULL)",
+                    rusqlite::params![session_id, setup.project_id],
+                )
+                .unwrap();
+            }
+        }
+        drop(conn);
+
+        for session_id in ["no-cwd", "empty-cwd", "no-project", "gone"] {
+            let (status, text) = setup
+                .resume("claude-code", session_id, serde_json::json!({}))
+                .await;
+
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{session_id}: {text}"
+            );
+            assert!(!text.is_empty(), "{session_id}: the reason is given");
+        }
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert!(all.as_array().unwrap().is_empty(), "nothing was started");
+    }
+
+    #[tokio::test]
+    async fn resuming_with_a_program_that_is_not_on_the_path_answers_422_naming_it() {
+        let setup = resume_setup().await;
+        let omp_session = setup.adopt_fixture_sessions();
+        let program = fixture_root("terminal/args-and-cat.sh");
+        let router = terminal_router(
+            &setup.path,
+            "vibetrace-no-such-claude",
+            program.to_str().unwrap(),
+        );
+        let resume = |source: &str, session_id: &str| {
+            json_request(
+                &router,
+                "POST",
+                "/api/terminals",
+                serde_json::json!({ "resume": { "source": source, "session_id": session_id } }),
+            )
+        };
+
+        let (status, text) = resume("claude-code", CLAUDE_SESSION).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("vibetrace-no-such-claude"), "{text}");
+        assert!(text.contains("PATH"), "{text}");
+        let (status, text) = resume("omp", &omp_session).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_neither_a_launch_nor_a_resume_answers_422() {
+        let setup = launch_setup().await;
+
+        for body in [
+            serde_json::json!({ "resume": { "source": "omp" } }),
+            serde_json::json!({ "resume": "abc" }),
+            serde_json::json!({ "model": "opus" }),
+        ] {
+            let (status, _) =
+                json_request(&setup.router, "POST", "/api/terminals", body.clone()).await;
+
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn declaring_a_new_directory_answers_201_with_its_project_and_declaring_it_again_200() {
         let (temp, path) = temp_archive();
@@ -2764,9 +3311,14 @@ mod tests {
         for (name, value) in headers {
             builder = builder.header(*name, value);
         }
-        let body = match method {
-            "POST" => r#"{"path":"/"}"#,
-            "PATCH" => r#"{"hidden":true}"#,
+        // A request that passes the layer must not start anything: an
+        // unknown session answers 404 before any Terminal is created.
+        let body = match (method, uri) {
+            ("POST", "/api/terminals") => {
+                r#"{"resume":{"source":"omp","session_id":"some-session"}}"#
+            }
+            ("POST", _) => r#"{"path":"/"}"#,
+            ("PATCH", _) => r#"{"hidden":true}"#,
             _ => "",
         };
         router

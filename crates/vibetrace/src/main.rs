@@ -31,7 +31,7 @@ use vibetrace_core::source::SourceError;
 
 /// Which tool's sessions to read. Picked once in `main` as `&dyn
 /// SourceAdapter`, so the rest of the CLI stays source-agnostic.
-#[derive(ValueEnum, Clone, Copy, Debug)]
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Omp,
     ClaudeCode,
