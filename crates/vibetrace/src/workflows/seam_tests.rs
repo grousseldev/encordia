@@ -1,10 +1,15 @@
 //! The Workflow seam (spec #97): the real router over a real writer thread
 //! and a temporary Archive, driven through plain HTTP (`oneshot`). The
 //! templates and skills of the tests live in a temporary repository
-//! declared as a project.
+//! declared as a project. The Sources are fake programs
+//! (`fixtures/workflow/fake-*.sh`, behind a wrapper the test writes) that
+//! check their arguments and write synthetic session files under a
+//! temporary home the real watch indexes; a program that is not faked does
+//! not exist, so its steps fail at once.
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -13,11 +18,13 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use tower::ServiceExt;
+use vibetrace_core::claude_code::ClaudeCodeAdapter;
+use vibetrace_core::omp::OmpAdapter;
 
 use crate::api::{self, AppState};
 use crate::terminal::{TerminalConfig, Terminals};
-use crate::workflows::Workflows;
-use crate::{archive, writer};
+use crate::workflows::{WorkflowConfig, Workflows};
+use crate::{archive, watch as source_watch, writer};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const PORT: u16 = 4317;
@@ -57,6 +64,30 @@ fn template_of(steps: &[String]) -> String {
     format!("version: 1\nsteps:\n{}", steps.concat())
 }
 
+/// A program that is not faked: it exists nowhere.
+const MISSING_PROGRAM: &str = "/nonexistent/program";
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/workflow")
+        .join(name)
+}
+
+/// A wrapper script in `dir` that runs the fake Source `fixture_name` with
+/// `root` as the Source's session directory: how a fake learns where to
+/// write its session files.
+fn write_fake(dir: &Path, program: &str, fixture_name: &str, root: &Path) -> String {
+    let path = dir.join(program);
+    let script = format!(
+        "#!/bin/sh\nFAKE_ROOT='{}' exec /bin/sh '{}' \"$@\"\n",
+        root.display(),
+        fixture(fixture_name).display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
 /// A declared project on a fresh repository, its Archive and its router.
 struct Setup {
     _temp: tempfile::TempDir,
@@ -65,28 +96,69 @@ struct Setup {
     router: Router,
     /// Kept alive: an SSE stream ends when its shutdown sender is gone.
     _shutdown: watch::Sender<bool>,
+    /// Kept alive: the watch indexes the fakes' session files.
+    _watcher: source_watch::FsDebouncer,
 }
 
 impl Setup {
+    /// No Source program exists: a step that starts fails at once.
     async fn new() -> Setup {
+        Setup::with_fakes(false, false).await
+    }
+
+    /// Both Sources are fake programs.
+    async fn faked() -> Setup {
+        Setup::with_fakes(true, true).await
+    }
+
+    /// Claude Code and oh-my-pi are fake programs when `claude` / `omp`
+    /// is set, and missing otherwise.
+    async fn with_fakes(claude: bool, omp: bool) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         // Physical, as declaring resolves symlinks (macOS's temp dir has one).
-        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        let temp_root = std::fs::canonicalize(temp.path()).unwrap();
+        let repo = temp_root.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let home = temp_root.join("home");
+        let claude_root = home.join(".claude").join("projects");
+        let omp_root = home.join(".omp").join("agent").join("sessions");
+        std::fs::create_dir_all(&claude_root).unwrap();
+        std::fs::create_dir_all(&omp_root).unwrap();
+        let bin = temp_root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let config = WorkflowConfig {
+            claude_program: if claude {
+                write_fake(&bin, "claude", "fake-claude.sh", &claude_root)
+            } else {
+                MISSING_PROGRAM.to_string()
+            },
+            omp_program: if omp {
+                write_fake(&bin, "omp", "fake-omp.sh", &omp_root)
+            } else {
+                MISSING_PROGRAM.to_string()
+            },
+            index_delay: Duration::from_millis(500),
+        };
 
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let (events_tx, _events_rx) = std::sync::mpsc::channel();
+        let (watcher, watched) = source_watch::start_watching(
+            &[&ClaudeCodeAdapter, &OmpAdapter],
+            &home,
+            request_tx.clone(),
+        )
+        .unwrap();
         writer::spawn(
             archive::open(&db_path).unwrap(),
             Vec::new(),
-            Vec::new(),
+            watched,
             request_rx,
             events_tx,
         );
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let router = api::router(AppState {
-            db_path: std::sync::Arc::new(db_path),
+            db_path: std::sync::Arc::new(db_path.clone()),
             prices: None,
             changes: broadcast::channel(16).0,
             shutdown: shutdown_rx,
@@ -97,7 +169,7 @@ impl Setup {
                 TerminalConfig::new(std::path::Path::new("/nonexistent-home")),
                 request_tx.clone(),
             ),
-            workflows: Workflows::start(request_tx),
+            workflows: Workflows::start(config, db_path, request_tx),
         });
 
         let mut setup = Setup {
@@ -106,6 +178,7 @@ impl Setup {
             project_id: 0,
             router,
             _shutdown: shutdown_tx,
+            _watcher: watcher,
         };
         let (status, body) = setup
             .send(
@@ -253,7 +326,8 @@ async fn next_event(events: &mut Body) -> (String, Value) {
 }
 
 #[tokio::test]
-async fn launching_a_template_answers_201_and_the_workflow_reads_back_with_every_step_pending() {
+async fn launching_a_template_answers_201_and_the_workflow_reads_back_with_its_frozen_steps() {
+    // No program exists: `spec` fails at once, `tickets` stays pending.
     let setup = Setup::new().await;
     setup.write_template("flow", TWO_STEPS);
 
@@ -265,16 +339,15 @@ async fn launching_a_template_answers_201_and_the_workflow_reads_back_with_every
     assert_eq!(detail["project_id"], setup.project_id);
     assert_eq!(detail["template_name"], "flow");
     assert_eq!(detail["cwd"], setup.repo.to_str().unwrap());
-    assert_eq!(detail["status"], "running");
+    assert_eq!(detail["status"], "failed");
     assert_eq!(detail["stop_reason"], Value::Null);
-    assert_eq!(detail["ended_at"], Value::Null);
+    assert!(detail["ended_at"].as_str().is_some());
     let started_at = chrono::DateTime::parse_from_rfc3339(detail["started_at"].as_str().unwrap())
         .unwrap()
         .with_timezone(&chrono::Utc);
     assert!((chrono::Utc::now() - started_at).num_seconds().abs() < 60);
 
-    // The steps: the template API's own `Step`s, in template order, all
-    // pending, with nothing started.
+    // The steps: the template API's own `Step`s, in template order.
     let (_, template) = setup
         .get(&format!(
             "/api/projects/{}/templates/flow",
@@ -285,19 +358,20 @@ async fn launching_a_template_answers_201_and_the_workflow_reads_back_with_every
     assert_eq!(steps.len(), 2);
     for (row, expected) in steps.iter().zip(template["steps"].as_array().unwrap()) {
         assert_eq!(&row["step"], expected);
-        assert_eq!(row["status"], "pending");
-        for key in [
-            "session",
-            "deliverable",
-            "failure",
-            "started_at",
-            "ended_at",
-        ] {
-            assert_eq!(row[key], Value::Null, "{key}");
-        }
     }
     assert_eq!(steps[0]["step"]["id"], "spec");
     assert_eq!(steps[1]["step"]["id"], "tickets");
+    assert_eq!(steps[0]["status"], "failed");
+    assert_eq!(steps[1]["status"], "pending");
+    for key in [
+        "session",
+        "deliverable",
+        "failure",
+        "started_at",
+        "ended_at",
+    ] {
+        assert_eq!(steps[1][key], Value::Null, "{key}");
+    }
 }
 
 #[tokio::test]
@@ -488,8 +562,8 @@ async fn a_project_lists_its_workflows_newest_first_and_an_empty_list_is_empty()
     assert_eq!(rows[1]["id"], first);
     assert_eq!(rows[0]["name"], "second");
     assert_eq!(rows[0]["template_name"], "flow");
-    assert_eq!(rows[0]["status"], "running");
-    assert_eq!(rows[0]["ended_at"], Value::Null);
+    assert_eq!(rows[0]["status"], "failed");
+    assert!(rows[0]["ended_at"].as_str().is_some());
     assert!(rows[0]["started_at"].as_str().is_some());
     let mut keys: Vec<&str> = rows[0]
         .as_object()
@@ -596,4 +670,473 @@ async fn a_refused_launch_sends_no_event() {
 
     let more = tokio::time::timeout(Duration::from_millis(500), next_event(&mut events)).await;
     assert!(more.is_err(), "unexpected event {more:?}");
+}
+
+// --- Running steps (ticket #101): fake Sources, real processes.
+
+/// One autonomous step named `id` on `source` (`omp` | `claude-code`),
+/// model `m-<id>`, effort `low`, with `extra` lines after its prompt.
+fn step_with(id: &str, source: &str, prompt: &str, extra: &str) -> String {
+    let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+    format!(
+        "  - id: {id}\n    source: {source}\n    model: m-{id}\n    effort: low\n    interactive: false\n    prompt: {prompt}\n{extra}"
+    )
+}
+
+/// The row of step `id` in a Workflow's detail.
+fn row<'a>(detail: &'a Value, id: &str) -> &'a Value {
+    detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["step"]["id"] == id)
+        .unwrap_or_else(|| panic!("no step {id} in {detail}"))
+}
+
+fn at(value: &Value) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(
+        value.as_str().unwrap_or_else(|| panic!("no date: {value}")),
+    )
+    .unwrap()
+    .with_timezone(&chrono::Utc)
+}
+
+fn deliverable(detail: &Value, id: &str) -> String {
+    row(detail, id)["deliverable"]
+        .as_str()
+        .unwrap_or_else(|| panic!("step {id} has no deliverable: {detail}"))
+        .to_string()
+}
+
+impl Setup {
+    /// Polls the Workflow until `ready` holds for its detail (20 seconds
+    /// at most) and returns that detail.
+    async fn wait_for(&self, id: i64, what: &str, ready: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let detail = self.detail(id).await;
+            if ready(&detail) {
+                return detail;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {detail:#}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The Workflow once it is `done` or `failed` (nothing else runs).
+    async fn finished(&self, id: i64) -> Value {
+        self.wait_for(id, "the workflow to finish", |detail| {
+            matches!(detail["status"].as_str(), Some("done" | "failed"))
+        })
+        .await
+    }
+
+    /// Writes the template `flow` made of `steps` and launches it.
+    async fn run(&self, steps: &[String]) -> i64 {
+        self.write_template("flow", &template_of(steps));
+        self.launch_ok(json!({})).await
+    }
+}
+
+#[tokio::test]
+async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_source() {
+    for (first, second) in [("omp", "claude-code"), ("claude-code", "omp")] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("first", first, "Write the spec.", "skills: [tdd]"),
+                step_with("second", second, "Split it.", "needs: [first]"),
+            ])
+            .await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(
+            detail["status"], "done",
+            "{first} then {second}: {detail:#}"
+        );
+        assert_eq!(detail["stop_reason"], Value::Null);
+        assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+
+        let one = row(&detail, "first");
+        let two = row(&detail, "second");
+        assert_eq!(one["status"], "done");
+        assert_eq!(two["status"], "done");
+        assert_eq!(one["failure"], Value::Null);
+        assert!(at(&two["started_at"]) >= at(&one["ended_at"]), "{detail:#}");
+        assert!(at(&two["ended_at"]) >= at(&two["started_at"]));
+
+        // Each step ran in its own session of its Source, which the Archive
+        // holds, and which is not a Launched session.
+        for (step, source) in [(one, first), (two, second)] {
+            assert_eq!(step["session"]["source"], source);
+            let session_id = step["session"]["session_id"].as_str().unwrap();
+            let (status, session) = setup
+                .get(&format!("/api/sessions/{source}/{session_id}"))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{source}/{session_id}");
+            assert_eq!(session["launched"], false);
+        }
+
+        // The first step got its prompt, its skill, the step's model and
+        // effort, in the Workflow's directory.
+        let spec = deliverable(&detail, "first");
+        let repo = setup.repo.to_str().unwrap();
+        let flags = if first == "omp" {
+            "args: -p --mode json --model m-first --thinking low\n".to_string()
+        } else {
+            format!(
+                "args: -p --output-format stream-json --verbose --session-id {} --model m-first --effort low\n",
+                one["session"]["session_id"].as_str().unwrap()
+            )
+        };
+        assert!(spec.starts_with(&flags), "{spec}");
+        assert!(spec.contains(&format!("\ncwd:{repo}\n")), "{spec}");
+        assert!(spec.contains("\nprompt:\nWrite the spec.\n"), "{spec}");
+        assert!(spec.contains("`.agents/skills/tdd/SKILL.md`"), "{spec}");
+
+        // The second step's prompt holds the first's deliverable, verbatim,
+        // under the first step's heading.
+        let tickets = deliverable(&detail, "second");
+        assert!(tickets.contains("\nprompt:\nSplit it.\n"), "{tickets}");
+        assert!(
+            tickets.contains(&format!("### first\n\n{spec}")),
+            "{tickets}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn steps_that_do_not_need_each_other_run_together_and_a_step_needing_both_waits_for_them() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("a", "omp", "do a FAKE_SLEEP", ""),
+            step_with("b", "claude-code", "do b FAKE_SLEEP", ""),
+            step_with("c", "omp", "do c", "needs: [a, b]"),
+        ])
+        .await;
+
+    let together = setup
+        .wait_for(id, "a and b to run together", |detail| {
+            row(detail, "a")["status"] == "running" && row(detail, "b")["status"] == "running"
+        })
+        .await;
+    assert_eq!(together["status"], "running");
+    assert_eq!(together["ended_at"], Value::Null);
+    assert_eq!(row(&together, "c")["status"], "pending");
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let latest = at(&row(&detail, "a")["ended_at"]).max(at(&row(&detail, "b")["ended_at"]));
+    assert!(at(&row(&detail, "c")["started_at"]) >= latest, "{detail:#}");
+    let c = deliverable(&detail, "c");
+    assert!(
+        c.contains(&format!("### a\n\n{}", deliverable(&detail, "a"))),
+        "{c}"
+    );
+    assert!(
+        c.contains(&format!("### b\n\n{}", deliverable(&detail, "b"))),
+        "{c}"
+    );
+}
+
+#[tokio::test]
+async fn a_step_gets_the_deliverables_its_template_names_not_only_those_of_its_needs() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("spec", "omp", "do spec", ""),
+            step_with("build", "omp", "do build", "needs: [spec]"),
+            step_with(
+                "review",
+                "claude-code",
+                "do review",
+                "needs: [build]\ndeliverables_from: [spec, build]",
+            ),
+            step_with(
+                "alone",
+                "omp",
+                "do alone",
+                "needs: [spec]\ndeliverables_from: []",
+            ),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let review = deliverable(&detail, "review");
+    let spec_at = review.find("### spec\n\n").expect("the spec's heading");
+    let build_at = review.find("### build\n\n").expect("the build's heading");
+    assert!(spec_at < build_at, "{review}");
+    assert!(review.contains(&deliverable(&detail, "spec")), "{review}");
+    assert!(review.contains(&deliverable(&detail, "build")), "{review}");
+    let alone = deliverable(&detail, "alone");
+    assert!(!alone.contains("Deliverables of previous steps"), "{alone}");
+    assert!(!alone.contains("### spec"), "{alone}");
+    // The default is the direct needs: `build` got `spec`'s deliverable.
+    assert!(deliverable(&detail, "build").contains("### spec"));
+}
+
+#[tokio::test]
+async fn a_step_gets_the_permission_flag_of_its_source_and_none_by_default() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("omp-default", "omp", "do it", ""),
+            step_with("omp-edits", "omp", "do it", "permissions: edits"),
+            step_with("omp-all", "omp", "do it", "permissions: all"),
+            step_with(
+                "claude-default",
+                "claude-code",
+                "do it",
+                "permissions: default",
+            ),
+            step_with("claude-edits", "claude-code", "do it", "permissions: edits"),
+            step_with("claude-all", "claude-code", "do it", "permissions: all"),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let args = |step: &str| {
+        let text = deliverable(&detail, step);
+        text.lines().next().unwrap().to_string()
+    };
+    assert!(
+        args("omp-default").ends_with("--thinking low"),
+        "{}",
+        args("omp-default")
+    );
+    assert!(args("omp-edits").ends_with("--approval-mode write"));
+    assert!(args("omp-all").ends_with("--approval-mode yolo"));
+    assert!(args("claude-default").ends_with("--effort low"));
+    assert!(args("claude-edits").ends_with("--permission-mode acceptEdits"));
+    assert!(args("claude-all").ends_with("--permission-mode bypassPermissions"));
+}
+
+#[tokio::test]
+async fn a_prompt_that_starts_with_a_dash_reaches_each_source_as_a_prompt() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("omp", "omp", "\"--model=x starts with dashes\"", ""),
+            step_with("claude", "claude-code", "\"-p starts with a dash\"", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert!(deliverable(&detail, "omp").contains("\nprompt:\n--model=x starts with dashes\n"));
+    assert!(deliverable(&detail, "claude").contains("\nprompt:\n-p starts with a dash\n"));
+}
+
+#[tokio::test]
+async fn a_step_that_exits_non_zero_fails_its_dependents_stay_pending_and_an_independent_branch_finishes()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("broken", "omp", "do broken FAKE_EXIT_3", ""),
+            step_with("after", "claude-code", "do after", "needs: [broken]"),
+            step_with("later", "omp", "do later", "needs: [after]"),
+            step_with("other", "claude-code", "do other", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+    let broken = row(&detail, "broken");
+    assert_eq!(broken["status"], "failed");
+    assert_eq!(broken["failure"], "exit code 3");
+    assert_eq!(broken["deliverable"], Value::Null);
+    assert!(broken["ended_at"].as_str().is_some());
+    for pending in ["after", "later"] {
+        let step = row(&detail, pending);
+        assert_eq!(step["status"], "pending", "{pending}");
+        assert_eq!(step["started_at"], Value::Null);
+        assert_eq!(step["session"], Value::Null);
+    }
+    assert_eq!(row(&detail, "other")["status"], "done");
+    assert!(deliverable(&detail, "other").contains("do other"));
+}
+
+#[tokio::test]
+async fn a_step_whose_program_is_missing_fails_and_the_other_source_still_runs() {
+    // Claude Code is missing, oh-my-pi is faked.
+    let setup = Setup::with_fakes(false, true).await;
+    let id = setup
+        .run(&[
+            step_with("needs-claude", "claude-code", "do it", ""),
+            step_with("after", "omp", "do after", "needs: [needs-claude]"),
+            step_with("independent", "omp", "do independent", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let missing = row(&detail, "needs-claude");
+    assert_eq!(missing["status"], "failed");
+    let failure = missing["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(MISSING_PROGRAM) && failure.contains("not found"),
+        "{failure}"
+    );
+    assert!(!failure.contains('\n'));
+    assert_eq!(missing["session"], Value::Null);
+    assert_eq!(row(&detail, "after")["status"], "pending");
+    assert_eq!(row(&detail, "independent")["status"], "done");
+}
+
+#[tokio::test]
+async fn a_session_without_a_reply_fails_its_step_on_each_source() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("omp", "omp", "do it FAKE_NO_REPLY", ""),
+            step_with("claude", "claude-code", "do it FAKE_NO_REPLY", ""),
+            step_with("after", "omp", "do after", "needs: [omp, claude]"),
+            step_with("fine", "omp", "do fine", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    for failed in ["omp", "claude"] {
+        let step = row(&detail, failed);
+        assert_eq!(step["status"], "failed", "{failed}");
+        assert_eq!(step["failure"], "the session has no Reply", "{failed}");
+        assert_eq!(step["deliverable"], Value::Null);
+        // Its session is known and archived: only the Reply is missing.
+        assert!(step["session"]["session_id"].as_str().is_some());
+    }
+    assert_eq!(row(&detail, "after")["status"], "pending");
+    assert_eq!(row(&detail, "fine")["status"], "done");
+}
+
+#[tokio::test]
+async fn a_session_that_never_reaches_the_archive_fails_its_step_after_the_delay() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("omp", "omp", "do it FAKE_NO_FILE", ""),
+            step_with("claude", "claude-code", "do it FAKE_NO_FILE", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    for failed in ["omp", "claude"] {
+        let step = row(&detail, failed);
+        assert_eq!(step["status"], "failed", "{failed}");
+        assert_eq!(
+            step["failure"], "session not found in the Archive",
+            "{failed}"
+        );
+    }
+    // oh-my-pi printed its session id before exiting.
+    assert!(
+        row(&detail, "omp")["session"]["session_id"]
+            .as_str()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_oh_my_pi_process_that_exits_before_printing_its_session_id_fails_its_step() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("omp", "omp", "do it FAKE_NO_SESSION", "")])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    let step = row(&detail, "omp");
+    assert_eq!(step["status"], "failed", "{detail:#}");
+    assert_eq!(step["failure"], "no session id printed");
+    assert_eq!(step["session"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_oh_my_pi_session_shows_on_the_running_step_as_soon_as_its_id_is_printed() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("omp", "omp", "do it FAKE_SLEEP", "")])
+        .await;
+
+    let running = setup
+        .wait_for(id, "the session to be linked", |detail| {
+            row(detail, "omp")["session"]["session_id"]
+                .as_str()
+                .is_some()
+        })
+        .await;
+
+    assert_eq!(row(&running, "omp")["status"], "running");
+    assert_eq!(row(&running, "omp")["deliverable"], Value::Null);
+    assert_eq!(running["status"], "running");
+    assert_eq!(running["ended_at"], Value::Null);
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done");
+    assert_eq!(
+        row(&detail, "omp")["session"],
+        row(&running, "omp")["session"]
+    );
+}
+
+#[tokio::test]
+async fn every_change_of_a_run_sends_a_workflow_change_event() {
+    let setup = Setup::faked().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "claude-code", "do it", "")]),
+    );
+    let mut events = setup.events().await;
+
+    let id = setup.launch_ok(json!({})).await;
+    setup.finished(id).await;
+
+    // Created, running (with its session), done: one event each.
+    let change = json!({ "workflow_id": id, "project_id": setup.project_id });
+    for _ in 0..3 {
+        assert_eq!(
+            next_event(&mut events).await,
+            ("workflow-change".to_string(), change.clone())
+        );
+    }
+    let more = tokio::time::timeout(Duration::from_millis(300), next_event(&mut events)).await;
+    assert!(more.is_err(), "unexpected event {more:?}");
+}
+
+#[tokio::test]
+async fn the_deliverable_is_the_final_reply_even_when_the_watch_indexed_an_earlier_one_mid_run() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("omp", "omp", "do it FAKE_DRAFT", ""),
+            step_with("claude", "claude-code", "do it FAKE_DRAFT", ""),
+        ])
+        .await;
+
+    // The fakes write an "early draft" Reply, wait long enough for the
+    // watch to index it, then write the final Reply and exit at once.
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    for step in ["omp", "claude"] {
+        let text = deliverable(&detail, step);
+        assert!(text.starts_with("args: -p"), "{step}: {text}");
+    }
 }

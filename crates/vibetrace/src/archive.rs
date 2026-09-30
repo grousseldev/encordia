@@ -1336,6 +1336,80 @@ pub fn create_workflow(
     Ok(id)
 }
 
+/// What a step learned when it moved to `status` (spec #97): each of
+/// `session_id`, `deliverable` and `failure` replaces the stored value
+/// when given and keeps it when `None`. `workflow_ends` is set when this
+/// change leaves the Workflow done, or failed with nothing left that can
+/// start: its end date is written in the same transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepUpdate {
+    pub workflow_id: i64,
+    pub step_id: String,
+    pub status: StepStatus,
+    pub session_id: Option<String>,
+    pub deliverable: Option<String>,
+    pub failure: Option<String>,
+    pub workflow_ends: bool,
+}
+
+/// Records a change of a step of a Workflow at `now`, in one transaction.
+/// `started_at` is set the first time the step leaves `pending`;
+/// `ended_at` whenever the step becomes `done`, `failed` or `stopped`.
+/// An error when the Workflow has no such step. Written by the writer
+/// thread only; user data, like [`create_workflow`].
+pub fn update_workflow_step(
+    conn: &mut Connection,
+    update: &StepUpdate,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let now = now.to_rfc3339();
+    let tx = conn
+        .transaction()
+        .context("starting the workflow step transaction")?;
+    let ended = matches!(
+        update.status,
+        StepStatus::Done | StepStatus::Failed | StepStatus::Stopped
+    );
+    let changed = tx
+        .execute(
+            "UPDATE workflow_steps SET
+                 status = ?3,
+                 session_id = COALESCE(?4, session_id),
+                 deliverable = COALESCE(?5, deliverable),
+                 failure = COALESCE(?6, failure),
+                 started_at = COALESCE(started_at, ?7),
+                 ended_at = CASE WHEN ?8 THEN ?7 ELSE ended_at END
+             WHERE workflow_id = ?1 AND step_id = ?2",
+            params![
+                update.workflow_id,
+                update.step_id,
+                update.status.as_str(),
+                update.session_id,
+                update.deliverable,
+                update.failure,
+                now,
+                ended
+            ],
+        )
+        .context("recording the workflow step")?;
+    if changed == 0 {
+        anyhow::bail!(
+            "workflow {} has no step {}",
+            update.workflow_id,
+            update.step_id
+        );
+    }
+    if update.workflow_ends {
+        tx.execute(
+            "UPDATE workflows SET ended_at = COALESCE(ended_at, ?2) WHERE id = ?1",
+            params![update.workflow_id, now],
+        )
+        .context("ending the workflow")?;
+    }
+    tx.commit().context("committing the workflow step")?;
+    Ok(())
+}
+
 /// Test helper: [`record_launched_session`] at a fixed `launched_at`.
 #[cfg(test)]
 pub(crate) fn insert_launched_session(

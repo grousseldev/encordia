@@ -1305,7 +1305,8 @@ struct LaunchedWorkflow {
 
 /// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
 /// "cwd"}`: records a Workflow of the project's template, frozen as it is
-/// now, every step pending (nothing runs yet). `201` with its id. `400`
+/// now, and starts its first steps (they go on by themselves, see
+/// [`workflows::Workflows`]). `201` with its id. `400`
 /// for a name that is not a valid Session name, or a `cwd` that is
 /// neither the project's root nor one of its worktrees; `404` for an
 /// unknown project, `none` or a template that is not in the project's
@@ -1379,23 +1380,29 @@ async fn launch_workflow(
     let template_text = report
         .text
         .expect("a valid template was read from its file");
+    let Some(project_root) = project.root else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
 
     let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
     let launched = state
         .workflows
-        .launch(archive::NewWorkflow {
-            project_id,
-            template_name: report.name,
-            template_text,
-            name,
-            cwd: cwd.to_string_lossy().into_owned(),
-            steps: steps
-                .iter()
-                .map(|step| archive::NewWorkflowStep {
-                    step_id: step.id.clone(),
-                    source: workflows::source_name(step.source).to_string(),
-                })
-                .collect(),
+        .launch(workflows::LaunchWorkflow {
+            workflow: archive::NewWorkflow {
+                project_id,
+                template_name: report.name,
+                template_text,
+                name,
+                cwd: cwd.to_string_lossy().into_owned(),
+                steps: steps
+                    .iter()
+                    .map(|step| archive::NewWorkflowStep {
+                        step_id: step.id.clone(),
+                        source: workflows::source_name(step.source).to_string(),
+                    })
+                    .collect(),
+            },
+            project_root: PathBuf::from(project_root),
         })
         .await;
     match launched {
@@ -1705,6 +1712,7 @@ mod tests {
     use super::*;
     use crate::archive::index_source;
     use crate::terminal::TerminalConfig;
+    use crate::workflows::WorkflowConfig;
 
     const TEST_PORT: u16 = 4317;
     const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1770,7 +1778,7 @@ mod tests {
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
             terminals: Terminals::start(terminal_config(), writer.clone()),
-            workflows: Workflows::start(writer),
+            workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
         }
     }
 
@@ -1796,7 +1804,11 @@ mod tests {
         );
         AppState {
             terminals: Terminals::start(terminal_config(), request_tx.clone()),
-            workflows: Workflows::start(request_tx.clone()),
+            workflows: Workflows::start(
+                WorkflowConfig::unavailable(),
+                path.to_path_buf(),
+                request_tx.clone(),
+            ),
             writer: request_tx,
             ..state_at(path, prices)
         }
@@ -2163,7 +2175,7 @@ mod tests {
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
             terminals: Terminals::start(terminal_config(), writer.clone()),
-            workflows: Workflows::start(writer),
+            workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
         }
     }
 

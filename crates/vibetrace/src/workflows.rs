@@ -1,28 +1,104 @@
 //! Workflows (milestone 6a, spec #97, ADR 0008): the executions of a
-//! Template, kept in the Archive with their template frozen at launch.
+//! Template, kept in the Archive with their template frozen at launch, and
+//! run by `serve`.
 //!
 //! [`Workflows`] is the handle `serve` shares: cheap to clone, every method
 //! talks through a channel to one manager thread, so no lock is shared. The
-//! manager records a launch through the writer thread (the Archive's only
-//! writer) and announces every change on a broadcast channel. The status of
-//! a Workflow is never stored: [`view`] derives it with the pure rules of
-//! `vibetrace_core::execution`.
+//! manager owns the Workflows that are still running: it starts every step
+//! whose needed steps are done as a process of its Source in non-interactive
+//! mode ([`args`] builds the command line), with one waiter thread per
+//! process reporting its exit on the manager's channel. After a clean exit
+//! a helper thread asks the writer thread to index the Sources now and
+//! reads the last Reply of the session's main agent: the step's
+//! deliverable, handed to the later steps in their prompt. Every change is
+//! recorded through the writer thread (the Archive's only writer) and
+//! announced on a broadcast channel.
+//!
+//! The status of a Workflow is never stored: [`view`] derives it with the
+//! pure rules of `vibetrace_core::execution`, which the manager also uses
+//! to know what to start and when a Workflow is over.
 
+mod args;
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
-use vibetrace_core::execution::{self, WorkflowStatus};
+use vibetrace_core::execution::{self, PreviousDeliverable, StepStatus, WorkflowStatus};
+use vibetrace_core::model::{Session, TimelineEntry};
+use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Step, StepSource};
 
 use crate::Source;
-use crate::archive::{NewWorkflow, StoredWorkflow, StoredWorkflowStep};
+use crate::archive::{
+    self, NewWorkflow, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
+};
+use crate::template::SKILLS_DIRS;
+use crate::terminal::{find_program, new_session_id};
 use crate::writer::WriterRequest;
 
 /// How many Workflow changes a subscriber may lag behind.
 const CHANGES_CAPACITY: usize = 64;
+
+/// How long the engine waits for a session to be indexed once its process
+/// exited, by default.
+const INDEX_DELAY: Duration = Duration::from_secs(10);
+
+/// How often the Archive is read again while a session is awaited.
+const INDEX_POLL: Duration = Duration::from_millis(50);
+
+/// How long, once an oh-my-pi process exited, its waiter thread waits for
+/// the report on the first output line: a grandchild that keeps the pipe
+/// open must not hold the step up.
+const FIRST_LINE_GRACE: Duration = Duration::from_secs(2);
+
+/// Longest first output line of oh-my-pi that is looked at for its session
+/// id, in bytes.
+const MAX_FIRST_LINE: u64 = 64 * 1024;
+
+/// What the [`Workflows`] run, injectable so tests use fake programs and
+/// short delays: the program each Source runs, by name (looked up in
+/// `PATH` at each launch) or by path, and how long the engine waits for a
+/// session to show up in the Archive once its process exited.
+#[derive(Debug, Clone)]
+pub struct WorkflowConfig {
+    pub claude_program: String,
+    pub omp_program: String,
+    pub index_delay: Duration,
+}
+
+impl Default for WorkflowConfig {
+    /// The real programs (`claude`, `omp`).
+    fn default() -> WorkflowConfig {
+        WorkflowConfig {
+            claude_program: "claude".to_string(),
+            omp_program: "omp".to_string(),
+            index_delay: INDEX_DELAY,
+        }
+    }
+}
+
+#[cfg(test)]
+impl WorkflowConfig {
+    /// Programs that exist nowhere: a test that launches no Workflow never
+    /// runs the developer's real `claude` or `omp`, and a step that does
+    /// start fails at once.
+    pub fn unavailable() -> WorkflowConfig {
+        WorkflowConfig {
+            claude_program: "/nonexistent/claude".to_string(),
+            omp_program: "/nonexistent/omp".to_string(),
+            index_delay: Duration::from_millis(200),
+        }
+    }
+}
 
 /// A Workflow was created or one of its steps changed: what
 /// [`Workflows::subscribe`] receives.
@@ -32,10 +108,38 @@ pub struct WorkflowChange {
     pub project_id: i64,
 }
 
+/// A Workflow to record and run: `project_root` is where its skills are
+/// looked up, `workflow.cwd` where its steps run.
+pub struct LaunchWorkflow {
+    pub workflow: NewWorkflow,
+    pub project_root: PathBuf,
+}
+
 enum Request {
     Launch {
-        workflow: NewWorkflow,
+        launch: LaunchWorkflow,
         reply: oneshot::Sender<Result<i64>>,
+    },
+    /// From a stdout thread: oh-my-pi printed its session id.
+    SessionKnown {
+        workflow_id: i64,
+        step_id: String,
+        session_id: String,
+    },
+    /// From a waiter thread: the step's process ended; `failure` is why it
+    /// did not end cleanly. Always after the [`Request::SessionKnown`] of
+    /// the same process, when there is one.
+    Exited {
+        workflow_id: i64,
+        step_id: String,
+        failure: Option<String>,
+    },
+    /// From a helper thread: what reading the session of an exited step
+    /// gave, its deliverable or why there is none.
+    Delivered {
+        workflow_id: i64,
+        step_id: String,
+        result: std::result::Result<String, String>,
     },
 }
 
@@ -48,14 +152,22 @@ pub struct Workflows {
 }
 
 impl Workflows {
-    /// Starts the manager thread, which records through `writer`. It ends
-    /// once every handle is dropped.
-    pub fn start(writer: Sender<WriterRequest>) -> Workflows {
+    /// Starts the manager thread, which records through `writer` and reads
+    /// the Archive at `db_path`.
+    pub fn start(
+        config: WorkflowConfig,
+        db_path: PathBuf,
+        writer: Sender<WriterRequest>,
+    ) -> Workflows {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let manager = Manager {
+            config,
+            db_path,
             writer,
+            requests: requests.clone(),
             changes: changes.clone(),
+            active: HashMap::new(),
         };
         thread::spawn(move || manager.run(inbox));
         Workflows { requests, changes }
@@ -66,12 +178,13 @@ impl Workflows {
         self.changes.subscribe()
     }
 
-    /// Records `workflow` and its pending steps: its id, once it is in the
-    /// Archive. Nothing runs yet.
-    pub async fn launch(&self, workflow: NewWorkflow) -> Result<i64> {
+    /// Records the Workflow and its pending steps, then starts the steps
+    /// that need nothing: its id, once that is done. The later steps start
+    /// as their needed steps end.
+    pub async fn launch(&self, launch: LaunchWorkflow) -> Result<i64> {
         let (reply, answer) = oneshot::channel();
         self.requests
-            .send(Request::Launch { workflow, reply })
+            .send(Request::Launch { launch, reply })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())?
     }
@@ -81,33 +194,362 @@ fn manager_gone() -> anyhow::Error {
     anyhow!("the workflow manager thread is gone")
 }
 
+/// A Workflow the manager still advances: its frozen steps, what it knows
+/// of each, until every step is done, failed or can never start.
+struct ActiveWorkflow {
+    project_id: i64,
+    project_root: PathBuf,
+    cwd: PathBuf,
+    steps: Vec<Step>,
+    /// One per step, in the same order.
+    statuses: Vec<StepStatus>,
+    /// The session of each step that has one, by step id.
+    sessions: HashMap<String, String>,
+    /// The deliverable of each step that has one, by step id.
+    deliverables: HashMap<String, String>,
+}
+
+impl ActiveWorkflow {
+    fn index_of(&self, step_id: &str) -> Option<usize> {
+        self.steps.iter().position(|step| step.id == step_id)
+    }
+}
+
 /// The manager thread's state.
 struct Manager {
+    config: WorkflowConfig,
+    db_path: PathBuf,
     writer: Sender<WriterRequest>,
+    /// Handed to the threads of each process to report back.
+    requests: Sender<Request>,
     changes: broadcast::Sender<WorkflowChange>,
+    active: HashMap<i64, ActiveWorkflow>,
 }
 
 impl Manager {
-    fn run(self, inbox: Receiver<Request>) {
+    fn run(mut self, inbox: Receiver<Request>) {
         for request in inbox {
             match request {
-                Request::Launch { workflow, reply } => {
-                    let project_id = workflow.project_id;
-                    let created = self.create(workflow);
-                    if let Ok(workflow_id) = &created {
-                        self.announce(*workflow_id, project_id);
-                    }
-                    let _ = reply.send(created);
+                Request::Launch { launch, reply } => {
+                    let _ = reply.send(self.launch(launch));
                 }
+                Request::SessionKnown {
+                    workflow_id,
+                    step_id,
+                    session_id,
+                } => {
+                    if self.is_running(workflow_id, &step_id) {
+                        self.set_status(
+                            workflow_id,
+                            &step_id,
+                            StepStatus::Running,
+                            Change::session(session_id),
+                        );
+                    }
+                }
+                Request::Exited {
+                    workflow_id,
+                    step_id,
+                    failure,
+                } => self.exited(workflow_id, &step_id, failure),
+                Request::Delivered {
+                    workflow_id,
+                    step_id,
+                    result,
+                } => self.delivered(workflow_id, &step_id, result),
             }
         }
     }
 
-    /// Asks the writer thread to record the Workflow and waits for it.
-    fn create(&self, workflow: NewWorkflow) -> Result<i64> {
+    /// Records the Workflow through the writer thread, announces it, then
+    /// starts its first steps.
+    fn launch(&mut self, launch: LaunchWorkflow) -> Result<i64> {
+        let template = workflow::check_frozen(&launch.workflow.template_text)
+            .map_err(|errors| anyhow!("the template to launch is invalid: {errors:?}"))?;
+        let project_id = launch.workflow.project_id;
+        let cwd = PathBuf::from(&launch.workflow.cwd);
         let (reply, answer) = mpsc::channel();
         self.writer
-            .send(WriterRequest::CreateWorkflow { workflow, reply })
+            .send(WriterRequest::CreateWorkflow {
+                workflow: launch.workflow,
+                reply,
+            })
+            .map_err(|_| anyhow!("the writer thread is gone"))?;
+        let workflow_id = answer
+            .recv()
+            .map_err(|_| anyhow!("the writer thread dropped the request"))??;
+        self.announce(workflow_id, project_id);
+        self.active.insert(
+            workflow_id,
+            ActiveWorkflow {
+                project_id,
+                project_root: launch.project_root,
+                cwd,
+                statuses: vec![StepStatus::Pending; template.steps.len()],
+                steps: template.steps,
+                sessions: HashMap::new(),
+                deliverables: HashMap::new(),
+            },
+        );
+        self.start_ready_steps(workflow_id);
+        Ok(workflow_id)
+    }
+
+    fn is_running(&self, workflow_id: i64, step_id: &str) -> bool {
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active
+                .index_of(step_id)
+                .is_some_and(|index| active.statuses[index] == StepStatus::Running)
+        })
+    }
+
+    /// Starts every step of the Workflow that can start now.
+    fn start_ready_steps(&mut self, workflow_id: i64) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let ready = execution::startable_steps(&active.steps, &active.statuses, None);
+        for step_id in ready {
+            self.start_step(workflow_id, &step_id);
+        }
+    }
+
+    /// Runs one step: its prompt, its process, then `running` (with its
+    /// session when it is known already). A step that cannot start is
+    /// `failed` at once.
+    fn start_step(&mut self, workflow_id: i64, step_id: &str) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let Some(step) = active.index_of(step_id).map(|i| active.steps[i].clone()) else {
+            return;
+        };
+        let cwd = active.cwd.clone();
+        let skill_paths = match skill_paths(&active.project_root, &step.skills) {
+            Ok(paths) => paths,
+            Err(reason) => return self.fail(workflow_id, step_id, &reason),
+        };
+        let previous: Vec<PreviousDeliverable> = step
+            .deliverables_from
+            .iter()
+            .map(|id| PreviousDeliverable {
+                step_id: id.clone(),
+                text: active.deliverables.get(id).cloned().unwrap_or_default(),
+            })
+            .collect();
+        let prompt = execution::build_prompt(&step, &skill_paths, &previous);
+        match self.spawn(workflow_id, &step, &cwd, &prompt) {
+            Ok(session_id) => self.set_status(
+                workflow_id,
+                step_id,
+                StepStatus::Running,
+                Change {
+                    session_id,
+                    ..Change::default()
+                },
+            ),
+            Err(reason) => self.fail(workflow_id, step_id, &reason),
+        }
+    }
+
+    /// Starts the Source's process for `step` with `prompt` in `cwd`: its
+    /// own process group, stdin closed, stdout drained (oh-my-pi's first
+    /// line read for its session id), stderr discarded. Returns the session
+    /// id when vibetrace chose it (Claude Code), else it comes later with a
+    /// [`Request::SessionKnown`]. `Err` is the step's failure reason.
+    fn spawn(
+        &self,
+        workflow_id: i64,
+        step: &Step,
+        cwd: &Path,
+        prompt: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        let program_name = match step.source {
+            StepSource::ClaudeCode => &self.config.claude_program,
+            StepSource::Omp => &self.config.omp_program,
+        };
+        let program = find_program(program_name, std::env::var_os("PATH"))
+            .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
+        let (args, session_id) = match step.source {
+            StepSource::ClaudeCode => {
+                let id = new_session_id().map_err(|err| format!("{err:#}"))?;
+                (args::claude_step_args(&id, step, prompt), Some(id))
+            }
+            StepSource::Omp => (args::omp_step_args(step, prompt), None),
+        };
+        let mut child = Command::new(&program)
+            .args(&args)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let wants_session = session_id.is_none();
+        let (first_line_read, first_line) = mpsc::channel();
+
+        {
+            let requests = self.requests.clone();
+            let step_id = step.id.clone();
+            thread::spawn(move || {
+                drain_stdout(
+                    stdout,
+                    wants_session,
+                    (workflow_id, &step_id),
+                    &requests,
+                    &first_line_read,
+                );
+            });
+        }
+        {
+            let requests = self.requests.clone();
+            let step_id = step.id.clone();
+            thread::spawn(move || {
+                let status = child.wait();
+                if wants_session {
+                    // Sent after the session id (if any) went to the
+                    // manager: the exit below never overtakes it.
+                    let _ = first_line.recv_timeout(FIRST_LINE_GRACE);
+                }
+                let _ = requests.send(Request::Exited {
+                    workflow_id,
+                    step_id,
+                    failure: exit_failure(status),
+                });
+            });
+        }
+        Ok(session_id)
+    }
+
+    /// A step's process ended: a failure, or a clean exit whose session is
+    /// read on a helper thread, so no other Workflow waits for the index.
+    fn exited(&mut self, workflow_id: i64, step_id: &str, failure: Option<String>) {
+        if !self.is_running(workflow_id, step_id) {
+            return;
+        }
+        if let Some(reason) = failure {
+            return self.fail(workflow_id, step_id, &reason);
+        }
+        let active = &self.active[&workflow_id];
+        let Some(session_id) = active.sessions.get(step_id).cloned() else {
+            return self.fail(workflow_id, step_id, "no session id printed");
+        };
+        let adapter =
+            source_of(active.steps[active.index_of(step_id).expect("a known step")].source)
+                .adapter();
+        let requests = self.requests.clone();
+        let writer = self.writer.clone();
+        let db_path = self.db_path.clone();
+        let delay = self.config.index_delay;
+        let step_id = step_id.to_string();
+        thread::spawn(move || {
+            let result = read_deliverable(&db_path, &writer, adapter, &session_id, delay);
+            let _ = requests.send(Request::Delivered {
+                workflow_id,
+                step_id,
+                result,
+            });
+        });
+    }
+
+    /// The session of an exited step was read: the step is `done` and the
+    /// steps that needed it may start, or it `failed`.
+    fn delivered(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        result: std::result::Result<String, String>,
+    ) {
+        if !self.is_running(workflow_id, step_id) {
+            return;
+        }
+        match result {
+            Ok(text) => {
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active
+                        .deliverables
+                        .insert(step_id.to_string(), text.clone());
+                }
+                self.set_status(
+                    workflow_id,
+                    step_id,
+                    StepStatus::Done,
+                    Change {
+                        deliverable: Some(text),
+                        ..Change::default()
+                    },
+                );
+                self.start_ready_steps(workflow_id);
+            }
+            Err(reason) => self.fail(workflow_id, step_id, &reason),
+        }
+    }
+
+    fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {
+        let failure = reason
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.set_status(
+            workflow_id,
+            step_id,
+            StepStatus::Failed,
+            Change {
+                failure: Some(failure),
+                ..Change::default()
+            },
+        );
+    }
+
+    /// Moves a step to `status` with what it learned, records it through
+    /// the writer thread and announces it. A Workflow that is over (done,
+    /// or failed with nothing left that can start) gets its end date in the
+    /// same write and leaves the manager.
+    fn set_status(&mut self, workflow_id: i64, step_id: &str, status: StepStatus, change: Change) {
+        let Some(active) = self.active.get_mut(&workflow_id) else {
+            return;
+        };
+        let Some(index) = active.index_of(step_id) else {
+            return;
+        };
+        active.statuses[index] = status;
+        if let Some(session_id) = &change.session_id {
+            active
+                .sessions
+                .insert(step_id.to_string(), session_id.clone());
+        }
+        let over = matches!(
+            execution::workflow_status(&active.steps, &active.statuses, None),
+            WorkflowStatus::Done | WorkflowStatus::Failed
+        );
+        let project_id = active.project_id;
+        let update = StepUpdate {
+            workflow_id,
+            step_id: step_id.to_string(),
+            status,
+            session_id: change.session_id,
+            deliverable: change.deliverable,
+            failure: change.failure,
+            workflow_ends: over,
+        };
+        if let Err(err) = self.record(update) {
+            eprintln!("warning: cannot record step {step_id} of workflow {workflow_id}: {err:#}");
+        }
+        self.announce(workflow_id, project_id);
+        if over {
+            self.active.remove(&workflow_id);
+        }
+    }
+
+    /// Asks the writer thread to record a step update and waits for it.
+    fn record(&self, update: StepUpdate) -> Result<()> {
+        let (reply, answer) = mpsc::channel();
+        self.writer
+            .send(WriterRequest::UpdateWorkflowStep { update, reply })
             .map_err(|_| anyhow!("the writer thread is gone"))?;
         answer
             .recv()
@@ -122,20 +564,153 @@ impl Manager {
     }
 }
 
+/// What a step learned with a change of status: each is kept when `None`.
+#[derive(Default)]
+struct Change {
+    session_id: Option<String>,
+    deliverable: Option<String>,
+    failure: Option<String>,
+}
+
+impl Change {
+    fn session(session_id: String) -> Change {
+        Change {
+            session_id: Some(session_id),
+            ..Change::default()
+        }
+    }
+}
+
+/// The paths, relative to the repository root, of the `SKILL.md` of each
+/// skill, in the given order: `.agents/skills/` first, then
+/// `.claude/skills/`, the same lookup as `template check`. `Err` names the
+/// first skill that is in neither.
+fn skill_paths(project_root: &Path, skills: &[String]) -> std::result::Result<Vec<String>, String> {
+    skills
+        .iter()
+        .map(|name| {
+            SKILLS_DIRS
+                .iter()
+                .map(|dir| format!("{dir}/{name}/SKILL.md"))
+                .find(|relative| project_root.join(relative).is_file())
+                .ok_or_else(|| format!("skill {name} not found in {}", SKILLS_DIRS.join(" or ")))
+        })
+        .collect()
+}
+
+/// Why a process that ended is a failure: its exit code or the signal that
+/// killed it. `None` for exit code `0`.
+fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
+    match status {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(match (status.code(), status.signal()) {
+            (Some(code), _) => format!("exit code {code}"),
+            (None, Some(signal)) => format!("killed by signal {signal}"),
+            (None, None) => "ended abnormally".to_string(),
+        }),
+        Err(err) => Some(format!("cannot wait for the process: {err}")),
+    }
+}
+
+/// Reads a process's output to its end and discards it. When the Source
+/// names its session on the first line (oh-my-pi), that line is looked at
+/// first: a session id is reported to the manager, then `first_line_read`
+/// is told the line was handled either way.
+fn drain_stdout(
+    stdout: ChildStdout,
+    wants_session: bool,
+    (workflow_id, step_id): (i64, &str),
+    requests: &Sender<Request>,
+    first_line_read: &Sender<()>,
+) {
+    let mut reader = BufReader::new(stdout);
+    if wants_session {
+        let mut line = Vec::new();
+        let _ = reader
+            .by_ref()
+            .take(MAX_FIRST_LINE)
+            .read_until(b'\n', &mut line);
+        if let Some(session_id) = args::parse_session_line(&line) {
+            let _ = requests.send(Request::SessionKnown {
+                workflow_id,
+                step_id: step_id.to_string(),
+                session_id,
+            });
+        }
+        let _ = first_line_read.send(());
+    }
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+}
+
+/// The deliverable of the session `session_id` of `adapter`'s Source, once
+/// its process exited: the last Reply of its main agent. The writer thread
+/// is asked to index the Sources first, and again while the session is not
+/// in the Archive yet, up to `delay`, so an index older than the exit is
+/// never read. `Err` is the step's failure reason.
+fn read_deliverable(
+    db_path: &Path,
+    writer: &Sender<WriterRequest>,
+    adapter: &'static (dyn SourceAdapter + Sync),
+    session_id: &str,
+    delay: Duration,
+) -> std::result::Result<String, String> {
+    let deadline = Instant::now() + delay;
+    loop {
+        index_now(writer).map_err(|err| format!("cannot index the session: {err:#}"))?;
+        let outcome = archive::open_read_only(db_path)
+            .and_then(|conn| archive::read_session(&conn, adapter, session_id))
+            .map_err(|err| format!("cannot read the session: {err:#}"))?;
+        if let SessionReadOutcome::Found(session) = outcome {
+            return last_reply(&session).ok_or_else(|| "the session has no Reply".to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("session not found in the Archive".to_string());
+        }
+        thread::sleep(INDEX_POLL);
+    }
+}
+
+/// Asks the writer thread to index every watched Source now and waits for
+/// its answer.
+fn index_now(writer: &Sender<WriterRequest>) -> Result<()> {
+    let (reply, answer) = mpsc::channel();
+    writer
+        .send(WriterRequest::IndexNow { reply })
+        .map_err(|_| anyhow!("the writer thread is gone"))?;
+    answer
+        .recv()
+        .map_err(|_| anyhow!("the writer thread dropped the request"))?
+}
+
+/// The last non-blank Reply of the session's main agent.
+fn last_reply(session: &Session) -> Option<String> {
+    session
+        .main_agent()?
+        .timeline
+        .iter()
+        .rev()
+        .find_map(|entry| match entry {
+            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        })
+}
+
 /// The name of a Workflow launched without one: `<template> <YYYY-MM-DD
 /// HH:MM>`, at `now` in local time.
 pub fn default_name(template: &str, now: DateTime<Local>) -> String {
     format!("{template} {}", now.format("%Y-%m-%d %H:%M"))
 }
 
-/// The Archive's name of the Source a step runs on.
-pub fn source_name(source: StepSource) -> &'static str {
+fn source_of(source: StepSource) -> Source {
     match source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,
     }
-    .adapter()
-    .name()
+}
+
+/// The Archive's name of the Source a step runs on.
+pub fn source_name(source: StepSource) -> &'static str {
+    source_of(source).adapter().name()
 }
 
 /// Why a template cannot be launched yet, naming the steps: 6a runs
@@ -198,6 +773,70 @@ pub fn view(stored: &StoredWorkflow) -> Result<WorkflowView> {
     let statuses: Vec<_> = steps.iter().map(|(_, row)| row.status).collect();
     let status = execution::workflow_status(&template_steps, &statuses, stored.stop_reason);
     Ok(WorkflowView { status, steps })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn an_exit_code_of_zero_is_no_failure_and_any_other_code_or_a_signal_is_one() {
+        let ok = Ok(ExitStatus::from_raw(0));
+        let code_3 = Ok(ExitStatus::from_raw(3 << 8));
+        let killed = Ok(ExitStatus::from_raw(9));
+
+        assert_eq!(exit_failure(ok), None);
+        assert_eq!(exit_failure(code_3), Some("exit code 3".to_string()));
+        assert_eq!(exit_failure(killed), Some("killed by signal 9".to_string()));
+    }
+
+    fn repo_with_skills(dirs: &[(&str, &str)]) -> tempfile::TempDir {
+        let repo = tempfile::TempDir::new().unwrap();
+        for (location, name) in dirs {
+            let dir = repo.path().join(location).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), "# skill\n").unwrap();
+        }
+        repo
+    }
+
+    #[test]
+    fn a_skill_is_looked_up_in_agents_skills_before_claude_skills_and_keeps_the_steps_order() {
+        let repo = repo_with_skills(&[
+            (".agents/skills", "both"),
+            (".claude/skills", "both"),
+            (".claude/skills", "only-claude"),
+            (".agents/skills", "only-agents"),
+        ]);
+        let skills = ["only-claude", "both", "only-agents"].map(String::from);
+
+        let paths = skill_paths(repo.path(), &skills);
+
+        assert_eq!(
+            paths,
+            Ok(vec![
+                ".claude/skills/only-claude/SKILL.md".to_string(),
+                ".agents/skills/both/SKILL.md".to_string(),
+                ".agents/skills/only-agents/SKILL.md".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_skill_that_is_in_no_skills_directory_is_an_error_naming_it() {
+        let repo = repo_with_skills(&[(".agents/skills", "there")]);
+        let skills = ["there", "gone"].map(String::from);
+
+        let error = skill_paths(repo.path(), &skills).unwrap_err();
+
+        assert!(
+            error.contains("gone") && !error.contains("there"),
+            "{error}"
+        );
+        assert_eq!(skill_paths(repo.path(), &[]), Ok(Vec::new()));
+    }
 }
 
 #[cfg(test)]

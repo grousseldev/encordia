@@ -187,7 +187,7 @@ pub fn new_terminal_id() -> Result<String> {
 /// (an explicit path), else the first executable file of that name in the
 /// directories of `path_var` (the value of `PATH`). Looked up at each
 /// launch, so installing the program while `serve` runs is enough.
-fn find_program(program: &str, path_var: Option<std::ffi::OsString>) -> Option<PathBuf> {
+pub(crate) fn find_program(program: &str, path_var: Option<std::ffi::OsString>) -> Option<PathBuf> {
     if program.contains('/') {
         let path = PathBuf::from(program);
         return is_executable_file(&path).then_some(path);
