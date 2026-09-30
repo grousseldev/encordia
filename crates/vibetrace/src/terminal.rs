@@ -99,6 +99,17 @@ pub fn validate_name(raw: &str) -> std::result::Result<Option<String>, String> {
     Ok(Some(name.to_string()))
 }
 
+/// Appends `--model <model>` and `--name <name>` to `args`, each only when
+/// given, each value its own argument.
+fn push_model_and_name(args: &mut Vec<String>, model: Option<&str>, name: Option<&str>) {
+    for (flag, value) in [("--model", model), ("--name", name)] {
+        if let Some(value) = value {
+            args.push(flag.to_string());
+            args.push(value.to_string());
+        }
+    }
+}
+
 /// Claude Code's arguments for a new session: the id it must use, then
 /// `--model` and `--name` when given. Each value is its own argument.
 pub fn claude_launch_args(
@@ -107,24 +118,16 @@ pub fn claude_launch_args(
     name: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--session-id".to_string(), session_id.to_string()];
-    if let Some(model) = model {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(name) = name {
-        args.push("--name".to_string());
-        args.push(name.to_string());
-    }
+    push_model_and_name(&mut args, model, name);
     args
 }
 
 /// oh-my-pi's arguments for a new session: `--model` when given. It has
 /// no flag for a session id or a name.
 pub fn omp_launch_args(model: Option<&str>) -> Vec<String> {
-    match model {
-        Some(model) => vec!["--model".to_string(), model.to_string()],
-        None => Vec::new(),
-    }
+    let mut args = Vec::new();
+    push_model_and_name(&mut args, model, None);
+    args
 }
 
 /// Claude Code's arguments to resume a session: `--resume <id>` (the same
@@ -135,14 +138,7 @@ pub fn claude_resume_args(
     name: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--resume".to_string(), session_id.to_string()];
-    if let Some(model) = model {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(name) = name {
-        args.push("--name".to_string());
-        args.push(name.to_string());
-    }
+    push_model_and_name(&mut args, model, name);
     args
 }
 
@@ -150,10 +146,7 @@ pub fn claude_resume_args(
 /// `--model` when given. It has no flag for a name.
 pub fn omp_resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
     let mut args = vec![format!("--resume={session_id}")];
-    if let Some(model) = model {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
+    push_model_and_name(&mut args, model, None);
     args
 }
 
