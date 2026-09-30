@@ -465,7 +465,7 @@ async fn views_are_told_when_the_program_exits_and_the_output_stays_readable() {
     let id = server.launch("omp", json!({})).await;
     let mut ws = server.connect(&id).await;
 
-    read_until(&mut ws, "bye").await;
+    read_until(&mut ws, "bye\r\n").await;
     let Message::Text(control) = next_message(&mut ws).await else {
         panic!("the exit message follows the output");
     };
@@ -473,7 +473,7 @@ async fn views_are_told_when_the_program_exits_and_the_output_stays_readable() {
     assert_eq!(control, json!({ "type": "exit", "exit_code": 3 }));
 
     let mut late = server.connect(&id).await;
-    read_until(&mut late, "bye").await;
+    read_until(&mut late, "bye\r\n").await;
     let Message::Text(control) = next_message(&mut late).await else {
         panic!("the exit message follows the replay");
     };
@@ -494,7 +494,7 @@ async fn a_program_killed_by_a_signal_reports_no_exit_code() {
     let id = server.launch("omp", json!({})).await;
     let mut ws = server.connect(&id).await;
 
-    read_until(&mut ws, "dying").await;
+    read_until(&mut ws, "dying\r\n").await;
     let Message::Text(control) = next_message(&mut ws).await else {
         panic!("the exit message follows the output");
     };
@@ -544,7 +544,7 @@ async fn a_closed_terminal_is_removed_even_after_its_program_exited() {
     let server = Server::start(&fixture_script("exit-3.sh"), "/bin/cat").await;
     let id = server.launch("omp", json!({})).await;
     let mut ws = server.connect(&id).await;
-    read_until(&mut ws, "bye").await;
+    read_until(&mut ws, "bye\r\n").await;
     let Message::Text(_) = next_message(&mut ws).await else {
         panic!("the exit message follows the output");
     };
