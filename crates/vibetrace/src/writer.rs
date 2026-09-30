@@ -1,8 +1,9 @@
 //! The writer thread (ticket #41): the single owner of the Archive's
 //! write connection, shared by `index`, `index --watch` and `serve`.
 //! Driven by channels: [`WriterRequest`]s in (batches of changed paths,
-//! declare-project and hide-project requests), writer events out, so it
-//! can be tested with hand-built channels and no file-system watcher.
+//! declare-project, hide-project and record-launched-session requests),
+//! writer events out, so it can be tested with hand-built channels and no
+//! file-system watcher.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -64,6 +65,15 @@ pub enum WriterRequest {
         project_id: i64,
         hidden: bool,
         reply: Sender<Result<bool>>,
+    },
+    /// Record that `session_id` of `source` ran in a Terminal
+    /// ([`archive::record_launched_session`], `launched_at` = now).
+    RecordLaunchedSession {
+        source: String,
+        session_id: String,
+        requested_model: Option<String>,
+        name: Option<String>,
+        reply: Sender<Result<()>>,
     },
 }
 
@@ -150,6 +160,22 @@ pub fn spawn(
                     reply,
                 } => {
                     let _ = reply.send(archive::set_project_hidden(&conn, project_id, hidden));
+                }
+                WriterRequest::RecordLaunchedSession {
+                    source,
+                    session_id,
+                    requested_model,
+                    name,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::record_launched_session(
+                        &conn,
+                        &source,
+                        &session_id,
+                        requested_model.as_deref(),
+                        name.as_deref(),
+                        chrono::Utc::now(),
+                    ));
                 }
             }
         }
@@ -529,6 +555,70 @@ mod tests {
             !set_hidden(&request_tx, declared.id + 100, true).unwrap(),
             "an unknown project id is reported, not an error"
         );
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    fn record_launch(
+        request_tx: &Sender<WriterRequest>,
+        session_id: &str,
+        requested_model: Option<&str>,
+        name: Option<&str>,
+    ) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        request_tx
+            .send(WriterRequest::RecordLaunchedSession {
+                source: "claude-code".to_string(),
+                session_id: session_id.to_string(),
+                requested_model: requested_model.map(str::to_string),
+                name: name.map(str::to_string),
+                reply: reply_tx,
+            })
+            .unwrap();
+        reply_rx.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn recording_a_launched_session_writes_it_once_and_keeps_what_an_empty_value_does_not_replace()
+    {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let read_row = || {
+            archive::open_read_only(&db_path)
+                .unwrap()
+                .query_row(
+                    "SELECT requested_model, name, launched_at FROM launched_sessions
+                     WHERE source = 'claude-code' AND session_id = 's1'",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, Option<String>>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .unwrap()
+        };
+
+        record_launch(&request_tx, "s1", Some("opus"), Some("first"));
+        let (model, name, launched_at) = read_row();
+        assert_eq!(model.as_deref(), Some("opus"));
+        assert_eq!(name.as_deref(), Some("first"));
+        let launched = chrono::DateTime::parse_from_rfc3339(&launched_at).unwrap();
+        let age = chrono::Utc::now().signed_duration_since(launched);
+        assert!(
+            age.num_seconds().abs() < 60,
+            "launched_at is now: {launched_at}"
+        );
+
+        record_launch(&request_tx, "s1", None, Some("renamed"));
+        let (model, name, again_at) = read_row();
+        assert_eq!(model.as_deref(), Some("opus"));
+        assert_eq!(name.as_deref(), Some("renamed"));
+        assert_eq!(again_at, launched_at);
+
         drop(request_tx);
         handle.join().unwrap().unwrap();
     }
