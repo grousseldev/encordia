@@ -78,6 +78,11 @@ export function formatProject(root: string | null): string {
   return segments.length > 0 ? segments[segments.length - 1] : root
 }
 
+/** `1 step`, `2 steps`: a count and its noun, plural when not 1. */
+export function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
+}
+
 /** The front route of a project's page: its numeric id, or `none` for the
  * virtual "No project". */
 export function projectPath(projectId: number | null): string {

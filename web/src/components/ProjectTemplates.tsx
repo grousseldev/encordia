@@ -6,7 +6,7 @@
 
 import { Link } from 'react-router'
 import type { TemplateRow } from '../bindings/TemplateRow'
-import { templatePath } from '../lib/format'
+import { plural, templatePath } from '../lib/format'
 
 export interface ProjectTemplatesProps {
   projectId: number
@@ -54,8 +54,4 @@ function TemplateList({ projectId, templates }: ProjectTemplatesProps) {
       ))}
     </ul>
   )
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
