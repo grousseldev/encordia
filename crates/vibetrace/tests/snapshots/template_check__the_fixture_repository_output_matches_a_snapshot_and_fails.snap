@@ -5,6 +5,13 @@ expression: stdout(&output)
 Bad_Name (templates/.vibetrace/workflows/Bad_Name.yaml)
   line 6: step "a": unknown effort "nope", expected one of low, medium, high, xhigh, max
   malformed template name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+bad-references (templates/.vibetrace/workflows/bad-references.yaml)
+  line 10: step "first": duplicate step id, already used at line 4
+  line 17: step "second": "needs" lists "first" twice
+  line 17: step "second": "needs" names "ghost", which is not a step
+  line 25: step "third": "for_each" names "phantom", which is not a step
+  line 32: step "fourth": "for_each" names "first", which must also be listed in "needs"
+  line 39: step "fifth": "skills" lists "grilling" twice
 bad-steps (templates/.vibetrace/workflows/bad-steps.yaml)
   line 2: "description" must be a string, found the number 12
   line 4: step #1 must be a mapping, found the string "just a string"
@@ -24,8 +31,16 @@ bad-values (templates/.vibetrace/workflows/bad-values.yaml)
   line 31: step "d": "skills" must hold strings, found true
   line 31: step "d": "skills" must not hold an empty string
   line 32: step "d": "for_each" must not be empty
+cycle (templates/.vibetrace/workflows/cycle.yaml)
+  line 4: dependency cycle: a -> c -> b -> a (each step needs the next one)
+  line 25: dependency cycle: d -> d (each step needs the next one)
+  line 32: dependency cycle: e -> f -> e (each step needs the next one)
 empty-steps (templates/.vibetrace/workflows/empty-steps.yaml)
   line 2: "steps" must not be empty
+missing-skill (templates/.vibetrace/workflows/missing-skill.yaml)
+  line 5: step "first": skill "nope" not found in .agents/skills/ or .claude/skills/
+  line 5: step "first": skill "also-missing" not found in .agents/skills/ or .claude/skills/
+  line 12: step "second": skill "nope" not found in .agents/skills/ or .claude/skills/
 missing-version (templates/.vibetrace/workflows/missing-version.yaml)
   missing required key "version"
 not-a-mapping (templates/.vibetrace/workflows/not-a-mapping.yaml)
@@ -43,4 +58,4 @@ unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
   line 1: unsupported version: found the number 2, only version 1 is supported
 valid (templates/.vibetrace/workflows/valid.yaml)
   ok (5 steps)
-10 template(s) checked, 9 invalid
+13 template(s) checked, 12 invalid

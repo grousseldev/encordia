@@ -1,0 +1,17 @@
+version: 1
+description: Skills the repository does not have
+steps:
+  - id: first
+    skills: [grilling, nope, to-spec, also-missing]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: second
+    skills: [nope]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.

@@ -54,7 +54,11 @@ fn the_fixture_repository_output_matches_a_snapshot_and_fails() {
 fn a_valid_template_alone_checks_ok_and_succeeds() {
     let output = check(
         &fixtures_dir(),
-        &["templates/.vibetrace/workflows/valid.yaml"],
+        &[
+            "--project",
+            "templates",
+            "templates/.vibetrace/workflows/valid.yaml",
+        ],
     );
 
     insta::assert_snapshot!(stdout(&output));
@@ -66,7 +70,7 @@ fn an_invalid_file_outside_the_workflows_directory_is_checked_under_its_own_stem
     let temp = tempfile::TempDir::new().unwrap();
     fs::write(temp.path().join("draft.yaml"), "version: 3\n").unwrap();
 
-    let output = check(temp.path(), &["draft.yaml"]);
+    let output = check(temp.path(), &["--project", ".", "draft.yaml"]);
 
     insta::assert_snapshot!(stdout(&output));
     assert!(!output.status.success());
@@ -148,6 +152,9 @@ fn from_a_worktree_the_worktree_s_own_root_is_checked_not_the_main_repository() 
         workflows.join("only.yaml"),
     )
     .unwrap();
+    // Its skills are the worktree's too.
+    copy_dir(&main.join(".agents"), &worktree.join(".agents"));
+    copy_dir(&main.join(".claude"), &worktree.join(".claude"));
     fs::write(worktree.join(".git"), "gitdir: /nonexistent\n").unwrap();
     fs::create_dir_all(worktree.join("sub")).unwrap();
 
@@ -157,4 +164,89 @@ fn from_a_worktree_the_worktree_s_own_root_is_checked_not_the_main_repository() 
     let out = stdout(&output);
     assert!(out.contains("only"), "{out}");
     assert!(out.ends_with("1 template(s) checked, 0 invalid\n"), "{out}");
+}
+
+/// A repository in `root` with one template, `t`, whose single step uses `skills`.
+fn repository_with_a_step_using(root: &Path, skills: &str) {
+    let workflows = root.join(".vibetrace/workflows");
+    fs::create_dir_all(&workflows).unwrap();
+    fs::write(
+        workflows.join("t.yaml"),
+        format!(
+            "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    skills: [{skills}]\n    prompt: Do it.\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_repository_with_neither_skills_directory_reports_every_named_skill() {
+    let temp = tempfile::TempDir::new().unwrap();
+    repository_with_a_step_using(temp.path(), "one, two");
+
+    let output = check(temp.path(), &["--project", "."]);
+
+    assert!(!output.status.success());
+    let out = stdout(&output);
+    let errors: Vec<&str> = out.lines().filter(|line| line.contains("skill")).collect();
+    assert_eq!(errors.len(), 2, "{out}");
+    assert!(errors[0].contains("\"one\""), "{out}");
+    assert!(errors[1].contains("\"two\""), "{out}");
+}
+
+#[test]
+fn only_a_directory_holding_a_skill_md_is_a_skill() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    repository_with_a_step_using(root, "empty, notes, plain-file, shared, claude-only");
+    fs::create_dir_all(root.join(".agents/skills/empty")).unwrap();
+    fs::create_dir_all(root.join(".agents/skills/notes")).unwrap();
+    fs::write(root.join(".agents/skills/notes/README.md"), "not a skill").unwrap();
+    fs::write(
+        root.join(".agents/skills/plain-file"),
+        "a file, not a directory",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join(".agents/skills/shared")).unwrap();
+    fs::write(root.join(".agents/skills/shared/SKILL.md"), "stub").unwrap();
+    fs::create_dir_all(root.join(".claude/skills/claude-only")).unwrap();
+    fs::write(root.join(".claude/skills/claude-only/SKILL.md"), "stub").unwrap();
+
+    let output = check(temp.path(), &["--project", "."]);
+
+    assert!(!output.status.success());
+    let out = stdout(&output);
+    let missing: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("skill"))
+        .map(|line| line.split('"').nth(3).unwrap_or(line))
+        .collect();
+    assert_eq!(missing, ["empty", "notes", "plain-file"], "{out}");
+}
+
+#[test]
+fn a_single_file_has_its_skills_checked_against_the_repository_directory() {
+    let output = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "templates",
+            "templates/.vibetrace/workflows/missing-skill.yaml",
+        ],
+    );
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_single_file_outside_any_repository_needs_a_project_for_its_skills() {
+    let temp = tempfile::TempDir::new().unwrap();
+    fs::write(temp.path().join("draft.yaml"), "version: 1\n").unwrap();
+
+    let output = check(temp.path(), &["draft.yaml"]);
+
+    assert!(!output.status.success());
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("--project"), "{}", stderr(&output));
 }
