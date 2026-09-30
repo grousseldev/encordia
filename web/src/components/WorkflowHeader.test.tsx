@@ -3,12 +3,16 @@ import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import { workflowDetail } from '../test-data'
-import { WorkflowHeader } from './WorkflowHeader'
+import { WorkflowHeader, type WorkflowHeaderProps } from './WorkflowHeader'
 
-function render(workflow: WorkflowDetail) {
+function render(workflow: WorkflowDetail, stop: Partial<WorkflowHeaderProps['stop']> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <WorkflowHeader workflow={workflow} projectLabel="my-app" />
+      <WorkflowHeader
+        workflow={workflow}
+        projectLabel="my-app"
+        stop={{ pending: false, error: null, onStop: () => {}, ...stop }}
+      />
     </MemoryRouter>,
   )
 }
@@ -61,5 +65,34 @@ describe('WorkflowHeader', () => {
 
     expect(markup).not.toContain('stop requested by')
     expect(markup).not.toContain('serve was stopped')
+  })
+
+  it.each(['running', 'waiting'] as const)('offers Stop on a %s Workflow', (status) => {
+    const markup = render(workflowDetail({ status }))
+
+    expect(markup).toContain('>Stop<')
+  })
+
+  it.each(['done', 'failed', 'stopped'] as const)('offers no Stop on a %s Workflow', (status) => {
+    const markup = render(workflowDetail({ status }))
+
+    expect(markup).not.toContain('>Stop<')
+  })
+
+  it('disables Stop while the request is on its way', () => {
+    const idle = render(workflowDetail({ status: 'running' }))
+    const pending = render(workflowDetail({ status: 'running' }), { pending: true })
+
+    expect(idle).not.toContain('disabled=""')
+    expect(pending).toContain('disabled=""')
+  })
+
+  it("shows the server's message when the stop was refused", () => {
+    const markup = render(workflowDetail({ status: 'running' }), {
+      error: 'the workflow is not running',
+    })
+
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain('the workflow is not running')
   })
 })

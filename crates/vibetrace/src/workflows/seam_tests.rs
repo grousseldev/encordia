@@ -74,13 +74,15 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// A wrapper script in `dir` that runs the fake Source `fixture_name` with
-/// `root` as the Source's session directory: how a fake learns where to
-/// write its session files.
-fn write_fake(dir: &Path, program: &str, fixture_name: &str, root: &Path) -> String {
+/// `root` as the Source's session directory (how a fake learns where to
+/// write its session files) and `pids` as the directory where a hanging
+/// fake records its pid.
+fn write_fake(dir: &Path, program: &str, fixture_name: &str, root: &Path, pids: &Path) -> String {
     let path = dir.join(program);
     let script = format!(
-        "#!/bin/sh\nFAKE_ROOT='{}' exec /bin/sh '{}' \"$@\"\n",
+        "#!/bin/sh\nFAKE_ROOT='{}' FAKE_PIDS='{}' exec /bin/sh '{}' \"$@\"\n",
         root.display(),
+        pids.display(),
         fixture(fixture_name).display()
     );
     std::fs::write(&path, script).unwrap();
@@ -94,10 +96,16 @@ struct Setup {
     repo: PathBuf,
     project_id: i64,
     router: Router,
-    /// Kept alive: an SSE stream ends when its shutdown sender is gone.
-    _shutdown: watch::Sender<bool>,
+    /// Sending `true` is `serve`'s shutdown signal; kept alive otherwise,
+    /// as an SSE stream ends when its shutdown sender is gone.
+    shutdown: watch::Sender<bool>,
+    /// The task running [`api::serve`]: it ends once the signal was
+    /// handled and every Workflow stopped.
+    serving: tokio::task::JoinHandle<std::io::Result<()>>,
     /// Kept alive: the watch indexes the fakes' session files.
     _watcher: source_watch::FsDebouncer,
+    /// Where hanging fakes record their pids.
+    pids: PathBuf,
 }
 
 impl Setup {
@@ -114,6 +122,21 @@ impl Setup {
     /// Claude Code and oh-my-pi are fake programs when `claude` / `omp`
     /// is set, and missing otherwise.
     async fn with_fakes(claude: bool, omp: bool) -> Setup {
+        Setup::start(claude, omp, |_, _| {}).await
+    }
+
+    /// Both Sources are fake programs and `seed` writes to the Archive, the
+    /// declared project's id at hand, before the engine starts: what a
+    /// previous `serve` left behind.
+    async fn faked_after(seed: impl FnOnce(&mut rusqlite::Connection, i64)) -> Setup {
+        Setup::start(true, true, seed).await
+    }
+
+    async fn start(
+        claude: bool,
+        omp: bool,
+        seed: impl FnOnce(&mut rusqlite::Connection, i64),
+    ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         // Physical, as declaring resolves symlinks (macOS's temp dir has one).
@@ -127,19 +150,25 @@ impl Setup {
         std::fs::create_dir_all(&omp_root).unwrap();
         let bin = temp_root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        let pids = temp_root.join("pids");
         let config = WorkflowConfig {
             claude_program: if claude {
-                write_fake(&bin, "claude", "fake-claude.sh", &claude_root)
+                write_fake(&bin, "claude", "fake-claude.sh", &claude_root, &pids)
             } else {
                 MISSING_PROGRAM.to_string()
             },
             omp_program: if omp {
-                write_fake(&bin, "omp", "fake-omp.sh", &omp_root)
+                write_fake(&bin, "omp", "fake-omp.sh", &omp_root, &pids)
             } else {
                 MISSING_PROGRAM.to_string()
             },
             index_delay: Duration::from_millis(500),
+            kill_grace: Duration::from_millis(300),
         };
+
+        let mut conn = archive::open(&db_path).unwrap();
+        let project_id = archive::declare_project(&mut conn, &repo).unwrap().id;
+        seed(&mut conn, project_id);
 
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let (events_tx, _events_rx) = std::sync::mpsc::channel();
@@ -149,15 +178,9 @@ impl Setup {
             request_tx.clone(),
         )
         .unwrap();
-        writer::spawn(
-            archive::open(&db_path).unwrap(),
-            Vec::new(),
-            watched,
-            request_rx,
-            events_tx,
-        );
+        writer::spawn(conn, Vec::new(), watched, request_rx, events_tx);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let router = api::router(AppState {
+        let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: None,
             changes: broadcast::channel(16).0,
@@ -170,25 +193,21 @@ impl Setup {
                 request_tx.clone(),
             ),
             workflows: Workflows::start(config, db_path, request_tx),
-        });
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let serving = tokio::spawn(api::serve(listener, state.clone()));
+        let router = api::router(state);
 
-        let mut setup = Setup {
+        let setup = Setup {
             _temp: temp,
             repo,
-            project_id: 0,
+            project_id,
             router,
-            _shutdown: shutdown_tx,
+            shutdown: shutdown_tx,
+            serving,
             _watcher: watcher,
+            pids,
         };
-        let (status, body) = setup
-            .send(
-                "POST",
-                "/api/projects",
-                Some(json!({ "path": setup.repo.to_str().unwrap() })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        setup.project_id = json_of(&body)["id"].as_i64().unwrap();
         setup.write_skill("tdd");
         setup
     }
@@ -1537,4 +1556,392 @@ async fn approving_or_refusing_sends_a_workflow_change_event_per_change() {
             json!({ "workflow_id": id, "project_id": setup.project_id })
         )
     );
+}
+
+// --- Stop, `serve` shutdown and Workflows left in progress (ticket #104).
+
+/// Whether the process `pid` still exists.
+fn is_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+impl Setup {
+    async fn stop(&self, id: i64) -> (StatusCode, String) {
+        self.send("POST", &format!("/api/workflows/{id}/stop"), None)
+            .await
+    }
+
+    /// The pids the hanging fakes recorded so far, sorted.
+    fn hung_pids(&self) -> Vec<i32> {
+        let mut pids: Vec<i32> = std::fs::read_dir(&self.pids)
+            .map(|entries| {
+                entries
+                    .map(|entry| {
+                        entry
+                            .unwrap()
+                            .file_name()
+                            .to_str()
+                            .unwrap()
+                            .parse()
+                            .unwrap()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        pids.sort_unstable();
+        pids
+    }
+
+    /// Waits until `count` hanging fakes recorded their pid, and returns them.
+    async fn hanging(&self, count: usize) -> Vec<i32> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let pids = self.hung_pids();
+            if pids.len() == count {
+                return pids;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} hanging fakes, got {pids:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The Workflow once it is `stopped`.
+    async fn stopped(&self, id: i64) -> Value {
+        self.wait_for(id, "the workflow to be stopped", |detail| {
+            detail["status"] == "stopped"
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn stop_kills_the_running_step_and_marks_running_and_waiting_steps_stopped_but_not_pending_ones()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("hang", source, "do it FAKE_HANG", ""),
+                step_with("after", "omp", "do after", "needs: [hang]"),
+                step_with("draft", "omp", "Write.", "gate: true"),
+            ])
+            .await;
+        let pids = setup.hanging(1).await;
+        setup.waiting(id, "draft").await;
+        assert!(pids.iter().all(|pid| is_alive(*pid)), "{source}");
+
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        // The process is gone when the answer comes.
+        assert!(pids.iter().all(|pid| !is_alive(*pid)), "{source}: {pids:?}");
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "stopped", "{source}: {detail:#}");
+        assert_eq!(detail["stop_reason"], "user");
+        assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+        for stopped in ["hang", "draft"] {
+            let step = row(&detail, stopped);
+            assert_eq!(step["status"], "stopped", "{source}: {stopped}");
+            assert!(at(&step["ended_at"]) >= at(&step["started_at"]));
+        }
+        let after = row(&detail, "after");
+        assert_eq!(after["status"], "pending");
+        assert_eq!(after["started_at"], Value::Null);
+        assert_eq!(after["ended_at"], Value::Null);
+
+        // Nothing starts later, whatever the killed process reports.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let detail = setup.detail(id).await;
+        assert_eq!(row(&detail, "after")["status"], "pending", "{source}");
+        assert_eq!(setup.hung_pids(), pids, "{source}");
+        // A gate of a stopped Workflow cannot be decided any more.
+        let (status, _) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn stop_kills_a_process_that_ignores_sigterm_after_the_grace() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("stubborn", "omp", "do it FAKE_STUBBORN", "")])
+        .await;
+    let pids = setup.hanging(1).await;
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped");
+    assert_eq!(row(&detail, "stubborn")["status"], "stopped");
+}
+
+#[tokio::test]
+async fn a_step_that_ends_right_after_the_stop_does_not_start_the_next_one() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("slow", "omp", "do slow FAKE_SLEEP", ""),
+            step_with("next", "omp", "do next", "needs: [slow]"),
+        ])
+        .await;
+    setup
+        .wait_for(id, "slow to run", |detail| {
+            row(detail, "slow")["status"] == "running"
+        })
+        .await;
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Longer than the step's sleep: its exit, or a delivery, has come.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    assert_eq!(row(&detail, "slow")["status"], "stopped");
+    assert_eq!(row(&detail, "next")["status"], "pending");
+}
+
+#[tokio::test]
+async fn stopping_a_workflow_that_is_over_or_unknown_answers_409_or_404() {
+    let setup = Setup::faked().await;
+    // One Workflow done, one failed (a step exits with code 3), one stopped.
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    assert_eq!(setup.finished(done).await["status"], "done");
+    let failed = setup
+        .run(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")])
+        .await;
+    assert_eq!(setup.finished(failed).await["status"], "failed");
+    let stopped = setup
+        .run(&[step_with("only", "omp", "do it FAKE_HANG", "")])
+        .await;
+    setup.hanging(1).await;
+    assert_eq!(setup.stop(stopped).await.0, StatusCode::NO_CONTENT);
+
+    for (name, id) in [("done", done), ("failed", failed), ("stopped", stopped)] {
+        let before = setup.detail(id).await;
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+        assert!(!body.is_empty());
+        // Nothing changed: the reason and the end date stay.
+        assert_eq!(setup.detail(id).await, before, "{name}");
+    }
+    assert_eq!(setup.detail(stopped).await["stop_reason"], "user");
+
+    for segment in [(stopped + 100).to_string(), "abc".into(), "-1".into()] {
+        let (status, _) = setup
+            .send("POST", &format!("/api/workflows/{segment}/stop"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+    }
+}
+
+#[tokio::test]
+async fn stopping_sends_a_workflow_change_event() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
+        .await;
+    setup.hanging(1).await;
+    let mut events = setup.events().await;
+
+    let (status, _) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        next_event(&mut events).await,
+        (
+            "workflow-change".to_string(),
+            json!({ "workflow_id": id, "project_id": setup.project_id })
+        )
+    );
+}
+
+/// Records a Workflow of `statuses` (step id, status) in the Archive as a
+/// previous `serve` left it, its steps of omp, and returns its id.
+fn seed_workflow(
+    conn: &mut rusqlite::Connection,
+    project_id: i64,
+    name: &str,
+    statuses: &[(&str, vibetrace_core::execution::StepStatus)],
+    ended: bool,
+) -> i64 {
+    use vibetrace_core::execution::StepStatus;
+    // Each step needs the one before: a pending step cannot start while the
+    // one before it is not done.
+    let steps: Vec<String> = statuses
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| {
+            let needs = match index {
+                0 => String::new(),
+                _ => format!("needs: [{}]", statuses[index - 1].0),
+            };
+            step_with(id, "omp", "do it", &needs)
+        })
+        .collect();
+    let now = "2026-09-20T09:00:00Z".parse().unwrap();
+    let id = archive::create_workflow(
+        conn,
+        &archive::NewWorkflow {
+            project_id,
+            template_name: "flow".to_string(),
+            template_text: template_of(&steps),
+            name: name.to_string(),
+            cwd: "/tmp".to_string(),
+            steps: statuses
+                .iter()
+                .map(|(id, _)| archive::NewWorkflowStep {
+                    step_id: id.to_string(),
+                    source: "omp".to_string(),
+                })
+                .collect(),
+        },
+        now,
+    )
+    .unwrap();
+    let last_recorded = statuses
+        .iter()
+        .rposition(|(_, status)| *status != StepStatus::Pending)
+        .unwrap_or(usize::MAX);
+    for (index, (step_id, status)) in statuses.iter().enumerate() {
+        if *status == StepStatus::Pending {
+            continue;
+        }
+        archive::update_workflow_step(
+            conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: step_id.to_string(),
+                status: *status,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: ended && index == last_recorded,
+            },
+            now,
+        )
+        .unwrap();
+    }
+    id
+}
+
+#[tokio::test]
+async fn workflows_left_in_progress_are_stopped_with_reason_serve_when_the_engine_starts() {
+    use vibetrace_core::execution::StepStatus::{
+        self, Done, Failed, Pending, Running, Stopped, Waiting,
+    };
+    let ids = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::faked_after(|conn, project| {
+        let mut seed = |name: &str, statuses: &[(&str, StepStatus)], ended| {
+            ids.borrow_mut()
+                .push(seed_workflow(conn, project, name, statuses, ended));
+        };
+        // In progress: a running step; only a waiting gate; nothing started.
+        seed(
+            "running",
+            &[("a", Done), ("b", Running), ("c", Pending)],
+            false,
+        );
+        seed("waiting", &[("a", Waiting), ("b", Pending)], false);
+        seed("never started", &[("a", Pending), ("b", Pending)], false);
+        // Over: done, failed, stopped by the user.
+        seed("done", &[("a", Done), ("b", Done)], true);
+        seed("failed", &[("a", Failed), ("b", Pending)], true);
+        seed("user", &[("a", Stopped), ("b", Pending)], true);
+        conn.execute(
+            "UPDATE workflows SET stop_reason = 'user' WHERE name = 'user'",
+            [],
+        )
+        .unwrap();
+    })
+    .await;
+    let ids = ids.into_inner();
+    let (running, waiting, never, done, failed, user) =
+        (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
+
+    let detail = setup.stopped(running).await;
+    assert_eq!(detail["stop_reason"], "serve");
+    assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+    assert_eq!(row(&detail, "a")["status"], "done");
+    assert_eq!(row(&detail, "b")["status"], "stopped");
+    assert!(row(&detail, "b")["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "c")["status"], "pending");
+    assert_eq!(row(&detail, "c")["ended_at"], Value::Null);
+
+    let detail = setup.stopped(waiting).await;
+    assert_eq!(detail["stop_reason"], "serve");
+    assert!(detail["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "a")["status"], "stopped");
+    assert!(row(&detail, "a")["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "b")["status"], "pending");
+
+    let detail = setup.stopped(never).await;
+    assert_eq!(detail["stop_reason"], "serve");
+    assert_eq!(row(&detail, "a")["status"], "pending");
+
+    // The Workflows that were over are left as they were.
+    for (id, status, reason) in [
+        (done, "done", Value::Null),
+        (failed, "failed", Value::Null),
+        (user, "stopped", json!("user")),
+    ] {
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], status);
+        assert_eq!(detail["stop_reason"], reason);
+    }
+
+    // Nothing runs them: a gate cannot be decided, a stop has no effect.
+    let (status, _) = setup.approve(waiting, "a").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = setup.stop(running).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn serves_shutdown_kills_every_running_step_and_stops_every_unfinished_workflow_with_reason_serve()
+ {
+    let mut setup = Setup::faked().await;
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    assert_eq!(setup.finished(done).await["status"], "done");
+    let running = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("after", "omp", "do after", "needs: [hang]"),
+        ])
+        .await;
+    let waiting = setup
+        .run(&[step_with("draft", "claude-code", "Write.", "gate: true")])
+        .await;
+    let pids = setup.hanging(1).await;
+    setup.waiting(waiting, "draft").await;
+
+    setup.shutdown.send(true).unwrap();
+    // `serve` returns only once no Source process is left.
+    tokio::time::timeout(Duration::from_secs(10), &mut setup.serving)
+        .await
+        .expect("serve returns within 10 seconds")
+        .unwrap()
+        .unwrap();
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(running).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "serve");
+    assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+    assert_eq!(row(&detail, "hang")["status"], "stopped");
+    assert_eq!(row(&detail, "after")["status"], "pending");
+    let detail = setup.detail(waiting).await;
+    assert_eq!(detail["status"], "stopped");
+    assert_eq!(detail["stop_reason"], "serve");
+    assert_eq!(row(&detail, "draft")["status"], "stopped");
+    // A Workflow that was over stays as it was.
+    let detail = setup.detail(done).await;
+    assert_eq!(detail["status"], "done");
+    assert_eq!(detail["stop_reason"], Value::Null);
 }

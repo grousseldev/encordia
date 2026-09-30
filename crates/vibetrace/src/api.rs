@@ -129,6 +129,7 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/refuse",
             post(refuse_step),
         )
+        .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -150,20 +151,23 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Serves [`router`]`(state)` on `listener` until the shutdown signal in
-/// `state` fires, as `Command::Serve` does. Every Terminal is closed on the
-/// signal, and again once the server stopped: `serve` returns only when no
-/// Source process is left, so the process may exit right after.
+/// `state` fires, as `Command::Serve` does. Every Terminal is closed and
+/// every Workflow stopped on the signal, and again once the server
+/// stopped: `serve` returns only when no Source process is left, so the
+/// process may exit right after.
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
     let terminals = state.terminals.clone();
+    let workflows = state.workflows.clone();
     let mut graceful = state.shutdown.clone();
     let mut signalled = state.shutdown.clone();
     // Kills the Sources as soon as the signal fires, without waiting for
     // the connections to drain.
     let early = tokio::spawn({
         let terminals = terminals.clone();
+        let workflows = workflows.clone();
         async move {
             let _ = signalled.changed().await;
-            terminals.shutdown().await;
+            tokio::join!(terminals.shutdown(), workflows.shutdown());
         }
     });
     let served = axum::serve(listener, router(state))
@@ -171,9 +175,10 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::i
             let _ = graceful.changed().await;
         })
         .await;
-    // Also when the server stopped on an error, or a Terminal was launched
-    // meanwhile: queued behind an early shutdown still running.
-    terminals.shutdown().await;
+    // Also when the server stopped on an error, or a Terminal or Workflow
+    // was launched meanwhile: queued behind an early shutdown still
+    // running.
+    tokio::join!(terminals.shutdown(), workflows.shutdown());
     early.abort();
     served
 }
@@ -1547,6 +1552,38 @@ async fn decide_gate(
             "the step is not waiting for a decision",
         )
             .into_response(),
+        Err(err) => internal_error(err),
+    }
+}
+
+/// `POST /api/workflows/{workflow_id}/stop`: the user stops a running or
+/// waiting Workflow: its running steps' processes are killed, its running
+/// and waiting steps are `stopped`, it records reason `user`. `204`;
+/// `409` when it is already `done`, `failed` or `stopped`; `404` for an
+/// unknown id.
+async fn stop_workflow(
+    State(state): State<AppState>,
+    Path(workflow_segment): Path<String>,
+) -> Response {
+    let Some(id) = parse_workflow_id(&workflow_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let known = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        Ok(archive::read_workflow(&conn, id)?.is_some())
+    })
+    .await;
+    match known {
+        Ok(true) => {}
+        Ok(false) => return (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => return *response,
+    }
+    match state.workflows.stop(id).await {
+        Ok(workflows::StopOutcome::Stopped) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::StopOutcome::NotRunning) => {
+            (StatusCode::CONFLICT, "the workflow is not running").into_response()
+        }
         Err(err) => internal_error(err),
     }
 }
@@ -4089,7 +4126,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 21] = [
+    const API_ROUTES: [(&str, &str); 22] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4111,6 +4148,7 @@ mod tests {
         ("GET", "/api/workflows/1"),
         ("POST", "/api/workflows/1/steps/some-step/approve"),
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
+        ("POST", "/api/workflows/1/stop"),
     ];
 
     fn host() -> (&'static str, String) {

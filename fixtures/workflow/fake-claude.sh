@@ -18,6 +18,9 @@
 #   FAKE_DRAFT     write the session with the Reply "early draft", wait two
 #                  seconds (long enough for the watch to index it), then
 #                  write the final one and exit at once
+#   FAKE_HANG      after the init line, record the pid in $FAKE_PIDS and wait
+#                  a minute (hang_if_asked in common.sh)
+#   FAKE_STUBBORN  like FAKE_HANG, ignoring SIGTERM
 FAKE_NAME=fake-claude
 . "$(dirname "$0")/common.sh"
 
@@ -50,6 +53,7 @@ has_marker FAKE_EXIT_3 && exit 3
 echo '{"type":"system","subtype":"init"}'
 has_marker FAKE_NO_FILE && exit 0
 has_marker FAKE_SLEEP && sleep 1
+hang_if_asked
 
 dir="$FAKE_ROOT/-fake-project"
 mkdir -p "$dir"

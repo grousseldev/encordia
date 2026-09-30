@@ -14,7 +14,13 @@
 //! then waits for the user: approving it starts the steps that need it,
 //! refusing it resumes the same session with the user's comment (a second
 //! process, same flags) and reads the new deliverable, which replaces the
-//! old one and is gated again. Every change is
+//! old one and is gated again. Stopping a Workflow (the user's Stop, or
+//! `serve`'s shutdown) signals the process group of each running step
+//! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
+//! manager so no late event of a killed step starts anything, and records
+//! the stop. A Workflow the Archive holds as in progress when the manager
+//! starts is stopped the same way (reason `serve`) before any request is
+//! read: nothing survives a restart. Every change is
 //! recorded through the writer thread (the Archive's only writer) and
 //! announced on a broadcast channel.
 //!
@@ -29,14 +35,16 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
-use vibetrace_core::execution::{self, PreviousDeliverable, StepStatus, WorkflowStatus};
+use vibetrace_core::execution::{
+    self, PreviousDeliverable, StepStatus, StopReason, WorkflowStatus,
+};
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Step, StepSource};
@@ -64,19 +72,25 @@ const INDEX_POLL: Duration = Duration::from_millis(50);
 /// open must not hold the step up.
 const FIRST_LINE_GRACE: Duration = Duration::from_secs(2);
 
+/// How long a step's process group gets, by default, to end on `SIGTERM`
+/// before it gets `SIGKILL`, as [`crate::terminal`] closes a Terminal.
+const KILL_GRACE: Duration = Duration::from_secs(3);
+
 /// Longest first output line of oh-my-pi that is looked at for its session
 /// id, in bytes.
 const MAX_FIRST_LINE: u64 = 64 * 1024;
 
 /// What the [`Workflows`] run, injectable so tests use fake programs and
 /// short delays: the program each Source runs, by name (looked up in
-/// `PATH` at each launch) or by path, and how long the engine waits for a
-/// session to show up in the Archive once its process exited.
+/// `PATH` at each launch) or by path, how long the engine waits for a
+/// session to show up in the Archive once its process exited, and how
+/// long a stopped step's processes get to end on `SIGTERM` before `SIGKILL`.
 #[derive(Debug, Clone)]
 pub struct WorkflowConfig {
     pub claude_program: String,
     pub omp_program: String,
     pub index_delay: Duration,
+    pub kill_grace: Duration,
 }
 
 impl Default for WorkflowConfig {
@@ -86,6 +100,7 @@ impl Default for WorkflowConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
             index_delay: INDEX_DELAY,
+            kill_grace: KILL_GRACE,
         }
     }
 }
@@ -100,6 +115,7 @@ impl WorkflowConfig {
             claude_program: "/nonexistent/claude".to_string(),
             omp_program: "/nonexistent/omp".to_string(),
             index_delay: Duration::from_millis(200),
+            kill_grace: Duration::from_millis(200),
         }
     }
 }
@@ -127,6 +143,17 @@ pub enum GateOutcome {
     /// The step is not `waiting` (never reached its gate, already decided,
     /// failed, stopped, or its Workflow is over): nothing changed.
     NotWaiting,
+}
+
+/// What stopping a Workflow did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The Workflow was running or waiting: its processes are gone, its
+    /// steps and itself are recorded as stopped.
+    Stopped,
+    /// The Workflow is over (done, failed or stopped already), or the
+    /// engine does not run it: nothing changed.
+    NotRunning,
 }
 
 enum Request {
@@ -168,6 +195,15 @@ enum Request {
         comment: String,
         reply: oneshot::Sender<GateOutcome>,
     },
+    /// From the API: the user stops a Workflow. Answered once its
+    /// processes are gone.
+    Stop {
+        workflow_id: i64,
+        reply: oneshot::Sender<StopOutcome>,
+    },
+    /// From `serve`'s shutdown: every Workflow is stopped with reason
+    /// `serve`. Answered once their processes are gone.
+    Shutdown { reply: oneshot::Sender<()> },
 }
 
 /// The handle on the Workflows: cheap to clone, every method talks to the
@@ -250,6 +286,29 @@ impl Workflows {
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
+
+    /// Stops the running or waiting Workflow `workflow_id` for the user:
+    /// the process group of each running step gets `SIGTERM`, then
+    /// `SIGKILL` if it is still there after the configured grace; the
+    /// running and waiting steps are `stopped` and the Workflow records
+    /// reason `user` and its end date. Returns once the processes are gone.
+    pub async fn stop(&self, workflow_id: i64) -> Result<StopOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Stop { workflow_id, reply })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
+
+    /// Stops every Workflow like [`Workflows::stop`], with reason `serve`,
+    /// and returns once their processes are gone, so `serve` may end right
+    /// after without leaving a Source running.
+    pub async fn shutdown(&self) {
+        let (reply, answer) = oneshot::channel();
+        if self.requests.send(Request::Shutdown { reply }).is_ok() {
+            let _ = answer.await;
+        }
+    }
 }
 
 fn manager_gone() -> anyhow::Error {
@@ -269,6 +328,9 @@ struct ActiveWorkflow {
     sessions: HashMap<String, String>,
     /// The deliverable of each step that has one, by step id.
     deliverables: HashMap<String, String>,
+    /// The process of each running step (its pid, also its process group's
+    /// id), by step id.
+    processes: HashMap<String, Process>,
 }
 
 impl ActiveWorkflow {
@@ -290,6 +352,9 @@ struct Manager {
 
 impl Manager {
     fn run(mut self, inbox: Receiver<Request>) {
+        // Before the first request is read: nothing survives a restart, so
+        // no Workflow may claim to run while nothing runs it.
+        self.stop_left_in_progress();
         for request in inbox {
             match request {
                 Request::Launch { launch, reply } => {
@@ -334,8 +399,92 @@ impl Manager {
                 } => {
                     let _ = reply.send(self.refuse(workflow_id, &step_id, &comment));
                 }
+                Request::Stop { workflow_id, reply } => {
+                    match self.stop(workflow_id, StopReason::User) {
+                        Some(processes) => self.end_processes_then(processes, move || {
+                            let _ = reply.send(StopOutcome::Stopped);
+                        }),
+                        None => {
+                            let _ = reply.send(StopOutcome::NotRunning);
+                        }
+                    }
+                }
+                Request::Shutdown { reply } => {
+                    // The manager waits itself (unlike for a user's Stop):
+                    // a second shutdown, queued behind this one, is only
+                    // answered once every process is gone.
+                    let ids: Vec<i64> = self.active.keys().copied().collect();
+                    let processes: Vec<Process> = ids
+                        .into_iter()
+                        .filter_map(|id| self.stop(id, StopReason::Serve))
+                        .flatten()
+                        .collect();
+                    end_processes(processes, self.config.kill_grace);
+                    let _ = reply.send(());
+                }
             }
         }
+    }
+
+    /// Stops, through the writer thread, every Workflow the Archive holds
+    /// as in progress: a previous `serve` ended (or crashed) while it ran.
+    fn stop_left_in_progress(&self) {
+        let stopped = self.ask_writer(|reply| WriterRequest::StopWorkflowsInProgress { reply });
+        match stopped {
+            Ok(stopped) => {
+                for workflow in stopped {
+                    self.announce(workflow.workflow_id, workflow.project_id);
+                }
+            }
+            Err(err) => eprintln!("warning: cannot stop the workflows left in progress: {err:#}"),
+        }
+    }
+
+    /// Sends the writer thread the request `make` builds around a reply
+    /// channel, and waits for its answer.
+    fn ask_writer<T>(&self, make: impl FnOnce(Sender<Result<T>>) -> WriterRequest) -> Result<T> {
+        let (reply, answer) = mpsc::channel();
+        self.writer
+            .send(make(reply))
+            .map_err(|_| anyhow!("the writer thread is gone"))?;
+        answer
+            .recv()
+            .map_err(|_| anyhow!("the writer thread dropped the request"))?
+    }
+
+    /// Stops the Workflow the manager runs: it leaves `active` at once, so
+    /// the exit of a killed step, or a session read in flight, is ignored
+    /// and nothing else starts; every running step's process group gets
+    /// `SIGTERM` (the processes are returned, for
+    /// [`Manager::end_processes_then`]); the stop is
+    /// recorded and announced. `None` when the manager does not run it.
+    fn stop(&mut self, workflow_id: i64, reason: StopReason) -> Option<Vec<Process>> {
+        let active = self.active.remove(&workflow_id)?;
+        let processes: Vec<Process> = active.processes.into_values().collect();
+        for process in &processes {
+            signal_group(process.pid, libc::SIGTERM);
+        }
+        let recorded = self.ask_writer(|reply| WriterRequest::StopWorkflow {
+            workflow_id,
+            reason,
+            reply,
+        });
+        if let Err(err) = recorded {
+            eprintln!("warning: cannot record the stop of workflow {workflow_id}: {err:#}");
+        }
+        self.announce(workflow_id, active.project_id);
+        Some(processes)
+    }
+
+    /// Runs `then` on a helper thread once every process of `processes`
+    /// (already sent `SIGTERM`) is gone: the ones still there after the
+    /// grace get `SIGKILL`. The manager never waits for it.
+    fn end_processes_then(&self, processes: Vec<Process>, then: impl FnOnce() + Send + 'static) {
+        let grace = self.config.kill_grace;
+        thread::spawn(move || {
+            end_processes(processes, grace);
+            then();
+        });
     }
 
     /// Records the Workflow through the writer thread, announces it, then
@@ -366,6 +515,7 @@ impl Manager {
                 steps: template.steps,
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
+                processes: HashMap::new(),
             },
         );
         self.start_ready_steps(workflow_id);
@@ -416,15 +566,18 @@ impl Manager {
             .collect();
         let prompt = execution::build_prompt(&step, &skill_paths, &previous);
         match self.spawn(workflow_id, &step, &cwd, &Run::New { prompt }) {
-            Ok(session_id) => self.set_status(
-                workflow_id,
-                step_id,
-                StepStatus::Running,
-                Change {
-                    session_id,
-                    ..Change::default()
-                },
-            ),
+            Ok((session_id, process)) => {
+                self.track(workflow_id, step_id, process);
+                self.set_status(
+                    workflow_id,
+                    step_id,
+                    StepStatus::Running,
+                    Change {
+                        session_id,
+                        ..Change::default()
+                    },
+                );
+            }
             Err(reason) => self.fail(workflow_id, step_id, &reason),
         }
     }
@@ -434,7 +587,8 @@ impl Manager {
     /// stdout drained (oh-my-pi's first line read for its session id in a
     /// new session), stderr discarded. Returns the session id when
     /// vibetrace chose it (a new Claude Code session), else it is already
-    /// known (a resume) or comes later with a [`Request::SessionKnown`].
+    /// known (a resume) or comes later with a [`Request::SessionKnown`],
+    /// and the process's pid (its process group's id).
     /// `Err` is the step's failure reason.
     fn spawn(
         &self,
@@ -442,7 +596,7 @@ impl Manager {
         step: &Step,
         cwd: &Path,
         run: &Run,
-    ) -> std::result::Result<Option<String>, String> {
+    ) -> std::result::Result<(Option<String>, Process), String> {
         let program_name = match step.source {
             StepSource::ClaudeCode => &self.config.claude_program,
             StepSource::Omp => &self.config.omp_program,
@@ -479,9 +633,11 @@ impl Manager {
             .process_group(0)
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
+        let pid = child.id();
         let stdout = child.stdout.take().expect("stdout is piped");
         let wants_session = matches!((step.source, run), (StepSource::Omp, Run::New { .. }));
         let (first_line_read, first_line) = mpsc::channel();
+        let (reaped, reaped_rx) = mpsc::channel();
 
         {
             let requests = self.requests.clone();
@@ -501,6 +657,7 @@ impl Manager {
             let step_id = step.id.clone();
             thread::spawn(move || {
                 let status = child.wait();
+                let _ = reaped.send(());
                 if wants_session {
                     // Sent after the session id (if any) went to the
                     // manager: the exit below never overtakes it.
@@ -513,12 +670,28 @@ impl Manager {
                 });
             });
         }
-        Ok(session_id)
+        Ok((
+            session_id,
+            Process {
+                pid,
+                reaped: reaped_rx,
+            },
+        ))
+    }
+
+    /// Remembers the process of a running step, to stop it.
+    fn track(&mut self, workflow_id: i64, step_id: &str, process: Process) {
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.processes.insert(step_id.to_string(), process);
+        }
     }
 
     /// A step's process ended: a failure, or a clean exit whose session is
     /// read on a helper thread, so no other Workflow waits for the index.
     fn exited(&mut self, workflow_id: i64, step_id: &str, failure: Option<String>) {
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.processes.remove(step_id);
+        }
         if !self.is_running(workflow_id, step_id) {
             return;
         }
@@ -630,7 +803,10 @@ impl Manager {
             comment: comment.to_string(),
         };
         match self.spawn(workflow_id, &step, &cwd, &run) {
-            Ok(_) => self.set_status(workflow_id, step_id, StepStatus::Running, Change::default()),
+            Ok((_, process)) => {
+                self.track(workflow_id, step_id, process);
+                self.set_status(workflow_id, step_id, StepStatus::Running, Change::default());
+            }
             Err(reason) => self.fail(workflow_id, step_id, &reason),
         }
         GateOutcome::Decided
@@ -713,6 +889,14 @@ impl Manager {
     }
 }
 
+/// A running step's process: its pid (also its process group's id, the
+/// process leads its own group) and the signal that its waiter thread
+/// reaped it (a message, or the sender dropped).
+struct Process {
+    pid: u32,
+    reaped: Receiver<()>,
+}
+
 /// What a step's process does: start the step's session, or resume it after
 /// its gate was refused.
 enum Run {
@@ -765,6 +949,32 @@ fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
             (None, None) => "ended abnormally".to_string(),
         }),
         Err(err) => Some(format!("cannot wait for the process: {err}")),
+    }
+}
+
+/// How long, once `SIGKILL` was sent, a process is waited for.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+
+/// Sends `sig` to every process of the group `group`.
+fn signal_group(group: u32, sig: libc::c_int) {
+    // SAFETY: `killpg` only sends a signal; a failure (no such group) is
+    // the normal outcome when the step just ended, and is ignored.
+    unsafe {
+        libc::killpg(group as libc::pid_t, sig);
+    }
+}
+
+/// Waits for the processes that were sent `SIGTERM`: each has until
+/// `grace` (in all) to be reaped, else its group gets `SIGKILL` and it is
+/// waited [`KILL_WAIT`] more. They are gone when it returns.
+fn end_processes(processes: Vec<Process>, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    for process in processes {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if let Err(RecvTimeoutError::Timeout) = process.reaped.recv_timeout(wait) {
+            signal_group(process.pid, libc::SIGKILL);
+            let _ = process.reaped.recv_timeout(KILL_WAIT);
+        }
     }
 }
 

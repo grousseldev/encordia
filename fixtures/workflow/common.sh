@@ -55,3 +55,16 @@ has_marker() {
     *) return 1 ;;
   esac
 }
+
+# hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
+# which also ignores SIGTERM so only SIGKILL ends it) records its pid as a
+# file named after it in $FAKE_PIDS, then waits for a minute: the tests kill
+# it through its step, and look the pid up to see it gone.
+hang_if_asked() {
+  if has_marker FAKE_HANG || has_marker FAKE_STUBBORN; then
+    has_marker FAKE_STUBBORN && trap '' TERM
+    mkdir -p "$FAKE_PIDS"
+    : >"$FAKE_PIDS/$$"
+    sleep 60
+  fi
+}

@@ -441,3 +441,22 @@ export async function decideGate({
   }
   return { ok: true }
 }
+
+/** A `404` (the Workflow is gone) or `409` (it is over already: done,
+ * failed or stopped) is the user's to read, not a failure: its plain-text
+ * message is shown next to the Stop button. */
+export type StopResult = { ok: true } | { ok: false; message: string }
+
+/** `POST /api/workflows/{id}/stop`: `204` once the Workflow's processes
+ * are gone and it is recorded as stopped. */
+export async function stopWorkflow(workflowId: number): Promise<StopResult> {
+  const url = `/api/workflows/${workflowId}/stop`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}
