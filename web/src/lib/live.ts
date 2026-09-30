@@ -9,7 +9,8 @@ import { hashKey, useQueryClient, type QueryClient, type QueryKey } from '@tanst
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
-import { projectKeys, sessionKeys } from './api'
+import type { TerminalChange } from '../bindings/TerminalChange'
+import { projectKeys, sessionKeys, terminalKeys } from './api'
 
 /** The session page currently open, if any: what a `session-change` is
  * compared against. `null` on the list page or any other route. */
@@ -19,33 +20,50 @@ export interface OpenSession {
 }
 
 /** One `/api/events` occurrence, already told apart from the raw SSE
- * event name: a Session change, a server-sent `resync`, or the app's own
- * event stream reconnecting after an `error` (spec #50: treated exactly
- * like a `resync`, since a change made while disconnected has no other
- * way to reach the client -- there is no `Last-Event-ID` replay). */
+ * event name: a Session change, a Terminal change, a server-sent `resync`,
+ * or the app's own event stream reconnecting after an `error` (spec #50:
+ * treated exactly like a `resync`, since a change made while disconnected
+ * has no other way to reach the client -- there is no `Last-Event-ID`
+ * replay). */
 export type LiveEvent =
   | { type: 'session-change'; change: SessionChange }
+  | { type: 'terminal-change'; change: TerminalChange }
   | { type: 'resync' }
   | { type: 'reconnect' }
 
 /**
- * The query keys `event` should invalidate, given the session page and
- * the project page currently open (`null` on any other route).
+ * The query keys `event` should invalidate, given the session page, the
+ * project page and the Terminal control screen currently open (`null` on
+ * any other route).
  *
  * `session-change` always touches the session list and the project list
  * (a change moves a project's count, last activity and cost, and can
  * create the project). It touches the open session's own key when the
  * change names it, and the open project page whichever project the change
  * belongs to: the event does not say, and one refetch is cheap (spec #63).
- * `resync` and `reconnect` touch every query key the app ever holds: the
- * lists, and the open session and project page if there are any.
+ * `terminal-change` touches the session list, the changed project's
+ * Terminal list, the open Terminal when the change names it, and the open
+ * session and project pages: a Terminal's new current session may have
+ * become launched, and the event names no session (spec #72). `resync` and
+ * `reconnect` touch every query key the app ever holds: the lists, every
+ * Terminal query, and the open session and project page if there are any.
  */
 export function queryKeysForEvent(
   event: LiveEvent,
   openSession: OpenSession | null,
   openProjectId: string | null,
+  openTerminalId: string | null = null,
 ): QueryKey[] {
-  const keys: QueryKey[] = [sessionKeys.list(), projectKeys.list()]
+  const keys: QueryKey[] = [sessionKeys.list()]
+  if (event.type === 'terminal-change') {
+    keys.push(terminalKeys.list(event.change.project_id))
+    if (openTerminalId !== null && openTerminalId === event.change.terminal_id) {
+      keys.push(terminalKeys.detail(openTerminalId))
+    }
+  } else {
+    keys.push(projectKeys.list())
+    if (event.type !== 'session-change') keys.push(terminalKeys.all())
+  }
   const touchesOpenSession =
     openSession !== null &&
     (event.type !== 'session-change' ||
@@ -62,7 +80,7 @@ export function queryKeysForEvent(
 
 /**
  * Invalidates every query key `queryKeysForEvent` returns for `event`,
- * given the currently open session and project page.
+ * given the currently open session, project page and Terminal.
  *
  * The list keys (`sessionKeys.list()`, `projectKeys.list()`, see
  * `LIST_KEYS`) match only themselves: a `session-change` naming another
@@ -71,6 +89,8 @@ export function queryKeysForEvent(
  * Query's prefix match instead, so it also invalidates any query nested
  * under it -- today, the open agent's Timeline (`sessionKeys.agent`, spec
  * #54/#59) -- without `queryKeysForEvent` itself having to know about it.
+ * `terminalKeys.all()` is a prefix of every Terminal key, which is what a
+ * `resync` wants.
  *
  * Exported so `live.test.ts` can exercise it against a real
  * `QueryClient`; `useLiveSync` itself stays the untested `EventSource`
@@ -81,8 +101,9 @@ export function invalidateForEvent(
   event: LiveEvent,
   openSession: OpenSession | null,
   openProjectId: string | null,
+  openTerminalId: string | null = null,
 ): void {
-  for (const queryKey of queryKeysForEvent(event, openSession, openProjectId)) {
+  for (const queryKey of queryKeysForEvent(event, openSession, openProjectId, openTerminalId)) {
     queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
   }
 }
@@ -110,6 +131,13 @@ export function openProjectFromPath(pathname: string): string | null {
   return match ? decodeURIComponent(match[1]) : null
 }
 
+/** The open Terminal's id, from a route pathname: `/terminals/{terminal_id}`
+ * decoded, else `null`. */
+export function openTerminalFromPath(pathname: string): string | null {
+  const match = /^\/terminals\/([^/]+)$/.exec(pathname)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
 /**
  * Opens one `EventSource` on `/api/events` for the whole app's lifetime
  * (call once, at the top: `App`) and invalidates through
@@ -123,19 +151,27 @@ export function useLiveSync(): void {
   const location = useLocation()
   const openSessionRef = useRef<OpenSession | null>(null)
   const openProjectRef = useRef<string | null>(null)
+  const openTerminalRef = useRef<string | null>(null)
 
   // Kept in refs, updated from their own effect rather than during render,
-  // so the event-stream effect below can read the latest open session and
-  // project page without depending on (and so reopening the `EventSource`
-  // on) them.
+  // so the event-stream effect below can read the latest open session,
+  // project page and Terminal without depending on (and so reopening the
+  // `EventSource` on) them.
   useEffect(() => {
     openSessionRef.current = openSessionFromPath(location.pathname)
     openProjectRef.current = openProjectFromPath(location.pathname)
+    openTerminalRef.current = openTerminalFromPath(location.pathname)
   }, [location.pathname])
 
   useEffect(() => {
     function invalidate(event: LiveEvent) {
-      invalidateForEvent(queryClient, event, openSessionRef.current, openProjectRef.current)
+      invalidateForEvent(
+        queryClient,
+        event,
+        openSessionRef.current,
+        openProjectRef.current,
+        openTerminalRef.current,
+      )
     }
 
     const source = new EventSource('/api/events')
@@ -157,6 +193,10 @@ export function useLiveSync(): void {
     source.addEventListener('session-change', (event) => {
       const change = JSON.parse((event as MessageEvent<string>).data) as SessionChange
       invalidate({ type: 'session-change', change })
+    })
+    source.addEventListener('terminal-change', (event) => {
+      const change = JSON.parse((event as MessageEvent<string>).data) as TerminalChange
+      invalidate({ type: 'terminal-change', change })
     })
     source.addEventListener('resync', () => {
       invalidate({ type: 'resync' })

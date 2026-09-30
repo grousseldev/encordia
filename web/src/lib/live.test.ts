@@ -1,17 +1,23 @@
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
-import { projectKeys, sessionKeys } from './api'
+import type { TerminalChange } from '../bindings/TerminalChange'
+import { projectKeys, sessionKeys, terminalKeys } from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
   openSessionFromPath,
+  openTerminalFromPath,
   queryKeysForEvent,
   type OpenSession,
 } from './live'
 
 function change(overrides: Partial<SessionChange> = {}): SessionChange {
   return { source: 'omp', session_id: 's1', kind: 'updated', ...overrides }
+}
+
+function terminalChange(overrides: Partial<TerminalChange> = {}): TerminalChange {
+  return { terminal_id: 't1', project_id: 12, ...overrides }
 }
 
 describe('queryKeysForEvent', () => {
@@ -65,31 +71,78 @@ describe('queryKeysForEvent', () => {
     expect(keys).toEqual([['sessions'], ['projects'], ['projects', 'none']])
   })
 
-  it('touches every query key on a resync', () => {
+  it('touches every query key on a resync, Terminal keys included', () => {
     const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
 
     expect(queryKeysForEvent({ type: 'resync' }, openSession, null)).toEqual([
       ['sessions'],
       ['projects'],
+      ['terminals'],
       ['sessions', 'omp', 's1'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
       ['projects'],
+      ['terminals'],
       ['projects', '12'],
     ])
-    expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([['sessions'], ['projects']])
+    expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['terminals'],
+    ])
   })
 
   it('treats a stream reconnection exactly like a resync', () => {
     const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
 
-    expect(queryKeysForEvent({ type: 'reconnect' }, openSession, '12')).toEqual(
-      queryKeysForEvent({ type: 'resync' }, openSession, '12'),
+    expect(queryKeysForEvent({ type: 'reconnect' }, openSession, '12', 't1')).toEqual(
+      queryKeysForEvent({ type: 'resync' }, openSession, '12', 't1'),
     )
     expect(queryKeysForEvent({ type: 'reconnect' }, null, null)).toEqual(
       queryKeysForEvent({ type: 'resync' }, null, null),
     )
+  })
+
+  it('touches the session list and the changed project\'s Terminal list on a terminal-change with nothing open', () => {
+    const keys = queryKeysForEvent({ type: 'terminal-change', change: terminalChange() }, null, null)
+
+    expect(keys).toEqual([['sessions'], ['terminals', 'list', 12]])
+  })
+
+  it('touches the open Terminal only when the change names it', () => {
+    const named = queryKeysForEvent(
+      { type: 'terminal-change', change: terminalChange({ terminal_id: 't1' }) },
+      null,
+      null,
+      't1',
+    )
+    const other = queryKeysForEvent(
+      { type: 'terminal-change', change: terminalChange({ terminal_id: 't2' }) },
+      null,
+      null,
+      't1',
+    )
+
+    expect(named).toEqual([['sessions'], ['terminals', 'list', 12], ['terminals', 'detail', 't1']])
+    expect(other).toEqual([['sessions'], ['terminals', 'list', 12]])
+  })
+
+  it('touches the open session page and the open project page on any terminal-change, since a new current session may have become launched', () => {
+    const openSession: OpenSession = { source: 'omp', sessionId: 'unrelated' }
+
+    const keys = queryKeysForEvent(
+      { type: 'terminal-change', change: terminalChange({ project_id: 12 }) },
+      openSession,
+      '99',
+    )
+
+    expect(keys).toEqual([
+      ['sessions'],
+      ['terminals', 'list', 12],
+      ['sessions', 'omp', 'unrelated'],
+      ['projects', '99'],
+    ])
   })
 })
 
@@ -152,6 +205,61 @@ describe('invalidateForEvent', () => {
     expect(queryClient.getQueryState(projectKeys.detail('12'))?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(false)
   })
+
+  it('invalidates the Terminal list of the changed project and the open Terminal on a terminal-change, leaving other Terminal keys untouched', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(sessionKeys.list(), [])
+    queryClient.setQueryData(terminalKeys.list(12), [])
+    queryClient.setQueryData(terminalKeys.list(13), [])
+    queryClient.setQueryData(terminalKeys.detail('t1'), {})
+    queryClient.setQueryData(terminalKeys.detail('t2'), {})
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'terminal-change', change: terminalChange({ terminal_id: 't1', project_id: 12 }) },
+      null,
+      null,
+      't1',
+    )
+
+    expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(terminalKeys.list(12))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(terminalKeys.detail('t1'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(terminalKeys.list(13))?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(terminalKeys.detail('t2'))?.isInvalidated).toBe(false)
+  })
+
+  it('invalidates the open session and project pages on a terminal-change, leaving the project list untouched', () => {
+    const queryClient = new QueryClient()
+    const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+    queryClient.setQueryData(sessionKeys.detail('omp', 's1'), {})
+    queryClient.setQueryData(projectKeys.detail('12'), {})
+    queryClient.setQueryData(projectKeys.list(), [])
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'terminal-change', change: terminalChange() },
+      openSession,
+      '12',
+    )
+
+    expect(queryClient.getQueryState(sessionKeys.detail('omp', 's1'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(projectKeys.detail('12'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(projectKeys.list())?.isInvalidated).toBe(false)
+  })
+
+  it('invalidates every cached Terminal query on a resync and on a stream reconnection', () => {
+    for (const type of ['resync', 'reconnect'] as const) {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(terminalKeys.list(12), [])
+      queryClient.setQueryData(terminalKeys.detail('t1'), {})
+
+      invalidateForEvent(queryClient, { type }, null, null)
+
+      expect(queryClient.getQueryState(terminalKeys.list(12))?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(terminalKeys.detail('t1'))?.isInvalidated).toBe(true)
+    }
+  })
 })
 
 describe('openSessionFromPath', () => {
@@ -189,5 +297,23 @@ describe('openProjectFromPath', () => {
     expect(openProjectFromPath('/sessions')).toBeNull()
     expect(openProjectFromPath('/sessions/omp/s1')).toBeNull()
     expect(openProjectFromPath('/not-a-real-path')).toBeNull()
+  })
+})
+
+describe('openTerminalFromPath', () => {
+  it('reads the id of a Terminal control screen path', () => {
+    expect(openTerminalFromPath('/terminals/3f2a')).toBe('3f2a')
+  })
+
+  it('decodes a percent-encoded id', () => {
+    expect(openTerminalFromPath('/terminals/a%2Fb')).toBe('a/b')
+  })
+
+  it('resolves the other routes and an unrelated path to no open Terminal', () => {
+    expect(openTerminalFromPath('/')).toBeNull()
+    expect(openTerminalFromPath('/terminals')).toBeNull()
+    expect(openTerminalFromPath('/terminals/t1/extra')).toBeNull()
+    expect(openTerminalFromPath('/projects/12')).toBeNull()
+    expect(openTerminalFromPath('/sessions/omp/s1')).toBeNull()
   })
 })

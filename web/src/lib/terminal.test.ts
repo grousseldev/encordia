@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import {
+  parseControlMessage,
+  reconnectDelay,
+  resizeMessage,
+  terminalSocketUrl,
+  terminalStateLabel,
+} from './terminal'
+
+describe('terminalStateLabel', () => {
+  it('says running while the Source runs', () => {
+    expect(terminalStateLabel({ state: 'running', exit_code: null })).toBe('running')
+  })
+
+  it('gives the exit code of an exited Terminal, zero included', () => {
+    expect(terminalStateLabel({ state: 'exited', exit_code: 3 })).toBe('exited (code 3)')
+    expect(terminalStateLabel({ state: 'exited', exit_code: 0 })).toBe('exited (code 0)')
+  })
+
+  it('says killed for an exit with no code (a signal ended the Source)', () => {
+    expect(terminalStateLabel({ state: 'exited', exit_code: null })).toBe('killed')
+  })
+})
+
+describe('parseControlMessage', () => {
+  it('reads an exit message with its code', () => {
+    expect(parseControlMessage('{"type":"exit","exit_code":3}')).toEqual({
+      type: 'exit',
+      exitCode: 3,
+    })
+  })
+
+  it('reads an exit message with no code', () => {
+    expect(parseControlMessage('{"type":"exit","exit_code":null}')).toEqual({
+      type: 'exit',
+      exitCode: null,
+    })
+  })
+
+  it('ignores anything else, as the server does for the messages it does not know', () => {
+    for (const text of ['', 'not json', '{"type":"other"}', '{"exit_code":3}', '[]', 'null']) {
+      expect(parseControlMessage(text)).toBeNull()
+    }
+  })
+})
+
+describe('resizeMessage', () => {
+  it('is the resize control message the server expects', () => {
+    expect(JSON.parse(resizeMessage(100, 30))).toEqual({ type: 'resize', cols: 100, rows: 30 })
+  })
+})
+
+describe('reconnectDelay', () => {
+  it('starts short and grows with every failed attempt', () => {
+    expect(reconnectDelay(0)).toBeLessThanOrEqual(1000)
+    expect(reconnectDelay(1)).toBeGreaterThan(reconnectDelay(0))
+    expect(reconnectDelay(2)).toBeGreaterThan(reconnectDelay(1))
+  })
+
+  it('stops growing past a few seconds', () => {
+    expect(reconnectDelay(50)).toBeLessThanOrEqual(10_000)
+    expect(reconnectDelay(50)).toBe(reconnectDelay(51))
+  })
+})
+
+describe('terminalSocketUrl', () => {
+  it('follows the page: ws on http, wss on https', () => {
+    expect(terminalSocketUrl('t1', { protocol: 'http:', host: 'localhost:4317' })).toBe(
+      'ws://localhost:4317/api/terminals/t1/ws',
+    )
+    expect(terminalSocketUrl('t1', { protocol: 'https:', host: 'example.test' })).toBe(
+      'wss://example.test/api/terminals/t1/ws',
+    )
+  })
+
+  it('percent-encodes the id', () => {
+    expect(terminalSocketUrl('a/b', { protocol: 'http:', host: 'h' })).toBe(
+      'ws://h/api/terminals/a%2Fb/ws',
+    )
+  })
+})

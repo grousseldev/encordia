@@ -1,3 +1,4 @@
+import type { ClientRequest } from 'node:http'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
@@ -27,30 +28,43 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: apiTarget,
-        // Rewrites `Host` to the server's own.
+        // Rewrites `Host` to the server's own, on HTTP requests and on the
+        // Terminal WebSocket's upgrade alike.
         changeOrigin: true,
+        // The Terminal's WebSocket (`/api/terminals/{id}/ws`).
+        ws: true,
         // The proxy adds the token to what it forwards, so it must never
         // forward a request from another web page: an `Origin` that is
-        // not this dev server's own is refused.
+        // not this dev server's own is refused. Vite calls this for a
+        // WebSocket upgrade too, with no `res` but the raw socket.
         bypass(req, res) {
           const origin = req.headers.origin
           if (origin === undefined || origin === `http://${req.headers.host}`) {
             return undefined
           }
-          if (res === undefined) return false
-          res.statusCode = 403
-          res.end('vibetrace dev proxy: foreign Origin refused')
+          const refusal = 'vibetrace dev proxy: foreign Origin refused'
+          if (res === undefined) {
+            req.socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n${refusal}`)
+          } else {
+            res.statusCode = 403
+            res.end(refusal)
+          }
           // A string keeps the request URL; Vite sees the response as
           // already ended and forwards nothing.
           return req.url
         },
         configure(proxy) {
-          proxy.on('proxyReq', (proxyReq) => {
+          // What both kinds of outgoing request get: `serve`'s own
+          // `Origin` in place of this dev server's (the browser sends one
+          // on every WebSocket handshake), and the token.
+          function authenticate(proxyReq: ClientRequest) {
             if (proxyReq.getHeader('origin') !== undefined) {
               proxyReq.setHeader('origin', apiTarget)
             }
             if (token) proxyReq.setHeader('authorization', `Bearer ${token}`)
-          })
+          }
+          proxy.on('proxyReq', authenticate)
+          proxy.on('proxyReqWs', authenticate)
         },
       },
     },
