@@ -137,7 +137,8 @@ export async function fetchProjectDetail(projectId: string): Promise<ProjectDeta
 
 /** A `400` is the user's typo, not a failure: its plain-text message is
  * shown under the "Add project" field. */
-export type DeclareProjectResult = { ok: true; project: ProjectRow } | { ok: false; message: string }
+export type DeclareProjectResult =
+  { ok: true; project: ProjectRow } | { ok: false; message: string }
 
 /** `POST /api/projects` `{path}`: `201` (created) and `200` (already known)
  * both give the project; `400` gives the server's message. */
@@ -192,17 +193,19 @@ export interface LaunchRequest {
 
 /** A `400` (invalid model, name or directory) or `422` (program or
  * directory missing) is the user's to fix, not a failure: its plain-text
- * message is shown under the launch form. */
+ * message is shown under the launch form. A resume adds the `404` of an
+ * unknown session. */
 export type LaunchResult = { ok: true; terminalId: string } | { ok: false; message: string }
 
-/** `POST /api/terminals`: `201` gives the new Terminal's id. */
-export async function launchTerminal(request: LaunchRequest): Promise<LaunchResult> {
+/** `POST /api/terminals` with `body`: the new Terminal's id, or the
+ * plain-text message of a refusal among `refusals`. */
+async function postTerminal(body: object, refusals: number[]): Promise<LaunchResult> {
   const response = await apiFetch('/api/terminals', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(request),
+    body: JSON.stringify(body),
   })
-  if (response.status === 400 || response.status === 422) {
+  if (refusals.includes(response.status)) {
     return { ok: false, message: await response.text() }
   }
   if (!response.ok) {
@@ -210,6 +213,33 @@ export async function launchTerminal(request: LaunchRequest): Promise<LaunchResu
   }
   const { terminal_id } = (await response.json()) as { terminal_id: string }
   return { ok: true, terminalId: terminal_id }
+}
+
+/** `POST /api/terminals` for a new session: `201` gives the new Terminal's
+ * id. */
+export function launchTerminal(request: LaunchRequest): Promise<LaunchResult> {
+  return postTerminal(request, [400, 422])
+}
+
+/** Body of a resume: the session to pick up again, with an optional model
+ * and Session name (an empty name keeps the session's existing one). */
+export interface ResumeRequest {
+  source: TerminalSource
+  sessionId: string
+  model?: string
+  name?: string
+}
+
+/** `POST /api/terminals` for an existing session: `201` gives the new
+ * Terminal's id, `200` the id of the running Terminal that already has this
+ * session as its current one. */
+export function resumeTerminal({
+  source,
+  sessionId,
+  model,
+  name,
+}: ResumeRequest): Promise<LaunchResult> {
+  return postTerminal({ resume: { source, session_id: sessionId }, model, name }, [400, 404, 422])
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale

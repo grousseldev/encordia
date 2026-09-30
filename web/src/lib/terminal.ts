@@ -73,11 +73,30 @@ export function parseControlMessage(text: string): ControlMessage | null {
   if (typeof value !== 'object' || value === null) return null
   const message = value as { type?: unknown; exit_code?: unknown }
   if (message.type !== 'exit') return null
-  return { type: 'exit', exitCode: typeof message.exit_code === 'number' ? message.exit_code : null }
+  return {
+    type: 'exit',
+    exitCode: typeof message.exit_code === 'number' ? message.exit_code : null,
+  }
 }
 
 /** Milliseconds to wait before reconnection attempt `attempt` (0 for the
  * first): doubles from half a second, capped at five seconds. */
 export function reconnectDelay(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 5000)
+}
+
+/** The Terminal a session's page links to: a running one of the session's
+ * project whose current session is this one. An exited Terminal, another
+ * Source's and a previous session do not count. */
+export function runningTerminalFor(
+  terminals: TerminalRow[],
+  source: string,
+  sessionId: string,
+): TerminalRow | undefined {
+  return terminals.find(
+    (terminal) =>
+      terminal.state === 'running' &&
+      terminal.source === source &&
+      terminal.current_session === sessionId,
+  )
 }
