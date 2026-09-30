@@ -6,10 +6,11 @@ Guidance for AI coding agents working on vibetrace.
 vibetrace is a local, open-source tool to observe and drive AI-assisted dev
 workflows: it reads the session files written by coding agents (Claude Code,
 then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
-cost, groups sessions by project, and (milestone 3 bis b, ADR 0004) launches
-and resumes sessions from the browser. Design notes (in French):
-`docs/besoin-fonctionnel.md`, `docs/architecture.md`; milestones and their
-status: `docs/roadmap.md`.
+cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
+and resumes sessions from the browser, and (milestone 5, ADRs 0006/0007)
+reads and validates workflow Templates versioned in a repository. Design
+notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
+milestones and their status: `docs/roadmap.md`.
 
 ## Conventions
 - Talk to the maintainer in French. Code, comments, commit messages and README stay in English.
@@ -44,10 +45,26 @@ status: `docs/roadmap.md`.
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =
   `resize`/`exit`; it also needs an `Origin` header, `403` without). Launching
   is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
-  kills every Terminal's process on shutdown. Every `/api` route needs the
-  access token (`vibetrace_token` cookie or `Authorization: Bearer`): `401`
-  without it, `403` for a foreign `Origin`/`Host`. It prints
+  kills every Terminal's process on shutdown. The two read-only Template
+  routes `GET /api/projects/{id}/templates` (`[{name, description,
+  step_count, errors}]`, invalid ones included, `[]` when none) and
+  `GET /api/projects/{id}/templates/{name}` (`{name, description, steps,
+  errors}`, `200` even when invalid; `404` for an unknown project, `none` or
+  an unlisted name) read `.vibetrace/workflows/` from the project root at
+  each request (no cache, no Archive table, no SSE event). Every `/api`
+  route needs the access token (`vibetrace_token` cookie or
+  `Authorization: Bearer`): `401` without it, `403` for a foreign
+  `Origin`/`Host`. It prints
   `listening on http://127.0.0.1:<port>/?token=<token>`: open that link once.
+- `cargo run -- template check [--project <dir>] [<file>]`: validate
+  workflow Templates (`.vibetrace/workflows/<name>.yaml`) and print every
+  error with its line. Without `<file>`, every template of the repository
+  (`--project <dir>`, else the nearest ancestor of the current directory
+  holding `.git`, a worktree's root included; skills are read from
+  `.agents/skills/` and `.claude/skills/` there); with `<file>`, only that
+  file (its stem is its name). Exit status: non-zero when any template is
+  invalid, when `<file>` does not exist or when no template is found.
+  `cargo test` checks this repository's `.vibetrace/workflows/feature.yaml`.
 - `cargo run -- token rotate`: replace the access token (file `token` in the
   data dir, next to the Archive). A running `serve` keeps the old token until
   restarted.
