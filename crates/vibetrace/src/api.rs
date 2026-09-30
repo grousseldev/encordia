@@ -6,8 +6,10 @@
 //! `spawn_blocking`). The only writes, `POST /api/projects` (declare) and
 //! `PATCH /api/projects/{project_id}` (hide), go through the writer
 //! thread's request channel ([`crate::writer::WriterRequest`]), never a
-//! connection of their own. `GET /api/events` streams every
-//! [`archive::SessionChange`] the writer thread publishes, as
+//! connection of their own. `GET /api/projects/{project_id}/templates`
+//! (and `.../{name}`) read the project's repository on disk at each
+//! request ([`crate::template`]), never the Archive. `GET /api/events`
+//! streams every [`archive::SessionChange`] the writer thread publishes, as
 //! Server-Sent Events, ending on the shared shutdown signal or when the
 //! broadcast channel closes. `Command::Serve` (`main.rs`) builds
 //! [`AppState`] and calls [`router`]; tests call the same function with
@@ -35,10 +37,12 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
+use vibetrace_core::workflow::{Step, TemplateError};
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
+use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
 use crate::writer::WriterRequest;
 
@@ -103,6 +107,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}",
             get(project_detail).patch(set_project_hidden),
+        )
+        .route("/api/projects/{project_id}/templates", get(list_templates))
+        .route(
+            "/api/projects/{project_id}/templates/{name}",
+            get(template_detail),
         )
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -544,6 +553,112 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
         Ok(archive::ProjectReadOutcome::NotFound) => {
             (StatusCode::NOT_FOUND, "unknown project").into_response()
         }
+        Err(response) => *response,
+    }
+}
+
+/// One row of `GET /api/projects/{project_id}/templates`: a template of
+/// the project's repository. An invalid one has no `step_count` and at
+/// least one error; its `description` is given when it could be read.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TemplateRow {
+    name: String,
+    description: Option<String>,
+    step_count: Option<u32>,
+    errors: Vec<TemplateError>,
+}
+
+impl From<&TemplateReport> for TemplateRow {
+    fn from(report: &TemplateReport) -> Self {
+        TemplateRow {
+            name: report.name.clone(),
+            description: report.description.clone(),
+            step_count: report
+                .result
+                .as_ref()
+                .ok()
+                .map(|template| template.steps.len() as u32),
+            errors: report.result.as_ref().err().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+/// Body of `GET /api/projects/{project_id}/templates/{name}`: the
+/// validated `steps` and no error, or no `steps` and the errors.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TemplateDetail {
+    name: String,
+    description: Option<String>,
+    steps: Option<Vec<Step>>,
+    errors: Vec<TemplateError>,
+}
+
+impl From<TemplateReport> for TemplateDetail {
+    fn from(report: TemplateReport) -> Self {
+        let (steps, errors) = match report.result {
+            Ok(template) => (Some(template.steps), Vec::new()),
+            Err(errors) => (None, errors),
+        };
+        TemplateDetail {
+            name: report.name,
+            description: report.description,
+            steps,
+            errors,
+        }
+    }
+}
+
+/// The templates of the project `project_id` names, read from its root on
+/// disk at each call ([`template::read_templates`]): empty when the root
+/// is gone or has none. `Err` is the response to send: `404` for "No
+/// project" (it has no repository) or an unknown or malformed id.
+async fn read_project_templates(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Vec<TemplateReport>, Box<Response>> {
+    let not_found = || Box::new((StatusCode::NOT_FOUND, "unknown project").into_response());
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(project_id) else {
+        return Err(not_found());
+    };
+    let root = match read_project_outcome(state, archive::ProjectKey::Id(id)).await? {
+        archive::ProjectReadOutcome::Found { project, .. } => project.root,
+        archive::ProjectReadOutcome::NotFound => return Err(not_found()),
+    };
+    let Some(root) = root else {
+        return Err(not_found());
+    };
+    run_blocking(move || template::read_templates(&PathBuf::from(root))).await
+}
+
+/// `GET /api/projects/{project_id}/templates`: the project's templates in
+/// name order, invalid ones included with their errors (`[]` when it has
+/// none or its root no longer exists); `404` as
+/// [`read_project_templates`]. A hidden project is served normally.
+async fn list_templates(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    match read_project_templates(&state, &project_id).await {
+        Ok(reports) => {
+            Json(reports.iter().map(TemplateRow::from).collect::<Vec<_>>()).into_response()
+        }
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/projects/{project_id}/templates/{name}`: one template with
+/// its steps, or its errors when invalid (still `200`). `404` as
+/// [`read_project_templates`], and for a `name` that is not in the
+/// listing: the name is only compared to the listed names, never joined
+/// to a path.
+async fn template_detail(
+    State(state): State<AppState>,
+    Path((project_id, name)): Path<(String, String)>,
+) -> Response {
+    match read_project_templates(&state, &project_id).await {
+        Ok(reports) => match reports.into_iter().find(|report| report.name == name) {
+            Some(report) => Json(TemplateDetail::from(report)).into_response(),
+            None => (StatusCode::NOT_FOUND, "unknown template").into_response(),
+        },
         Err(response) => *response,
     }
 }
@@ -1960,6 +2075,211 @@ mod tests {
         }
     }
 
+    /// `.vibetrace/workflows/` files of the template tests: a minimal
+    /// valid template, a valid one using every field and the skill the
+    /// repository has, one with errors whose description is readable, and
+    /// a file that is not a template. `a` and `a-b` pin the name order
+    /// (the stem's, not the file name's: `-` sorts before `.`).
+    const TEMPLATE_FILES: [(&str, &str); 4] = [
+        (
+            "c.yaml",
+            "version: 1\nsteps:\n  - id: only\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Go.\n",
+        ),
+        (
+            "a.yaml",
+            "version: 1\ndescription: Two steps\nsteps:\n  - id: one\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    prompt: Do it.\n  - id: two\n    needs: [one]\n    source: claude-code\n    model: m2\n    effort: xhigh\n    interactive: true\n    gate: true\n    skills: [grilling]\n    for_each: one\n    prompt: Do more.\n    deliverable: Done.\n",
+        ),
+        (
+            "a-b.yaml",
+            "version: 1\ndescription: Broken one\nsteps:\n  - id: x\n    skils: [grilling]\n",
+        ),
+        ("ignored.yml", "version: 1\n"),
+    ];
+
+    /// A project whose root is a temporary repository holding `files`
+    /// under `.vibetrace/workflows/` and the skill `grilling`; returns the
+    /// router, the project's id and the repository's root.
+    async fn templates_project(
+        temp: &tempfile::TempDir,
+        path: &Path,
+        files: &[(&str, &str)],
+    ) -> (Router, i64, PathBuf) {
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join(".agents/skills/grilling")).unwrap();
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "stub").unwrap();
+        std::fs::create_dir_all(repo.join(".vibetrace/workflows")).unwrap();
+        for (name, text) in files {
+            std::fs::write(repo.join(".vibetrace/workflows").join(name), text).unwrap();
+        }
+        Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let router = router(state_at(path, None));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+        (router, id, repo)
+    }
+
+    #[tokio::test]
+    async fn listing_templates_gives_every_yaml_file_in_name_order_with_its_errors() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let rows = body.as_array().unwrap();
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["a", "a-b", "c"]);
+        assert_eq!(
+            rows[0],
+            serde_json::json!({
+                "name": "a", "description": "Two steps", "step_count": 2, "errors": [],
+            })
+        );
+        // Invalid: no step count, its description still read, its errors
+        // with their line.
+        assert_eq!(rows[1]["description"], "Broken one");
+        assert_eq!(rows[1]["step_count"], Value::Null);
+        let errors = rows[1]["errors"].as_array().unwrap();
+        assert!(!errors.is_empty(), "{}", rows[1]);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error["line"] == 5
+                    && error["message"].as_str().unwrap().contains("skils")),
+            "{errors:?}"
+        );
+        assert_eq!(
+            rows[2],
+            serde_json::json!({
+                "name": "c", "description": null, "step_count": 1, "errors": [],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_project_without_templates_or_with_a_vanished_root_lists_none() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = templates_project(&temp, &path, &[]).await;
+        let uri = format!("/api/projects/{id}/templates");
+
+        let (status, body) = request(&router, &uri).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
+
+        std::fs::remove_dir_all(repo.join(".vibetrace")).unwrap();
+        let (status, body) = request(&router, &uri).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
+
+        std::fs::remove_dir_all(&repo).unwrap();
+        let (status, body) = request(&router, &uri).await;
+        assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
+    }
+
+    #[tokio::test]
+    async fn a_valid_template_detail_gives_its_steps_with_defaults_applied() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/a")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "name": "a",
+                "description": "Two steps",
+                "errors": [],
+                "steps": [
+                    {
+                        "id": "one", "source": "omp", "model": "m1", "effort": "low",
+                        "interactive": false, "gate": false, "skills": [], "needs": [],
+                        "for_each": null, "prompt": "Do it.", "deliverable": null,
+                    },
+                    {
+                        "id": "two", "source": "claude-code", "model": "m2", "effort": "xhigh",
+                        "interactive": true, "gate": true, "skills": ["grilling"],
+                        "needs": ["one"], "for_each": "one", "prompt": "Do more.",
+                        "deliverable": "Done.",
+                    },
+                ],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_template_detail_is_200_with_its_errors_and_no_steps() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/a-b")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "a-b");
+        assert_eq!(body["description"], "Broken one");
+        assert_eq!(body["steps"], Value::Null);
+        assert!(!body["errors"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn the_template_routes_are_404_for_an_unknown_project_none_and_an_unlisted_name() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        // A file a path join of the name could reach from the workflows
+        // directory.
+        std::fs::write(
+            repo.join(".vibetrace/secret.yaml"),
+            "version: 1\nsteps: []\n",
+        )
+        .unwrap();
+
+        for project in ["9999", "none", "abc"] {
+            for uri in [
+                format!("/api/projects/{project}/templates"),
+                format!("/api/projects/{project}/templates/a"),
+            ] {
+                let (status, _) = request(&router, &uri).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            }
+        }
+        for name in [
+            "nope",
+            "ignored",
+            "A",
+            "a.yaml",
+            "..",
+            "a%2Fb",
+            "..%2Fsecret",
+            "..%2F..%2Fsecret",
+            "%2E%2E%2Fsecret",
+        ] {
+            let (status, _) =
+                request(&router, &format!("/api/projects/{id}/templates/{name}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hidden_project_serves_its_templates_like_the_others() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE projects SET hidden = 1 WHERE id = ?1", [id])
+            .unwrap();
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.as_array().unwrap().len(), 3);
+    }
+
     #[tokio::test]
     async fn a_project_mixing_recorded_and_estimated_agents_costs_their_sum_as_estimated() {
         let (_temp, path) = temp_archive();
@@ -3315,7 +3635,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 14] = [
+    const API_ROUTES: [(&str, &str); 16] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -3330,6 +3650,8 @@ mod tests {
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
         ("PATCH", "/api/projects/1"),
+        ("GET", "/api/projects/1/templates"),
+        ("GET", "/api/projects/1/templates/some-template"),
     ];
 
     fn host() -> (&'static str, String) {
