@@ -39,6 +39,7 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     project: { id: 1, root: '/Users/demo/code/my-app', worktree: null },
     launched: false,
     name: null,
+    workflow: null,
     ...overrides,
   }
 }
@@ -160,6 +161,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     project: { id: 1, root: '/Users/demo/code/my-app', worktree: null },
     launched: true,
     name: null,
+    workflow: null,
     agent_costs: {},
     total_cost: { kind: 'recorded', usd: 0.25 },
     ...overrides,

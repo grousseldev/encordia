@@ -116,14 +116,14 @@ describe('queryKeysForEvent', () => {
     )
   })
 
-  it("touches only the changed project's Workflow list on a workflow-change with nothing open", () => {
+  it("touches the changed project's Workflow list and the session list on a workflow-change with nothing open", () => {
     const keys = queryKeysForEvent(
       { type: 'workflow-change', change: workflowChange({ project_id: 12 }) },
       null,
       null,
     )
 
-    expect(keys).toEqual([['workflows', 'list', 12]])
+    expect(keys).toEqual([['workflows', 'list', 12], ['sessions']])
   })
 
   it('touches the open Workflow page only when the change names it', () => {
@@ -142,11 +142,25 @@ describe('queryKeysForEvent', () => {
       5,
     )
 
-    expect(named).toEqual([
+    expect(named).toEqual([['workflows', 'list', 12], ['workflows', 'detail', 5], ['sessions']])
+    expect(other).toEqual([['workflows', 'list', 12], ['sessions']])
+  })
+
+  it("touches the open session page and the open project page on any workflow-change, since a step's session may just have been linked", () => {
+    const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+
+    const keys = queryKeysForEvent(
+      { type: 'workflow-change', change: workflowChange() },
+      openSession,
+      '12',
+    )
+
+    expect(keys).toEqual([
       ['workflows', 'list', 12],
-      ['workflows', 'detail', 5],
+      ['sessions'],
+      ['sessions', 'omp', 's1'],
+      ['projects', '12'],
     ])
-    expect(other).toEqual([['workflows', 'list', 12]])
   })
 
   it('touches the session list and the changed project\'s Terminal list on a terminal-change with nothing open', () => {
@@ -485,7 +499,7 @@ describe('invalidateForEvent, Workflows', () => {
     expect(queryClient.getQueryState(workflowKeys.detail(5))?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(workflowKeys.list(13))?.isInvalidated).toBe(false)
     expect(queryClient.getQueryState(workflowKeys.detail(6))?.isInvalidated).toBe(false)
-    expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(true)
   })
 
   it('invalidates every Workflow query on a resync and on a reconnection', () => {

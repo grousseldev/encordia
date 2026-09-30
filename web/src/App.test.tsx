@@ -19,12 +19,15 @@ function render(location: string, queryClient = new QueryClient()) {
 
 function sessionDetail(
   project: SessionDetail['project'],
-  launch: Pick<SessionDetail, 'launched' | 'name'> = { launched: false, name: null },
+  extra: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow'>> = {},
 ): SessionDetail {
   return {
     session: { id: 's1', source: 'oh-my-pi', cwd: '/Users/demo/code/my-app', agents: [], issues: [] },
     project,
-    ...launch,
+    launched: false,
+    name: null,
+    workflow: null,
+    ...extra,
     agent_costs: {},
     total_cost: { kind: 'recorded', usd: 0 },
   }
@@ -82,7 +85,7 @@ describe('App after a 401', () => {
 describe('the session page', () => {
   function renderSession(
     project: SessionDetail['project'],
-    launch?: Pick<SessionDetail, 'launched' | 'name'>,
+    launch?: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow'>>,
   ) {
     const queryClient = new QueryClient()
     queryClient.setQueryData(sessionKeys.detail('omp', 's1'), {
@@ -123,5 +126,18 @@ describe('the session page', () => {
     const markup = renderSession(null)
 
     expect(markup).not.toContain('launched')
+  })
+
+  it("links a step's session to its Workflow in the header", () => {
+    const markup = renderSession(null, {
+      workflow: { id: 7, name: 'Release run', step_id: 'implement' },
+    })
+
+    expect(markup).toContain('Workflow Release run · step implement')
+    expect(markup).toContain('href="/workflows/7"')
+  })
+
+  it('shows no Workflow link for a session no step ran', () => {
+    expect(renderSession(null)).not.toContain('Workflow')
   })
 })

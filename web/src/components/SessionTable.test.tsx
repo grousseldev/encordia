@@ -93,4 +93,23 @@ describe('SessionTable', () => {
 
     expect(markup).not.toContain('launched')
   })
+
+  it.each([true, false])(
+    "links a step's session to its Workflow (Project column %s)",
+    (showProject) => {
+      const markup = render(
+        [sessionRow({ workflow: { id: 7, name: 'Release run', step_id: 'implement' } })],
+        showProject,
+      )
+
+      expect(markup).toContain('Workflow Release run · step implement')
+      expect(markup).toContain('href="/workflows/7"')
+    },
+  )
+
+  it('shows no Workflow badge for a session no step ran', () => {
+    const markup = render([sessionRow()], true)
+
+    expect(markup).not.toContain('Workflow')
+  })
 })

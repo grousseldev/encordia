@@ -1572,6 +1572,9 @@ mod reads {
         /// The Session name given at launch or resume; `None` when the
         /// session is not launched or was launched with no name.
         pub name: Option<String>,
+        /// The step of a Workflow this session ran (spec #97); `None` for
+        /// every other session.
+        pub workflow: Option<SessionWorkflow>,
     }
 
     /// A session's project as its summary carries it: the `projects` row's
@@ -1582,6 +1585,41 @@ mod reads {
         pub id: i64,
         pub root: String,
         pub worktree: Option<String>,
+    }
+
+    /// The Workflow step a session served: what its badge shows.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionWorkflow {
+        pub id: i64,
+        pub name: String,
+        pub step_id: String,
+    }
+
+    /// The Workflow step that ran `(source, session_id)`, through the
+    /// `workflow_steps_by_session` index; `None` for a session no step
+    /// ran. Whether or not the session is archived. Should several steps
+    /// name the same session, the latest Workflow wins.
+    pub fn session_workflow(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionWorkflow>> {
+        conn.query_row(
+            "SELECT w.id, w.name, ws.step_id FROM workflow_steps ws
+             JOIN workflows w ON w.id = ws.workflow_id
+             WHERE ws.source = ?1 AND ws.session_id = ?2
+             ORDER BY w.id DESC, ws.step_id LIMIT 1",
+            params![source, session_id],
+            |row| {
+                Ok(SessionWorkflow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    step_id: row.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .context("reading the session's workflow step")
     }
 
     /// One project's summary (spec #63), computed at read time from the
@@ -1710,6 +1748,7 @@ mod reads {
         for (source, session_id, cwd) in sessions {
             let project = session_project(conn, &source, &session_id)?;
             let launch = session_launch(conn, &source, &session_id)?;
+            let workflow = session_workflow(conn, &source, &session_id)?;
             let agents = summary_agent_rows(conn, &source, &session_id)?;
             let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
             let mut session = build_session_summary(
@@ -1723,6 +1762,7 @@ mod reads {
             )?;
             // Joined here rather than passed to `build_session_summary`,
             // which already takes as many arguments as clippy allows.
+            session.summary.workflow = workflow;
             if let Some(launch) = launch {
                 session.summary.launched = true;
                 session.summary.name = launch.name;
@@ -2038,6 +2078,7 @@ mod reads {
                 project,
                 launched: false,
                 name: None,
+                workflow: None,
                 started_at,
                 ended_at,
                 main_agent_model,
@@ -2239,9 +2280,9 @@ mod reads {
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, StoredWorkflow, StoredWorkflowStep, list_projects,
-    list_sessions, list_workflows, open_read_only, read_project, read_session, read_workflow,
-    session_launch, session_project, session_resume_target,
+    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredWorkflow, StoredWorkflowStep,
+    list_projects, list_sessions, list_workflows, open_read_only, read_project, read_session,
+    read_workflow, session_launch, session_project, session_resume_target, session_workflow,
 };
 
 #[cfg(test)]
@@ -3563,6 +3604,7 @@ mod tests {
                 cwd: None,
                 launched: false,
                 name: None,
+                workflow: None,
                 started_at: None,
                 ended_at: None,
                 main_agent_model: None,

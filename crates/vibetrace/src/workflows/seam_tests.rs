@@ -829,6 +829,52 @@ async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_
 }
 
 #[tokio::test]
+async fn a_steps_session_carries_its_workflow_in_the_session_lists_and_detail() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.write_template(
+            "flow",
+            &template_of(&[
+                step_with("first", source, "Write.", ""),
+                step_with("second", source, "Split.", "needs: [first]"),
+            ]),
+        );
+        let id = setup.launch_ok(json!({ "name": "Release run" })).await;
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+
+        let (_, all) = setup.get("/api/sessions").await;
+        let (_, project) = setup
+            .get(&format!("/api/projects/{}", setup.project_id))
+            .await;
+        let lists = [
+            ("GET /api/sessions", &all),
+            ("project page", &project["sessions"]),
+        ];
+        for step in ["first", "second"] {
+            let session = &row(&detail, step)["session"];
+            let session_id = session["session_id"].as_str().unwrap();
+            let expected = json!({ "id": id, "name": "Release run", "step_id": step });
+
+            for (what, list) in lists {
+                let listed = list
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["session_id"] == session_id)
+                    .unwrap_or_else(|| panic!("{what} lacks {session_id}: {list}"));
+                assert_eq!(listed["workflow"], expected, "{source} {what} {step}");
+            }
+            let (status, archived) = setup
+                .get(&format!("/api/sessions/{source}/{session_id}"))
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(archived["workflow"], expected, "{source} detail {step}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn steps_that_do_not_need_each_other_run_together_and_a_step_needing_both_waits_for_them() {
     let setup = Setup::faked().await;
     let id = setup
