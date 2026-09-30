@@ -2,6 +2,7 @@
 import type { Cost } from "./Cost";
 import type { Session } from "./Session";
 import type { SessionProject } from "./SessionProject";
+import type { SessionWorkflow } from "./SessionWorkflow";
 
 /**
  * Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
@@ -22,6 +23,11 @@ launched: boolean,
  * The Session name, `null` when not launched or launched unnamed.
  */
 name: string | null, 
+/**
+ * The Workflow step this session ran, `null` for every other session.
+ * Same as [`SessionRow::workflow`].
+ */
+workflow: SessionWorkflow | null, 
 /**
  * Typed with optional values in TypeScript (spec #46): a front must
  * treat an agent missing from this map as an unknown cost.

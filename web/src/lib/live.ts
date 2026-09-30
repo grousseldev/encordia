@@ -53,8 +53,10 @@ export type LiveEvent =
  * Terminal list, the open Terminal when the change names it, and the open
  * session and project pages: a Terminal's new current session may have
  * become launched, and the event names no session (spec #72).
- * `workflow-change` touches the changed project's Workflow list and the
- * open Workflow page when the change names it, nothing else (spec #97).
+ * `workflow-change` touches the changed project's Workflow list, the open
+ * Workflow page when the change names it, the session list and the open
+ * session and project pages: a step's session may just have been linked to
+ * its Workflow, and the event names no session (spec #97).
  * `resync` and `reconnect` touch every query key the app ever holds: the
  * lists, every Terminal and Workflow query, and the open session and
  * project page if there are any.
@@ -66,20 +68,20 @@ export function queryKeysForEvent(
   openTerminalId: string | null = null,
   openWorkflowId: number | null = null,
 ): QueryKey[] {
+  const keys: QueryKey[] = []
   if (event.type === 'workflow-change') {
-    const workflowKeysTouched: QueryKey[] = [workflowKeys.list(event.change.project_id)]
+    keys.push(workflowKeys.list(event.change.project_id))
     if (openWorkflowId !== null && openWorkflowId === event.change.workflow_id) {
-      workflowKeysTouched.push(workflowKeys.detail(openWorkflowId))
+      keys.push(workflowKeys.detail(openWorkflowId))
     }
-    return workflowKeysTouched
   }
-  const keys: QueryKey[] = [sessionKeys.list()]
+  keys.push(sessionKeys.list())
   if (event.type === 'terminal-change') {
     keys.push(terminalKeys.list(event.change.project_id))
     if (openTerminalId !== null && openTerminalId === event.change.terminal_id) {
       keys.push(terminalKeys.detail(openTerminalId))
     }
-  } else {
+  } else if (event.type !== 'workflow-change') {
     keys.push(projectKeys.list())
     if (event.type !== 'session-change') keys.push(terminalKeys.all(), workflowKeys.all())
   }

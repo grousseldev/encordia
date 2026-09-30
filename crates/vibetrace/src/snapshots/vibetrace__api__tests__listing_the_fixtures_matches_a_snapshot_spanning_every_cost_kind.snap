@@ -25,6 +25,7 @@ expression: body
     cache_write: 2832914
     input: 1188
     output: 476991
+  workflow: ~
 - agent_count: 3
   cost:
     kind: estimated
@@ -48,6 +49,7 @@ expression: body
     cache_write: 116227
     input: 84
     output: 25484
+  workflow: ~
 - agent_count: 4
   cost:
     kind: recorded
@@ -71,6 +73,7 @@ expression: body
     cache_write: 300
     input: 89
     output: 310
+  workflow: ~
 - agent_count: 3
   cost:
     kind: estimated
@@ -94,3 +97,4 @@ expression: body
     cache_write: 4300
     input: 6540
     output: 605
+  workflow: ~

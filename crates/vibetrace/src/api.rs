@@ -249,6 +249,9 @@ struct SessionRow {
     /// The Session name given at launch or resume; `null` when the session
     /// is not launched or was launched unnamed.
     name: Option<String>,
+    /// The Workflow step this session ran (spec #97); `null` for every
+    /// other session.
+    workflow: Option<SessionWorkflow>,
 }
 
 impl From<SessionSummary> for SessionRow {
@@ -268,6 +271,7 @@ impl From<SessionSummary> for SessionRow {
             project: summary.project.map(SessionProject::from),
             launched: summary.launched,
             name: summary.name,
+            workflow: summary.workflow.map(SessionWorkflow::from),
         }
     }
 }
@@ -289,6 +293,26 @@ impl From<archive::SessionProject> for SessionProject {
             id: project.id,
             root: project.root,
             worktree: project.worktree,
+        }
+    }
+}
+
+/// The Workflow step a session ran, as the API serializes it: what the
+/// "Workflow <name> · step <id>" badge shows and links to.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionWorkflow {
+    id: i64,
+    name: String,
+    step_id: String,
+}
+
+impl From<archive::SessionWorkflow> for SessionWorkflow {
+    fn from(workflow: archive::SessionWorkflow) -> Self {
+        SessionWorkflow {
+            id: workflow.id,
+            name: workflow.name,
+            step_id: workflow.step_id,
         }
     }
 }
@@ -363,6 +387,9 @@ struct SessionDetail {
     launched: bool,
     /// The Session name, `null` when not launched or launched unnamed.
     name: Option<String>,
+    /// The Workflow step this session ran, `null` for every other session.
+    /// Same as [`SessionRow::workflow`].
+    workflow: Option<SessionWorkflow>,
     /// Typed with optional values in TypeScript (spec #46): a front must
     /// treat an agent missing from this map as an unknown cost.
     #[ts(type = "{ [key in string]?: Cost }")]
@@ -1589,18 +1616,20 @@ async fn stop_workflow(
 }
 
 /// A session as [`read_archived_session`] reads it: its re-parse, the
-/// project it is attached to and its Launched session row, if any.
+/// project it is attached to, its Launched session row and the Workflow
+/// step it ran, if any.
 type ArchivedSession = (
     Session,
     Option<archive::SessionProject>,
     Option<archive::LaunchedSession>,
+    Option<archive::SessionWorkflow>,
 );
 
 /// Reads one archived session for a request, as every per-session
 /// endpoint does: `{source}` resolved to its adapter by
 /// [`SourceAdapter::name`], a fresh read-only connection, [`run_blocking`],
-/// one re-parse of the session, the project it is attached to and its
-/// Launched session row.
+/// one re-parse of the session, the project it is attached to, its
+/// Launched session row and its Workflow step.
 /// `Err` is the response to send (boxed, as clippy asks for such a large
 /// `Err`): `404` for an unknown Source name or a session not archived
 /// under it, `500` on a read failure.
@@ -1615,17 +1644,18 @@ async fn read_archived_session(
         ));
     };
     let db_path = Arc::clone(&state.db_path);
-    let (outcome, project, launch) = run_blocking(move || {
+    let (outcome, project, launch, workflow) = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let outcome = archive::read_session(&conn, adapter, &session_id)?;
         let project = archive::session_project(&conn, adapter.name(), &session_id)?;
         let launch = archive::session_launch(&conn, adapter.name(), &session_id)?;
-        Ok((outcome, project, launch))
+        let workflow = archive::session_workflow(&conn, adapter.name(), &session_id)?;
+        Ok((outcome, project, launch, workflow))
     })
     .await?;
 
     match outcome {
-        SessionReadOutcome::Found(session) => Ok((session, project, launch)),
+        SessionReadOutcome::Found(session) => Ok((session, project, launch, workflow)),
         SessionReadOutcome::NotArchived => Err(Box::new(
             (StatusCode::NOT_FOUND, "session not archived").into_response(),
         )),
@@ -1639,7 +1669,7 @@ async fn session_detail(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
 ) -> Response {
-    let (mut session, project, launch) =
+    let (mut session, project, launch, workflow) =
         match read_archived_session(&state, &source, session_id).await {
             Ok(session) => session,
             Err(response) => return *response,
@@ -1678,6 +1708,7 @@ async fn session_detail(
         project: project.map(SessionProject::from),
         launched: launch.is_some(),
         name: launch.and_then(|launch| launch.name),
+        workflow: workflow.map(SessionWorkflow::from),
         agent_costs,
         total_cost,
     })
@@ -1694,7 +1725,7 @@ async fn agent_timeline(
     State(state): State<AppState>,
     Path((source, session_id, agent_id)): Path<(String, String, String)>,
 ) -> Response {
-    let (session, _project, _launch) =
+    let (session, _project, _launch, _workflow) =
         match read_archived_session(&state, &source, session_id).await {
             Ok(session) => session,
             Err(response) => return *response,
@@ -3039,6 +3070,74 @@ mod tests {
             .collect();
         assert_eq!(launched_rows.len(), 1);
         assert_eq!(launched_rows[0]["name"], "refactor");
+    }
+
+    #[tokio::test]
+    async fn only_the_session_a_workflow_step_ran_carries_its_workflow() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let ran = "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f";
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            let project_id: i64 = conn
+                .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+                .unwrap();
+            let id = archive::create_workflow(
+                &mut conn,
+                &archive::NewWorkflow {
+                    project_id,
+                    template_name: "flow".to_string(),
+                    template_text: String::new(),
+                    name: "Nightly".to_string(),
+                    cwd: "/tmp".to_string(),
+                    steps: ["plan", "build"]
+                        .map(|step_id| archive::NewWorkflowStep {
+                            step_id: step_id.to_string(),
+                            source: "omp".to_string(),
+                        })
+                        .to_vec(),
+                },
+                "2026-09-20T09:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+            // `plan` ran a session; `build` has none yet.
+            archive::update_workflow_step(
+                &mut conn,
+                &archive::StepUpdate {
+                    workflow_id: id,
+                    step_id: "plan".to_string(),
+                    status: vibetrace_core::execution::StepStatus::Running,
+                    session_id: Some(ran.to_string()),
+                    deliverable: None,
+                    failure: None,
+                    workflow_ends: false,
+                },
+                "2026-09-20T09:01:00Z".parse().unwrap(),
+            )
+            .unwrap();
+        }
+        let router = router(state_at(&path, None));
+
+        let (_, rows) = request(&router, "/api/sessions").await;
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let expected = if row["session_id"] == ran {
+                serde_json::json!({ "id": 1, "name": "Nightly", "step_id": "plan" })
+            } else {
+                Value::Null
+            };
+            assert_eq!(row["workflow"], expected, "{row}");
+        }
+
+        let (_, detail) = request(&router, &format!("/api/sessions/omp/{ran}")).await;
+        assert_eq!(detail["workflow"]["step_id"], "plan");
+        let (_, other) = request(
+            &router,
+            "/api/sessions/claude-code/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+        )
+        .await;
+        assert_eq!(other["workflow"], Value::Null);
     }
 
     /// A request with a JSON body (`content-type: application/json`) and

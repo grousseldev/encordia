@@ -14,6 +14,7 @@ import {
   sessionPath,
 } from '../lib/format'
 import { LaunchedMark } from './LaunchedMark'
+import { WorkflowBadge } from './WorkflowBadge'
 
 export interface SessionTableProps {
   rows: SessionRow[]
@@ -64,6 +65,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
                   </span>
                 )}
                 <LaunchedMark launched={row.launched} name={row.name} />
+                <WorkflowBadge workflow={row.workflow} />
                 {!showProject && badge}
               </td>
               {showProject && (
