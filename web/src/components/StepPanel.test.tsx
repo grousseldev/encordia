@@ -15,6 +15,8 @@ const step: Step = {
   for_each: 'tickets',
   prompt: 'Line one\n<script>alert("prompt")</script>',
   deliverable: '<b>bold</b> list',
+  permissions: 'default',
+  deliverables_from: ['tickets', 'branch'],
 }
 
 describe('StepPanel', () => {

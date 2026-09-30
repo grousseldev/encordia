@@ -1,0 +1,43 @@
+version: 1
+steps:
+  - id: first
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: side
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: second
+    needs: [first]
+    deliverables_from:
+      - first
+      - side
+      - ghost
+      - first
+      - second
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: third
+    needs: [second]
+    deliverables_from: first
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+  - id: fourth
+    needs: [second]
+    deliverables_from: [first, 7]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.

@@ -104,6 +104,7 @@ steps:
 
   - id: review
     needs: [implement]
+    deliverables_from: [implement, spec]
     source: omp
     model: claude-opus-5-5
     effort: high
@@ -122,6 +123,7 @@ steps:
 
   - id: pr
     needs: [review]
+    deliverables_from: [review, spec]
     source: omp
     model: claude-sonnet-5-5
     effort: high

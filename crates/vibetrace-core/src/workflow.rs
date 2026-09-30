@@ -39,6 +39,10 @@ pub struct Step {
     pub for_each: Option<String>,
     pub prompt: String,
     pub deliverable: Option<String>,
+    pub permissions: Permissions,
+    /// The steps whose deliverables this step receives: the listed ones,
+    /// or the direct `needs` when the template says nothing.
+    pub deliverables_from: Vec<String>,
 }
 
 /// The Source a step runs on, named like the CLI's `--source`. Its own
@@ -77,6 +81,24 @@ const EFFORTS: [(&str, Effort); 5] = [
     ("max", Effort::Max),
 ];
 
+/// How freely a step may act without asking, mapped to each Source's own
+/// permission setting when the step runs (ADR 0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Permissions {
+    /// No permission flag: the Source's own settings apply.
+    Default,
+    Edits,
+    All,
+}
+
+const PERMISSIONS: [(&str, Permissions); 3] = [
+    ("default", Permissions::Default),
+    ("edits", Permissions::Edits),
+    ("all", Permissions::All),
+];
+
 /// One problem found in a template: `line` is 1-based, `None` when the
 /// error belongs to no line (a missing top-level key, say).
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, ts_rs::TS)]
@@ -88,7 +110,7 @@ pub struct TemplateError {
 }
 
 const TOP_LEVEL_KEYS: [&str; 3] = ["version", "description", "steps"];
-const STEP_KEYS: [&str; 11] = [
+const STEP_KEYS: [&str; 13] = [
     "id",
     "source",
     "model",
@@ -100,6 +122,8 @@ const STEP_KEYS: [&str; 11] = [
     "gate",
     "for_each",
     "deliverable",
+    "permissions",
+    "deliverables_from",
 ];
 
 /// The step id rule, as error messages state it. Template names follow it
@@ -322,6 +346,8 @@ struct Refs {
     needs: Vec<Located>,
     skills: Vec<Located>,
     for_each: Option<Located>,
+    /// `None` when the key is absent (the step's direct `needs` apply).
+    deliverables_from: Option<Vec<Located>>,
 }
 
 /// What the cross-step checks need to know of one entry of `steps`.
@@ -488,9 +514,9 @@ impl Checker {
         let id = self
             .required_text(entries, "id", &scope)
             .filter(|id| self.check_id(id, entries, &scope));
-        let source = self.choice(entries, "source", &SOURCES, &scope);
+        let source = self.choice(entries, "source", &SOURCES, None, &scope);
         let model = self.required_text(entries, "model", &scope);
-        let effort = self.choice(entries, "effort", &EFFORTS, &scope);
+        let effort = self.choice(entries, "effort", &EFFORTS, None, &scope);
         let interactive = self.boolean(entries, "interactive", None, &scope);
         let prompt = self.required_text(entries, "prompt", &scope);
         let skills = self.list(entries, "skills", &scope);
@@ -498,6 +524,18 @@ impl Checker {
         let gate = self.boolean(entries, "gate", Some(false), &scope);
         let for_each = self.optional_text(entries, "for_each", &scope);
         let deliverable = self.optional_text(entries, "deliverable", &scope);
+        let permissions = self.choice(
+            entries,
+            "permissions",
+            &PERMISSIONS,
+            Some(Permissions::Default),
+            &scope,
+        );
+        // `Some(None)`: absent, the direct `needs` (resolved below).
+        let deliverables_from = match find(entries, "deliverables_from") {
+            Some(_) => self.list(entries, "deliverables_from", &scope).map(Some),
+            None => Some(None),
+        };
 
         let for_each_line = find(entries, "for_each").and_then(|e| line_of(&e.value.referenced));
         let step = match (
@@ -512,6 +550,8 @@ impl Checker {
             for_each,
             prompt,
             deliverable,
+            permissions,
+            deliverables_from,
         ) {
             (
                 Some(id),
@@ -525,6 +565,8 @@ impl Checker {
                 Some(for_each),
                 Some(prompt),
                 Some(deliverable),
+                Some(permissions),
+                Some(deliverables_from),
             ) => {
                 let names = |located: &[Located]| -> Vec<String> {
                     located.iter().map(|item| item.name.clone()).collect()
@@ -541,6 +583,11 @@ impl Checker {
                     for_each: for_each.clone(),
                     prompt,
                     deliverable,
+                    permissions,
+                    deliverables_from: match &deliverables_from {
+                        Some(listed) => names(listed),
+                        None => names(&needs),
+                    },
                 };
                 let refs = Refs {
                     needs,
@@ -549,6 +596,7 @@ impl Checker {
                         name,
                         line: for_each_line,
                     }),
+                    deliverables_from,
                 };
                 Some((step, refs))
             }
@@ -641,17 +689,21 @@ impl Checker {
         }
     }
 
-    /// A required key whose value is one of `accepted`'s names.
+    /// A key whose value is one of `accepted`'s names. `default` is what
+    /// an absent key means; `None` makes the key required.
     fn choice<T: Copy>(
         &mut self,
         entries: &[Entry],
         key: &str,
         accepted: &[(&str, T)],
+        default: Option<T>,
         scope: &Scope,
     ) -> Option<T> {
         let Some(entry) = find(entries, key) else {
-            self.missing(key, scope);
-            return None;
+            if default.is_none() {
+                self.missing(key, scope);
+            }
+            return default;
         };
         let names: Vec<&str> = accepted.iter().map(|(name, _)| *name).collect();
         let Node::Str(text) = &entry.value.value else {
@@ -741,10 +793,25 @@ impl Checker {
     }
 }
 
+/// Every step `id` depends on, directly or through other steps' `needs`.
+/// A cycle is tolerated (it is reported elsewhere): `id` itself is an
+/// ancestor only when a cycle leads back to it.
+fn ancestors_of(id: &str, needs_of: &HashMap<String, Vec<String>>) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut pending: Vec<String> = needs_of.get(id).cloned().unwrap_or_default();
+    while let Some(next) = pending.pop() {
+        if found.insert(next.clone()) {
+            pending.extend(needs_of.get(&next).cloned().unwrap_or_default());
+        }
+    }
+    found
+}
+
 impl Checker {
     /// The checks that need the other steps or the repository's skills:
-    /// duplicate ids, unknown or repeated names in `needs`, `for_each` and
-    /// `skills`, `for_each` missing from `needs`.
+    /// duplicate ids, unknown or repeated names in `needs`, `for_each`,
+    /// `skills` and `deliverables_from`, `for_each` missing from `needs`,
+    /// a `deliverables_from` step that is not an ancestor.
     fn references(&mut self, steps: &[Parsed], skills: &HashSet<String>) {
         let mut ids: HashMap<String, Option<u32>> = HashMap::new();
         for parsed in steps {
@@ -765,6 +832,14 @@ impl Checker {
                 }
             }
         }
+
+        // The `needs` of the steps that parsed, for the ancestors of a
+        // step (`deliverables_from`).
+        let needs_of: HashMap<String, Vec<String>> = steps
+            .iter()
+            .filter_map(|parsed| parsed.step.as_ref())
+            .map(|(step, _)| (step.id.clone(), step.needs.clone()))
+            .collect();
 
         for parsed in steps {
             let Some((step, refs)) = &parsed.step else {
@@ -807,6 +882,38 @@ impl Checker {
                             for_each.name
                         ),
                     );
+                }
+            }
+
+            if let Some(deliverables) = &refs.deliverables_from {
+                let ancestors = ancestors_of(&step.id, &needs_of);
+                let mut seen = HashSet::new();
+                for entry in deliverables {
+                    if !seen.insert(entry.name.clone()) {
+                        self.error(
+                            entry.line,
+                            format!(
+                                "{label}: \"deliverables_from\" lists {:?} twice",
+                                entry.name
+                            ),
+                        );
+                    } else if !ids.contains_key(&entry.name) {
+                        self.error(
+                            entry.line,
+                            format!(
+                                "{label}: \"deliverables_from\" names {:?}, which is not a step",
+                                entry.name
+                            ),
+                        );
+                    } else if !ancestors.contains(&entry.name) {
+                        self.error(
+                            entry.line,
+                            format!(
+                                "{label}: \"deliverables_from\" names {:?}, which is not a step this step depends on",
+                                entry.name
+                            ),
+                        );
+                    }
                 }
             }
 
@@ -1127,7 +1234,161 @@ steps:
                 for_each: None,
                 prompt: "Do it.".to_string(),
                 deliverable: None,
+                permissions: Permissions::Default,
+                deliverables_from: Vec::new(),
             }]
+        );
+    }
+
+    fn only_step_of(text: &str) -> Step {
+        let template = check(text, &HashSet::new()).unwrap();
+        template.steps.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn permissions_default_when_absent_and_each_accepted_value_is_read() {
+        assert_eq!(
+            only_step_of(&template_of(&[step("a", "")])).permissions,
+            Permissions::Default
+        );
+        for (name, expected) in [
+            ("default", Permissions::Default),
+            ("edits", Permissions::Edits),
+            ("all", Permissions::All),
+        ] {
+            let text = template_of(&[step("a", &format!("permissions: {name}"))]);
+            assert_eq!(only_step_of(&text).permissions, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_non_string_permissions_lists_the_accepted_values() {
+        let text = template_of(&[
+            step("a", "permissions: root"),
+            step("b", "permissions: 3"),
+            step("c", "permissions: [all]"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec![
+                "4: step \"a\": unknown permissions \"root\", expected one of default, edits, all",
+                "11: step \"b\": \"permissions\" must be one of default, edits, all, found the number 3",
+                "18: step \"c\": \"permissions\" must be one of default, edits, all, found a list",
+            ]
+        );
+    }
+
+    #[test]
+    fn deliverables_from_defaults_to_the_direct_needs() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]"),
+            step("c", "needs: [b, a]"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[0].deliverables_from, Vec::<String>::new());
+        assert_eq!(template.steps[1].deliverables_from, vec!["a"]);
+        assert_eq!(template.steps[2].deliverables_from, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn an_empty_deliverables_from_means_no_deliverable_even_with_needs() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]\ndeliverables_from: []"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[1].needs, vec!["a"]);
+        assert_eq!(template.steps[1].deliverables_from, Vec::<String>::new());
+    }
+
+    #[test]
+    fn deliverables_from_accepts_an_ancestor_through_several_needs() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]"),
+            step("c", "needs: [b]"),
+            step("d", "needs: [c]\ndeliverables_from: [c, a]"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[3].deliverables_from, vec!["c", "a"]);
+    }
+
+    #[test]
+    fn deliverables_from_rejects_a_step_that_is_not_an_ancestor_at_its_own_line() {
+        // `side` exists but `b` does not depend on it; a step is no
+        // ancestor of itself; a descendant is not one either.
+        let text = template_of(&[
+            step("a", ""),
+            step("side", ""),
+            step(
+                "b",
+                "needs: [a]\ndeliverables_from:\n  - a\n  - side\n  - b\n  - c",
+            ),
+            step("c", "needs: [b]"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec![
+                "19: step \"b\": \"deliverables_from\" names \"side\", which is not a step this step depends on",
+                "20: step \"b\": \"deliverables_from\" names \"b\", which is not a step this step depends on",
+                "21: step \"b\": \"deliverables_from\" names \"c\", which is not a step this step depends on",
+            ]
+        );
+    }
+
+    #[test]
+    fn deliverables_from_rejects_an_unknown_step_with_its_own_message() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]\ndeliverables_from: [ghost]"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec!["11: step \"b\": \"deliverables_from\" names \"ghost\", which is not a step"]
+        );
+    }
+
+    #[test]
+    fn deliverables_from_rejects_the_same_step_twice_at_the_second_entry() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]\ndeliverables_from:\n  - a\n  - a"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec!["13: step \"b\": \"deliverables_from\" lists \"a\" twice"]
+        );
+    }
+
+    #[test]
+    fn deliverables_from_must_be_a_list_of_strings() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]\ndeliverables_from: a"),
+            step("c", "needs: [a]\ndeliverables_from: [7]"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].contains("\"deliverables_from\" must be a list, found the string \"a\""),
+            "{found:?}"
+        );
+        assert!(
+            found[1].contains("\"deliverables_from\" must hold strings, found the number 7"),
+            "{found:?}"
         );
     }
 }

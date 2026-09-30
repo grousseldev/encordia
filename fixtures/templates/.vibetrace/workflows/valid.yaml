@@ -35,6 +35,7 @@ steps:
     effort: low
     interactive: false
     prompt: Create the feature branch.
+    permissions: all
   - id: implement
     needs: [tickets, branch]
     for_each: tickets
@@ -43,4 +44,6 @@ steps:
     effort: high
     interactive: false
     gate: true
+    permissions: edits
+    deliverables_from: [tickets, spec]
     prompt: Implement one ticket.
