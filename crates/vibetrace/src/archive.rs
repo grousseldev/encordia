@@ -1410,6 +1410,97 @@ pub fn update_workflow_step(
     Ok(())
 }
 
+/// A Workflow [`stop_workflows_in_progress`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedWorkflow {
+    pub workflow_id: i64,
+    pub project_id: i64,
+}
+
+/// Records the stop of Workflow `workflow_id` at `now`, in one
+/// transaction: its `running` and `waiting` steps become `stopped` (their
+/// end date is `now`), `pending` and finished ones stay as they are, and
+/// the Workflow gets `reason` and its end date, each only when it has none
+/// yet. An error when there is no such Workflow. Written by the writer
+/// thread only; user data, like [`create_workflow`].
+pub fn stop_workflow(
+    conn: &mut Connection,
+    workflow_id: i64,
+    reason: StopReason,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("starting the workflow stop transaction")?;
+    if !stop_in(&tx, workflow_id, reason, &now.to_rfc3339())? {
+        anyhow::bail!("there is no workflow {workflow_id}");
+    }
+    tx.commit().context("committing the workflow stop")
+}
+
+/// Stops, as [`stop_workflow`] does with reason `serve`, every Workflow
+/// that is still in progress: no stop reason and no end date, so one a
+/// previous `serve` left behind (a crash included), whether it had a
+/// running step, only a waiting gate, or nothing started yet. Returns
+/// them.
+pub fn stop_workflows_in_progress(
+    conn: &mut Connection,
+    now: DateTime<Utc>,
+) -> Result<Vec<StoppedWorkflow>> {
+    let now = now.to_rfc3339();
+    let tx = conn
+        .transaction()
+        .context("starting the workflow stop transaction")?;
+    let stopped = {
+        let mut statement = tx
+            .prepare(
+                "SELECT id, project_id FROM workflows
+                 WHERE stop_reason IS NULL AND ended_at IS NULL ORDER BY id",
+            )
+            .context("preparing the read of the workflows in progress")?;
+        statement
+            .query_map([], |row| {
+                Ok(StoppedWorkflow {
+                    workflow_id: row.get(0)?,
+                    project_id: row.get(1)?,
+                })
+            })
+            .context("reading the workflows in progress")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading a workflow in progress")?
+    };
+    for workflow in &stopped {
+        stop_in(&tx, workflow.workflow_id, StopReason::Serve, &now)?;
+    }
+    tx.commit().context("committing the workflow stops")?;
+    Ok(stopped)
+}
+
+/// The writes of a stop inside `tx`; `false` when the Workflow is unknown.
+fn stop_in(tx: &Transaction, workflow_id: i64, reason: StopReason, now: &str) -> Result<bool> {
+    tx.execute(
+        "UPDATE workflow_steps SET status = ?2, ended_at = ?3
+         WHERE workflow_id = ?1 AND status IN (?4, ?5)",
+        params![
+            workflow_id,
+            StepStatus::Stopped.as_str(),
+            now,
+            StepStatus::Running.as_str(),
+            StepStatus::Waiting.as_str()
+        ],
+    )
+    .context("stopping the steps of the workflow")?;
+    let changed = tx
+        .execute(
+            "UPDATE workflows
+             SET stop_reason = COALESCE(stop_reason, ?2), ended_at = COALESCE(ended_at, ?3)
+             WHERE id = ?1",
+            params![workflow_id, reason.as_str(), now],
+        )
+        .context("stopping the workflow")?;
+    Ok(changed > 0)
+}
+
 /// Test helper: [`record_launched_session`] at a fixed `launched_at`.
 #[cfg(test)]
 pub(crate) fn insert_launched_session(

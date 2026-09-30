@@ -14,6 +14,7 @@ import {
   launchWorkflow,
   resumeTerminal,
   setProjectHidden,
+  stopWorkflow,
 } from './api'
 import { isUnauthorized, resetUnauthorized, UnauthorizedError } from './auth'
 
@@ -55,6 +56,7 @@ describe('a 401 from any API call', () => {
     ['fetchWorkflows', () => fetchWorkflows(12)],
     ['fetchWorkflow', () => fetchWorkflow(7)],
     ['launchWorkflow', () => launchWorkflow({ projectId: 12, template: 'feature', cwd: '/x' })],
+    ['stopWorkflow', () => stopWorkflow(7)],
   ]
 
   it.each(calls)(
@@ -282,6 +284,31 @@ describe('launchWorkflow', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(launchWorkflow(request)).rejects.toThrow('500')
+  })
+})
+
+describe('stopWorkflow', () => {
+  it('posts the stop and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await stopWorkflow(7)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/workflows/7/stop')
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([404, 409])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('the workflow is not running', { status }))
+
+    expect(await stopWorkflow(7)).toEqual({ ok: false, message: 'the workflow is not running' })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(stopWorkflow(7)).rejects.toThrow('500')
   })
 })
 

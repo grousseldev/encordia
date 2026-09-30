@@ -89,6 +89,18 @@ pub enum WriterRequest {
         update: archive::StepUpdate,
         reply: Sender<Result<()>>,
     },
+    /// Record the stop of a Workflow ([`archive::stop_workflow`], at now).
+    StopWorkflow {
+        workflow_id: i64,
+        reason: vibetrace_core::execution::StopReason,
+        reply: Sender<Result<()>>,
+    },
+    /// Stop every Workflow a previous `serve` left in progress
+    /// ([`archive::stop_workflows_in_progress`], at now); the reply is the
+    /// Workflows it stopped.
+    StopWorkflowsInProgress {
+        reply: Sender<Result<Vec<archive::StoppedWorkflow>>>,
+    },
     /// Re-index every watched Source now, as a [`WriterRequest::Batch`]
     /// touching each of their roots would; answered once it is done, so
     /// whatever a Source wrote before the request is in the Archive then.
@@ -207,6 +219,24 @@ pub fn spawn(
                     let _ = reply.send(archive::update_workflow_step(
                         &mut conn,
                         &update,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::StopWorkflow {
+                    workflow_id,
+                    reason,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::stop_workflow(
+                        &mut conn,
+                        workflow_id,
+                        reason,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::StopWorkflowsInProgress { reply } => {
+                    let _ = reply.send(archive::stop_workflows_in_progress(
+                        &mut conn,
                         chrono::Utc::now(),
                     ));
                 }

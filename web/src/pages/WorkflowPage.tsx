@@ -1,8 +1,9 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
-// header, then the frozen template's step graph with each step's status and
-// a side panel for the step `?step=<id>` selects, where a `waiting` step is
-// approved or refused. An unknown or malformed id shows "workflow not
-// found". Live: `workflow-change` refetches it (`live.ts`).
+// header (with its Stop button), then the frozen template's step graph with
+// each step's status and a side panel for the step `?step=<id>` selects,
+// where a `waiting` step is approved or refused. An unknown or malformed
+// id shows "workflow not found". Live: `workflow-change` refetches it
+// (`live.ts`).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
@@ -14,6 +15,7 @@ import {
   fetchProjectDetail,
   fetchWorkflow,
   projectKeys,
+  stopWorkflow,
   workflowKeys,
 } from '../lib/api'
 import { formatProject } from '../lib/format'
@@ -44,6 +46,12 @@ export function WorkflowPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
   })
   const resetDecision = decide.reset
+  // Refetched whatever the server said: a `409` means the Workflow is over
+  // already, and the detail shows how.
+  const stop = useMutation({
+    mutationFn: stopWorkflow,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
+  })
 
   const selectStep = useCallback(
     (stepId: string | null) => {
@@ -78,12 +86,19 @@ export function WorkflowPage() {
   let decisionError: string | null = null
   if (decide.data?.ok === false) decisionError = decide.data.message
   else if (decide.isError) decisionError = 'Could not send the decision. Try again.'
+  let stopError: string | null = null
+  if (stop.data?.ok === false) stopError = stop.data.message
+  else if (stop.isError) stopError = 'Could not stop the workflow. Try again.'
   const projectLabel =
     project.data?.found === true ? formatProject(project.data.detail.project.root) : 'Project'
 
   return (
     <div className="flex h-full flex-col">
-      <WorkflowHeader workflow={detail} projectLabel={projectLabel} />
+      <WorkflowHeader
+        workflow={detail}
+        projectLabel={projectLabel}
+        stop={{ pending: stop.isPending, error: stopError, onStop: () => stop.mutate(detail.id) }}
+      />
       <WorkflowGraphView
         graphKey={`workflow/${detail.id}`}
         steps={detail.steps}

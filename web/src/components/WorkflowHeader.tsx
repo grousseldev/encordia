@@ -1,6 +1,7 @@
 // The Workflow page's header (milestone 6, spec #97): project link, name,
 // template (a link to its page), directory, status (with the stop reason
-// when stopped) and dates.
+// when stopped), dates, and a Stop button while the Workflow is running
+// or waiting.
 
 import { Link } from 'react-router'
 import type { StopReason } from '../bindings/StopReason'
@@ -18,9 +19,13 @@ export interface WorkflowHeaderProps {
   /** The project's name for the link back (the page knows it once the
    * project is loaded). */
   projectLabel: string
+  /** The Stop request: on its way, the server's message for a stop it
+   * refused (the Workflow is over already), and the click. */
+  stop: { pending: boolean; error: string | null; onStop: () => void }
 }
 
-export function WorkflowHeader({ workflow, projectLabel }: WorkflowHeaderProps) {
+export function WorkflowHeader({ workflow, projectLabel, stop }: WorkflowHeaderProps) {
+  const stoppable = workflow.status === 'running' || workflow.status === 'waiting'
   return (
     <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
       <div className="flex flex-wrap items-baseline gap-4">
@@ -31,6 +36,21 @@ export function WorkflowHeader({ workflow, projectLabel }: WorkflowHeaderProps) 
         <StatusBadge status={workflow.status} />
         {workflow.stop_reason !== null && (
           <span className="text-sm text-neutral-600">{STOP_REASONS[workflow.stop_reason]}</span>
+        )}
+        {stoppable && (
+          <button
+            type="button"
+            onClick={stop.onStop}
+            disabled={stop.pending}
+            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          >
+            Stop
+          </button>
+        )}
+        {stop.error !== null && (
+          <span role="alert" className="text-sm text-red-600">
+            {stop.error}
+          </span>
         )}
       </div>
       <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">

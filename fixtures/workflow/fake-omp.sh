@@ -19,6 +19,9 @@
 #   FAKE_DRAFT      write the session with the Reply "early draft", wait two
 #                   seconds (long enough for the watch to index it), then
 #                   write the final one and exit at once
+#   FAKE_HANG       after the session line, record the pid in $FAKE_PIDS and
+#                   wait a minute (hang_if_asked in common.sh)
+#   FAKE_STUBBORN   like FAKE_HANG, ignoring SIGTERM
 FAKE_NAME=fake-omp
 . "$(dirname "$0")/common.sh"
 
@@ -69,6 +72,7 @@ printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-09-20T10:00:00
 echo '{"type":"agent_start"}'
 has_marker FAKE_NO_FILE && exit 0
 has_marker FAKE_SLEEP && sleep 1
+hang_if_asked
 
 dir="$FAKE_ROOT/-fake-project"
 mkdir -p "$dir"
