@@ -675,6 +675,98 @@ async fn an_oh_my_pi_launch_records_no_launched_session() {
     assert_eq!(count, 0);
 }
 
+/// Archives a session of the project in the project root, as indexing
+/// would have.
+fn archive_session(server: &Server, source: &str, session_id: &str) {
+    let conn = Connection::open(&server.db_path).unwrap();
+    conn.execute(
+        "INSERT INTO sessions (source, session_id, cwd) VALUES (?1, ?2, ?3)",
+        rusqlite::params![source, session_id, server.project_root],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO session_projects (source, session_id, project_id, worktree)
+         VALUES (?1, ?2, ?3, NULL)",
+        rusqlite::params![source, session_id, server.project_id],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_resume_runs_each_sources_resume_command_and_records_the_session() {
+    let program = fixture_script("args-and-cat.sh");
+    let server = Server::start(&program, &program).await;
+    archive_session(&server, "claude-code", "claude-sid");
+    archive_session(&server, "omp", "omp-sid");
+
+    let (status, body) = server
+        .post(
+            "/api/terminals",
+            json!({
+                "resume": { "source": "claude-code", "session_id": "claude-sid" },
+                "model": "opus[1m]",
+                "name": "back again",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut ws = server.connect(body["terminal_id"].as_str().unwrap()).await;
+    let output = read_until(&mut ws, "arg:back again").await;
+    assert!(
+        output.contains("arg:--resume\r\narg:claude-sid\r\narg:--model\r\narg:opus[1m]\r\narg:--name\r\narg:back again\r\n"),
+        "{output:?}"
+    );
+
+    let (status, body) = server
+        .post(
+            "/api/terminals",
+            json!({
+                "resume": { "source": "omp", "session_id": "omp-sid" },
+                "model": "opus",
+                "name": "not passed to oh-my-pi",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["terminal_id"].as_str().unwrap().to_string();
+    let mut ws = server.connect(&id).await;
+    let output = read_until(&mut ws, "arg:opus").await;
+    assert!(
+        output.contains("arg:--resume=omp-sid\r\narg:--model\r\narg:opus\r\n"),
+        "{output:?}"
+    );
+    assert!(!output.contains("not passed"), "{output:?}");
+
+    let conn = Connection::open(&server.db_path).unwrap();
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = conn
+        .prepare(
+            "SELECT source, session_id, requested_model, name FROM launched_sessions ORDER BY source",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "claude-code".to_string(),
+                "claude-sid".to_string(),
+                Some("opus[1m]".to_string()),
+                Some("back again".to_string())
+            ),
+            (
+                "omp".to_string(),
+                "omp-sid".to_string(),
+                Some("opus".to_string()),
+                // The name is stored whichever Source: the UI shows it.
+                Some("not passed to oh-my-pi".to_string())
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_upgrade_needs_the_token_a_matching_origin_and_host() {
     let server = Server::start("/bin/cat", "/bin/cat").await;

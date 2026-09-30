@@ -1381,6 +1381,39 @@ mod reads {
         .context("reading the session's launched row")
     }
 
+    /// What resuming an archived session needs: the working directory it
+    /// recorded and the project it is attached to (either may be missing).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ResumeTarget {
+        pub cwd: Option<String>,
+        pub project_id: Option<i64>,
+    }
+
+    /// The [`ResumeTarget`] of an archived session, from its derived
+    /// `sessions` row alone (no re-parse); `None` when no session with
+    /// that Source and id is archived.
+    pub fn session_resume_target(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Option<ResumeTarget>> {
+        conn.query_row(
+            "SELECT s.cwd, sp.project_id FROM sessions s
+             LEFT JOIN session_projects sp
+               ON sp.source = s.source AND sp.session_id = s.session_id
+             WHERE s.source = ?1 AND s.session_id = ?2",
+            params![source, session_id],
+            |row| {
+                Ok(ResumeTarget {
+                    cwd: row.get(0)?,
+                    project_id: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .context("reading the session's resume target")
+    }
+
     /// A session summary next to the cost of each of its agents: what a
     /// project's total cost is computed from (the core's session total
     /// rule applied to every agent of every session of the project).
@@ -1790,7 +1823,7 @@ mod reads {
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, list_projects, list_sessions, open_read_only, read_project,
-    read_session, session_launch, session_project,
+    read_session, session_launch, session_project, session_resume_target,
 };
 
 #[cfg(test)]

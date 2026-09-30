@@ -114,6 +114,36 @@ pub fn omp_launch_args(model: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Claude Code's arguments to resume a session: `--resume <id>` (the same
+/// session, never a fork), then `--model` and `--name` when given.
+pub fn claude_resume_args(
+    session_id: &str,
+    model: Option<&str>,
+    name: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["--resume".to_string(), session_id.to_string()];
+    if let Some(model) = model {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    if let Some(name) = name {
+        args.push("--name".to_string());
+        args.push(name.to_string());
+    }
+    args
+}
+
+/// oh-my-pi's arguments to resume a session: `--resume=<id>`, then
+/// `--model` when given. It has no flag for a name.
+pub fn omp_resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec![format!("--resume={session_id}")];
+    if let Some(model) = model {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    args
+}
+
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0u8; N];
     getrandom::getrandom(&mut bytes)
@@ -202,6 +232,26 @@ pub struct Launched {
     pub session_id: Option<String>,
 }
 
+/// What to resume: session `session_id` of `source`, in the directory
+/// `cwd` it recorded, for its project `project_id`; the model and Session
+/// name already validated like a launch's.
+pub struct ResumeRequest {
+    pub project_id: i64,
+    pub source: Source,
+    pub cwd: PathBuf,
+    pub session_id: String,
+    pub model: Option<String>,
+    pub name: Option<String>,
+}
+
+/// The Terminal a resume ended up with. `already_running` is set when the
+/// session is the current session of a running Terminal: nothing was
+/// started and `terminal_id` is that Terminal's.
+pub struct Resumed {
+    pub terminal_id: String,
+    pub already_running: bool,
+}
+
 /// Why a launch did not start a Terminal.
 #[derive(Debug)]
 pub enum LaunchError {
@@ -263,6 +313,10 @@ enum Request {
     Launch {
         request: LaunchRequest,
         reply: oneshot::Sender<std::result::Result<Launched, LaunchError>>,
+    },
+    Resume {
+        request: ResumeRequest,
+        reply: oneshot::Sender<std::result::Result<Resumed, LaunchError>>,
     },
     Attach {
         terminal_id: String,
@@ -402,6 +456,20 @@ impl Terminals {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Launch { request, reply })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())?
+    }
+
+    /// Resumes a session in a new Terminal, unless it is the current
+    /// session of a running one (the check and the start are one step of
+    /// the manager thread, so two resumes never start it twice).
+    pub async fn resume(
+        &self,
+        request: ResumeRequest,
+    ) -> std::result::Result<Resumed, LaunchError> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Resume { request, reply })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())?
     }
@@ -556,6 +624,9 @@ impl Manager {
                 Request::Launch { request, reply } => {
                     let _ = reply.send(self.launch(request));
                 }
+                Request::Resume { request, reply } => {
+                    let _ = reply.send(self.resume(request));
+                }
                 Request::Attach { terminal_id, reply } => {
                     let _ = reply.send(self.attach(&terminal_id));
                 }
@@ -625,15 +696,6 @@ impl Manager {
     }
 
     fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Launched, LaunchError> {
-        let program_name = match request.source {
-            Source::ClaudeCode => &self.config.claude_program,
-            Source::Omp => &self.config.omp_program,
-        };
-        let program = find_program(program_name, std::env::var_os("PATH"))
-            .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;
-        if !request.cwd.is_dir() {
-            return Err(LaunchError::DirectoryMissing(request.cwd));
-        }
         let (args, session_id) = match request.source {
             Source::ClaudeCode => {
                 let session_id = new_session_id()?;
@@ -646,6 +708,72 @@ impl Manager {
             }
             Source::Omp => (omp_launch_args(request.model.as_deref()), None),
         };
+        let terminal_id = self.spawn(
+            request.project_id,
+            request.source,
+            request.cwd,
+            &args,
+            session_id.clone(),
+        )?;
+        Ok(Launched {
+            terminal_id,
+            session_id,
+        })
+    }
+
+    fn resume(&mut self, request: ResumeRequest) -> std::result::Result<Resumed, LaunchError> {
+        let running = self.terminals.iter().find(|(_, terminal)| {
+            terminal.exit.is_none()
+                && terminal.source == request.source
+                && terminal.current_session.as_deref() == Some(request.session_id.as_str())
+        });
+        if let Some((terminal_id, _)) = running {
+            return Ok(Resumed {
+                terminal_id: terminal_id.clone(),
+                already_running: true,
+            });
+        }
+        let args = match request.source {
+            Source::ClaudeCode => claude_resume_args(
+                &request.session_id,
+                request.model.as_deref(),
+                request.name.as_deref(),
+            ),
+            Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
+        };
+        let terminal_id = self.spawn(
+            request.project_id,
+            request.source,
+            request.cwd,
+            &args,
+            Some(request.session_id),
+        )?;
+        Ok(Resumed {
+            terminal_id,
+            already_running: false,
+        })
+    }
+
+    /// Starts the Source's program with `args` as the direct child of a new
+    /// PTY and registers the Terminal, with `session_id` as its current
+    /// session. Returns the Terminal's id.
+    fn spawn(
+        &mut self,
+        project_id: i64,
+        source: Source,
+        cwd: PathBuf,
+        args: &[String],
+        session_id: Option<String>,
+    ) -> std::result::Result<String, LaunchError> {
+        let program_name = match source {
+            Source::ClaudeCode => &self.config.claude_program,
+            Source::Omp => &self.config.omp_program,
+        };
+        let program = find_program(program_name, std::env::var_os("PATH"))
+            .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;
+        if !cwd.is_dir() {
+            return Err(LaunchError::DirectoryMissing(cwd));
+        }
 
         let terminal_id = new_terminal_id()?;
         let pair = native_pty_system()
@@ -657,8 +785,8 @@ impl Manager {
             .context("reading from the PTY")?;
         let writer = pair.master.take_writer().context("writing to the PTY")?;
         let mut command = CommandBuilder::new(&program);
-        command.args(&args);
-        command.cwd(&request.cwd);
+        command.args(args);
+        command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
         let mut child = pair
             .slave
@@ -698,12 +826,12 @@ impl Manager {
         self.terminals.insert(
             terminal_id.clone(),
             Terminal {
-                project_id: request.project_id,
-                source: request.source,
-                cwd: request.cwd,
+                project_id,
+                source,
+                cwd,
                 started_at: Utc::now(),
                 launch_order: self.launched,
-                current_session: session_id.clone(),
+                current_session: session_id,
                 previous_sessions: Vec::new(),
                 pid,
                 reaped,
@@ -716,11 +844,8 @@ impl Manager {
                 exit_sent: false,
             },
         );
-        self.announce(terminal_id.clone(), request.project_id);
-        Ok(Launched {
-            terminal_id,
-            session_id,
-        })
+        self.announce(terminal_id.clone(), project_id);
+        Ok(terminal_id)
     }
 
     /// Tells the subscribers a Terminal opened, exited or closed.
@@ -938,6 +1063,34 @@ mod tests {
     fn an_oh_my_pi_launch_only_passes_the_model() {
         assert!(omp_launch_args(None).is_empty());
         assert_eq!(omp_launch_args(Some("opus")), ["--model", "opus"]);
+    }
+
+    #[test]
+    fn a_claude_code_resume_names_the_session_then_model_then_name_and_never_forks() {
+        assert_eq!(claude_resume_args("sid", None, None), ["--resume", "sid"]);
+        assert_eq!(
+            claude_resume_args("sid", Some("opus"), None),
+            ["--resume", "sid", "--model", "opus"]
+        );
+        assert_eq!(
+            claude_resume_args("sid", None, Some("my work")),
+            ["--resume", "sid", "--name", "my work"]
+        );
+        let both = claude_resume_args("sid", Some("opus"), Some("my work"));
+        assert_eq!(
+            both,
+            ["--resume", "sid", "--model", "opus", "--name", "my work"]
+        );
+        assert!(!both.iter().any(|arg| arg.contains("fork")));
+    }
+
+    #[test]
+    fn an_oh_my_pi_resume_is_one_resume_argument_then_the_model() {
+        assert_eq!(omp_resume_args("abc", None), ["--resume=abc"]);
+        assert_eq!(
+            omp_resume_args("abc", Some("opus")),
+            ["--resume=abc", "--model", "opus"]
+        );
     }
 
     #[test]
