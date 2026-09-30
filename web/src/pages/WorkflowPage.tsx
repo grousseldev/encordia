@@ -1,19 +1,27 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
 // header, then the frozen template's step graph with each step's status and
-// a side panel for the step `?step=<id>` selects. An unknown or malformed id
-// shows "workflow not found". Live: `workflow-change` refetches it (`live.ts`).
+// a side panel for the step `?step=<id>` selects, where a `waiting` step is
+// approved or refused. An unknown or malformed id shows "workflow not
+// found". Live: `workflow-change` refetches it (`live.ts`).
 
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { WorkflowGraphView } from '../components/WorkflowGraphView'
 import { WorkflowHeader } from '../components/WorkflowHeader'
-import { fetchProjectDetail, fetchWorkflow, projectKeys, workflowKeys } from '../lib/api'
+import {
+  decideGate,
+  fetchProjectDetail,
+  fetchWorkflow,
+  projectKeys,
+  workflowKeys,
+} from '../lib/api'
 import { formatProject } from '../lib/format'
 
 export function WorkflowPage() {
   const { workflowId = '' } = useParams<{ workflowId: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
+  const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
@@ -29,9 +37,17 @@ export function WorkflowPage() {
     queryFn: () => fetchProjectDetail(projectId ?? ''),
     enabled: projectId !== null,
   })
+  // A decision is refetched whatever the server said: a `409` means the
+  // step moved on, and the detail shows where.
+  const decide = useMutation({
+    mutationFn: decideGate,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
+  })
+  const resetDecision = decide.reset
 
   const selectStep = useCallback(
     (stepId: string | null) => {
+      resetDecision()
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current)
@@ -42,7 +58,7 @@ export function WorkflowPage() {
         { replace: true },
       )
     },
-    [setSearchParams],
+    [setSearchParams, resetDecision],
   )
 
   if (id === null) {
@@ -59,6 +75,9 @@ export function WorkflowPage() {
   }
 
   const detail = workflow.data.workflow
+  let decisionError: string | null = null
+  if (decide.data?.ok === false) decisionError = decide.data.message
+  else if (decide.isError) decisionError = 'Could not send the decision. Try again.'
   const projectLabel =
     project.data?.found === true ? formatProject(project.data.detail.project.root) : 'Project'
 
@@ -69,6 +88,12 @@ export function WorkflowPage() {
         graphKey={`workflow/${detail.id}`}
         steps={detail.steps}
         selectedStepId={selectedStepId}
+        gate={{
+          pending: decide.isPending,
+          error: decisionError,
+          onApprove: (stepId) => decide.mutate({ workflowId: detail.id, stepId, comment: null }),
+          onRefuse: (stepId, comment) => decide.mutate({ workflowId: detail.id, stepId, comment }),
+        }}
         onSelectStep={selectStep}
       />
     </div>

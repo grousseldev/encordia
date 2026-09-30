@@ -1140,3 +1140,401 @@ async fn the_deliverable_is_the_final_reply_even_when_the_watch_indexed_an_earli
         assert!(text.starts_with("args: -p"), "{step}: {text}");
     }
 }
+
+// --- Gates (ticket #103): approve or refuse a deliverable.
+
+impl Setup {
+    async fn approve(&self, id: i64, step: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/approve"),
+            None,
+        )
+        .await
+    }
+
+    async fn refuse(&self, id: i64, step: &str, comment: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/refuse"),
+            Some(json!({ "comment": comment })),
+        )
+        .await
+    }
+
+    /// The Workflow once its step `step` is `waiting` for its gate.
+    async fn waiting(&self, id: i64, step: &str) -> Value {
+        self.wait_for(id, &format!("step {step} to wait"), |detail| {
+            row(detail, step)["status"] == "waiting"
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_gated_step_waits_once_its_deliverable_is_read_and_approving_it_starts_its_dependents() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("spec", source, "Write the spec.", "gate: true"),
+                step_with("build", "omp", "Build it.", "needs: [spec]"),
+                step_with("other", "claude-code", "do other", ""),
+            ])
+            .await;
+
+        let waiting = setup.waiting(id, "spec").await;
+
+        // The Workflow waits; the dependent does not start; what needs no
+        // gate goes on.
+        assert_eq!(waiting["status"], "waiting", "{source}");
+        assert_eq!(waiting["ended_at"], Value::Null);
+        let spec = row(&waiting, "spec");
+        assert!(
+            spec["deliverable"]
+                .as_str()
+                .unwrap()
+                .contains("Write the spec.")
+        );
+        assert_eq!(spec["ended_at"], Value::Null);
+        assert!(spec["session"]["session_id"].as_str().is_some());
+        assert_eq!(row(&waiting, "build")["status"], "pending");
+        // Nothing moves while the gate is pending.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let still = setup.detail(id).await;
+        assert_eq!(row(&still, "spec")["status"], "waiting");
+        assert_eq!(row(&still, "build")["status"], "pending");
+
+        let (status, body) = setup.approve(id, "spec").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        let spec = row(&detail, "spec");
+        assert_eq!(spec["status"], "done");
+        assert_eq!(spec["deliverable"], row(&waiting, "spec")["deliverable"]);
+        assert!(at(&spec["ended_at"]) >= at(&spec["started_at"]));
+        let build = deliverable(&detail, "build");
+        assert!(
+            build.contains(&format!("### spec\n\n{}", deliverable(&detail, "spec"))),
+            "{build}"
+        );
+        assert!(at(&row(&detail, "build")["started_at"]) >= at(&spec["ended_at"]));
+        assert_eq!(
+            at(&detail["ended_at"]).max(at(&spec["ended_at"])),
+            at(&detail["ended_at"])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_gate_resumes_the_same_session_with_the_comment_then_asks_again_and_the_new_deliverable_replaces_the_old()
+ {
+    for (source, resume_flag) in [("omp", "--resume="), ("claude-code", "--resume ")] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with(
+                    "draft",
+                    source,
+                    "Write the draft.",
+                    "gate: true\npermissions: edits",
+                ),
+                step_with("after", "omp", "Polish it.", "needs: [draft]"),
+            ])
+            .await;
+        let first = setup.waiting(id, "draft").await;
+        let old = deliverable(&first, "draft");
+        let session = row(&first, "draft")["session"].clone();
+        let session_id = session["session_id"].as_str().unwrap().to_string();
+
+        // A comment that looks like a flag is still only a comment.
+        let comment = "-make the title shorter";
+        let (status, body) = setup.refuse(id, "draft", comment).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        let second = setup
+            .wait_for(id, "the reworked deliverable", |detail| {
+                let step = row(detail, "draft");
+                step["status"] == "waiting"
+                    && step["deliverable"] != row(&first, "draft")["deliverable"]
+            })
+            .await;
+
+        // The gate is asked again: the Workflow waits, nothing started.
+        assert_eq!(second["status"], "waiting", "{source}");
+        assert_eq!(row(&second, "after")["status"], "pending");
+        let step = row(&second, "draft");
+        assert_eq!(step["session"], session, "the same session is resumed");
+        assert_eq!(step["failure"], Value::Null);
+        // The resume got the session, the step's model, effort and
+        // permissions, in the Workflow's directory, and the comment.
+        let new = deliverable(&second, "draft");
+        assert_ne!(new, old);
+        let flags = if source == "omp" {
+            format!(
+                "args: -p --mode json {resume_flag}{session_id} --model m-draft --thinking low --approval-mode write\n"
+            )
+        } else {
+            format!(
+                "args: -p --output-format stream-json --verbose {resume_flag}{session_id} --model m-draft --effort low --permission-mode acceptEdits\n"
+            )
+        };
+        assert!(new.starts_with(&flags), "{new}");
+        assert!(
+            new.contains(&format!("\ncwd:{}\n", setup.repo.display())),
+            "{new}"
+        );
+        assert!(
+            new.ends_with(&format!("\nprompt:\n{comment}\nend")),
+            "{new}"
+        );
+        // The Archive holds one session for the step, resumed in place.
+        let (status, archived) = setup
+            .get(&format!("/api/sessions/{source}/{session_id}"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(archived["launched"], false);
+
+        let (status, body) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(deliverable(&detail, "draft"), new);
+        // The next step got the approved version, not the refused one.
+        let after = deliverable(&detail, "after");
+        assert!(after.contains(&format!("### draft\n\n{new}")), "{after}");
+        assert!(!after.contains(&old), "{after}");
+    }
+}
+
+#[tokio::test]
+async fn a_gate_can_be_refused_several_times_before_it_is_approved() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    let mut previous = deliverable(&setup.waiting(id, "draft").await, "draft");
+
+    for comment in ["first comment", "second comment"] {
+        let (status, body) = setup.refuse(id, "draft", comment).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let detail = setup
+            .wait_for(id, "the reworked deliverable", |detail| {
+                let step = row(detail, "draft");
+                step["status"] == "waiting" && step["deliverable"] != json!(previous)
+            })
+            .await;
+        previous = deliverable(&detail, "draft");
+        assert!(
+            previous.contains(&format!("\nprompt:\n{comment}\nend")),
+            "{previous}"
+        );
+    }
+
+    let (status, _) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(setup.finished(id).await["status"], "done");
+}
+
+#[tokio::test]
+async fn a_refused_gate_whose_resume_fails_fails_the_step_and_leaves_its_dependents_pending() {
+    for (source, comment) in [
+        ("omp", "FAKE_EXIT_3 redo"),
+        ("claude-code", "FAKE_EXIT_3 redo"),
+    ] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("draft", source, "Write.", "gate: true"),
+                step_with("after", "omp", "Polish.", "needs: [draft]"),
+            ])
+            .await;
+        setup.waiting(id, "draft").await;
+
+        let (status, body) = setup.refuse(id, "draft", comment).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        let step = row(&detail, "draft");
+        assert_eq!(step["status"], "failed");
+        assert_eq!(step["failure"], "exit code 3");
+        assert!(at(&step["ended_at"]) >= at(&step["started_at"]));
+        assert_eq!(row(&detail, "after")["status"], "pending");
+        // A failed step is no longer waiting: it cannot be decided.
+        let (status, _) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = setup.refuse(id, "draft", "again").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_gate_whose_program_has_gone_fails_the_step() {
+    // The resume looks the program up again: a Source that is no longer on
+    // PATH fails the step, like a first run.
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+    std::fs::remove_file(setup._temp.path().join("bin/omp")).unwrap();
+
+    let (status, body) = setup.refuse(id, "draft", "redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    let step = row(&detail, "draft");
+    assert_eq!(step["status"], "failed", "{detail:#}");
+    assert!(step["failure"].as_str().unwrap().contains("not found"));
+}
+
+#[tokio::test]
+async fn deciding_a_gate_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+
+    for (workflow, step) in [(id + 100, "draft"), (id, "missing"), (id, "DRAFT")] {
+        let (status, body) = setup.approve(workflow, step).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "approve {workflow}/{step}: {body}"
+        );
+        let (status, body) = setup.refuse(workflow, step, "comment").await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "refuse {workflow}/{step}: {body}"
+        );
+    }
+    for segment in ["abc", "-1", "1.5"] {
+        for action in ["approve", "refuse"] {
+            let (status, _) = setup
+                .send(
+                    "POST",
+                    &format!("/api/workflows/{segment}/steps/draft/{action}"),
+                    Some(json!({ "comment": "c" })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{action} {segment}");
+        }
+    }
+    // Nothing was decided.
+    assert_eq!(row(&setup.detail(id).await, "draft")["status"], "waiting");
+}
+
+#[tokio::test]
+async fn deciding_a_step_that_is_not_waiting_answers_409() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("slow", "omp", "do slow FAKE_SLEEP", ""),
+            step_with("gated", "omp", "do gated", "needs: [slow]\ngate: true"),
+        ])
+        .await;
+    // `slow` is running, `gated` pending.
+    setup
+        .wait_for(id, "slow to run", |detail| {
+            row(detail, "slow")["status"] == "running"
+        })
+        .await;
+    for step in ["slow", "gated"] {
+        let (status, body) = setup.approve(id, step).await;
+        assert_eq!(status, StatusCode::CONFLICT, "approve {step}: {body}");
+        let (status, body) = setup.refuse(id, step, "comment").await;
+        assert_eq!(status, StatusCode::CONFLICT, "refuse {step}: {body}");
+    }
+
+    // Done after approval: decided once.
+    setup.waiting(id, "gated").await;
+    let (status, _) = setup.approve(id, "gated").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    for step in ["slow", "gated"] {
+        let (status, _) = setup.approve(id, step).await;
+        assert_eq!(status, StatusCode::CONFLICT, "approve again {step}");
+        let (status, _) = setup.refuse(id, step, "comment").await;
+        assert_eq!(status, StatusCode::CONFLICT, "refuse again {step}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_or_blank_refusal_comment_answers_400_and_the_step_keeps_waiting() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+
+    for comment in ["", "   ", "\n\t \n"] {
+        let (status, body) = setup.refuse(id, "draft", comment).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{comment:?}: {body}");
+        assert!(!body.is_empty());
+    }
+
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "draft")["status"], "waiting");
+    // Approving still works: nothing was consumed.
+    let (status, _) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(setup.finished(id).await["status"], "done");
+}
+
+#[tokio::test]
+async fn a_refusal_comment_is_trimmed_before_it_reaches_the_session() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "claude-code", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+
+    let (status, _) = setup
+        .refuse(id, "draft", "  Fix the title.\nAnd the intro.  \n")
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let detail = setup
+        .wait_for(id, "the reworked deliverable", |detail| {
+            deliverable_contains(detail, "draft", "Fix the title.")
+        })
+        .await;
+    assert!(
+        deliverable(&detail, "draft").ends_with("\nprompt:\nFix the title.\nAnd the intro.\nend"),
+        "{}",
+        deliverable(&detail, "draft")
+    );
+}
+
+fn deliverable_contains(detail: &Value, id: &str, text: &str) -> bool {
+    row(detail, id)["deliverable"]
+        .as_str()
+        .is_some_and(|deliverable| deliverable.contains(text))
+}
+
+#[tokio::test]
+async fn approving_or_refusing_sends_a_workflow_change_event_per_change() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("only", "omp", "do it", "gate: true")])
+        .await;
+    setup.waiting(id, "only").await;
+    let mut events = setup.events().await;
+
+    let (status, _) = setup.approve(id, "only").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        next_event(&mut events).await,
+        (
+            "workflow-change".to_string(),
+            json!({ "workflow_id": id, "project_id": setup.project_id })
+        )
+    );
+}

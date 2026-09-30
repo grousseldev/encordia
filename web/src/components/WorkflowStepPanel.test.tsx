@@ -5,10 +5,12 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { workflowStepRow } from '../test-data'
 import { WorkflowStepPanel } from './WorkflowStepPanel'
 
+const gate = { pending: false, error: null, onApprove: () => {}, onRefuse: () => {} }
+
 function render(row: WorkflowStepRow) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <WorkflowStepPanel row={row} />
+      <WorkflowStepPanel row={row} gate={gate} />
     </MemoryRouter>,
   )
 }
@@ -72,5 +74,22 @@ describe('WorkflowStepPanel', () => {
 
     expect(markup).toContain('No deliverable yet')
     expect(markup).not.toContain('Failure')
+  })
+
+  it('offers the gate next to the deliverable of a waiting step only', () => {
+    const waiting = render(workflowStepRow({ status: 'waiting', deliverable: 'The spec.' }))
+
+    expect(waiting).toContain('The spec.')
+    expect(waiting).toContain('Approve')
+    expect(waiting).toContain('Refuse with a comment')
+    // The deliverable is read before the decision.
+    expect(waiting.indexOf('The spec.')).toBeLessThan(waiting.indexOf('Approve'))
+
+    for (const status of ['pending', 'running', 'done', 'failed', 'stopped'] as const) {
+      const markup = render(workflowStepRow({ status, deliverable: 'The spec.' }))
+
+      expect(markup, status).not.toContain('Approve')
+      expect(markup, status).not.toContain('Refuse')
+    }
   })
 })

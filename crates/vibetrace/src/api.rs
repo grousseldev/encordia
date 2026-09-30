@@ -28,7 +28,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -121,6 +121,14 @@ pub fn router(state: AppState) -> Router {
             get(list_workflows).post(launch_workflow),
         )
         .route("/api/workflows/{workflow_id}", get(workflow_detail))
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/approve",
+            post(approve_step),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/refuse",
+            post(refuse_step),
+        )
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -1465,6 +1473,81 @@ async fn workflow_detail(
         Ok(Some(detail)) => Json(detail).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
         Err(response) => *response,
+    }
+}
+
+/// Body of `POST /api/workflows/{id}/steps/{step_id}/refuse`.
+#[derive(Debug, Deserialize)]
+struct RefuseStepBody {
+    comment: String,
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/approve`: the user
+/// approves the deliverable of a `waiting` step. `204`; `409` when the
+/// step is not `waiting`; `404` for an unknown Workflow or step.
+async fn approve_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    decide_gate(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse`
+/// `{"comment"}`: the user refuses the deliverable of a `waiting` step,
+/// its session is resumed with the comment (trimmed). `204`; `400` for an
+/// empty comment (after trimming); `409` when the step is not `waiting`;
+/// `404` for an unknown Workflow or step.
+async fn refuse_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+    Json(body): Json<RefuseStepBody>,
+) -> Response {
+    let comment = body.comment.trim();
+    decide_gate(&state, &workflow_segment, &step_id, Some(comment)).await
+}
+
+/// What both gate routes share: `404` for a Workflow or step the Archive
+/// does not know, `400` for a blank refusal comment (`refusal` is
+/// `Some(comment)`), then the engine decides: `204`, or `409` when the
+/// step is not `waiting`.
+async fn decide_gate(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    refusal: Option<&str>,
+) -> Response {
+    let Some(id) = parse_workflow_id(workflow_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let wanted = step_id.to_string();
+    let known = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        Ok(archive::read_workflow(&conn, id)?
+            .map(|stored| stored.steps.iter().any(|row| row.step_id == wanted)))
+    })
+    .await;
+    match known {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => return (StatusCode::NOT_FOUND, "unknown step").into_response(),
+        Ok(None) => return (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => return *response,
+    }
+    let outcome = match refusal {
+        Some("") => {
+            return (StatusCode::BAD_REQUEST, "the comment must not be empty").into_response();
+        }
+        Some(comment) => state.workflows.refuse(id, step_id, comment).await,
+        None => state.workflows.approve(id, step_id).await,
+    };
+    match outcome {
+        Ok(workflows::GateOutcome::Decided) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::GateOutcome::NotWaiting) => (
+            StatusCode::CONFLICT,
+            "the step is not waiting for a decision",
+        )
+            .into_response(),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -4006,7 +4089,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 19] = [
+    const API_ROUTES: [(&str, &str); 21] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4026,6 +4109,8 @@ mod tests {
         ("POST", "/api/projects/1/workflows"),
         ("GET", "/api/projects/1/workflows"),
         ("GET", "/api/workflows/1"),
+        ("POST", "/api/workflows/1/steps/some-step/approve"),
+        ("POST", "/api/workflows/1/steps/some-step/refuse"),
     ];
 
     fn host() -> (&'static str, String) {

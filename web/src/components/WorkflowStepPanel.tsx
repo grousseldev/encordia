@@ -1,15 +1,23 @@
 // The Workflow page's side panel (milestone 6, spec #97): what a run
 // recorded for one step: its status, dates, session link, failure reason
-// and deliverable. The failure and the deliverable are text a Source
-// wrote: rendered as plain text (React escapes it), never as HTML.
+// and deliverable, and for a `waiting` step the gate to approve or refuse
+// it. The failure and the deliverable are text a Source wrote: rendered as
+// plain text (React escapes it), never as HTML.
 
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
 import { StatusBadge } from './StatusBadge'
+import { StepGate, type StepGateProps } from './StepGate'
 
-export function WorkflowStepPanel({ row }: { row: WorkflowStepRow }) {
+export interface WorkflowStepPanelProps {
+  row: WorkflowStepRow
+  /** What the gate of a `waiting` step does; unused for any other status. */
+  gate: StepGateProps
+}
+
+export function WorkflowStepPanel({ row, gate }: WorkflowStepPanelProps) {
   return (
     <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
       <h2 className="text-base font-semibold">{row.step.id}</h2>
@@ -45,6 +53,11 @@ export function WorkflowStepPanel({ row }: { row: WorkflowStepRow }) {
         <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-neutral-50 p-2 font-mono text-xs">
           {row.deliverable}
         </pre>
+      )}
+      {row.status === 'waiting' && (
+        // A new deliverable (the refusal was taken into account) or another
+        // step starts a fresh form: the old comment is not asked again.
+        <StepGate key={`${row.step.id}\n${row.deliverable}`} {...gate} />
       )}
     </aside>
   )

@@ -398,3 +398,46 @@ export async function launchWorkflow({
   const { id } = (await response.json()) as { id: number }
   return { ok: true, workflowId: id }
 }
+
+/** A `400` (empty comment), `404` (the Workflow or step is gone) or `409`
+ * (the step is no longer waiting: decided elsewhere, failed, stopped) is
+ * the user's to read, not a failure: its plain-text message is shown in the
+ * step panel. */
+export type GateResult = { ok: true } | { ok: false; message: string }
+
+/** The user's decision on a `waiting` step's deliverable: approve it, or
+ * refuse it with a comment for the step's session. */
+export interface GateDecision {
+  workflowId: number
+  stepId: string
+  /** `null` approves; a comment refuses. */
+  comment: string | null
+}
+
+/** `POST /api/workflows/{id}/steps/{step_id}/approve` or `/refuse`
+ * `{comment}`: `204` when the decision was taken. */
+export async function decideGate({
+  workflowId,
+  stepId,
+  comment,
+}: GateDecision): Promise<GateResult> {
+  const action = comment === null ? 'approve' : 'refuse'
+  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/${action}`
+  const response = await apiFetch(
+    url,
+    comment === null
+      ? { method: 'POST' }
+      : {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ comment }),
+        },
+  )
+  if ([400, 404, 409].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}

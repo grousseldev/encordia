@@ -10,7 +10,11 @@
 //! process reporting its exit on the manager's channel. After a clean exit
 //! a helper thread asks the writer thread to index the Sources now and
 //! reads the last Reply of the session's main agent: the step's
-//! deliverable, handed to the later steps in their prompt. Every change is
+//! deliverable, handed to the later steps in their prompt. A gated step
+//! then waits for the user: approving it starts the steps that need it,
+//! refusing it resumes the same session with the user's comment (a second
+//! process, same flags) and reads the new deliverable, which replaces the
+//! old one and is gated again. Every change is
 //! recorded through the writer thread (the Archive's only writer) and
 //! announced on a broadcast channel.
 //!
@@ -115,6 +119,16 @@ pub struct LaunchWorkflow {
     pub project_root: PathBuf,
 }
 
+/// What deciding a gate did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateOutcome {
+    /// The step was `waiting`: the decision is taken.
+    Decided,
+    /// The step is not `waiting` (never reached its gate, already decided,
+    /// failed, stopped, or its Workflow is over): nothing changed.
+    NotWaiting,
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
@@ -140,6 +154,19 @@ enum Request {
         workflow_id: i64,
         step_id: String,
         result: std::result::Result<String, String>,
+    },
+    /// From the API: the user approves the deliverable of a waiting step.
+    Approve {
+        workflow_id: i64,
+        step_id: String,
+        reply: oneshot::Sender<GateOutcome>,
+    },
+    /// From the API: the user refuses it, with a comment for the session.
+    Refuse {
+        workflow_id: i64,
+        step_id: String,
+        comment: String,
+        reply: oneshot::Sender<GateOutcome>,
     },
 }
 
@@ -187,6 +214,41 @@ impl Workflows {
             .send(Request::Launch { launch, reply })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())?
+    }
+
+    /// Approves the deliverable of the `waiting` step `step_id`: the step
+    /// is `done` and the steps that need it start.
+    pub async fn approve(&self, workflow_id: i64, step_id: &str) -> Result<GateOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Approve {
+                workflow_id,
+                step_id: step_id.to_string(),
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
+
+    /// Refuses the deliverable of the `waiting` step `step_id`: its session
+    /// is resumed with `comment`, the step is `running` again and gated
+    /// once more with the new deliverable.
+    pub async fn refuse(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        comment: &str,
+    ) -> Result<GateOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Refuse {
+                workflow_id,
+                step_id: step_id.to_string(),
+                comment: comment.to_string(),
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
     }
 }
 
@@ -257,6 +319,21 @@ impl Manager {
                     step_id,
                     result,
                 } => self.delivered(workflow_id, &step_id, result),
+                Request::Approve {
+                    workflow_id,
+                    step_id,
+                    reply,
+                } => {
+                    let _ = reply.send(self.approve(workflow_id, &step_id));
+                }
+                Request::Refuse {
+                    workflow_id,
+                    step_id,
+                    comment,
+                    reply,
+                } => {
+                    let _ = reply.send(self.refuse(workflow_id, &step_id, &comment));
+                }
             }
         }
     }
@@ -338,7 +415,7 @@ impl Manager {
             })
             .collect();
         let prompt = execution::build_prompt(&step, &skill_paths, &previous);
-        match self.spawn(workflow_id, &step, &cwd, &prompt) {
+        match self.spawn(workflow_id, &step, &cwd, &Run::New { prompt }) {
             Ok(session_id) => self.set_status(
                 workflow_id,
                 step_id,
@@ -352,17 +429,19 @@ impl Manager {
         }
     }
 
-    /// Starts the Source's process for `step` with `prompt` in `cwd`: its
-    /// own process group, stdin closed, stdout drained (oh-my-pi's first
-    /// line read for its session id), stderr discarded. Returns the session
-    /// id when vibetrace chose it (Claude Code), else it comes later with a
-    /// [`Request::SessionKnown`]. `Err` is the step's failure reason.
+    /// Starts the Source's process for `step` in `cwd`, a new session or
+    /// the resume of its session: its own process group, stdin closed,
+    /// stdout drained (oh-my-pi's first line read for its session id in a
+    /// new session), stderr discarded. Returns the session id when
+    /// vibetrace chose it (a new Claude Code session), else it is already
+    /// known (a resume) or comes later with a [`Request::SessionKnown`].
+    /// `Err` is the step's failure reason.
     fn spawn(
         &self,
         workflow_id: i64,
         step: &Step,
         cwd: &Path,
-        prompt: &str,
+        run: &Run,
     ) -> std::result::Result<Option<String>, String> {
         let program_name = match step.source {
             StepSource::ClaudeCode => &self.config.claude_program,
@@ -370,12 +449,26 @@ impl Manager {
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
-        let (args, session_id) = match step.source {
-            StepSource::ClaudeCode => {
+        let (args, session_id) = match (step.source, run) {
+            (StepSource::ClaudeCode, Run::New { prompt }) => {
                 let id = new_session_id().map_err(|err| format!("{err:#}"))?;
                 (args::claude_step_args(&id, step, prompt), Some(id))
             }
-            StepSource::Omp => (args::omp_step_args(step, prompt), None),
+            (StepSource::Omp, Run::New { prompt }) => (args::omp_step_args(step, prompt), None),
+            (
+                StepSource::ClaudeCode,
+                Run::Resume {
+                    session_id,
+                    comment,
+                },
+            ) => (args::claude_resume_args(session_id, step, comment), None),
+            (
+                StepSource::Omp,
+                Run::Resume {
+                    session_id,
+                    comment,
+                },
+            ) => (args::omp_resume_args(session_id, step, comment), None),
         };
         let mut child = Command::new(&program)
             .args(&args)
@@ -387,7 +480,7 @@ impl Manager {
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
         let stdout = child.stdout.take().expect("stdout is piped");
-        let wants_session = session_id.is_none();
+        let wants_session = matches!((step.source, run), (StepSource::Omp, Run::New { .. }));
         let (first_line_read, first_line) = mpsc::channel();
 
         {
@@ -454,8 +547,10 @@ impl Manager {
         });
     }
 
-    /// The session of an exited step was read: the step is `done` and the
-    /// steps that needed it may start, or it `failed`.
+    /// The session of an exited step was read. Its deliverable is kept; a
+    /// gated step then `waiting` for the user, any other is `done` and the
+    /// steps that needed it may start. A session that could not be read
+    /// `failed` the step.
     fn delivered(
         &mut self,
         workflow_id: i64,
@@ -465,26 +560,80 @@ impl Manager {
         if !self.is_running(workflow_id, step_id) {
             return;
         }
-        match result {
-            Ok(text) => {
-                if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active
-                        .deliverables
-                        .insert(step_id.to_string(), text.clone());
-                }
-                self.set_status(
-                    workflow_id,
-                    step_id,
-                    StepStatus::Done,
-                    Change {
-                        deliverable: Some(text),
-                        ..Change::default()
-                    },
-                );
-                self.start_ready_steps(workflow_id);
-            }
+        let text = match result {
+            Ok(text) => text,
+            Err(reason) => return self.fail(workflow_id, step_id, &reason),
+        };
+        let Some(active) = self.active.get_mut(&workflow_id) else {
+            return;
+        };
+        let gated = active
+            .index_of(step_id)
+            .is_some_and(|index| active.steps[index].gate);
+        active
+            .deliverables
+            .insert(step_id.to_string(), text.clone());
+        let status = if gated {
+            StepStatus::Waiting
+        } else {
+            StepStatus::Done
+        };
+        self.set_status(
+            workflow_id,
+            step_id,
+            status,
+            Change {
+                deliverable: Some(text),
+                ..Change::default()
+            },
+        );
+        if !gated {
+            self.start_ready_steps(workflow_id);
+        }
+    }
+
+    fn is_waiting(&self, workflow_id: i64, step_id: &str) -> bool {
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active
+                .index_of(step_id)
+                .is_some_and(|index| active.statuses[index] == StepStatus::Waiting)
+        })
+    }
+
+    /// The user approved the deliverable of a waiting step: it is `done`,
+    /// the steps that need it may start.
+    fn approve(&mut self, workflow_id: i64, step_id: &str) -> GateOutcome {
+        if !self.is_waiting(workflow_id, step_id) {
+            return GateOutcome::NotWaiting;
+        }
+        self.set_status(workflow_id, step_id, StepStatus::Done, Change::default());
+        self.start_ready_steps(workflow_id);
+        GateOutcome::Decided
+    }
+
+    /// The user refused the deliverable of a waiting step: its session is
+    /// resumed with `comment` and the step is `running` again; a resume
+    /// that cannot start `failed` it.
+    fn refuse(&mut self, workflow_id: i64, step_id: &str, comment: &str) -> GateOutcome {
+        if !self.is_waiting(workflow_id, step_id) {
+            return GateOutcome::NotWaiting;
+        }
+        let active = &self.active[&workflow_id];
+        let step = active.steps[active.index_of(step_id).expect("a known step")].clone();
+        let cwd = active.cwd.clone();
+        let Some(session_id) = active.sessions.get(step_id).cloned() else {
+            self.fail(workflow_id, step_id, "no session to resume");
+            return GateOutcome::Decided;
+        };
+        let run = Run::Resume {
+            session_id,
+            comment: comment.to_string(),
+        };
+        match self.spawn(workflow_id, &step, &cwd, &run) {
+            Ok(_) => self.set_status(workflow_id, step_id, StepStatus::Running, Change::default()),
             Err(reason) => self.fail(workflow_id, step_id, &reason),
         }
+        GateOutcome::Decided
     }
 
     fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {
@@ -562,6 +711,13 @@ impl Manager {
             project_id,
         });
     }
+}
+
+/// What a step's process does: start the step's session, or resume it after
+/// its gate was refused.
+enum Run {
+    New { prompt: String },
+    Resume { session_id: String, comment: String },
 }
 
 /// What a step learned with a change of status: each is kept when `None`.

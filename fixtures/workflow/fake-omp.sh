@@ -5,7 +5,10 @@
 # It checks its arguments (-p --mode json --model <m> --thinking <e>
 # [--approval-mode <a>] -- <prompt>), prints oh-my-pi's first line (the
 # session line), then writes a session file whose last Reply echoes the
-# flags, the working directory and the prompt (see reply_text).
+# flags, the working directory and the prompt (see reply_text). With
+# --resume=<id> (right after --mode json), the prompt is a refusal
+# comment: it prints the session line of that session and appends a user
+# message and a Reply, echoing the same way, to its file.
 #
 # Markers in the prompt pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
@@ -20,8 +23,12 @@ FAKE_NAME=fake-omp
 . "$(dirname "$0")/common.sh"
 
 split_args "$@"
+resume_id=""
 case "$flags" in
   " -p --mode json --model "*" --thinking "*) ;;
+  " -p --mode json --resume="*" --model "*" --thinking "*)
+    resume_id=$(printf '%s' "$flags" | sed -n 's/.* --resume=\([^ ]*\).*/\1/p')
+    ;;
   *) fail "unexpected arguments:$flags" ;;
 esac
 case "$flags" in
@@ -37,8 +44,26 @@ esac
 has_marker FAKE_EXIT_3 && exit 3
 has_marker FAKE_NO_SESSION && exit 0
 
-session_id="01fa0000-0000-7000-8000-$(printf '%012d' $$)"
 cwd=$(json_escape "$PWD")
+if [ -n "$resume_id" ]; then
+  file=""
+  for candidate in "$FAKE_ROOT"/-fake-project/*_"$resume_id".jsonl; do
+    [ -f "$candidate" ] && file=$candidate
+  done
+  [ -n "$file" ] || fail "no session to resume: $resume_id"
+  printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-09-20T10:00:00.000Z","cwd":"%s"}\n' \
+    "$resume_id" "$cwd"
+  {
+    printf '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-09-20T10:10:02.000Z","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' \
+      "$(json_escape "$prompt")"
+    printf '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-09-20T10:10:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}\n' \
+      "$(json_escape "$(reply_text)")"
+  } >>"$file"
+  echo '{"type":"agent_end"}'
+  exit 0
+fi
+
+session_id="01fa0000-0000-7000-8000-$(printf '%012d' $$)"
 printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-09-20T10:00:00.000Z","cwd":"%s"}\n' \
   "$session_id" "$cwd"
 echo '{"type":"agent_start"}'
