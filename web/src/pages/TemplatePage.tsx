@@ -10,7 +10,7 @@ import { useCallback } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
-import { fetchProjectDetail, fetchTemplateDetail, projectKeys } from '../lib/api'
+import { fetchProjectDetail, fetchTemplateDetail, projectKeys, templateKeys } from '../lib/api'
 import { formatProject, projectPath } from '../lib/format'
 
 export function TemplatePage() {
@@ -19,7 +19,7 @@ export function TemplatePage() {
   const selectedStepId = searchParams.get('step')
 
   const template = useQuery({
-    queryKey: projectKeys.template(projectId, name),
+    queryKey: templateKeys.detail(projectId, name),
     queryFn: () => fetchTemplateDetail(projectId, name),
   })
   // The project's name for the link back; the link works before it loads.

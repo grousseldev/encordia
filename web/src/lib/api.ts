@@ -32,13 +32,18 @@ export const projectKeys = {
   list: () => ['projects'] as const,
   /** `projectId` is the route segment: a numeric id or `none`. */
   detail: (projectId: string) => ['projects', projectId] as const,
-  /** A project's template list; a prefix of `template`. Read on demand
-   * like it: no SSE event refreshes it. */
-  templates: (projectId: string) => ['projects', projectId, 'templates'] as const,
-  /** One template of one project, read on demand: no SSE event refreshes
-   * it, so it refetches on the query client's usual triggers only. */
-  template: (projectId: string, name: string) =>
-    ['projects', projectId, 'templates', name] as const,
+}
+
+/** Template queries (milestone 5, spec #87), under their own root so no
+ * `projectKeys` prefix reaches them: templates are read from the
+ * repository on demand, so no SSE event (`live.ts`) and no declare or hide
+ * refreshes them; they refetch on the query client's usual triggers only.
+ * `projectId` is the route segment. */
+export const templateKeys = {
+  /** A project's template list. */
+  list: (projectId: string) => ['templates', projectId] as const,
+  /** One template of one project; its list's key is a prefix of it. */
+  detail: (projectId: string, name: string) => ['templates', projectId, name] as const,
 }
 
 export const terminalKeys = {

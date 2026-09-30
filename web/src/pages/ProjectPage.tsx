@@ -17,6 +17,7 @@ import {
   projectKeys,
   sessionKeys,
   setProjectHidden,
+  templateKeys,
   terminalKeys,
 } from '../lib/api'
 import { terminalPath } from '../lib/format'
@@ -46,7 +47,7 @@ export function ProjectPage() {
   })
   // The project's templates, read on demand (no SSE event).
   const templates = useQuery({
-    queryKey: projectKeys.templates(projectId),
+    queryKey: templateKeys.list(projectId),
     queryFn: () => fetchTemplates(id ?? 0),
     enabled: id !== null,
   })

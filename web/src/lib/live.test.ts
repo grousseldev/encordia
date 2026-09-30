@@ -4,7 +4,7 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { terminalRow } from '../test-data'
-import { projectKeys, sessionKeys, terminalKeys } from './api'
+import { projectKeys, sessionKeys, templateKeys, terminalKeys } from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
@@ -251,6 +251,30 @@ describe('invalidateForEvent', () => {
     // Not open: left alone, as a session detail nobody looks at is.
     expect(queryClient.getQueryState(projectKeys.detail('none'))?.isInvalidated).toBe(false)
     expect(queryClient.getQueryState(sessionKeys.detail('omp', 'other'))?.isInvalidated).toBe(false)
+  })
+
+  it('never invalidates the template queries, whatever the event (templates are read on demand)', () => {
+    const events = [
+      { type: 'session-change', change: change() },
+      { type: 'terminal-change', change: terminalChange({ project_id: 12 }) },
+      { type: 'resync' },
+      { type: 'reconnect' },
+    ] as const
+    for (const event of events) {
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(projectKeys.detail('12'), { project: {}, sessions: [] })
+      queryClient.setQueryData(templateKeys.list('12'), [])
+      queryClient.setQueryData(templateKeys.detail('12', 'feature'), { found: false })
+
+      invalidateForEvent(queryClient, event, null, '12')
+
+      expect(queryClient.getQueryState(projectKeys.detail('12'))?.isInvalidated, event.type).toBe(true)
+      expect(queryClient.getQueryState(templateKeys.list('12'))?.isInvalidated, event.type).toBe(false)
+      expect(
+        queryClient.getQueryState(templateKeys.detail('12', 'feature'))?.isInvalidated,
+        event.type,
+      ).toBe(false)
+    }
   })
 
   it('invalidates every project key a declare or a hide touches', () => {
