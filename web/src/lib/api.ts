@@ -10,6 +10,7 @@ import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
+import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
@@ -31,6 +32,9 @@ export const projectKeys = {
   list: () => ['projects'] as const,
   /** `projectId` is the route segment: a numeric id or `none`. */
   detail: (projectId: string) => ['projects', projectId] as const,
+  /** A project's template list; a prefix of `template`. Read on demand
+   * like it: no SSE event refreshes it. */
+  templates: (projectId: string) => ['projects', projectId, 'templates'] as const,
   /** One template of one project, read on demand: no SSE event refreshes
    * it, so it refetches on the query client's usual triggers only. */
   template: (projectId: string, name: string) =>
@@ -143,6 +147,17 @@ export async function fetchProjectDetail(projectId: string): Promise<ProjectDeta
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale
  * template link is told apart from an invalid template, which is a normal
  * `200` whose `errors` the page lists. */
+/** `GET /api/projects/{project_id}/templates`: the project's templates in
+ * name order, `[]` when it has none. */
+export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> {
+  const url = `/api/projects/${projectId}/templates`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TemplateRow[]
+}
+
 export type TemplateDetailResult = { found: true; detail: TemplateDetail } | { found: false }
 
 /** `GET /api/projects/{project_id}/templates/{name}`; `projectId` is a

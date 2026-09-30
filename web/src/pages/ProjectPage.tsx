@@ -11,6 +11,7 @@ import {
   closeTerminal,
   fetchProjectDetail,
   fetchSessions,
+  fetchTemplates,
   fetchTerminals,
   launchTerminal,
   projectKeys,
@@ -41,6 +42,12 @@ export function ProjectPage() {
   const terminals = useQuery({
     queryKey: terminalKeys.list(id ?? 0),
     queryFn: () => fetchTerminals(id ?? 0),
+    enabled: id !== null,
+  })
+  // The project's templates, read on demand (no SSE event).
+  const templates = useQuery({
+    queryKey: projectKeys.templates(projectId),
+    queryFn: () => fetchTemplates(id ?? 0),
     enabled: id !== null,
   })
   // The model suggestions of the launch form: the whole Archive's sessions.
@@ -86,6 +93,7 @@ export function ProjectPage() {
       error={hide.isError ? 'Could not update the project. Try again.' : null}
       sessions={sessions.data ?? []}
       terminals={terminals.data ?? []}
+      templates={templates.data ?? null}
       launch={{
         error: launchError,
         pending: launch.isPending,
