@@ -7,6 +7,7 @@ mod prices;
 mod project;
 mod render;
 mod security;
+mod template;
 mod terminal;
 mod token;
 mod watch;
@@ -98,6 +99,11 @@ enum Command {
         #[command(subcommand)]
         command: PricesCommand,
     },
+    /// Work with the workflow templates of a repository (`.vibetrace/workflows/`).
+    Template {
+        #[command(subcommand)]
+        command: TemplateCommand,
+    },
     /// Manage the access token every `/api` route requires (ADR 0004).
     Token {
         #[command(subcommand)]
@@ -150,6 +156,22 @@ enum TokenCommand {
     /// Replace the access token with a fresh one. A running `serve` keeps
     /// the old token until it is restarted.
     Rotate,
+}
+
+#[derive(Subcommand)]
+enum TemplateCommand {
+    /// Validate templates and list every error with its line. Exits
+    /// non-zero when a template has an error, when `<file>` does not exist
+    /// or when no template is found.
+    Check {
+        /// Repository to check (default: the root of the working tree
+        /// holding the current directory).
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Check this file only (default: every template of the
+        /// repository).
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -216,6 +238,16 @@ fn main() -> Result<()> {
             PricesCommand::Update => {
                 let (table, path) = prices::update()?;
                 println!("{} model(s) written to {}", table.len(), path.display());
+            }
+        },
+        Command::Template { command } => match command {
+            TemplateCommand::Check { project, file } => {
+                let cwd = std::env::current_dir().context("cannot find the current directory")?;
+                let outcome = template::check(project, file, &cwd)?;
+                print!("{}", outcome.output);
+                if !outcome.all_valid {
+                    std::process::exit(1);
+                }
             }
         },
         Command::Token { command } => match command {

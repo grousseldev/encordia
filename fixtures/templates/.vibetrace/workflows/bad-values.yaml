@@ -1,0 +1,32 @@
+version: 1
+steps:
+  - id: a
+    source: gemini
+    model: model-small
+    effort: ultra
+    interactive: maybe
+    prompt: Do it.
+  - id: b
+    source: omp
+    model: ""
+    effort: high
+    interactive: false
+    skills: grilling
+    prompt: ""
+  - id: Bad Id
+    source: claude-code
+    model: model-small
+    effort: low
+    interactive: true
+    gate: 1
+    prompt: Do it.
+    deliverable: ""
+  - id: d
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.
+    needs: {a: b}
+    skills: [grilling, true, ""]
+    for_each: ""

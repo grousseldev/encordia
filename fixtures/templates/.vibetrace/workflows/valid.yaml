@@ -1,0 +1,46 @@
+version: 1
+description: A template using every field
+steps:
+  - id: grill
+    source: claude-code
+    model: model-large
+    effort: max
+    skills: [grilling]
+    interactive: true
+    gate: true
+    prompt: |
+      Ask every question needed to settle the idea.
+    deliverable: Every decision taken.
+  - id: spec
+    needs: [grill]
+    source: omp
+    model: model-medium
+    effort: xhigh
+    skills: [to-spec, grilling]
+    interactive: false
+    prompt: Write the spec from the decisions.
+    deliverable: The spec issue number.
+  - id: tickets
+    needs: [spec]
+    source: claude-code
+    model: model-small
+    effort: medium
+    interactive: false
+    prompt: Split the spec into tickets.
+    deliverable: One line per ticket.
+  - id: branch
+    needs: [spec]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Create the feature branch.
+  - id: implement
+    needs: [tickets, branch]
+    for_each: tickets
+    source: claude-code
+    model: model-medium
+    effort: high
+    interactive: false
+    gate: true
+    prompt: Implement one ticket.

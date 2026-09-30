@@ -1,0 +1,8 @@
+version: 1
+steps:
+  - id: a
+    source: omp
+    model: model-small
+    effort: nope
+    interactive: true
+    prompt: Do it.

@@ -1,0 +1,3 @@
+version: 2
+unknown: everything else is ignored
+steps: not even a list

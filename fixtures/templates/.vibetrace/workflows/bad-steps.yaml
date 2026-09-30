@@ -1,0 +1,17 @@
+version: 1
+description: 12
+steps:
+  - just a string
+  - id: ok
+    source: omp
+    model: model-small
+    effort: low
+    interactive: true
+    prompt: Do it.
+  - [a, list]
+  - id: broken
+    source: nope
+    model: model-small
+    effort: low
+    interactive: true
+    prompt: Do it.
