@@ -1,7 +1,8 @@
 //! The writer thread (ticket #41): the single owner of the Archive's
 //! write connection, shared by `index`, `index --watch` and `serve`.
 //! Driven by channels: [`WriterRequest`]s in (batches of changed paths,
-//! declare-project, hide-project and record-launched-session requests),
+//! declare-project, hide-project, record-launched-session and
+//! create-workflow requests),
 //! writer events out, so it can be tested with hand-built channels and no
 //! file-system watcher.
 
@@ -74,6 +75,13 @@ pub enum WriterRequest {
         requested_model: Option<String>,
         name: Option<String>,
         reply: Sender<Result<()>>,
+    },
+    /// Record a Workflow and its pending steps
+    /// ([`archive::create_workflow`], `started_at` = now); the reply is
+    /// its id.
+    CreateWorkflow {
+        workflow: archive::NewWorkflow,
+        reply: Sender<Result<i64>>,
     },
 }
 
@@ -174,6 +182,13 @@ pub fn spawn(
                         &session_id,
                         requested_model.as_deref(),
                         name.as_deref(),
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::CreateWorkflow { workflow, reply } => {
+                    let _ = reply.send(archive::create_workflow(
+                        &mut conn,
+                        &workflow,
                         chrono::Utc::now(),
                     ));
                 }

@@ -35,6 +35,56 @@ pub enum StopReason {
     Serve,
 }
 
+const STEP_STATUSES: [(&str, StepStatus); 6] = [
+    ("pending", StepStatus::Pending),
+    ("running", StepStatus::Running),
+    ("waiting", StepStatus::Waiting),
+    ("done", StepStatus::Done),
+    ("failed", StepStatus::Failed),
+    ("stopped", StepStatus::Stopped),
+];
+
+const STOP_REASONS: [(&str, StopReason); 2] =
+    [("user", StopReason::User), ("serve", StopReason::Serve)];
+
+impl StepStatus {
+    /// The name the Archive stores, the one the API serializes.
+    pub fn as_str(self) -> &'static str {
+        STEP_STATUSES
+            .iter()
+            .find(|(_, status)| *status == self)
+            .map(|(name, _)| *name)
+            .expect("every status is in the table")
+    }
+
+    /// The status an Archive name stands for; `None` for any other text.
+    pub fn parse(name: &str) -> Option<StepStatus> {
+        STEP_STATUSES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, status)| *status)
+    }
+}
+
+impl StopReason {
+    /// The name the Archive stores, the one the API serializes.
+    pub fn as_str(self) -> &'static str {
+        STOP_REASONS
+            .iter()
+            .find(|(_, reason)| *reason == self)
+            .map(|(name, _)| *name)
+            .expect("every reason is in the table")
+    }
+
+    /// The reason an Archive name stands for; `None` for any other text.
+    pub fn parse(name: &str) -> Option<StopReason> {
+        STOP_REASONS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, reason)| *reason)
+    }
+}
+
 /// Where a Workflow stands. Derived from its steps and its stop reason,
 /// never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]

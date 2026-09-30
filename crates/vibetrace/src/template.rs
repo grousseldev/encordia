@@ -26,6 +26,9 @@ pub struct TemplateReport {
     /// when its text still allows it.
     pub description: Option<String>,
     pub result: Result<Template, Vec<TemplateError>>,
+    /// The file's text as it was read: what a Workflow freezes. `None`
+    /// when the file could not be read.
+    pub text: Option<String>,
 }
 
 /// Every template of the repository at `repo` (what `template check`
@@ -152,12 +155,13 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (description, result) = match fs::read_to_string(path) {
+    let read = fs::read_to_string(path);
+    let (description, result) = match &read {
         Ok(text) => {
-            let result = workflow::check(&text, skills);
+            let result = workflow::check(text, skills);
             let description = match &result {
                 Ok(template) => template.description.clone(),
-                Err(_) => workflow::description_of(&text),
+                Err(_) => workflow::description_of(text),
             };
             if workflow::is_valid_id(&name) {
                 (description, result)
@@ -183,6 +187,7 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
         path: path.to_path_buf(),
         description,
         result,
+        text: read.ok(),
     }
 }
 

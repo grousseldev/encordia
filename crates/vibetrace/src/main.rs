@@ -11,6 +11,7 @@ mod template;
 mod terminal;
 mod token;
 mod watch;
+mod workflows;
 mod writer;
 
 use std::fs;
@@ -524,7 +525,11 @@ async fn run_serve(
         writer: request_tx.clone(),
         token: Arc::new(token),
         port: addr.port(),
-        terminals: terminal::Terminals::start(terminal::TerminalConfig::new(&home), request_tx),
+        terminals: terminal::Terminals::start(
+            terminal::TerminalConfig::new(&home),
+            request_tx.clone(),
+        ),
+        workflows: workflows::Workflows::start(request_tx),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 
