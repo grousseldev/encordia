@@ -11,7 +11,7 @@ import { TerminalGraphPane } from '../components/TerminalGraphPane'
 import { TerminalView } from '../components/TerminalView'
 import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
-import { terminalStateLabel } from '../lib/terminal'
+import { sourceLabel, terminalStateLabel } from '../lib/terminal'
 
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
@@ -46,7 +46,7 @@ export function TerminalPage() {
         <Link to={projectPath(terminal.project_id)} className="text-sm underline">
           ← Project
         </Link>
-        <span className="text-sm">{terminal.source}</span>
+        <span className="text-sm">{sourceLabel(terminal.source)}</span>
         <span className="min-w-0 truncate text-sm text-neutral-500" title={terminal.cwd}>
           {terminal.cwd}
         </span>
