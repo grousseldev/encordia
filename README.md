@@ -510,8 +510,9 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 1. Index all your history in SQLite.
 2. Live updates + local web server (`vibetrace serve`).
 3. Web UI: sessions, agent graph, detail panel (prompts, tool calls; diffs postponed).
-3 bis. Projects and launched sessions: the project list and page (done),
-   then launching and resuming sessions in a terminal shown in the browser.
+3 bis. Projects and launched sessions: the project list and page, then
+   launching and resuming sessions in a terminal shown in the browser, with a
+   control screen (terminal + live agent graph) (done).
 4. Multi-session dashboard and critical path.
 
 Later: workflow templates and their execution, re-run a subagent with an
