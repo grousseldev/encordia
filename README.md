@@ -5,9 +5,9 @@ agents and their subagents as a live graph, with tokens, duration and cost for
 each of them, grouped by project, and launch or resume sessions from a project
 in a terminal shown in the browser next to that graph.
 
-> Status: early work in progress (milestone 3 bis). The CLI and a local web UI
+> Status: early work in progress (milestone 5). The CLI and a local web UI
 > (project list, sessions, agent graph, launching and resuming sessions in a
-> browser terminal) are available.
+> browser terminal, workflow templates and their step graph) are available.
 
 - **Zero config**: reads the session files your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
@@ -17,6 +17,10 @@ in a terminal shown in the browser next to that graph.
   count with their main repository), see Serve below.
 - **Drive sessions**: launch a new session or resume one in the Source's own
   interface, in a terminal of the web UI (macOS and Linux), see Serve below.
+- **Workflow templates**: describe your team's agent workflow in a YAML file
+  versioned in the repository, validate it with `vibetrace template check`
+  and see it as a graph, see Templates below (describing and showing only:
+  vibetrace does not run templates yet).
 
 ## Try it
 
@@ -135,6 +139,136 @@ work the same way. It runs until you stop it with Ctrl-C: each session is
 written in one transaction, so stopping at any moment never leaves the
 Archive half-written.
 
+## Templates
+
+A **Template** describes a **Workflow**: the ordered **Steps** of a team's
+agent workflow, each with its Source, model, effort, skills, prompt and
+**Deliverable**, and the steps it needs. It lives in your repository, next
+to the code it is reviewed with: `.vibetrace/workflows/<name>.yaml` at the
+repository root. The file name without `.yaml` is the template's name (`a-z`,
+`0-9` and `-`, not starting with `-`), a repository may hold several, only
+`*.yaml` files directly in that directory count (`.yml` and subdirectories
+are ignored). This repository's own `/feature` workflow is the reference
+case: `.vibetrace/workflows/feature.yaml`.
+
+```yaml
+version: 1                      # required, only 1 is supported
+description: Develop one feature from idea to PR   # optional
+steps:                          # required, not empty, in the order you want them shown
+  - id: grill                   # a-z, 0-9 and "-", not starting with "-", unique
+    source: claude-code         # claude-code | omp
+    model: claude-opus-5-5      # free text, never checked against a model list
+    effort: high                # low | medium | high | xhigh | max
+    skills: [grilling]          # optional: skills the repository has
+    interactive: true           # required: waits for the user, or runs alone
+    gate: true                  # optional, false by default: the user approves the deliverable
+    prompt: |                   # required: the step's initial prompt
+      Grill the maintainer on the feature idea…
+    deliverable: |              # optional: what the step hands over to the next ones
+      Every decision taken: milestone, scope, test seams…
+  - id: spec
+    needs: [grill]              # optional: the steps that must finish first
+    source: claude-code
+    model: claude-opus-5-5
+    effort: high
+    interactive: false
+    prompt: Write the spec as a GitHub issue.
+    deliverable: The spec issue number.
+  - id: tickets
+    needs: [spec]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: medium
+    interactive: false
+    prompt: Split the spec into tickets.
+    deliverable: One line per ticket.
+  - id: branch
+    needs: [spec]               # like `tickets`: the two are parallel
+    source: omp
+    model: claude-sonnet-5-5
+    effort: low
+    interactive: false
+    prompt: Create the feature branch.
+  - id: implement
+    needs: [tickets, branch]
+    for_each: tickets           # optional: once per item of that step's deliverable; must be in `needs`
+    source: claude-code
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    prompt: Implement one ticket.
+```
+
+Steps that do not need each other are parallel: parallelism follows from
+`needs`, it is never declared. `source` is written like the CLI's
+`--source`. A skill is a directory holding a `SKILL.md` in
+`.agents/skills/<name>/` or `.claude/skills/<name>/` of the repository.
+
+**Strict validation.** Unlike session files, which vibetrace reads
+tolerantly (their formats are not stable), a template is written by the team
+that runs it, so a silently ignored typo would run a step with the wrong
+model, skills or order (ADR 0007). Everything else is an error, reported
+with its line: an unknown key (`skils`, `need`), a missing required key
+(`version`, `steps`, and per step `id`, `source`, `model`, `effort`,
+`interactive`, `prompt`), a value of the wrong type or an empty string, an
+unknown `source` or `effort` (the message lists the accepted values), a
+malformed or duplicate step id or template name, a duplicate entry in
+`needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each`
+step not listed in its own `needs`, a dependency cycle (the steps in it are
+named), a skill the repository does not have, an unsupported `version`
+(reported alone) and a YAML syntax error. Nothing checks that a model
+exists.
+
+**`vibetrace template check [--project <dir>] [<file>]`** validates
+templates and lists every error in one run:
+
+```sh
+# Every template of the repository holding the current directory
+# (the nearest ancestor with a .git, a worktree's own root included)
+cargo run -- template check
+
+# Another repository, without cd-ing into it
+cargo run -- template check --project ~/code/my-app
+
+# One file only, wherever it is (its file name without .yaml is its name);
+# its skills are still looked up in the repository
+cargo run -- template check --project ~/code/my-app draft.yaml
+```
+
+It prints, on stdout, one block per template in name order (its name and
+path, then `ok` with its step count, or its errors one per line, `line <n>:
+<message>`, or the message alone when it has no line), then a summary line.
+This repository's reference template:
+
+```text
+feature (/Users/me/code/vibetrace/.vibetrace/workflows/feature.yaml)
+  ok (9 steps)
+1 template(s) checked, 0 invalid
+```
+
+and a template with errors (`fixtures/templates/.vibetrace/workflows/unknown-keys.yaml`):
+
+```text
+unknown-keys (fixtures/templates/.vibetrace/workflows/unknown-keys.yaml)
+  line 2: unknown key "descripton" at the top level, expected version, description, steps
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable
+  line 12: step "second": missing required key "model"
+  line 12: step "second": missing required key "interactive"
+  line 16: step #3: missing required key "id"
+1 template(s) checked, 1 invalid
+```
+
+The exit status is `0` when every checked template is valid, so the command
+fits a CI job. It is non-zero (with a message on stderr) when any template is
+invalid, when `<file>` does not exist, when no template is found (the message
+names the directory searched: a wrong path in CI is not a green build), and
+when the current directory is not in a git working tree and `--project` is
+not given.
+
+The web UI shows the same templates without the command: see Serve below
+(a project page lists them, a template page draws its steps as a graph).
+
 ## Serve
 
 `vibetrace serve` replaces `index`/`index --watch` with one long-running
@@ -175,8 +309,9 @@ repository declares that repository), and tick "Show hidden" (`?hidden=1`)
 to list hidden projects. `/projects/:projectId` is a project's page, its
 sessions (marked "worktree x" when they ran in a git worktree) with a
 "Hide project" / "Unhide project" button, a "New session" button and its
-Terminals (see below); `/projects/none` groups the sessions with no
-working directory, and has neither. `/sessions` is the flat list of every
+Terminals (see below) and its "Templates" section (see below);
+`/projects/none` groups the sessions with no working directory, and has
+neither Terminals nor Templates. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
@@ -186,6 +321,24 @@ compaction summary, in session order — links back to its project, and a
 every session list and on its page, next to the Session name if you gave
 one; that mark and name are kept even if the Source deletes the session
 file.
+
+**Templates in the UI.** A project page's "Templates" section lists the
+templates found in the project's root (the main repository, even when
+the project's sessions ran in worktrees): one row per template with its
+name, description and step count, or "invalid · N errors" for a template
+that does not validate; when there is none, it says templates go in
+`.vibetrace/workflows/<name>.yaml`. A row opens
+`/projects/:projectId/templates/:name`, the template's page: its steps as a
+graph laid out top-down, like the Agent graph, one node per step showing its
+id, Source, model, effort, skills and badges (interactive, gate, "× N" on a
+`for_each` step, naming the step it repeats), one edge per `needs` entry,
+so parallel steps sit side by side. Clicking a step opens a side panel
+(`?step=<id>` in the address) with its fields, its prompt and its
+deliverable as plain text. An invalid template shows its errors, with their
+lines, instead of the graph; an unknown template shows "template not
+found". Templates are read from disk at each request: nothing is
+archived, and the page does not refresh by itself (reload it after editing
+a file).
 
 **Access token.** Every `/api` route, read routes included, requires a
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
@@ -445,6 +598,73 @@ answers `403`, a missing or wrong token `401`):
   hides or unhides a project, nothing else changes and its sessions stay in
   the Archive and in `/api/sessions`. `200` with the project row; `404` for
   an unknown id; `400` for `none`, which cannot be hidden.
+- `GET /api/projects/{project_id}/templates`: the templates of the
+  project's repository, in name order (`404` for an unknown id and for
+  `none`, which has no repository). They are read from `.vibetrace/workflows/`
+  in the project's root at each request, validated like `template check`
+  does, with the skills of that root. An invalid template is listed too:
+  its `step_count` is `null` and its `errors` are not empty (`line` is
+  `null` when the error belongs to no line); its `description` is given
+  when it could still be read, `null` otherwise. `[]` when the project has
+  no template or its root no longer exists:
+
+  ```json
+  [
+    {
+      "name": "feature",
+      "description": "Develop one feature from idea to PR (the /feature workflow)",
+      "step_count": 9,
+      "errors": []
+    },
+    {
+      "name": "hotfix",
+      "description": null,
+      "step_count": null,
+      "errors": [
+        { "line": 12, "message": "step \"second\": missing required key \"model\"" },
+        { "line": null, "message": "missing required key \"steps\"" }
+      ]
+    }
+  ]
+  ```
+
+- `GET /api/projects/{project_id}/templates/{name}` (`{name}` is a name
+  from the listing above): one template with its steps, `{"name",
+  "description", "steps": [...] | null, "errors": [...]}`. A valid
+  template has `steps` (in template order, defaults applied: `gate` is
+  `false`, `skills` and `needs` are `[]`, `for_each` and `deliverable` are
+  `null` when absent) and `errors` is `[]`; an invalid one has `steps`
+  `null` and its `errors`, and still answers `200`: an invalid template is
+  a normal state, not a failure of the request. `404` for an unknown id,
+  for `none` and for a name that is not in the listing (the name is only
+  compared to the listed names, never turned into a path, so `../x` is
+  just an unknown name):
+
+  ```json
+  {
+    "name": "feature",
+    "description": "Develop one feature from idea to PR (the /feature workflow)",
+    "steps": [
+      {
+        "id": "grill",
+        "source": "claude-code",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "interactive": true,
+        "gate": true,
+        "skills": ["grilling", "domain-modeling"],
+        "needs": ["preflight"],
+        "for_each": null,
+        "prompt": "Grill the maintainer on the feature idea…\n",
+        "deliverable": "Every decision taken: the milestone, the scope…\n"
+      }
+    ],
+    "errors": []
+  }
+  ```
+
+  `source` is `claude-code` or `omp`, `effort` is `low`, `medium`, `high`,
+  `xhigh` or `max`.
 - `POST /api/terminals` (JSON, like the other writes): starts a Terminal
   and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
   launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |
@@ -513,10 +733,14 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 3 bis. Projects and launched sessions: the project list and page, then
    launching and resuming sessions in a terminal shown in the browser, with a
    control screen (terminal + live agent graph) (done).
-4. Multi-session dashboard and critical path.
+4. Multi-session dashboard and critical path (postponed after 5: it will
+   use the cost of each workflow step).
+5. Workflow templates: the YAML format, its strict validation
+   (`vibetrace template check`) and the planned workflow as a graph in the UI
+   (done). Running them is milestone 6.
 
-Later: workflow templates and their execution, re-run a subagent with an
-edited prompt, control a running agent.
+Later: running workflow templates (one session per step), the cost of each
+step, re-run a subagent with an edited prompt, control a running agent.
 
 ## Development
 
