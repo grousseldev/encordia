@@ -659,7 +659,7 @@ async fn a_claude_code_launch_passes_its_arguments_separately_and_records_its_se
         .await;
     let mut ws = server.connect(&id).await;
 
-    let output = read_until(&mut ws, "arg:fix the $(bug); rm -rf").await;
+    let output = read_until(&mut ws, "arg:fix the $(bug); rm -rf\r\n").await;
 
     let conn = Connection::open(&server.db_path).unwrap();
     let (session_id, model, name): (String, Option<String>, Option<String>) = conn
