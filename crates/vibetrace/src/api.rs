@@ -20,12 +20,13 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -38,6 +39,7 @@ use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
+use crate::terminal::{self, Terminals};
 use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
@@ -64,6 +66,7 @@ pub struct AppState {
     pub writer: std::sync::mpsc::Sender<WriterRequest>,
     pub token: Arc<String>,
     pub port: u16,
+    pub terminals: Terminals,
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
@@ -98,6 +101,8 @@ pub fn router(state: AppState) -> Router {
             get(agent_timeline),
         )
         .route("/api/events", get(events))
+        .route("/api/terminals", post(launch_terminal))
+        .route("/api/terminals/{terminal_id}/ws", get(terminal_ws))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::security::guard,
@@ -590,6 +595,158 @@ async fn set_project_hidden(
     }
 }
 
+/// Body of `POST /api/terminals` (launch mode).
+#[derive(Debug, Deserialize)]
+struct LaunchBody {
+    project_id: i64,
+    cwd: String,
+    source: String,
+    model: Option<String>,
+    name: Option<String>,
+}
+
+/// Answer of `POST /api/terminals`.
+#[derive(Debug, Serialize)]
+struct LaunchedTerminal {
+    terminal_id: String,
+}
+
+/// `POST /api/terminals` `{"project_id", "cwd", "source", "model"?,
+/// "name"?}`: starts the Source's own interactive interface in a new
+/// Terminal ([`crate::terminal`], ADR 0004). `400` for an invalid model,
+/// name or Source, or a `cwd` that is neither the project's root nor one
+/// of its worktrees; `404` for an unknown project; `422` when the
+/// program is not on `serve`'s `PATH` or the directory is gone; `500` when
+/// the PTY or the process cannot be created; else `201` with the
+/// Terminal's id. A Claude Code launch also records its first session, the
+/// id it was given, as a Launched session through the writer thread. The
+/// JSON extractor answers `415` for any other content type.
+async fn launch_terminal(State(state): State<AppState>, Json(body): Json<LaunchBody>) -> Response {
+    let model = match terminal::validate_model(body.model.as_deref().unwrap_or("")) {
+        Ok(model) => model,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
+    let name = match terminal::validate_name(body.name.as_deref().unwrap_or("")) {
+        Ok(name) => name,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
+    let Some(source) = crate::Source::value_variants()
+        .iter()
+        .find(|source| source.adapter().name() == body.source)
+        .copied()
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "source must be \"claude-code\" or \"omp\"",
+        )
+            .into_response();
+    };
+
+    let (project, sessions) =
+        match read_project_outcome(&state, archive::ProjectKey::Id(body.project_id)).await {
+            Ok(archive::ProjectReadOutcome::Found { project, sessions }) => (project, sessions),
+            Ok(archive::ProjectReadOutcome::NotFound) => {
+                return (StatusCode::NOT_FOUND, "unknown project").into_response();
+            }
+            Err(response) => return *response,
+        };
+    let worktrees = match run_blocking(move || Ok(project_worktrees(&sessions))).await {
+        Ok(worktrees) => worktrees,
+        Err(response) => return *response,
+    };
+    let cwd = PathBuf::from(&body.cwd);
+    let allowed = project
+        .root
+        .iter()
+        .map(|root| root.as_str())
+        .chain(worktrees.iter().map(|worktree| worktree.path.as_str()))
+        .any(|allowed| std::path::Path::new(allowed) == cwd);
+    if !allowed {
+        return (
+            StatusCode::BAD_REQUEST,
+            "cwd must be the project's root or one of its worktrees",
+        )
+            .into_response();
+    }
+
+    let launched = state
+        .terminals
+        .launch(terminal::LaunchRequest {
+            source,
+            cwd,
+            model: model.clone(),
+            name: name.clone(),
+        })
+        .await;
+    let launched = match launched {
+        Ok(launched) => launched,
+        Err(terminal::LaunchError::ProgramNotFound(program)) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "`{program}` was not found: it must be on the PATH of the shell that started `vibetrace serve`"
+                ),
+            )
+                .into_response();
+        }
+        Err(terminal::LaunchError::DirectoryMissing(dir)) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("directory {} does not exist", dir.display()),
+            )
+                .into_response();
+        }
+        Err(terminal::LaunchError::Failed(err)) => return internal_error(err),
+    };
+
+    if let Some(session_id) = launched.session_id {
+        let recorded = ask_writer(&state, |reply| WriterRequest::RecordLaunchedSession {
+            source: source.adapter().name().to_string(),
+            session_id,
+            requested_model: model,
+            name,
+            reply,
+        })
+        .await;
+        // The Terminal is running whatever happens here: report the
+        // failure on stderr instead of hiding a live Terminal's id.
+        if let Ok(Err(err)) = recorded {
+            eprintln!("error: {err:?}");
+        }
+    }
+    (
+        StatusCode::CREATED,
+        Json(LaunchedTerminal {
+            terminal_id: launched.terminal_id,
+        }),
+    )
+        .into_response()
+}
+
+/// `GET /api/terminals/{terminal_id}/ws`: upgrades to the WebSocket of one
+/// view of the Terminal ([`terminal::relay`]). Besides the security layer,
+/// an `Origin` header is required (`403` when absent): a WebSocket has no
+/// CORS and a browser always sends one, so only vibetrace's own page gets
+/// through. `404` for an unknown Terminal, before upgrading.
+async fn terminal_ws(
+    State(state): State<AppState>,
+    Path(terminal_id): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !headers.contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "a WebSocket needs an Origin header").into_response();
+    }
+    let Some(view) = state.terminals.attach(&terminal_id).await else {
+        return (StatusCode::NOT_FOUND, "unknown terminal").into_response();
+    };
+    let terminals = state.terminals.clone();
+    let shutdown = state.shutdown.clone();
+    upgrade.on_upgrade(move |socket| {
+        terminal::relay::serve_view(socket, terminals, terminal_id, view, shutdown)
+    })
+}
+
 /// A session as [`read_archived_session`] reads it: its re-parse, the
 /// project it is attached to and its Launched session row, if any.
 type ArchivedSession = (
@@ -801,6 +958,7 @@ mod tests {
 
     use super::*;
     use crate::archive::index_source;
+    use crate::terminal::TerminalConfig;
 
     const TEST_PORT: u16 = 4317;
     const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -864,6 +1022,7 @@ mod tests {
             writer: std::sync::mpsc::channel().0,
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
+            terminals: Terminals::start(TerminalConfig::default()),
         }
     }
 
@@ -1246,6 +1405,7 @@ mod tests {
             writer: std::sync::mpsc::channel().0,
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
+            terminals: Terminals::start(TerminalConfig::default()),
         }
     }
 
@@ -1808,6 +1968,235 @@ mod tests {
         serde_json::from_str(text).unwrap_or_else(|_| panic!("not JSON: {text:?}"))
     }
 
+    /// A router whose Terminals run `omp_program` and `claude_program`
+    /// (names looked up in `PATH`, or paths) over a writer thread.
+    fn terminal_router(path: &Path, claude_program: &str, omp_program: &str) -> Router {
+        router(AppState {
+            terminals: Terminals::start(TerminalConfig {
+                claude_program: claude_program.to_string(),
+                omp_program: omp_program.to_string(),
+            }),
+            ..state_with_writer_at(path, None)
+        })
+    }
+
+    /// A declared project on a fresh repository, its Archive and router
+    /// (both Sources run `/bin/cat`).
+    struct LaunchSetup {
+        _temp: tempfile::TempDir,
+        path: PathBuf,
+        repo: PathBuf,
+        router: Router,
+        project_id: i64,
+    }
+
+    async fn launch_setup() -> LaunchSetup {
+        let (temp, path) = temp_archive();
+        // Physical, as declaring resolves symlinks (macOS's temp dir has one).
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let router = terminal_router(&path, "/bin/cat", "/bin/cat");
+        let (status, text) = json_request(
+            &router,
+            "POST",
+            "/api/projects",
+            serde_json::json!({ "path": repo.to_str().unwrap() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let project_id = json_body(&text)["id"].as_i64().unwrap();
+        LaunchSetup {
+            _temp: temp,
+            path,
+            repo,
+            router,
+            project_id,
+        }
+    }
+
+    impl LaunchSetup {
+        /// The launch body for the project root, with `extra` fields
+        /// overriding or adding to it.
+        fn body(&self, extra: Value) -> Value {
+            let mut body = serde_json::json!({
+                "project_id": self.project_id,
+                "cwd": self.repo.to_str().unwrap(),
+                "source": "omp",
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            body
+        }
+
+        async fn launch(&self, extra: Value) -> (StatusCode, String) {
+            json_request(&self.router, "POST", "/api/terminals", self.body(extra)).await
+        }
+    }
+
+    #[tokio::test]
+    async fn launching_in_the_project_root_answers_201_with_a_terminal_id() {
+        let setup = launch_setup().await;
+
+        let (status, text) = setup.launch(serde_json::json!({})).await;
+        let (_, other) = setup
+            .launch(serde_json::json!({ "source": "claude-code" }))
+            .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(id.len(), 32);
+        assert_ne!(json_body(&other)["terminal_id"], id);
+    }
+
+    #[tokio::test]
+    async fn launching_in_a_known_worktree_is_allowed_and_in_a_gone_one_is_not() {
+        let setup = launch_setup().await;
+        let base = setup.repo.parent().unwrap().to_path_buf();
+        let alive = base.join("repo-alive");
+        let gone = base.join("repo-gone");
+        make_worktree(&setup.repo, &alive, "alive");
+        make_worktree(&setup.repo, &gone, "gone");
+        let conn = Connection::open(&setup.path).unwrap();
+        insert_project_session(&conn, &setup.repo, "s-alive", &alive, Some("alive"));
+        insert_project_session(&conn, &setup.repo, "s-gone", &gone, Some("gone"));
+        drop(conn);
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "cwd": alive.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (status, _) = setup
+            .launch(serde_json::json!({ "cwd": gone.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn launching_with_a_bad_model_name_or_source_answers_400() {
+        let setup = launch_setup().await;
+
+        for extra in [
+            serde_json::json!({ "model": "--dangerous" }),
+            serde_json::json!({ "model": "two words" }),
+            serde_json::json!({ "model": "$(id)" }),
+            serde_json::json!({ "model": "a".repeat(201) }),
+            serde_json::json!({ "name": "two\nlines" }),
+            serde_json::json!({ "name": "n".repeat(101) }),
+            serde_json::json!({ "source": "vim" }),
+        ] {
+            let (status, text) = setup.launch(extra.clone()).await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}: {text}");
+            assert!(!text.is_empty(), "{extra}: the reason is given");
+        }
+    }
+
+    #[tokio::test]
+    async fn launching_outside_the_project_answers_400() {
+        let setup = launch_setup().await;
+        let outside = setup.repo.parent().unwrap().to_path_buf();
+        let inside = setup.repo.join("src");
+        std::fs::create_dir_all(&inside).unwrap();
+
+        for cwd in [
+            outside.to_str().unwrap().to_string(),
+            inside.to_str().unwrap().to_string(),
+            format!("{}/..", setup.repo.display()),
+            "relative".to_string(),
+            String::new(),
+        ] {
+            let (status, text) = setup.launch(serde_json::json!({ "cwd": cwd })).await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{cwd:?}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn launching_in_an_unknown_project_answers_404() {
+        let setup = launch_setup().await;
+
+        let (status, _) = setup
+            .launch(serde_json::json!({ "project_id": setup.project_id + 100 }))
+            .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn launching_a_program_that_is_not_on_the_path_answers_422_naming_it() {
+        let setup = launch_setup().await;
+        let router = terminal_router(&setup.path, "vibetrace-no-such-claude", "/bin/cat");
+
+        let (status, text) = json_request(
+            &router,
+            "POST",
+            "/api/terminals",
+            setup.body(serde_json::json!({ "source": "claude-code" })),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("vibetrace-no-such-claude"), "{text}");
+        assert!(text.contains("PATH"), "{text}");
+        let (status, _) = json_request(
+            &router,
+            "POST",
+            "/api/terminals",
+            setup.body(serde_json::json!({ "source": "omp" })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "the other Source's program is found"
+        );
+    }
+
+    #[tokio::test]
+    async fn launching_in_a_directory_that_no_longer_exists_answers_422() {
+        let setup = launch_setup().await;
+        std::fs::remove_dir_all(&setup.repo).unwrap();
+
+        let (status, text) = setup.launch(serde_json::json!({})).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("does not exist"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn launching_needs_a_json_body_with_its_required_fields() {
+        let setup = launch_setup().await;
+
+        let (status, _) = json_request(
+            &setup.router,
+            "POST",
+            "/api/terminals",
+            serde_json::json!({ "project_id": setup.project_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let response = setup
+            .router
+            .clone()
+            .oneshot(
+                authed()
+                    .method("POST")
+                    .uri("/api/terminals")
+                    .header("content-type", "text/plain")
+                    .body(Body::from(setup.body(serde_json::json!({})).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
     #[tokio::test]
     async fn declaring_a_new_directory_answers_201_with_its_project_and_declaring_it_again_200() {
         let (temp, path) = temp_archive();
@@ -2057,13 +2446,15 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 9] = [
+    const API_ROUTES: [(&str, &str); 11] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
         ("GET", "/api/events"),
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
+        ("POST", "/api/terminals"),
+        ("GET", "/api/terminals/some-terminal/ws"),
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
         ("PATCH", "/api/projects/1"),

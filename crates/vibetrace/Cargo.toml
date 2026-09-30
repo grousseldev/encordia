@@ -20,6 +20,7 @@ clap.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 notify-debouncer-full.workspace = true
+portable-pty.workspace = true
 rusqlite.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
@@ -32,7 +33,9 @@ ts-rs.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 http-body-util.workspace = true
 insta.workspace = true
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true

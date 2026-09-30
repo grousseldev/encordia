@@ -7,6 +7,7 @@ mod prices;
 mod project;
 mod render;
 mod security;
+mod terminal;
 mod token;
 mod watch;
 mod writer;
@@ -491,6 +492,7 @@ async fn run_serve(
         writer: request_tx,
         token: Arc::new(token),
         port: addr.port(),
+        terminals: terminal::Terminals::start(terminal::TerminalConfig::default()),
     };
     let router = api::router(state);
 

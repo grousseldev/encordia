@@ -1197,9 +1197,40 @@ pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bo
     Ok(changed > 0)
 }
 
-/// Test-only stand-in for the writer thread's write of a Launched session
-/// (its production write arrives with the launch ticket, #76): inserts one
-/// `launched_sessions` row with a fixed `launched_at`.
+/// Records that a session ran in one of vibetrace's Terminals (spec #72,
+/// ADR 0004): a Launched session, written by the writer thread only.
+/// No row for `(source, session_id)`: inserted with `launched_at`. A row
+/// exists: `launched_at` is kept, a non-empty `requested_model` / `name`
+/// replaces the stored one and an empty or absent one keeps it. The row
+/// does not need the session to be archived yet, or ever. User data, like
+/// the project flags: indexing and rebuilds never touch it.
+pub fn record_launched_session(
+    conn: &Connection,
+    source: &str,
+    session_id: &str,
+    requested_model: Option<&str>,
+    name: Option<&str>,
+    launched_at: DateTime<Utc>,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (source, session_id) DO UPDATE SET
+             requested_model = COALESCE(excluded.requested_model, requested_model),
+             name = COALESCE(excluded.name, name)",
+        params![
+            source,
+            session_id,
+            requested_model.filter(|model| !model.is_empty()),
+            name.filter(|name| !name.is_empty()),
+            launched_at.to_rfc3339()
+        ],
+    )
+    .context("recording the launched session")?;
+    Ok(())
+}
+
+/// Test helper: [`record_launched_session`] at a fixed `launched_at`.
 #[cfg(test)]
 pub(crate) fn insert_launched_session(
     conn: &Connection,
@@ -1208,12 +1239,8 @@ pub(crate) fn insert_launched_session(
     requested_model: Option<&str>,
     name: Option<&str>,
 ) {
-    conn.execute(
-        "INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
-         VALUES (?1, ?2, ?3, ?4, '2026-09-20T09:00:00Z')",
-        params![source, session_id, requested_model, name],
-    )
-    .unwrap();
+    let launched_at = "2026-09-20T09:00:00Z".parse().unwrap();
+    record_launched_session(conn, source, session_id, requested_model, name, launched_at).unwrap();
 }
 
 /// Read-only entry points on the Archive (spec #39 / ticket #42), usable
@@ -3363,8 +3390,117 @@ mod tests {
     }
 
     // --- Launched sessions (spec #72, ADR 0004): user data joined at read
-    // time. Rows are inserted by `insert_launched_session`, the test-only
-    // stand-in for the writer thread's future write.
+    // time. Most tests insert rows with `insert_launched_session`, the
+    // fixed-time wrapper of the writer thread's `record_launched_session`.
+
+    fn launched_row(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> (Option<String>, Option<String>, String) {
+        conn.query_row(
+            "SELECT requested_model, name, launched_at FROM launched_sessions
+             WHERE source = ?1 AND session_id = ?2",
+            params![source, session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn recording_a_launched_session_inserts_a_row_with_the_time_it_was_launched() {
+        let conn = in_memory_archive();
+
+        record_launched_session(
+            &conn,
+            CLAUDE_CODE,
+            "s1",
+            Some("opus"),
+            Some("refactor"),
+            at("2026-09-30T08:00:00Z"),
+        )
+        .unwrap();
+
+        let (model, name, launched_at) = launched_row(&conn, CLAUDE_CODE, "s1");
+        assert_eq!(model.as_deref(), Some("opus"));
+        assert_eq!(name.as_deref(), Some("refactor"));
+        assert_eq!(at(&launched_at), at("2026-09-30T08:00:00Z"));
+        assert_eq!(launched_session_count(&conn), 1);
+    }
+
+    #[test]
+    fn recording_an_empty_model_or_name_stores_none() {
+        let conn = in_memory_archive();
+
+        record_launched_session(
+            &conn,
+            CLAUDE_CODE,
+            "s1",
+            Some(""),
+            None,
+            at("2026-09-30T08:00:00Z"),
+        )
+        .unwrap();
+
+        let (model, name, _) = launched_row(&conn, CLAUDE_CODE, "s1");
+        assert_eq!((model, name), (None, None));
+    }
+
+    #[test]
+    fn recording_again_keeps_launched_at_and_replaces_only_with_a_non_empty_value() {
+        let conn = in_memory_archive();
+        record_launched_session(
+            &conn,
+            CLAUDE_CODE,
+            "s1",
+            Some("opus"),
+            Some("first"),
+            at("2026-09-30T08:00:00Z"),
+        )
+        .unwrap();
+
+        // Non-empty values replace the stored ones, `launched_at` stays.
+        record_launched_session(
+            &conn,
+            CLAUDE_CODE,
+            "s1",
+            Some("sonnet"),
+            Some("second"),
+            at("2026-09-30T09:00:00Z"),
+        )
+        .unwrap();
+        let (model, name, launched_at) = launched_row(&conn, CLAUDE_CODE, "s1");
+        assert_eq!(model.as_deref(), Some("sonnet"));
+        assert_eq!(name.as_deref(), Some("second"));
+        assert_eq!(at(&launched_at), at("2026-09-30T08:00:00Z"));
+
+        // Empty or absent values keep them.
+        record_launched_session(
+            &conn,
+            CLAUDE_CODE,
+            "s1",
+            Some(""),
+            None,
+            at("2026-09-30T10:00:00Z"),
+        )
+        .unwrap();
+        let (model, name, launched_at) = launched_row(&conn, CLAUDE_CODE, "s1");
+        assert_eq!(model.as_deref(), Some("sonnet"));
+        assert_eq!(name.as_deref(), Some("second"));
+        assert_eq!(at(&launched_at), at("2026-09-30T08:00:00Z"));
+        assert_eq!(launched_session_count(&conn), 1);
+    }
+
+    #[test]
+    fn recording_keeps_one_row_per_source_and_session() {
+        let conn = in_memory_archive();
+        let time = at("2026-09-30T08:00:00Z");
+        record_launched_session(&conn, CLAUDE_CODE, "s1", None, Some("a"), time).unwrap();
+        record_launched_session(&conn, "omp", "s1", None, Some("b"), time).unwrap();
+
+        assert_eq!(launched_session_count(&conn), 2);
+        assert_eq!(launched_row(&conn, "omp", "s1").1.as_deref(), Some("b"));
+    }
 
     fn launched_session_count(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM launched_sessions", [], |row| {
