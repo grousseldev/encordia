@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { AgentFlowNode, StepFlowNode } from '../lib/layout'
+import { StatusBadge } from './StatusBadge'
 
 function nodeClassName(selected: boolean | undefined): string {
   return `flex h-full flex-col justify-between rounded-md border bg-white px-3 py-2 text-xs shadow-sm ${
@@ -63,8 +64,11 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
   return (
     <div className={nodeClassName(selected)}>
       <Handle type="target" position={Position.Top} style={{ visibility: 'hidden' }} />
-      <div className="truncate font-medium" title={id}>
-        {id}
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="truncate font-medium" title={id}>
+          {id}
+        </div>
+        {data.status !== undefined && <StatusBadge status={data.status} />}
       </div>
       <div className="truncate text-neutral-500">
         {data.source} · {data.effort}

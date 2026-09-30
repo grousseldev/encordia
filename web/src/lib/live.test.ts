@@ -3,14 +3,16 @@ import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { WorkflowChange } from '../bindings/WorkflowChange'
 import { terminalRow } from '../test-data'
-import { projectKeys, sessionKeys, templateKeys, terminalKeys } from './api'
+import { projectKeys, sessionKeys, templateKeys, terminalKeys, workflowKeys } from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
   openSessionFromPath,
   openTerminalFromPath,
   openSessionOnScreen,
+  openWorkflowFromPath,
   queryKeysForEvent,
   type OpenSession,
 } from './live'
@@ -21,6 +23,10 @@ function change(overrides: Partial<SessionChange> = {}): SessionChange {
 
 function terminalChange(overrides: Partial<TerminalChange> = {}): TerminalChange {
   return { terminal_id: 't1', project_id: 12, ...overrides }
+}
+
+function workflowChange(overrides: Partial<WorkflowChange> = {}): WorkflowChange {
+  return { workflow_id: 5, project_id: 12, ...overrides }
 }
 
 describe('queryKeysForEvent', () => {
@@ -74,37 +80,73 @@ describe('queryKeysForEvent', () => {
     expect(keys).toEqual([['sessions'], ['projects'], ['projects', 'none']])
   })
 
-  it('touches every query key on a resync, Terminal keys included', () => {
+  it('touches every query key on a resync, Terminal and Workflow keys included', () => {
     const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
 
     expect(queryKeysForEvent({ type: 'resync' }, openSession, null)).toEqual([
       ['sessions'],
       ['projects'],
       ['terminals'],
+      ['workflows'],
       ['sessions', 'omp', 's1'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
       ['projects'],
       ['terminals'],
+      ['workflows'],
       ['projects', '12'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
       ['projects'],
       ['terminals'],
+      ['workflows'],
     ])
   })
 
   it('treats a stream reconnection exactly like a resync', () => {
     const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
 
-    expect(queryKeysForEvent({ type: 'reconnect' }, openSession, '12', 't1')).toEqual(
-      queryKeysForEvent({ type: 'resync' }, openSession, '12', 't1'),
+    expect(queryKeysForEvent({ type: 'reconnect' }, openSession, '12', 't1', 5)).toEqual(
+      queryKeysForEvent({ type: 'resync' }, openSession, '12', 't1', 5),
     )
     expect(queryKeysForEvent({ type: 'reconnect' }, null, null)).toEqual(
       queryKeysForEvent({ type: 'resync' }, null, null),
     )
+  })
+
+  it("touches only the changed project's Workflow list on a workflow-change with nothing open", () => {
+    const keys = queryKeysForEvent(
+      { type: 'workflow-change', change: workflowChange({ project_id: 12 }) },
+      null,
+      null,
+    )
+
+    expect(keys).toEqual([['workflows', 'list', 12]])
+  })
+
+  it('touches the open Workflow page only when the change names it', () => {
+    const named = queryKeysForEvent(
+      { type: 'workflow-change', change: workflowChange({ workflow_id: 5 }) },
+      null,
+      null,
+      null,
+      5,
+    )
+    const other = queryKeysForEvent(
+      { type: 'workflow-change', change: workflowChange({ workflow_id: 6 }) },
+      null,
+      null,
+      null,
+      5,
+    )
+
+    expect(named).toEqual([
+      ['workflows', 'list', 12],
+      ['workflows', 'detail', 5],
+    ])
+    expect(other).toEqual([['workflows', 'list', 12]])
   })
 
   it('touches the session list and the changed project\'s Terminal list on a terminal-change with nothing open', () => {
@@ -399,5 +441,67 @@ describe('openTerminalFromPath', () => {
     expect(openTerminalFromPath('/terminals/t1/extra')).toBeNull()
     expect(openTerminalFromPath('/projects/12')).toBeNull()
     expect(openTerminalFromPath('/sessions/omp/s1')).toBeNull()
+  })
+})
+
+describe('openWorkflowFromPath', () => {
+  it('reads the id of a Workflow page path', () => {
+    expect(openWorkflowFromPath('/workflows/42')).toBe(42)
+  })
+
+  it('resolves the other routes, a non-numeric id and an unrelated path to no open Workflow', () => {
+    expect(openWorkflowFromPath('/')).toBeNull()
+    expect(openWorkflowFromPath('/workflows')).toBeNull()
+    expect(openWorkflowFromPath('/workflows/abc')).toBeNull()
+    expect(openWorkflowFromPath('/workflows/4/extra')).toBeNull()
+    expect(openWorkflowFromPath('/projects/12')).toBeNull()
+  })
+})
+
+describe('invalidateForEvent, Workflows', () => {
+  function withWorkflowQueries(): QueryClient {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(workflowKeys.list(12), [])
+    queryClient.setQueryData(workflowKeys.list(13), [])
+    queryClient.setQueryData(workflowKeys.detail(5), {})
+    queryClient.setQueryData(workflowKeys.detail(6), {})
+    queryClient.setQueryData(sessionKeys.list(), [])
+    return queryClient
+  }
+
+  it("invalidates the changed project's list and the open Workflow, leaving every other Workflow query alone", () => {
+    const queryClient = withWorkflowQueries()
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'workflow-change', change: workflowChange({ workflow_id: 5, project_id: 12 }) },
+      null,
+      null,
+      null,
+      5,
+    )
+
+    expect(queryClient.getQueryState(workflowKeys.list(12))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(workflowKeys.detail(5))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(workflowKeys.list(13))?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(workflowKeys.detail(6))?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(false)
+  })
+
+  it('invalidates every Workflow query on a resync and on a reconnection', () => {
+    for (const type of ['resync', 'reconnect'] as const) {
+      const queryClient = withWorkflowQueries()
+
+      invalidateForEvent(queryClient, { type }, null, null)
+
+      for (const key of [
+        workflowKeys.list(12),
+        workflowKeys.list(13),
+        workflowKeys.detail(5),
+        workflowKeys.detail(6),
+      ]) {
+        expect(queryClient.getQueryState(key)?.isInvalidated, `${type} ${key.join('/')}`).toBe(true)
+      }
+    }
   })
 })

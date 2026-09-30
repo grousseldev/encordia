@@ -8,7 +8,10 @@ import {
   fetchSessionDetail,
   fetchSessions,
   fetchTerminals,
+  fetchWorkflow,
+  fetchWorkflows,
   launchTerminal,
+  launchWorkflow,
   resumeTerminal,
   setProjectHidden,
 } from './api'
@@ -49,6 +52,9 @@ describe('a 401 from any API call', () => {
     ['fetchTerminals', () => fetchTerminals(12)],
     ['launchTerminal', () => launchTerminal({ project_id: 12, cwd: '/x', source: 'omp' })],
     ['resumeTerminal', () => resumeTerminal({ source: 'omp', sessionId: 's1' })],
+    ['fetchWorkflows', () => fetchWorkflows(12)],
+    ['fetchWorkflow', () => fetchWorkflow(7)],
+    ['launchWorkflow', () => launchWorkflow({ projectId: 12, template: 'feature', cwd: '/x' })],
   ]
 
   it.each(calls)(
@@ -227,5 +233,84 @@ describe('resumeTerminal', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(resumeTerminal({ source: 'omp', sessionId: 's1' })).rejects.toThrow('500')
+  })
+})
+
+describe('launchWorkflow', () => {
+  const request = {
+    projectId: 12,
+    template: 'feature',
+    cwd: '/Users/demo/code/my-app',
+    name: 'Release 1.2',
+  }
+
+  it("posts the launch to the project's Workflows and returns the new Workflow's id", async () => {
+    const stub = stubFetch(Response.json({ id: 7 }, { status: 201 }))
+
+    const result = await launchWorkflow(request)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/projects/12/workflows')
+    expect(init.method).toBe('POST')
+    expect(init.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(init.body)).toEqual({
+      template: 'feature',
+      cwd: '/Users/demo/code/my-app',
+      name: 'Release 1.2',
+    })
+    expect(result).toEqual({ ok: true, workflowId: 7 })
+  })
+
+  it('leaves the name out when there is none, so the server generates it', async () => {
+    const stub = stubFetch(Response.json({ id: 7 }, { status: 201 }))
+
+    await launchWorkflow({ projectId: 12, template: 'feature', cwd: '/x' })
+
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({ template: 'feature', cwd: '/x' })
+  })
+
+  it.each([400, 404, 422])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('template "feature" is invalid\n  line 4: bad key', { status }))
+
+    expect(await launchWorkflow(request)).toEqual({
+      ok: false,
+      message: 'template "feature" is invalid\n  line 4: bad key',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(launchWorkflow(request)).rejects.toThrow('500')
+  })
+})
+
+describe('fetchWorkflows', () => {
+  it("reads one project's Workflows", async () => {
+    const stub = stubFetch(Response.json([{ id: 7, name: 'a' }]))
+
+    expect(await fetchWorkflows(12)).toEqual([{ id: 7, name: 'a' }])
+    expect(stub.mock.calls[0][0]).toBe('/api/projects/12/workflows')
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(fetchWorkflows(12)).rejects.toThrow('500')
+  })
+})
+
+describe('fetchWorkflow', () => {
+  it('reads the Workflow', async () => {
+    const stub = stubFetch(Response.json({ id: 7, name: 'a', steps: [] }))
+
+    expect(await fetchWorkflow(7)).toEqual({ found: true, workflow: { id: 7, name: 'a', steps: [] } })
+    expect(stub.mock.calls[0][0]).toBe('/api/workflows/7')
+  })
+
+  it('reports an unknown Workflow as not found instead of throwing', async () => {
+    stubFetch(new Response('unknown workflow', { status: 404 }))
+
+    expect(await fetchWorkflow(7)).toEqual({ found: false })
   })
 })

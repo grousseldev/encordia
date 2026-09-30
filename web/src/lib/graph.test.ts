@@ -3,7 +3,8 @@ import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
-import { sessionToGraph, templateToGraph } from './graph'
+import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
+import { sessionToGraph, templateToGraph, workflowToGraph } from './graph'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
   return {
@@ -214,5 +215,58 @@ describe('templateToGraph', () => {
       gate: true,
       forEach: 'tickets',
     })
+  })
+})
+
+function stepRow(
+  stepFields: Partial<Step> & Pick<Step, 'id'>,
+  status: WorkflowStepRow['status'],
+): WorkflowStepRow {
+  return {
+    step: step(stepFields),
+    status,
+    session: null,
+    deliverable: null,
+    failure: null,
+    started_at: null,
+    ended_at: null,
+  }
+}
+
+describe('workflowToGraph', () => {
+  it("puts each step's recorded status on its node, in the frozen template's order", () => {
+    const { nodes } = workflowToGraph([
+      stepRow({ id: 'spec' }, 'done'),
+      stepRow({ id: 'tickets', needs: ['spec'] }, 'running'),
+      stepRow({ id: 'branch', needs: ['spec'] }, 'failed'),
+      stepRow({ id: 'implement', needs: ['tickets', 'branch'] }, 'pending'),
+    ])
+
+    expect(nodes.map((node) => [node.id, node.status])).toEqual([
+      ['spec', 'done'],
+      ['tickets', 'running'],
+      ['branch', 'failed'],
+      ['implement', 'pending'],
+    ])
+  })
+
+  it("draws the template's graph: the same nodes fields and one edge per needs entry", () => {
+    const rows = [
+      stepRow({ id: 'spec', gate: true }, 'waiting'),
+      stepRow({ id: 'build', needs: ['spec'], source: 'omp' }, 'pending'),
+    ]
+
+    const graph = workflowToGraph(rows)
+    const planned = templateToGraph(rows.map((row) => row.step))
+
+    expect(graph.edges).toEqual([{ source: 'spec', target: 'build' }])
+    expect(graph.edges).toEqual(planned.edges)
+    expect(graph.nodes.map(({ status: _status, ...node }) => node)).toEqual(planned.nodes)
+  })
+
+  it('leaves a template graph node without a status', () => {
+    const { nodes } = templateToGraph([step({ id: 'spec' })])
+
+    expect(nodes[0].status).toBeUndefined()
   })
 })

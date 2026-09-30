@@ -88,6 +88,12 @@ async function layoutNodes<N extends { id: string }, T extends string>(
         type,
         position: { x: positioned?.x ?? 0, y: positioned?.y ?? 0 },
         style: { width: size.width, height: size.height },
+        // The size is known up front: React Flow keeps a node hidden until it
+        // has dimensions, and a node object replaced by a fresh layout (a
+        // Workflow refetched on a status change) is measured again only when
+        // its size changes, which it never does.
+        initialWidth: size.width,
+        initialHeight: size.height,
         data,
       }
     }),

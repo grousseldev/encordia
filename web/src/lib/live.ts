@@ -10,7 +10,14 @@ import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
-import { projectKeys, sessionKeys, terminalKeys, type TerminalResult } from './api'
+import type { WorkflowChange } from '../bindings/WorkflowChange'
+import {
+  projectKeys,
+  sessionKeys,
+  terminalKeys,
+  workflowKeys,
+  type TerminalResult,
+} from './api'
 
 /** The session page currently open, if any: what a `session-change` is
  * compared against. `null` on the list page or any other route. */
@@ -20,21 +27,22 @@ export interface OpenSession {
 }
 
 /** One `/api/events` occurrence, already told apart from the raw SSE
- * event name: a Session change, a Terminal change, a server-sent `resync`,
- * or the app's own event stream reconnecting after an `error` (spec #50:
+ * event name: a Session change, a Terminal change, a Workflow change, a
+ * server-sent `resync`, or the app's own event stream reconnecting after an `error` (spec #50:
  * treated exactly like a `resync`, since a change made while disconnected
  * has no other way to reach the client -- there is no `Last-Event-ID`
  * replay). */
 export type LiveEvent =
   | { type: 'session-change'; change: SessionChange }
   | { type: 'terminal-change'; change: TerminalChange }
+  | { type: 'workflow-change'; change: WorkflowChange }
   | { type: 'resync' }
   | { type: 'reconnect' }
 
 /**
  * The query keys `event` should invalidate, given the session page, the
- * project page and the Terminal control screen currently open (`null` on
- * any other route).
+ * project page, the Terminal control screen and the Workflow page currently
+ * open (`null` on any other route).
  *
  * `session-change` always touches the session list and the project list
  * (a change moves a project's count, last activity and cost, and can
@@ -44,16 +52,27 @@ export type LiveEvent =
  * `terminal-change` touches the session list, the changed project's
  * Terminal list, the open Terminal when the change names it, and the open
  * session and project pages: a Terminal's new current session may have
- * become launched, and the event names no session (spec #72). `resync` and
- * `reconnect` touch every query key the app ever holds: the lists, every
- * Terminal query, and the open session and project page if there are any.
+ * become launched, and the event names no session (spec #72).
+ * `workflow-change` touches the changed project's Workflow list and the
+ * open Workflow page when the change names it, nothing else (spec #97).
+ * `resync` and `reconnect` touch every query key the app ever holds: the
+ * lists, every Terminal and Workflow query, and the open session and
+ * project page if there are any.
  */
 export function queryKeysForEvent(
   event: LiveEvent,
   openSession: OpenSession | null,
   openProjectId: string | null,
   openTerminalId: string | null = null,
+  openWorkflowId: number | null = null,
 ): QueryKey[] {
+  if (event.type === 'workflow-change') {
+    const workflowKeysTouched: QueryKey[] = [workflowKeys.list(event.change.project_id)]
+    if (openWorkflowId !== null && openWorkflowId === event.change.workflow_id) {
+      workflowKeysTouched.push(workflowKeys.detail(openWorkflowId))
+    }
+    return workflowKeysTouched
+  }
   const keys: QueryKey[] = [sessionKeys.list()]
   if (event.type === 'terminal-change') {
     keys.push(terminalKeys.list(event.change.project_id))
@@ -62,7 +81,7 @@ export function queryKeysForEvent(
     }
   } else {
     keys.push(projectKeys.list())
-    if (event.type !== 'session-change') keys.push(terminalKeys.all())
+    if (event.type !== 'session-change') keys.push(terminalKeys.all(), workflowKeys.all())
   }
   const touchesOpenSession =
     openSession !== null &&
@@ -80,7 +99,7 @@ export function queryKeysForEvent(
 
 /**
  * Invalidates every query key `queryKeysForEvent` returns for `event`,
- * given the currently open session, project page and Terminal.
+ * given the currently open session, project page, Terminal and Workflow.
  *
  * The list keys (`sessionKeys.list()`, `projectKeys.list()`, see
  * `LIST_KEYS`) match only themselves: a `session-change` naming another
@@ -102,8 +121,15 @@ export function invalidateForEvent(
   openSession: OpenSession | null,
   openProjectId: string | null,
   openTerminalId: string | null = null,
+  openWorkflowId: number | null = null,
 ): void {
-  for (const queryKey of queryKeysForEvent(event, openSession, openProjectId, openTerminalId)) {
+  for (const queryKey of queryKeysForEvent(
+    event,
+    openSession,
+    openProjectId,
+    openTerminalId,
+    openWorkflowId,
+  )) {
     queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
   }
 }
@@ -136,6 +162,13 @@ export function openProjectFromPath(pathname: string): string | null {
 export function openTerminalFromPath(pathname: string): string | null {
   const match = /^\/terminals\/([^/]+)$/.exec(pathname)
   return match ? decodeURIComponent(match[1]) : null
+}
+
+/** The open Workflow's id, from a route pathname: `/workflows/{id}` with
+ * a numeric id, else `null`. */
+export function openWorkflowFromPath(pathname: string): number | null {
+  const match = /^\/workflows\/(\d+)$/.exec(pathname)
+  return match ? Number(match[1]) : null
 }
 
 /**
@@ -171,6 +204,7 @@ export function useLiveSync(): void {
   const openSessionRef = useRef<OpenSession | null>(null)
   const openProjectRef = useRef<string | null>(null)
   const openTerminalRef = useRef<string | null>(null)
+  const openWorkflowRef = useRef<number | null>(null)
 
   // Kept in refs, updated from their own effect rather than during render,
   // so the event-stream effect below can read the latest open session,
@@ -180,6 +214,7 @@ export function useLiveSync(): void {
     openSessionRef.current = openSessionFromPath(location.pathname)
     openProjectRef.current = openProjectFromPath(location.pathname)
     openTerminalRef.current = openTerminalFromPath(location.pathname)
+    openWorkflowRef.current = openWorkflowFromPath(location.pathname)
   }, [location.pathname])
 
   useEffect(() => {
@@ -190,6 +225,7 @@ export function useLiveSync(): void {
         openSessionOnScreen(queryClient, openSessionRef.current, openTerminalRef.current),
         openProjectRef.current,
         openTerminalRef.current,
+        openWorkflowRef.current,
       )
     }
 
@@ -216,6 +252,10 @@ export function useLiveSync(): void {
     source.addEventListener('terminal-change', (event) => {
       const change = JSON.parse((event as MessageEvent<string>).data) as TerminalChange
       invalidate({ type: 'terminal-change', change })
+    })
+    source.addEventListener('workflow-change', (event) => {
+      const change = JSON.parse((event as MessageEvent<string>).data) as WorkflowChange
+      invalidate({ type: 'workflow-change', change })
     })
     source.addEventListener('resync', () => {
       invalidate({ type: 'resync' })

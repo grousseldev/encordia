@@ -8,6 +8,8 @@ import {
   projectPath,
   terminalPath,
   formatTokens,
+  defaultWorkflowName,
+  workflowPath,
 } from './format'
 
 describe('formatCost', () => {
@@ -148,5 +150,19 @@ describe('terminalPath', () => {
   it("is the Terminal's control screen route, the id percent-encoded", () => {
     expect(terminalPath('3f2a')).toBe('/terminals/3f2a')
     expect(terminalPath('a/b')).toBe('/terminals/a%2Fb')
+  })
+})
+
+describe('workflowPath', () => {
+  it('routes to the Workflow page by numeric id', () => {
+    expect(workflowPath(42)).toBe('/workflows/42')
+  })
+})
+
+describe('defaultWorkflowName', () => {
+  it('is the template name and the local date and time, to the minute, as the server generates it', () => {
+    const launchedAt = new Date(2026, 0, 5, 9, 7, 59)
+
+    expect(defaultWorkflowName('feature', launchedAt)).toBe('feature 2026-01-05 09:07')
   })
 })

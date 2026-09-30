@@ -2,7 +2,8 @@
 // sessions, with Hide/Unhide. `projectId` is a numeric id or `none` (the
 // virtual "No project"); an id the API answers `404` for shows "Project
 // not found". Part b (spec #72) adds the launch of a Terminal, which opens
-// its control screen, and the project's Terminals with their Close.
+// its control screen, and the project's Terminals with their Close. Spec
+// #97 adds the project's Workflows, kept live by `workflow-change`.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
@@ -13,12 +14,14 @@ import {
   fetchSessions,
   fetchTemplates,
   fetchTerminals,
+  fetchWorkflows,
   launchTerminal,
   projectKeys,
   sessionKeys,
   setProjectHidden,
   templateKeys,
   terminalKeys,
+  workflowKeys,
 } from '../lib/api'
 import { terminalPath } from '../lib/format'
 
@@ -49,6 +52,12 @@ export function ProjectPage() {
   const templates = useQuery({
     queryKey: templateKeys.list(projectId),
     queryFn: () => fetchTemplates(id ?? 0),
+    enabled: id !== null,
+  })
+  // The project's Workflows, kept live by `workflow-change` (`live.ts`).
+  const workflows = useQuery({
+    queryKey: workflowKeys.list(id ?? 0),
+    queryFn: () => fetchWorkflows(id ?? 0),
     enabled: id !== null,
   })
   // The model suggestions of the launch form: the whole Archive's sessions.
@@ -95,6 +104,7 @@ export function ProjectPage() {
       sessions={sessions.data ?? []}
       terminals={terminals.data ?? []}
       templates={templates.data ?? null}
+      workflows={workflows.data ?? null}
       launch={{
         error: launchError,
         pending: launch.isPending,

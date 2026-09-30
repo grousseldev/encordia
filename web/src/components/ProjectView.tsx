@@ -1,9 +1,9 @@
-// A project page's content (spec #63, #72, #87): the project's summary, its
-// Hide or Unhide button, its "New session" button and form, its Terminals,
-// its Templates and its sessions. The data fetching, the hide, launch and
-// close mutations belong to the page around it (`ProjectPage`). The "No
-// project" pseudo-project has no directory, so it has neither the button nor
-// the sections.
+// A project page's content (spec #63, #72, #87, #97): the project's summary,
+// its Hide or Unhide button, its "New session" button and form, its
+// Terminals, its Templates, its Workflows and its sessions. The data
+// fetching, the hide, launch and close mutations belong to the page around
+// it (`ProjectPage`). The "No project" pseudo-project has no directory, so
+// it has neither the button nor the sections.
 
 import { useState } from 'react'
 import { Link } from 'react-router'
@@ -11,10 +11,12 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { formatCost, formatProject, formatTimestamp } from '../lib/format'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectTerminals } from './ProjectTerminals'
+import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
 
 /** The launch form's state, owned by the page. */
@@ -42,6 +44,8 @@ export interface ProjectViewProps {
   terminals: TerminalRow[]
   /** The project's templates, `null` while they load. */
   templates: TemplateRow[] | null
+  /** The project's Workflows, newest first, `null` while they load. */
+  workflows: WorkflowRow[] | null
   launch: LaunchState
   onCloseTerminal: (terminalId: string) => void
   /** A Terminal close is on its way. */
@@ -56,6 +60,7 @@ export function ProjectView({
   sessions: archivedSessions,
   terminals,
   templates,
+  workflows,
   launch,
   onCloseTerminal,
   closingTerminal,
@@ -139,6 +144,8 @@ export function ProjectView({
       {project.id !== null && project.root !== null && (
         <ProjectTemplates projectId={project.id} templates={templates} />
       )}
+
+      {project.id !== null && project.root !== null && <ProjectWorkflows workflows={workflows} />}
 
       {sessions.length === 0 ? (
         <p className="mt-6 text-neutral-500">

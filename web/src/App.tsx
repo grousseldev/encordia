@@ -8,10 +8,12 @@ import { SessionListPage } from './pages/SessionListPage.tsx'
 import { SessionPage } from './pages/SessionPage.tsx'
 import { TemplatePage } from './pages/TemplatePage.tsx'
 import { TerminalPage } from './pages/TerminalPage.tsx'
+import { WorkflowPage } from './pages/WorkflowPage.tsx'
 
-// Spec #63's, #72's and #87's front routes: `/` is the project list,
+// Spec #63's, #72's, #87's and #97's front routes: `/` is the project list,
 // `/projects/{id}` one project's page (a numeric id or `none`),
 // `/projects/{id}/templates/{name}` one template's step graph,
+// `/workflows/{id}` one Workflow's graph with its steps' statuses,
 // `/sessions` the flat session list, `/sessions/{source}/{id}` one
 // session's Agent graph (`?agent=` selects a node within it, read by
 // `SessionPage` itself), `/terminals/{id}` a Terminal's control screen,
@@ -30,6 +32,7 @@ function App() {
         <Route path="/projects/:projectId/templates/:name" element={<TemplatePage />} />
         <Route path="/sessions" element={<SessionListPage />} />
         <Route path="/sessions/:source/:sessionId" element={<SessionPage />} />
+        <Route path="/workflows/:workflowId" element={<WorkflowPage />} />
         <Route path="/terminals/:terminalId" element={<TerminalPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

@@ -3,10 +3,10 @@
 // the panel shown once a step is selected. The caller owns the selection
 // (the URL's `?step=` on the template page).
 
-import { useEffect, useState } from 'react'
+import { useMemo } from 'react'
 import type { Step } from '../bindings/Step'
 import { templateToGraph } from '../lib/graph'
-import { layoutStepGraph, type LaidOutGraph, type StepFlowNode } from '../lib/layout'
+import { useStepLayout } from '../lib/useStepLayout'
 import { FlowGraph } from './FlowGraph'
 import { StepPanel } from './StepPanel'
 
@@ -24,21 +24,8 @@ export function TemplateGraphView({
   selectedStepId,
   onSelectStep,
 }: TemplateGraphViewProps) {
-  const [laidOut, setLaidOut] = useState<{ key: string; graph: LaidOutGraph<StepFlowNode> } | null>(
-    null,
-  )
-  // Stale key (a different template just opened): "not laid out yet".
-  const currentLaidOut = laidOut?.key === graphKey ? laidOut.graph : null
-
-  useEffect(() => {
-    let cancelled = false
-    layoutStepGraph(templateToGraph(steps)).then((result) => {
-      if (!cancelled) setLaidOut({ key: graphKey, graph: result })
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [steps, graphKey])
+  const graph = useMemo(() => templateToGraph(steps), [steps])
+  const laidOut = useStepLayout(graphKey, graph)
 
   // A `?step=` naming no step of the template shows no panel, as a
   // background click would.
@@ -47,11 +34,11 @@ export function TemplateGraphView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="min-h-0 min-w-0 flex-1">
-        {currentLaidOut && (
+        {laidOut && (
           <FlowGraph
             graphKey={graphKey}
-            nodes={currentLaidOut.nodes}
-            edges={currentLaidOut.edges}
+            nodes={laidOut.nodes}
+            edges={laidOut.edges}
             selectedId={selectedStep?.id ?? null}
             onSelect={onSelectStep}
           />

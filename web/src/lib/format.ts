@@ -100,6 +100,19 @@ export function terminalPath(terminalId: string): string {
   return `/terminals/${encodeURIComponent(terminalId)}`
 }
 
+/** The front route of a Workflow's page. */
+export function workflowPath(workflowId: number): string {
+  return `/workflows/${workflowId}`
+}
+
+/** The name the server gives a Workflow launched without one:
+ * `<template> <YYYY-MM-DD HH:MM>` in local time (`workflows::default_name`). */
+export function defaultWorkflowName(templateName: string, launchedAt: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const date = `${launchedAt.getFullYear()}-${pad(launchedAt.getMonth() + 1)}-${pad(launchedAt.getDate())}`
+  return `${templateName} ${date} ${pad(launchedAt.getHours())}:${pad(launchedAt.getMinutes())}`
+}
+
 /** The front route of a session's page. */
 export function sessionPath(source: string, sessionId: string): string {
   return `/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}`
