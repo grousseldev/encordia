@@ -10,7 +10,7 @@ import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
-import { projectKeys, sessionKeys, terminalKeys } from './api'
+import { projectKeys, sessionKeys, terminalKeys, type TerminalResult } from './api'
 
 /** The session page currently open, if any: what a `session-change` is
  * compared against. `null` on the list page or any other route. */
@@ -139,6 +139,25 @@ export function openTerminalFromPath(pathname: string): string | null {
 }
 
 /**
+ * The session whose detail is on screen: the session page's session, else,
+ * on a Terminal's control screen, the Terminal's current session (read from
+ * the cached Terminal detail, whose `source` is the session's Source), else
+ * `null`. `openSessionFromPath` alone misses the control screen's graph,
+ * which is fed by the same session detail query but lives under
+ * `/terminals/{id}`.
+ */
+export function openSessionOnScreen(
+  queryClient: QueryClient,
+  pathSession: OpenSession | null,
+  openTerminalId: string | null,
+): OpenSession | null {
+  if (pathSession !== null || openTerminalId === null) return pathSession
+  const cached = queryClient.getQueryData<TerminalResult>(terminalKeys.detail(openTerminalId))
+  if (!cached?.found || cached.terminal.current_session === null) return null
+  return { source: cached.terminal.source, sessionId: cached.terminal.current_session }
+}
+
+/**
  * Opens one `EventSource` on `/api/events` for the whole app's lifetime
  * (call once, at the top: `App`) and invalidates through
  * `queryKeysForEvent` as events arrive. Not itself unit-tested: spec
@@ -168,7 +187,7 @@ export function useLiveSync(): void {
       invalidateForEvent(
         queryClient,
         event,
-        openSessionRef.current,
+        openSessionOnScreen(queryClient, openSessionRef.current, openTerminalRef.current),
         openProjectRef.current,
         openTerminalRef.current,
       )

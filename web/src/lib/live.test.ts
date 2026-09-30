@@ -2,12 +2,15 @@ import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
+import type { TerminalRow } from '../bindings/TerminalRow'
+import { terminalRow } from '../test-data'
 import { projectKeys, sessionKeys, terminalKeys } from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
   openSessionFromPath,
   openTerminalFromPath,
+  openSessionOnScreen,
   queryKeysForEvent,
   type OpenSession,
 } from './live'
@@ -143,6 +146,63 @@ describe('queryKeysForEvent', () => {
       ['sessions', 'omp', 'unrelated'],
       ['projects', '99'],
     ])
+  })
+})
+
+describe('openSessionOnScreen', () => {
+  function withTerminal(terminal: Partial<TerminalRow> | null): QueryClient {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(
+      terminalKeys.detail('t1'),
+      terminal === null ? { found: false } : { found: true, terminal: terminalRow(terminal) },
+    )
+    return queryClient
+  }
+
+  it('is the session page\'s session when there is one', () => {
+    const pathSession: OpenSession = { source: 'omp', sessionId: 's1' }
+
+    expect(openSessionOnScreen(withTerminal({ current_session: 'other' }), pathSession, 't1')).toEqual(
+      pathSession,
+    )
+  })
+
+  it('is the open Terminal\'s current session, under the Terminal\'s Source, on a control screen', () => {
+    const queryClient = withTerminal({ source: 'claude-code', current_session: 's2' })
+
+    expect(openSessionOnScreen(queryClient, null, 't1')).toEqual({
+      source: 'claude-code',
+      sessionId: 's2',
+    })
+  })
+
+  it('is nothing while the Terminal is not loaded, is gone, or has no session', () => {
+    expect(openSessionOnScreen(new QueryClient(), null, 't1')).toBeNull()
+    expect(openSessionOnScreen(withTerminal(null), null, 't1')).toBeNull()
+    expect(openSessionOnScreen(withTerminal({ current_session: null }), null, 't1')).toBeNull()
+  })
+
+  it('is nothing on any other route', () => {
+    expect(openSessionOnScreen(withTerminal({ current_session: 's2' }), null, null)).toBeNull()
+  })
+
+  it('lets a session-change refresh the graph of the Terminal\'s current session, and only that one', () => {
+    const queryClient = withTerminal({ source: 'omp', current_session: 's2' })
+    const currentKey = sessionKeys.detail('omp', 's2')
+    const otherKey = sessionKeys.detail('omp', 'other')
+    queryClient.setQueryData(currentKey, { found: false })
+    queryClient.setQueryData(otherKey, { found: false })
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'session-change', change: change({ session_id: 's2' }) },
+      openSessionOnScreen(queryClient, null, 't1'),
+      null,
+      't1',
+    )
+
+    expect(queryClient.getQueryState(currentKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(otherKey)?.isInvalidated).toBe(false)
   })
 })
 

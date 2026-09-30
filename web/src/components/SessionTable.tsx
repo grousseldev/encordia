@@ -11,6 +11,7 @@ import {
   formatProject,
   formatTimestamp,
   projectPath,
+  sessionPath,
 } from '../lib/format'
 import { LaunchedMark } from './LaunchedMark'
 
@@ -48,11 +49,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
           return (
             <tr
               key={`${row.source}/${row.session_id}`}
-              onClick={() =>
-                navigate(
-                  `/sessions/${encodeURIComponent(row.source)}/${encodeURIComponent(row.session_id)}`,
-                )
-              }
+              onClick={() => navigate(sessionPath(row.source, row.session_id))}
               title={row.cwd ?? undefined}
               className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50"
             >
