@@ -22,7 +22,21 @@ pub struct TemplateReport {
     /// The file's stem.
     pub name: String,
     pub path: PathBuf,
+    /// The template's description, also read from an invalid template
+    /// when its text still allows it.
+    pub description: Option<String>,
     pub result: Result<Template, Vec<TemplateError>>,
+}
+
+/// Every template of the repository at `repo` (what `template check`
+/// checks without `<file>`), in name order, validated against the
+/// repository's skills. No templates directory, no template.
+pub fn read_templates(repo: &Path) -> Result<Vec<TemplateReport>> {
+    let skills = list_skills(repo)?;
+    Ok(list_files(repo)?
+        .iter()
+        .map(|path| check_file(path, &skills))
+        .collect())
 }
 
 /// What `template check` prints, and whether every template is valid.
@@ -108,7 +122,7 @@ fn working_tree_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// The `*.yaml` files directly in the repository's templates directory,
-/// sorted by file name. No directory, no template.
+/// sorted by name (the file name without `.yaml`). No directory, no template.
 fn list_files(repo: &Path) -> Result<Vec<PathBuf>> {
     let dir = repo.join(WORKFLOWS_DIR);
     let entries = match fs::read_dir(&dir) {
@@ -125,7 +139,7 @@ fn list_files(repo: &Path) -> Result<Vec<PathBuf>> {
             files.push(path);
         }
     }
-    files.sort_by_key(|path| path.file_name().map(|name| name.to_os_string()));
+    files.sort_by_key(|path| path.file_stem().map(|stem| stem.to_os_string()));
     Ok(files)
 }
 
@@ -138,11 +152,15 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let result = match fs::read_to_string(path) {
+    let (description, result) = match fs::read_to_string(path) {
         Ok(text) => {
             let result = workflow::check(&text, skills);
+            let description = match &result {
+                Ok(template) => template.description.clone(),
+                Err(_) => workflow::description_of(&text),
+            };
             if workflow::is_valid_id(&name) {
-                result
+                (description, result)
             } else {
                 let mut errors = result.err().unwrap_or_default();
                 errors.push(TemplateError {
@@ -151,17 +169,21 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
                         "malformed template name {name:?}, use a-z, 0-9 and \"-\", not starting with \"-\""
                     ),
                 });
-                Err(errors)
+                (description, Err(errors))
             }
         }
-        Err(err) => Err(vec![TemplateError {
-            line: None,
-            message: format!("cannot read the file: {err}"),
-        }]),
+        Err(err) => (
+            None,
+            Err(vec![TemplateError {
+                line: None,
+                message: format!("cannot read the file: {err}"),
+            }]),
+        ),
     };
     TemplateReport {
         name,
         path: path.to_path_buf(),
+        description,
         result,
     }
 }

@@ -11,8 +11,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_saphyr::{MessageFormatter, Spanned, UserMessageFormatter};
 use thiserror::Error;
 
@@ -23,8 +23,10 @@ pub struct Template {
     pub steps: Vec<Step>,
 }
 
-/// One stage of a template, defaults applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One stage of a template, defaults applied. Serialized as the API's
+/// `Step`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Step {
     pub id: String,
     pub source: StepSource,
@@ -42,7 +44,9 @@ pub struct Step {
 /// The Source a step runs on, named like the CLI's `--source`. Its own
 /// type, not [`crate::SourceKind`], which belongs to the session model
 /// (and spells oh-my-pi `oh-my-pi`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
 pub enum StepSource {
     ClaudeCode,
     Omp,
@@ -54,7 +58,9 @@ const SOURCES: [(&str, StepSource); 2] = [
 ];
 
 /// The effort levels both Sources accept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum Effort {
     Low,
     Medium,
@@ -73,8 +79,9 @@ const EFFORTS: [(&str, Effort); 5] = [
 
 /// One problem found in a template: `line` is 1-based, `None` when the
 /// error belongs to no line (a missing top-level key, say).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, ts_rs::TS)]
 #[error("{message}")]
+#[ts(export)]
 pub struct TemplateError {
     pub line: Option<u32>,
     pub message: String,
@@ -134,6 +141,22 @@ pub fn check(text: &str, skills: &HashSet<String>) -> Result<Template, Vec<Templ
             errors.sort_by_key(|error| (error.line.is_none(), error.line));
             Err(errors)
         }
+    }
+}
+
+/// The `description` of a template's text, when it can be read even though
+/// the template is invalid (a typo in a step does not hide it). `None`
+/// for a text that is not YAML, not a mapping, or whose `description` is
+/// absent or not a string. Pure, like [`check`].
+pub fn description_of(text: &str) -> Option<String> {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let root = serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options).ok()?;
+    let Node::Map(entries) = &root.value else {
+        return None;
+    };
+    match &find(entries, "description")?.value.value {
+        Node::Str(text) => Some(text.clone()),
+        _ => None,
     }
 }
 
