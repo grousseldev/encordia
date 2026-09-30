@@ -488,21 +488,13 @@ async fn run_serve(
         db_path: Arc::new(db_path),
         prices: prices.map(Arc::new),
         changes: changes_tx,
-        shutdown: shutdown_rx.clone(),
+        shutdown: shutdown_rx,
         writer: request_tx,
         token: Arc::new(token),
         port: addr.port(),
         terminals: terminal::Terminals::start(terminal::TerminalConfig::default()),
     };
-    let router = api::router(state);
-
-    let mut axum_shutdown_rx = shutdown_rx;
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            let _ = axum_shutdown_rx.changed().await;
-        })
-        .await
-        .context("serving HTTP")?;
+    api::serve(listener, state).await.context("serving HTTP")?;
 
     if let Ok(Err(err)) = writer_result_rx.try_recv() {
         return Err(err);
