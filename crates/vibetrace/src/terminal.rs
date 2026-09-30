@@ -245,13 +245,6 @@ pub struct LaunchRequest {
     pub name: Option<String>,
 }
 
-/// A Terminal that started: its id and, when the Source's session id is
-/// known before it runs (Claude Code's `--session-id`), that id.
-pub struct Launched {
-    pub terminal_id: String,
-    pub session_id: Option<String>,
-}
-
 /// What to resume: session `session_id` of `source`, in the directory
 /// `cwd` it recorded, for its project `project_id`; the model and Session
 /// name already validated like a launch's.
@@ -270,6 +263,28 @@ pub struct ResumeRequest {
 pub struct Resumed {
     pub terminal_id: String,
     pub already_running: bool,
+}
+
+/// What the manager answers a launch or a resume: the Terminal, and while
+/// the writer thread records a session the Terminal knew from the start,
+/// `recorded`, which ends once it answered. [`Terminals::launch`] and
+/// [`Terminals::resume`] wait for it, so a client that reads the session
+/// right after finds it launched.
+struct Opened {
+    terminal_id: String,
+    already_running: bool,
+    recorded: Option<oneshot::Receiver<()>>,
+}
+
+impl Opened {
+    /// Once the writer thread recorded the Terminal's first session, if it
+    /// was recording one (whether it succeeded or not).
+    async fn once_recorded(mut self) -> Opened {
+        if let Some(recorded) = self.recorded.take() {
+            let _ = recorded.await;
+        }
+        self
+    }
 }
 
 /// Why a launch did not start a Terminal.
@@ -333,11 +348,11 @@ pub type View = tokio::sync::mpsc::Receiver<ViewEvent>;
 enum Request {
     Launch {
         request: LaunchRequest,
-        reply: oneshot::Sender<std::result::Result<Launched, LaunchError>>,
+        reply: oneshot::Sender<std::result::Result<Opened, LaunchError>>,
     },
     Resume {
         request: ResumeRequest,
-        reply: oneshot::Sender<std::result::Result<Resumed, LaunchError>>,
+        reply: oneshot::Sender<std::result::Result<Opened, LaunchError>>,
     },
     Attach {
         terminal_id: String,
@@ -392,8 +407,8 @@ enum Request {
     /// read the Terminals' state files.
     Poll,
     /// From the helper thread of [`Manager::record_launched_session`]: the
-    /// writer thread answered, so the Terminal's session change can be
-    /// announced.
+    /// writer thread answered, so the Terminal's opening or session change
+    /// can be announced.
     SessionRecorded {
         terminal_id: String,
     },
@@ -487,21 +502,22 @@ impl Terminals {
     }
 
     /// Starts a Terminal running the Source's program as the direct child
-    /// of a new PTY.
-    pub async fn launch(
-        &self,
-        request: LaunchRequest,
-    ) -> std::result::Result<Launched, LaunchError> {
+    /// of a new PTY: its id, once a Claude Code launch's session is
+    /// recorded as a Launched session.
+    pub async fn launch(&self, request: LaunchRequest) -> std::result::Result<String, LaunchError> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Launch { request, reply })
             .map_err(|_| manager_gone())?;
-        answer.await.map_err(|_| manager_gone())?
+        let opened = answer.await.map_err(|_| manager_gone())??;
+        Ok(opened.once_recorded().await.terminal_id)
     }
 
     /// Resumes a session in a new Terminal, unless it is the current
     /// session of a running one (the check and the start are one step of
-    /// the manager thread, so two resumes never start it twice).
+    /// the manager thread, so two resumes never start it twice). A new
+    /// Terminal is answered once its session is recorded as a Launched
+    /// session.
     pub async fn resume(
         &self,
         request: ResumeRequest,
@@ -510,7 +526,12 @@ impl Terminals {
         self.requests
             .send(Request::Resume { request, reply })
             .map_err(|_| manager_gone())?;
-        answer.await.map_err(|_| manager_gone())?
+        let opened = answer.await.map_err(|_| manager_gone())??;
+        let opened = opened.once_recorded().await;
+        Ok(Resumed {
+            terminal_id: opened.terminal_id,
+            already_running: opened.already_running,
+        })
     }
 
     /// Attaches a new view to Terminal `terminal_id`: `None` when there is
@@ -757,7 +778,7 @@ impl Manager {
         }
     }
 
-    fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Launched, LaunchError> {
+    fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Opened, LaunchError> {
         let (args, session_id) = match request.source {
             Source::ClaudeCode => {
                 let session_id = new_session_id()?;
@@ -770,36 +791,31 @@ impl Manager {
             }
             Source::Omp => (omp_launch_args(request.model.as_deref()), None),
         };
-        // Only an oh-my-pi launch (no session id yet) hands its model and
-        // name to the session its state file names first.
         let labels = Labels {
             model: request.model,
             name: request.name,
         };
-        let terminal_id = self.spawn(
+        self.spawn(
             request.project_id,
             request.source,
             request.cwd,
             &args,
-            session_id.clone(),
-            labels,
-        )?;
-        Ok(Launched {
-            terminal_id,
             session_id,
-        })
+            labels,
+        )
     }
 
-    fn resume(&mut self, request: ResumeRequest) -> std::result::Result<Resumed, LaunchError> {
+    fn resume(&mut self, request: ResumeRequest) -> std::result::Result<Opened, LaunchError> {
         let running = self.terminals.iter().find(|(_, terminal)| {
             terminal.exit.is_none()
                 && terminal.source == request.source
                 && terminal.current_session.as_deref() == Some(request.session_id.as_str())
         });
         if let Some((terminal_id, _)) = running {
-            return Ok(Resumed {
+            return Ok(Opened {
                 terminal_id: terminal_id.clone(),
                 already_running: true,
+                recorded: None,
             });
         }
         let args = match request.source {
@@ -810,23 +826,27 @@ impl Manager {
             ),
             Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
         };
-        let terminal_id = self.spawn(
+        let labels = Labels {
+            model: request.model,
+            name: request.name,
+        };
+        self.spawn(
             request.project_id,
             request.source,
             request.cwd,
             &args,
             Some(request.session_id),
-            Labels::default(),
-        )?;
-        Ok(Resumed {
-            terminal_id,
-            already_running: false,
-        })
+            labels,
+        )
     }
 
     /// Starts the Source's program with `args` as the direct child of a new
     /// PTY and registers the Terminal, with `session_id` as its current
-    /// session. Returns the Terminal's id.
+    /// session. A session known from the start (a Claude Code launch's
+    /// `--session-id`, a resume) is recorded as a Launched session with
+    /// `labels` and the Terminal is announced once it is
+    /// ([`Manager::record_launched_session`]); otherwise `labels` wait for
+    /// the first session the state file names.
     fn spawn(
         &mut self,
         project_id: i64,
@@ -834,8 +854,8 @@ impl Manager {
         cwd: PathBuf,
         args: &[String],
         session_id: Option<String>,
-        first_session_labels: Labels,
-    ) -> std::result::Result<String, LaunchError> {
+        labels: Labels,
+    ) -> std::result::Result<Opened, LaunchError> {
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
@@ -902,6 +922,12 @@ impl Manager {
             });
         }
 
+        // A known session is recorded now; else the labels wait for the
+        // first session the state file names.
+        let (first_session_labels, to_record) = match &session_id {
+            Some(known) => (None, Some((known.clone(), labels))),
+            None => (Some(labels), None),
+        };
         self.launched += 1;
         self.terminals.insert(
             terminal_id.clone(),
@@ -911,7 +937,7 @@ impl Manager {
                 cwd,
                 started_at,
                 launch_order: self.launched,
-                first_session_labels: session_id.is_none().then_some(first_session_labels),
+                first_session_labels,
                 current_session: session_id,
                 previous_sessions: Vec::new(),
                 pid,
@@ -926,8 +952,17 @@ impl Manager {
                 exit_sent: false,
             },
         );
-        self.announce(terminal_id.clone(), project_id);
-        Ok(terminal_id)
+        let recorded = to_record.and_then(|(known, labels)| {
+            self.record_launched_session(&terminal_id, source, known, labels)
+        });
+        if recorded.is_none() {
+            self.announce(terminal_id.clone(), project_id);
+        }
+        Ok(Opened {
+            terminal_id,
+            already_running: false,
+            recorded,
+        })
     }
 
     /// Tells the subscribers a Terminal opened, exited, closed or changed
@@ -987,23 +1022,27 @@ impl Manager {
         let project_id = terminal.project_id;
         let source = terminal.source;
 
-        if !self.record_launched_session(terminal_id, source, session_id, labels) {
+        if self
+            .record_launched_session(terminal_id, source, session_id, labels)
+            .is_none()
+        {
             self.announce(terminal_id.to_string(), project_id);
         }
     }
 
     /// Asks the writer thread to record a session that runs in a Terminal;
-    /// a helper thread waits for its answer, tells the manager
-    /// ([`Request::SessionRecorded`]) and reports a failure on stderr (the
-    /// Terminal runs whatever happens). `false` when the writer thread is
-    /// gone: nothing will be recorded or reported.
+    /// a helper thread waits for its answer, reports a failure on stderr
+    /// (the Terminal runs whatever happens), then ends the returned
+    /// receiver and tells the manager ([`Request::SessionRecorded`]).
+    /// `None` when the writer thread is gone: nothing will be recorded or
+    /// reported.
     fn record_launched_session(
         &self,
         terminal_id: &str,
         source: Source,
         session_id: String,
         labels: Labels,
-    ) -> bool {
+    ) -> Option<oneshot::Receiver<()>> {
         let (reply, answer) = mpsc::channel();
         let sent = self.writer.send(WriterRequest::RecordLaunchedSession {
             source: source.adapter().name().to_string(),
@@ -1013,17 +1052,19 @@ impl Manager {
             reply,
         });
         if sent.is_err() {
-            return false;
+            return None;
         }
+        let (done, recorded) = oneshot::channel();
         let requests = self.requests.clone();
         let terminal_id = terminal_id.to_string();
         thread::spawn(move || {
             if let Ok(Err(err)) = answer.recv() {
                 eprintln!("error: {err:?}");
             }
+            let _ = done.send(());
             let _ = requests.send(Request::SessionRecorded { terminal_id });
         });
-        true
+        Some(recorded)
     }
 
     fn list(&self, project_id: Option<i64>) -> Vec<TerminalInfo> {
@@ -1390,12 +1431,12 @@ mod tests {
             .await
             .unwrap();
         // Attached before the flood, and never read while it runs.
-        let mut stuck = terminals.attach(&launched.terminal_id).await.unwrap();
+        let mut stuck = terminals.attach(&launched).await.unwrap();
 
         // The manager is not held up by it: the Source's exit gets recorded.
         let mut exited = false;
         for _ in 0..600 {
-            let info = terminals.get(&launched.terminal_id).await.unwrap();
+            let info = terminals.get(&launched).await.unwrap();
             if info.exit == Some(Some(0)) {
                 exited = true;
                 break;
@@ -1422,7 +1463,7 @@ mod tests {
         let mut output = Vec::new();
         'reconnect: for _ in 0..50 {
             output.clear();
-            let mut view = terminals.attach(&launched.terminal_id).await.unwrap();
+            let mut view = terminals.attach(&launched).await.unwrap();
             loop {
                 let event = tokio::time::timeout(Duration::from_secs(10), view.recv())
                     .await
@@ -1458,7 +1499,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut view = terminals.attach(&launched.terminal_id).await.unwrap();
+        let mut view = terminals.attach(&launched).await.unwrap();
         let mut output = Vec::new();
         while !String::from_utf8_lossy(&output).contains("raw-ready") {
             match tokio::time::timeout(Duration::from_secs(5), view.recv()).await {
@@ -1469,15 +1510,123 @@ mod tests {
 
         // A paste far larger than what the PTY holds for a Source in raw
         // mode that does not read it.
-        terminals.input(&launched.terminal_id, vec![b'a'; 64 * 1024]);
+        terminals.input(&launched, vec![b'a'; 64 * 1024]);
 
         let listed = tokio::time::timeout(Duration::from_secs(3), terminals.list(None)).await;
         assert_eq!(listed.expect("the manager answers").len(), 1);
-        let closed = tokio::time::timeout(
-            Duration::from_secs(3),
-            terminals.close(&launched.terminal_id),
-        )
-        .await;
+        let closed = tokio::time::timeout(Duration::from_secs(3), terminals.close(&launched)).await;
         assert_eq!(closed.ok(), Some(true), "the Terminal can still be closed");
+    }
+
+    /// A Launched session record as the writer thread gets it: `(source,
+    /// session_id, requested_model, name)`.
+    type Record = (String, String, Option<String>, Option<String>);
+
+    /// The next request the writer thread gets: a Launched session record,
+    /// and its reply.
+    fn next_record(writer: &Receiver<WriterRequest>) -> (Record, Sender<Result<()>>) {
+        let request = writer
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the writer thread is asked to record the session");
+        let WriterRequest::RecordLaunchedSession {
+            source,
+            session_id,
+            requested_model,
+            name,
+            reply,
+        } = request
+        else {
+            panic!("another writer request");
+        };
+        ((source, session_id, requested_model, name), reply)
+    }
+
+    // Multi-threaded: the test waits for the writer request on a blocking
+    // channel while the launch runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_that_knows_its_session_is_answered_and_announced_once_it_is_recorded() {
+        let (writer, writer_inbox) = mpsc::channel();
+        let terminals = Terminals::start(
+            TerminalConfig {
+                // Runs until closed whatever its arguments: no exit to
+                // announce meanwhile.
+                claude_program: fixture_script("args-and-cat.sh"),
+                omp_program: fixture_script("args-and-cat.sh"),
+                ..TerminalConfig::new(Path::new("/nonexistent-home"))
+            },
+            writer,
+        );
+        let mut changes = terminals.subscribe();
+        let dir = tempfile::TempDir::new().unwrap();
+
+        // A Claude Code launch: its session is the id it was given.
+        let launching = tokio::spawn({
+            let terminals = terminals.clone();
+            let cwd = dir.path().to_path_buf();
+            async move {
+                terminals
+                    .launch(LaunchRequest {
+                        project_id: 1,
+                        source: Source::ClaudeCode,
+                        cwd,
+                        model: Some("opus".to_string()),
+                        name: Some("first".to_string()),
+                    })
+                    .await
+            }
+        });
+        let (record, reply) = next_record(&writer_inbox);
+        assert_eq!(
+            (&record.0, &record.2, &record.3),
+            (
+                &"claude-code".to_string(),
+                &Some("opus".to_string()),
+                &Some("first".to_string())
+            )
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!launching.is_finished(), "answered before recorded");
+        assert!(changes.try_recv().is_err(), "announced before recorded");
+        reply.send(Ok(())).unwrap();
+        let launched = launching.await.unwrap().unwrap();
+        let change = tokio::time::timeout(Duration::from_secs(5), changes.recv()).await;
+        assert_eq!(change.unwrap().unwrap().terminal_id, launched);
+        let current = terminals.get(&launched).await.unwrap().current_session;
+        assert_eq!(current.as_deref(), Some(record.1.as_str()));
+
+        // A resume: its session, with the model and name it asked for.
+        let resuming = tokio::spawn({
+            let terminals = terminals.clone();
+            let cwd = dir.path().to_path_buf();
+            async move {
+                terminals
+                    .resume(ResumeRequest {
+                        project_id: 1,
+                        source: Source::Omp,
+                        cwd,
+                        session_id: "omp-sid".to_string(),
+                        model: None,
+                        name: Some("again".to_string()),
+                    })
+                    .await
+            }
+        });
+        let (record, reply) = next_record(&writer_inbox);
+        assert_eq!(
+            record,
+            (
+                "omp".to_string(),
+                "omp-sid".to_string(),
+                None,
+                Some("again".to_string())
+            )
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!resuming.is_finished(), "answered before recorded");
+        assert!(changes.try_recv().is_err(), "announced before recorded");
+        reply.send(Ok(())).unwrap();
+        let resumed = resuming.await.unwrap().unwrap();
+        let change = tokio::time::timeout(Duration::from_secs(5), changes.recv()).await;
+        assert_eq!(change.unwrap().unwrap().terminal_id, resumed.terminal_id);
     }
 }

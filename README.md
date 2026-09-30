@@ -386,8 +386,9 @@ answers `403`, a missing or wrong token `401`):
   ```
 
   and one `terminal-change` event whenever a Terminal is opened, closed,
-  exits, or its current session changes (for a change of session, once the
-  Launched session is recorded):
+  exits, or its current session changes (once the Launched session is
+  recorded when the Terminal opens with a known session or changes
+  session):
 
   ```text
   event: terminal-change
