@@ -2,11 +2,16 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
+import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
-import { projectRow, sessionRow, terminalRow } from '../test-data'
+import { projectRow, sessionRow, templateRow, terminalRow } from '../test-data'
 import { ProjectNotFound, ProjectView } from './ProjectView'
 
-function render(detail: Omit<ProjectDetail, 'worktrees'>, terminals: TerminalRow[] = []) {
+function render(
+  detail: Omit<ProjectDetail, 'worktrees'>,
+  terminals: TerminalRow[] = [],
+  templates: TemplateRow[] | null = [],
+) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <ProjectView
@@ -15,6 +20,7 @@ function render(detail: Omit<ProjectDetail, 'worktrees'>, terminals: TerminalRow
         pending={false}
         sessions={[]}
         terminals={terminals}
+        templates={templates}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         onCloseTerminal={() => {}}
         closingTerminal={false}
@@ -112,6 +118,33 @@ describe('ProjectView, part b', () => {
 
     expect(markup).toContain('Terminals')
     expect(markup).toContain('href="/terminals/t7"')
+  })
+})
+
+describe('ProjectView, templates (spec #87)', () => {
+  it("lists the project's templates in a Templates section", () => {
+    const markup = render(
+      { project: projectRow({ id: 4 }), sessions: [] },
+      [],
+      [templateRow({ name: 'feature', step_count: 9 })],
+    )
+
+    expect(markup).toContain('Templates')
+    expect(markup).toContain('href="/projects/4/templates/feature"')
+  })
+
+  it('has no Templates section for "No project"', () => {
+    const markup = render(
+      {
+        project: projectRow({ id: null, root: null, session_count: 1 }),
+        sessions: [sessionRow({ cwd: null, project: null })],
+      },
+      [],
+      [templateRow()],
+    )
+
+    expect(markup).not.toContain('Templates')
+    expect(markup).not.toContain('.vibetrace/workflows')
   })
 })
 

@@ -4,6 +4,7 @@
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
+import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 
 export function projectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
@@ -35,6 +36,16 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     project: { id: 1, root: '/Users/demo/code/my-app', worktree: null },
     launched: false,
     name: null,
+    ...overrides,
+  }
+}
+
+export function templateRow(overrides: Partial<TemplateRow> = {}): TemplateRow {
+  return {
+    name: 'feature',
+    description: null,
+    step_count: 3,
+    errors: [],
     ...overrides,
   }
 }

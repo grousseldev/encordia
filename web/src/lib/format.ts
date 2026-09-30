@@ -84,6 +84,12 @@ export function projectPath(projectId: number | null): string {
   return `/projects/${projectId ?? 'none'}`
 }
 
+/** The front route of a project's template page (`name` is the template's
+ * file stem). */
+export function templatePath(projectId: number, name: string): string {
+  return `${projectPath(projectId)}/templates/${encodeURIComponent(name)}`
+}
+
 /** The front route of a Terminal's control screen. */
 export function terminalPath(terminalId: string): string {
   return `/terminals/${encodeURIComponent(terminalId)}`
