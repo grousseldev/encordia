@@ -429,7 +429,9 @@ impl Manager {
     /// Stops, through the writer thread, every Workflow the Archive holds
     /// as in progress: a previous `serve` ended (or crashed) while it ran.
     fn stop_left_in_progress(&self) {
-        let stopped = self.ask_writer(|reply| WriterRequest::StopWorkflowsInProgress { reply });
+        let stopped = ask_writer(&self.writer, |reply| {
+            WriterRequest::StopWorkflowsInProgress { reply }
+        });
         match stopped {
             Ok(stopped) => {
                 for workflow in stopped {
@@ -438,18 +440,6 @@ impl Manager {
             }
             Err(err) => eprintln!("warning: cannot stop the workflows left in progress: {err:#}"),
         }
-    }
-
-    /// Sends the writer thread the request `make` builds around a reply
-    /// channel, and waits for its answer.
-    fn ask_writer<T>(&self, make: impl FnOnce(Sender<Result<T>>) -> WriterRequest) -> Result<T> {
-        let (reply, answer) = mpsc::channel();
-        self.writer
-            .send(make(reply))
-            .map_err(|_| anyhow!("the writer thread is gone"))?;
-        answer
-            .recv()
-            .map_err(|_| anyhow!("the writer thread dropped the request"))?
     }
 
     /// Stops the Workflow the manager runs: it leaves `active` at once, so
@@ -464,7 +454,7 @@ impl Manager {
         for process in &processes {
             signal_group(process.pid, libc::SIGTERM);
         }
-        let recorded = self.ask_writer(|reply| WriterRequest::StopWorkflow {
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::StopWorkflow {
             workflow_id,
             reason,
             reply,
@@ -494,16 +484,10 @@ impl Manager {
             .map_err(|errors| anyhow!("the template to launch is invalid: {errors:?}"))?;
         let project_id = launch.workflow.project_id;
         let cwd = PathBuf::from(&launch.workflow.cwd);
-        let (reply, answer) = mpsc::channel();
-        self.writer
-            .send(WriterRequest::CreateWorkflow {
-                workflow: launch.workflow,
-                reply,
-            })
-            .map_err(|_| anyhow!("the writer thread is gone"))?;
-        let workflow_id = answer
-            .recv()
-            .map_err(|_| anyhow!("the writer thread dropped the request"))??;
+        let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
+            workflow: launch.workflow,
+            reply,
+        })?;
         self.announce(workflow_id, project_id);
         self.active.insert(
             workflow_id,
@@ -861,24 +845,17 @@ impl Manager {
             failure: change.failure,
             workflow_ends: over,
         };
-        if let Err(err) = self.record(update) {
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
+            update,
+            reply,
+        });
+        if let Err(err) = recorded {
             eprintln!("warning: cannot record step {step_id} of workflow {workflow_id}: {err:#}");
         }
         self.announce(workflow_id, project_id);
         if over {
             self.active.remove(&workflow_id);
         }
-    }
-
-    /// Asks the writer thread to record a step update and waits for it.
-    fn record(&self, update: StepUpdate) -> Result<()> {
-        let (reply, answer) = mpsc::channel();
-        self.writer
-            .send(WriterRequest::UpdateWorkflowStep { update, reply })
-            .map_err(|_| anyhow!("the writer thread is gone"))?;
-        answer
-            .recv()
-            .map_err(|_| anyhow!("the writer thread dropped the request"))?
     }
 
     fn announce(&self, workflow_id: i64, project_id: i64) {
@@ -1022,7 +999,8 @@ fn read_deliverable(
 ) -> std::result::Result<String, String> {
     let deadline = Instant::now() + delay;
     loop {
-        index_now(writer).map_err(|err| format!("cannot index the session: {err:#}"))?;
+        ask_writer(writer, |reply| WriterRequest::IndexNow { reply })
+            .map_err(|err| format!("cannot index the session: {err:#}"))?;
         let outcome = archive::open_read_only(db_path)
             .and_then(|conn| archive::read_session(&conn, adapter, session_id))
             .map_err(|err| format!("cannot read the session: {err:#}"))?;
@@ -1036,12 +1014,16 @@ fn read_deliverable(
     }
 }
 
-/// Asks the writer thread to index every watched Source now and waits for
-/// its answer.
-fn index_now(writer: &Sender<WriterRequest>) -> Result<()> {
+/// Sends the writer thread the request `make` builds around a reply
+/// channel, and waits for its answer: how the manager and its helper
+/// threads write to the Archive.
+fn ask_writer<T>(
+    writer: &Sender<WriterRequest>,
+    make: impl FnOnce(Sender<Result<T>>) -> WriterRequest,
+) -> Result<T> {
     let (reply, answer) = mpsc::channel();
     writer
-        .send(WriterRequest::IndexNow { reply })
+        .send(make(reply))
         .map_err(|_| anyhow!("the writer thread is gone"))?;
     answer
         .recv()
