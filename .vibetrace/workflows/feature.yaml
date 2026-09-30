@@ -2,7 +2,7 @@ version: 1
 description: Develop one feature from idea to PR (the /feature workflow)
 steps:
   - id: preflight
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     interactive: false
@@ -19,7 +19,7 @@ steps:
 
   - id: grill
     needs: [preflight]
-    source: claude-code
+    source: omp
     model: claude-opus-5-5
     effort: high
     skills: [grilling, domain-modeling]
@@ -41,7 +41,7 @@ steps:
 
   - id: spec
     needs: [grill]
-    source: claude-code
+    source: omp
     model: claude-opus-5-5
     effort: high
     skills: [to-spec]
@@ -56,7 +56,7 @@ steps:
 
   - id: tickets
     needs: [spec]
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     skills: [to-tickets]
@@ -72,7 +72,7 @@ steps:
 
   - id: branch
     needs: [spec]
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     interactive: false
@@ -84,7 +84,7 @@ steps:
   - id: implement
     needs: [tickets, branch]
     for_each: tickets
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     skills: [implement, tdd]
@@ -104,7 +104,7 @@ steps:
 
   - id: review
     needs: [implement]
-    source: claude-code
+    source: omp
     model: claude-opus-5-5
     effort: high
     skills: [code-review]
@@ -122,7 +122,7 @@ steps:
 
   - id: pr
     needs: [review]
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     interactive: true
@@ -136,7 +136,7 @@ steps:
 
   - id: wrap-up
     needs: [pr]
-    source: claude-code
+    source: omp
     model: claude-sonnet-5-5
     effort: high
     interactive: true
