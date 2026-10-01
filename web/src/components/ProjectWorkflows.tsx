@@ -24,7 +24,7 @@ function WorkflowList({ workflows }: { workflows: WorkflowRow[] | null }) {
   if (workflows.length === 0) {
     return (
       <p className="mt-2 text-sm text-neutral-500">
-        No workflow yet. Workflows are launched from a template&apos;s page.
+        No workflow yet. Run a template above to launch one.
       </p>
     )
   }

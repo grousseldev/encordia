@@ -3,7 +3,9 @@
 // virtual "No project"); an id the API answers `404` for shows "Project
 // not found". Part b (spec #72) adds the launch of a Terminal, which opens
 // its control screen, and the project's Terminals with their Close. Spec
-// #97 adds the project's Workflows, kept live by `workflow-change`.
+// #97 adds the project's Workflows, kept live by `workflow-change`, and the
+// "Run" modal of each valid template, which opens the launched Workflow's
+// page.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
@@ -16,6 +18,7 @@ import {
   fetchTerminals,
   fetchWorkflows,
   launchTerminal,
+  launchWorkflow,
   projectKeys,
   sessionKeys,
   setProjectHidden,
@@ -23,7 +26,7 @@ import {
   terminalKeys,
   workflowKeys,
 } from '../lib/api'
-import { terminalPath } from '../lib/format'
+import { terminalPath, workflowPath } from '../lib/format'
 
 export function ProjectPage() {
   const { projectId = '' } = useParams<{ projectId: string }>()
@@ -74,6 +77,13 @@ export function ProjectPage() {
     },
   })
 
+  const run = useMutation({
+    mutationFn: launchWorkflow,
+    onSuccess: (result) => {
+      if (result.ok) navigate(workflowPath(result.workflowId))
+    },
+  })
+
   const close = useMutation({
     mutationFn: closeTerminal,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: terminalKeys.all() }),
@@ -92,6 +102,10 @@ export function ProjectPage() {
   let launchError: string | null = null
   if (launch.data?.ok === false) launchError = launch.data.message
   else if (launch.isError) launchError = 'Could not start the terminal. Try again.'
+
+  let runError: string | null = null
+  if (run.data?.ok === false) runError = run.data.message
+  else if (run.isError) runError = 'Could not start the workflow. Try again.'
 
   return (
     <ProjectView
@@ -112,6 +126,14 @@ export function ProjectPage() {
           if (id !== null) launch.mutate({ ...session, project_id: id })
         },
         onReset: () => launch.reset(),
+      }}
+      run={{
+        error: runError,
+        pending: run.isPending,
+        onSubmit: (template, choice) => {
+          if (id !== null) run.mutate({ projectId: id, template, ...choice })
+        },
+        onReset: () => run.reset(),
       }}
       onCloseTerminal={(terminalId) => close.mutate(terminalId)}
       closingTerminal={close.isPending}

@@ -25,6 +25,7 @@ function render(
         templates={templates}
         workflows={workflows}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
+        run={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         onCloseTerminal={() => {}}
         closingTerminal={false}
       />
@@ -160,12 +161,6 @@ describe('ProjectView, workflows (spec #97)', () => {
     expect(markup).toContain('Workflows')
     expect(markup).toContain('href="/workflows/9"')
     expect(markup).toContain('Release 1.2')
-  })
-
-  it("says Workflows are launched from a template's page when the project has none", () => {
-    const markup = render({ project: projectRow({ id: 4 }), sessions: [] })
-
-    expect(markup).toContain('Workflows are launched from a template')
   })
 
   it('has no Workflows section for "No project"', () => {

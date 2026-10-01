@@ -1,8 +1,8 @@
 // A project page's content (spec #63, #72, #87, #97): the project's summary,
 // its Hide or Unhide button, its "New session" button and form, its
-// Terminals, its Templates, its Workflows and its sessions. The data
-// fetching, the hide, launch and close mutations belong to the page around
-// it (`ProjectPage`). The "No project" pseudo-project has no directory, so
+// Terminals, its Templates (each valid one with a "Run" modal), its
+// Workflows and its sessions. The data fetching, the hide, launch, run and
+// close mutations belong to the page around it (`ProjectPage`). The "No project" pseudo-project has no directory, so
 // it has neither the button nor the sections.
 
 import { useState } from 'react'
@@ -15,6 +15,8 @@ import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { formatCost, formatProject, formatTimestamp } from '../lib/format'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
+import { RunWorkflowDialog } from './RunWorkflowDialog'
+import type { WorkflowRun } from './RunWorkflowForm'
 import { ProjectTerminals } from './ProjectTerminals'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
@@ -27,6 +29,17 @@ export interface LaunchState {
   pending: boolean
   onSubmit: (session: NewSession) => void
   /** Forgets the last error: the form was closed. */
+  onReset: () => void
+}
+
+/** The "Run" modal's request, owned by the page. */
+export interface RunState {
+  /** The server's message for the last launch it refused, if any. */
+  error: string | null
+  /** A launch is on its way. */
+  pending: boolean
+  onSubmit: (templateName: string, run: WorkflowRun) => void
+  /** Forgets the last error: the modal was closed. */
   onReset: () => void
 }
 
@@ -47,6 +60,7 @@ export interface ProjectViewProps {
   /** The project's Workflows, newest first, `null` while they load. */
   workflows: WorkflowRow[] | null
   launch: LaunchState
+  run: RunState
   onCloseTerminal: (terminalId: string) => void
   /** A Terminal close is on its way. */
   closingTerminal: boolean
@@ -62,6 +76,7 @@ export function ProjectView({
   templates,
   workflows,
   launch,
+  run,
   onCloseTerminal,
   closingTerminal,
 }: ProjectViewProps) {
@@ -69,10 +84,17 @@ export function ProjectView({
   const count = project.session_count
   const canHide = project.id !== null
   const [formOpen, setFormOpen] = useState(false)
+  // The template whose "Run" modal is open, if any.
+  const [running, setRunning] = useState<string | null>(null)
 
   function closeForm() {
     launch.onReset()
     setFormOpen(false)
+  }
+
+  function closeRun() {
+    run.onReset()
+    setRunning(null)
   }
 
   return (
@@ -142,7 +164,18 @@ export function ProjectView({
       )}
 
       {project.id !== null && project.root !== null && (
-        <ProjectTemplates projectId={project.id} templates={templates} />
+        <ProjectTemplates projectId={project.id} templates={templates} onRun={setRunning} />
+      )}
+      {running !== null && project.root !== null && (
+        <RunWorkflowDialog
+          templateName={running}
+          root={project.root}
+          worktrees={detail.worktrees}
+          error={run.error}
+          pending={run.pending}
+          onSubmit={(choice) => run.onSubmit(running, choice)}
+          onClose={closeRun}
+        />
       )}
 
       {project.id !== null && project.root !== null && <ProjectWorkflows workflows={workflows} />}

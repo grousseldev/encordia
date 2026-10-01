@@ -532,39 +532,37 @@ found". Templates are read from disk at each request: nothing is
 archived, and the page does not refresh by itself (reload it after editing
 a file).
 
-**Running and following Workflows in the UI.** A valid template's page has
-a "Run" button (name and directory form, see Workflows above), and its row
-on the project page a "Run" shortcut that opens that page with the form
-already open (`?run` in the address); on success
-you land on `/workflows/:workflowId`, and a refusal shows the server's
-message (the template's errors, or the steps that cannot run yet). That page
-shows the frozen template's graph with a status badge on each step node,
-and a header with the name, the template (link to its page), the project,
-the directory, the status (with the stop reason when stopped), the dates
-and a "Stop" button while it runs or waits. Clicking a step opens a panel:
-its status and dates, a link to its session page (the live Agent graph, so
-you can watch the step while it runs), its failure reason, its deliverable
-as plain text (never interpreted as HTML), "Approve" and "Refuse with a
-comment" for a step waiting for its gate, and the step's Terminal actions,
-each shown from the step row alone: **Open terminal** (a link to the step's
-Terminal page) when the step's Terminal runs, **Reopen terminal** when it
-waits for you and its Terminal is gone or exited, **Take over** when the
-step can be taken over, and **Step done**, with the collapsible
+**Running and following Workflows in the UI.** A valid template's page has a
+"Run" button (name and directory form, see Workflows above), and so does its
+row in the project page's "Templates" section, where the same form opens in
+a modal; on success you land on `/workflows/:workflowId`, and a refusal
+shows the server's message (the template's errors, or the steps that cannot
+run yet). That page shows the frozen template's graph with a status badge on
+each step node, and a header with the name, the template (link to its page),
+the project, the directory, the status (with the stop reason when stopped),
+the dates and a "Stop" button while it runs or waits. Clicking a step opens
+a panel: its status and dates, a link to its session page (the live Agent
+graph, so you can watch the step while it runs), its failure reason, its
+deliverable as plain text (never interpreted as HTML), "Approve" and "Refuse
+with a comment" for a step waiting for its gate, and the step's Terminal
+actions, each shown from the step row alone: **Open terminal** (a link to
+the step's Terminal page) when the step's Terminal runs, **Reopen terminal**
+when it waits for you and its Terminal is gone or exited, **Take over** when
+the step can be taken over, and **Step done**, with the collapsible
 "Deliverable (last reply)" block above it (the text Step done would hand on,
 refreshed live), when it waits for you. A step you took over carries a
 "taken over" badge, in the panel and on its graph node; if it had failed,
 the panel shows its reason as history ("Failed before takeover: ..."), not
 as an error. The server's message for a refusal (the step moved on, a
-Terminal already runs the session, a program or skill that is gone...)
-shows next to the buttons. Reopen terminal and Take over land on the
-Terminal page; Step done keeps you on the Workflow page. Clicking a step
-whose Terminal is running goes straight to that Terminal's page; any other
-click opens the panel. The project page's "Workflows"
-section lists the project's Workflows, newest first (name, template,
-status, launch date); when there is none it says Workflows are launched from
-a template's page. A session that ran a step shows "Workflow <name> · step
-<id>", a link to its Workflow, in the session lists and on its page. Every
-view updates live, from the `workflow-change` event.
+Terminal already runs the session, a program or skill that is gone...) shows
+next to the buttons. Reopen terminal and Take over land on the Terminal
+page; Step done keeps you on the Workflow page. Clicking a step whose
+Terminal is running goes straight to that Terminal's page; any other click
+opens the panel. The project page's "Workflows" section lists the project's
+Workflows, newest first (name, template, status, launch date); when there is
+none it invites you to run a template. A session that ran a step shows
+"Workflow <name> · step <id>", a link to its Workflow, in the session lists
+and on its page. Every view updates live, from the `workflow-change` event.
 
 **Access token.** Every `/api` route, read routes included, requires a
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
