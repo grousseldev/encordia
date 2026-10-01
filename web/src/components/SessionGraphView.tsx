@@ -1,8 +1,6 @@
 // A session's Agent graph (spec #46) with its side panel (spec #49), fed by
-// the session detail query: shared by the session page and the Terminal
-// control screen (spec #72). The caller owns the selected agent (the URL's
-// `?agent=` on the session page, local state on the control screen) and
-// whether the panel is shown.
+// the session detail query, on the session page. The caller owns the
+// selected agent (the URL's `?agent=`) and whether the panel is shown.
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'

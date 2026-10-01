@@ -1,12 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
-import { StepTerminalBanner, type StepTerminalBannerProps } from './StepTerminalBanner'
+import { StepTerminalPanel, type StepTerminalPanelProps } from './StepTerminalPanel'
 
-function render(props: Partial<StepTerminalBannerProps> = {}) {
+function render(props: Partial<StepTerminalPanelProps> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <StepTerminalBanner
+      <StepTerminalPanel
         workflow={{ id: 7, name: 'Release run', step_id: 'implement' }}
         preview={{ status: 'ready', reply: 'The plan.' }}
         pending={false}
@@ -25,7 +25,7 @@ function buttonTag(markup: string, label: string): string {
   return match[0]
 }
 
-describe('StepTerminalBanner', () => {
+describe('StepTerminalPanel', () => {
   it('names the Workflow and the step, linked back to the step on the Workflow page', () => {
     const markup = render()
 
@@ -40,10 +40,10 @@ describe('StepTerminalBanner', () => {
     expect(markup).toContain('&lt;b&gt;x&lt;/b&gt;')
   })
 
-  it('shows the last reply as plain text in a collapsible block', () => {
+  it('shows the last reply in full, as plain text, never folded away', () => {
     const markup = render({ preview: { status: 'ready', reply: 'Do <b>this</b>\nthen that' } })
 
-    expect(markup).toContain('<details')
+    expect(markup).not.toContain('<details')
     expect(markup).toContain('Deliverable (last reply)')
     expect(markup).toContain('Do &lt;b&gt;this&lt;/b&gt;\nthen that')
     expect(markup).not.toContain('<b>this</b>')
