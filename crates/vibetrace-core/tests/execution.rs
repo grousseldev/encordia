@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 
 use vibetrace_core::execution::{
-    PreviousDeliverable, StepStatus, StopReason, WaitingFor, WorkflowStatus, build_prompt,
-    can_take_over, startable_steps, waiting_for, workflow_status,
+    PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal, WaitingFor, WorkflowStatus,
+    build_prompt, can_take_over, startable_steps, takeover_refusal, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Step, check};
 
@@ -340,6 +340,74 @@ fn a_step_can_be_taken_over_only_when_autonomous_failed_or_gated_with_a_session_
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_refused_takeover_says_the_first_reason_stop_then_interactive_taken_over_status_session() {
+    let [(_, autonomous), (_, interactive)] = autonomous_and_interactive();
+    let stop = Some(StopReason::User);
+    let cases = [
+        // Everything is wrong at once: the stop comes first.
+        (
+            &interactive,
+            Done,
+            true,
+            false,
+            stop,
+            Some(TakeoverRefusal::Stopped),
+        ),
+        (
+            &interactive,
+            Done,
+            true,
+            false,
+            None,
+            Some(TakeoverRefusal::Interactive),
+        ),
+        (
+            &autonomous,
+            Done,
+            true,
+            false,
+            None,
+            Some(TakeoverRefusal::AlreadyTakenOver),
+        ),
+        (
+            &autonomous,
+            Done,
+            false,
+            false,
+            None,
+            Some(TakeoverRefusal::Status(Done)),
+        ),
+        (
+            &autonomous,
+            Running,
+            false,
+            true,
+            None,
+            Some(TakeoverRefusal::Status(Running)),
+        ),
+        (
+            &autonomous,
+            Failed,
+            false,
+            false,
+            None,
+            Some(TakeoverRefusal::NoSession),
+        ),
+        (&autonomous, Failed, false, true, None, None),
+        (&autonomous, Waiting, false, true, None, None),
+    ];
+    for (step, status, taken_over, has_session, stop, expected) in cases {
+        assert_eq!(
+            takeover_refusal(step, status, taken_over, has_session, stop),
+            expected,
+            "interactive: {}, {status:?}, taken over: {taken_over}, session: {has_session}, \
+             stop: {stop:?}",
+            step.interactive
+        );
     }
 }
 

@@ -152,11 +152,52 @@ pub fn waiting_for(step: &Step, status: StepStatus, taken_over: bool) -> Option<
     }
 }
 
-/// Whether the user can take a step over: it is autonomous, its Workflow
-/// has no stop reason, it is `failed` or waiting for its gate (not already
-/// taken over) and it has a session id. The engine adds the checks that
-/// need the disk (the session is in the Archive, no running Terminal has
-/// it as its current session).
+/// Why the user cannot take a step over, the first that applies (see
+/// [`takeover_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeoverRefusal {
+    /// Its Workflow has a stop reason: resuming it is milestone 6c.
+    Stopped,
+    /// The step is interactive: it already waits for the user.
+    Interactive,
+    /// The step was taken over already.
+    AlreadyTakenOver,
+    /// The step is neither `failed` nor waiting for its gate: its status.
+    Status(StepStatus),
+    /// The step has no session id to resume.
+    NoSession,
+}
+
+/// Why the user cannot take a step over, `None` when they can: it must be
+/// autonomous, its Workflow without a stop reason, `failed` or waiting for
+/// its gate (not already taken over), with a session id. The engine adds
+/// the checks that need the disk (the session is in the Archive, no
+/// running Terminal has it as its current session).
+pub fn takeover_refusal(
+    step: &Step,
+    status: StepStatus,
+    taken_over: bool,
+    has_session: bool,
+    stop_reason: Option<StopReason>,
+) -> Option<TakeoverRefusal> {
+    let failed_or_gated = status == StepStatus::Failed
+        || waiting_for(step, status, taken_over) == Some(WaitingFor::Gate);
+    if stop_reason.is_some() {
+        Some(TakeoverRefusal::Stopped)
+    } else if step.interactive {
+        Some(TakeoverRefusal::Interactive)
+    } else if taken_over {
+        Some(TakeoverRefusal::AlreadyTakenOver)
+    } else if !failed_or_gated {
+        Some(TakeoverRefusal::Status(status))
+    } else if !has_session {
+        Some(TakeoverRefusal::NoSession)
+    } else {
+        None
+    }
+}
+
+/// Whether the user can take a step over: no [`takeover_refusal`].
 pub fn can_take_over(
     step: &Step,
     status: StepStatus,
@@ -164,9 +205,7 @@ pub fn can_take_over(
     has_session: bool,
     stop_reason: Option<StopReason>,
 ) -> bool {
-    let failed_or_gated = status == StepStatus::Failed
-        || waiting_for(step, status, taken_over) == Some(WaitingFor::Gate);
-    !step.interactive && !taken_over && has_session && stop_reason.is_none() && failed_or_gated
+    takeover_refusal(step, status, taken_over, has_session, stop_reason).is_none()
 }
 
 /// The Workflow's status. Precedence: stopped (a stop reason) > waiting (a
