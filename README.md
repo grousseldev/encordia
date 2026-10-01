@@ -544,7 +544,7 @@ you can watch the step while it runs), its failure reason, its deliverable
 as plain text (never interpreted as HTML), "Approve" and "Refuse with a
 comment" for a step waiting for its gate, and the step's Terminal actions,
 each shown from the step row alone: **Open terminal** (a link to the step's
-Terminal page) when the step has a Terminal, **Reopen terminal** when it
+Terminal page) when the step's Terminal runs, **Reopen terminal** when it
 waits for you and its Terminal is gone or exited, **Take over** when the
 step can be taken over, and **Step done**, with the collapsible
 "Deliverable (last reply)" block above it (the text Step done would hand on,

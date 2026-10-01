@@ -125,7 +125,7 @@ describe('WorkflowStepPanel', () => {
       [
         'a step waiting for the user, its Terminal exited',
         { ...waitingUser, terminal: exited },
-        ['Open terminal', 'Reopen terminal', 'Step done'],
+        ['Reopen terminal', 'Step done'],
       ],
       [
         'a step waiting for the user, its Terminal closed',
@@ -150,7 +150,7 @@ describe('WorkflowStepPanel', () => {
       ],
       ['a running step', { status: 'running' }, []],
       ['a done step', { status: 'done' }, []],
-      ['a done step whose Terminal is still there', { status: 'done', terminal: exited }, ['Open terminal']],
+      ['a done step whose Terminal exited but is still there', { status: 'done', terminal: exited }, []],
     ]
 
     it.each(cases)('offers, for %s, the right buttons', (_name, overrides, expected) => {
