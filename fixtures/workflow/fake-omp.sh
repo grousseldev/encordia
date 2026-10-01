@@ -13,7 +13,8 @@
 # Markers in the prompt pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
 #   FAKE_NO_SESSION exit 0 before printing the session line
-#   FAKE_NO_REPLY   write a session with no Reply
+#   FAKE_NO_REPLY   write a session with no Reply (on a resume, append the
+#                   user message only)
 #   FAKE_NO_FILE    print the session line but write no session file
 #   FAKE_SLEEP      sleep a second after the session line, before the file
 #   FAKE_DRAFT      write the session with the Reply "early draft", wait two
@@ -59,8 +60,9 @@ if [ -n "$resume_id" ]; then
   {
     printf '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-09-20T10:10:02.000Z","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' \
       "$(json_escape "$prompt")"
-    printf '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-09-20T10:10:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}\n' \
-      "$(json_escape "$(reply_text)")"
+    has_marker FAKE_NO_REPLY ||
+      printf '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-09-20T10:10:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}\n' \
+        "$(json_escape "$(reply_text)")"
   } >>"$file"
   echo '{"type":"agent_end"}'
   exit 0

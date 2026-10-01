@@ -1437,6 +1437,32 @@ async fn a_refused_gate_whose_resume_fails_fails_the_step_and_leaves_its_depende
 }
 
 #[tokio::test]
+async fn a_refused_gate_whose_resume_adds_no_reply_fails_the_step_instead_of_asking_again() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("draft", source, "Write.", "gate: true"),
+                step_with("after", "omp", "Polish.", "needs: [draft]"),
+            ])
+            .await;
+        setup.waiting(id, "draft").await;
+
+        // The resume exits 0 and appends the comment, but no Reply.
+        let (status, body) = setup.refuse(id, "draft", "FAKE_NO_REPLY redo").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        let step = row(&detail, "draft");
+        assert_eq!(step["status"], "failed", "{source}");
+        assert_eq!(step["failure"], "the session has no new Reply", "{source}");
+        // The refused deliverable is never handed on.
+        assert_eq!(row(&detail, "after")["status"], "pending");
+    }
+}
+
+#[tokio::test]
 async fn a_refused_gate_whose_program_has_gone_fails_the_step() {
     // The resume looks the program up again: a Source that is no longer on
     // PATH fails the step, like a first run.

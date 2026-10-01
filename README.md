@@ -360,7 +360,8 @@ deliverable and **approve** it (the step is `done`, the steps that need it
 start) or **refuse** it with a comment: the same session is resumed
 non-interactively (same flags, see the table) with the comment as its
 prompt, the step is `running` again, and the new deliverable replaces the
-old one and is gated again. An empty comment is rejected.
+old one and is gated again. A resume that ends without adding a Reply fails
+the step ("the session has no new Reply"). An empty comment is rejected.
 
 **Status.** A step is `pending`, `running`, `waiting` (for its gate),
 `done`, `failed` or `stopped`. The Workflow's status is derived from its
@@ -372,9 +373,9 @@ steps, never stored, with this precedence: `stopped` (it has a stop reason),
 its process exits non-zero (`exit code N`) or is killed (`killed by signal
 N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
 session id, when its session is not found in the Archive, when it has no
-Reply, or when a skill it lists is gone. The steps that need a failed step
-stay `pending`; branches that do not need it keep running. There is no retry
-in this version.
+Reply (no new Reply after a refused gate), or when a skill it lists is
+gone. The steps that need a failed step stay `pending`; branches that do
+not need it keep running. There is no retry in this version.
 
 **Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
 to the process group of each running step (`SIGKILL` 3 seconds later if it
@@ -396,10 +397,9 @@ launched one (no Terminal ran it); its rows carry a `workflow` field (see
 Endpoints).
 
 **Known limits.** Parallel steps share one directory, so they can collide
-on the same files. A resume whose process ends without a new Reply makes
-the step read the previous last Reply again. `serve --source <one>` only
-indexes that Source, so the steps of the other Source fail with "session
-not found in the Archive": run Workflows with the default (both Sources).
+on the same files. `serve --source <one>` only indexes that Source, so the
+steps of the other Source fail with "session not found in the Archive":
+run Workflows with the default (both Sources).
 
 ## Serve
 

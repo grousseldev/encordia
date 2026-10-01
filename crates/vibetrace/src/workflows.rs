@@ -14,7 +14,8 @@
 //! then waits for the user: approving it starts the steps that need it,
 //! refusing it resumes the same session with the user's comment (a second
 //! process, same flags) and reads the new deliverable, which replaces the
-//! old one and is gated again. Stopping a Workflow (the user's Stop, or
+//! old one and is gated again (a resume that adds no Reply fails the
+//! step). Stopping a Workflow (the user's Stop, or
 //! `serve`'s shutdown) signals the process group of each running step
 //! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
 //! manager so no late event of a killed step starts anything, and records
@@ -180,7 +181,7 @@ enum Request {
     Delivered {
         workflow_id: i64,
         step_id: String,
-        result: std::result::Result<String, String>,
+        result: std::result::Result<Deliverable, String>,
     },
     /// From the API: the user approves the deliverable of a waiting step.
     Approve {
@@ -328,6 +329,9 @@ struct ActiveWorkflow {
     sessions: HashMap<String, String>,
     /// The deliverable of each step that has one, by step id.
     deliverables: HashMap<String, String>,
+    /// How many Replies the main agent of each step's session had when
+    /// its deliverable was read, by step id: a resume must add one.
+    replies: HashMap<String, usize>,
     /// The process of each running step (its pid, also its process group's
     /// id), by step id.
     processes: HashMap<String, Process>,
@@ -499,6 +503,7 @@ impl Manager {
                 steps: template.steps,
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
+                replies: HashMap::new(),
                 processes: HashMap::new(),
             },
         );
@@ -686,6 +691,7 @@ impl Manager {
         let Some(session_id) = active.sessions.get(step_id).cloned() else {
             return self.fail(workflow_id, step_id, "no session id printed");
         };
+        let replies_before = active.replies.get(step_id).copied().unwrap_or(0);
         let adapter =
             source_of(active.steps[active.index_of(step_id).expect("a known step")].source)
                 .adapter();
@@ -695,7 +701,13 @@ impl Manager {
         let delay = self.config.index_delay;
         let step_id = step_id.to_string();
         thread::spawn(move || {
-            let result = read_deliverable(&db_path, &writer, adapter, &session_id, delay);
+            let result = read_deliverable(
+                &db_path,
+                &writer,
+                adapter,
+                (&session_id, replies_before),
+                delay,
+            );
             let _ = requests.send(Request::Delivered {
                 workflow_id,
                 step_id,
@@ -712,13 +724,13 @@ impl Manager {
         &mut self,
         workflow_id: i64,
         step_id: &str,
-        result: std::result::Result<String, String>,
+        result: std::result::Result<Deliverable, String>,
     ) {
         if !self.is_running(workflow_id, step_id) {
             return;
         }
-        let text = match result {
-            Ok(text) => text,
+        let Deliverable { text, replies } = match result {
+            Ok(deliverable) => deliverable,
             Err(reason) => return self.fail(workflow_id, step_id, &reason),
         };
         let Some(active) = self.active.get_mut(&workflow_id) else {
@@ -730,6 +742,7 @@ impl Manager {
         active
             .deliverables
             .insert(step_id.to_string(), text.clone());
+        active.replies.insert(step_id.to_string(), replies);
         let status = if gated {
             StepStatus::Waiting
         } else {
@@ -898,6 +911,13 @@ impl Change {
     }
 }
 
+/// What reading an exited step's session gave: its last Reply, and how
+/// many Replies its main agent had then.
+struct Deliverable {
+    text: String,
+    replies: usize,
+}
+
 /// The paths, relative to the repository root, of the `SKILL.md` of each
 /// skill, in the given order: `.agents/skills/` first, then
 /// `.claude/skills/`, the same lookup as `template check`. `Err` names the
@@ -986,7 +1006,10 @@ fn drain_stdout(
 }
 
 /// The deliverable of the session `session_id` of `adapter`'s Source, once
-/// its process exited: the last Reply of its main agent. The writer thread
+/// its process exited: the last Reply of its main agent, which must have
+/// more Replies than `replies_before` (the count when the step's previous
+/// deliverable was read; `0` for a new session), so a resume that ended
+/// without answering never hands back the old Reply. The writer thread
 /// is asked to index the Sources first, and again while the session is not
 /// in the Archive yet, up to `delay`, so an index older than the exit is
 /// never read. `Err` is the step's failure reason.
@@ -994,9 +1017,9 @@ fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
     adapter: &'static (dyn SourceAdapter + Sync),
-    session_id: &str,
+    (session_id, replies_before): (&str, usize),
     delay: Duration,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<Deliverable, String> {
     let deadline = Instant::now() + delay;
     loop {
         ask_writer(writer, |reply| WriterRequest::IndexNow { reply })
@@ -1005,7 +1028,15 @@ fn read_deliverable(
             .and_then(|conn| archive::read_session(&conn, adapter, session_id))
             .map_err(|err| format!("cannot read the session: {err:#}"))?;
         if let SessionReadOutcome::Found(session) = outcome {
-            return last_reply(&session).ok_or_else(|| "the session has no Reply".to_string());
+            let replies = replies(&session);
+            return match replies.last() {
+                Some(last) if replies.len() > replies_before => Ok(Deliverable {
+                    text: last.to_string(),
+                    replies: replies.len(),
+                }),
+                _ if replies_before == 0 => Err("the session has no Reply".to_string()),
+                _ => Err("the session has no new Reply".to_string()),
+            };
         }
         if Instant::now() >= deadline {
             return Err("session not found in the Archive".to_string());
@@ -1030,17 +1061,19 @@ fn ask_writer<T>(
         .map_err(|_| anyhow!("the writer thread dropped the request"))?
 }
 
-/// The last non-blank Reply of the session's main agent.
-fn last_reply(session: &Session) -> Option<String> {
-    session
-        .main_agent()?
+/// The non-blank Replies of the session's main agent, in order.
+fn replies(session: &Session) -> Vec<&str> {
+    let Some(agent) = session.main_agent() else {
+        return Vec::new();
+    };
+    agent
         .timeline
         .iter()
-        .rev()
-        .find_map(|entry| match entry {
-            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+        .filter_map(|entry| match entry {
+            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,
         })
+        .collect()
 }
 
 /// The name of a Workflow launched without one: `<template> <YYYY-MM-DD
