@@ -1048,8 +1048,9 @@ answers `403`, a missing or wrong token `401`):
   a plain-text message when the step is not waiting for the user, when
   another "Step done" of it is in progress, or when it has no deliverable
   yet (its Source has not named its session, the session is not in the
-  Archive, it has no Reply): the step stays `waiting`; `404` for an unknown
-  Workflow or step.
+  Archive, it has no Reply): the step stays `waiting`; `500` when the
+  Archive cannot be indexed or read (the step stays `waiting`); `404` for
+  an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: reopens the
   Terminal of a step waiting for the user: its session (the one the step
   follows, after a `/clear` the new one) is resumed with the step's flags
