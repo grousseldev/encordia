@@ -222,7 +222,7 @@ describe('resumeTerminal', () => {
     })
   })
 
-  it.each([400, 404, 422])("returns the server's message on a %i", async (status) => {
+  it.each([400, 404, 409, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('no working directory', { status }))
 
     expect(await resumeTerminal({ source: 'omp', sessionId: 's1' })).toEqual({

@@ -3440,3 +3440,123 @@ fn session_id_of(detail: &Value, id: &str) -> Option<String> {
         .as_str()
         .map(str::to_string)
 }
+
+// --- Resuming a step's session from the Terminal routes (ticket #117): no
+// second process writes a session a step is writing.
+
+impl Setup {
+    /// `POST /api/terminals` resuming a session, as the session page does.
+    async fn resume_session(&self, source: &str, session: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            "/api/terminals",
+            Some(json!({ "resume": { "source": source, "session_id": session } })),
+        )
+        .await
+    }
+
+    /// Whether the Archive says the session was launched from the UI.
+    async fn is_launched(&self, source: &str, session: &str) -> bool {
+        let (status, archived) = self.get(&format!("/api/sessions/{source}/{session}")).await;
+        assert_eq!(status, StatusCode::OK, "{archived}");
+        archived["launched"] == true
+    }
+}
+
+#[tokio::test]
+async fn resuming_the_session_of_a_running_step_or_of_a_step_waiting_for_the_user_answers_409_naming_the_workflow()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("hang", source, "do it FAKE_HANG", ""),
+                tui_step("talk", source, "Talk it over.", ""),
+            ])
+            .await;
+        let detail = setup
+            .wait_for(id, "both steps to have a session", |detail| {
+                row(detail, "hang")["session"].is_object()
+                    && row(detail, "talk")["session"].is_object()
+                    && row(detail, "talk")["status"] == "waiting"
+            })
+            .await;
+        let running = session_id(&detail, "hang");
+        let talk = session_id(&detail, "talk");
+        setup.replies(source, &talk, 1).await;
+        let name = detail["name"].as_str().unwrap();
+
+        for (step, session) in [("hang", &running), ("talk", &talk)] {
+            let (status, body) = setup.resume_session(source, session).await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "{source}/{step}: {body}");
+            assert!(
+                body.contains(name) && body.contains(step),
+                "{source}/{step}: {body}"
+            );
+        }
+        // Nothing started: the one Terminal is the interactive step's.
+        let (_, terminals) = setup.get("/api/terminals").await;
+        assert_eq!(terminals.as_array().unwrap().len(), 1, "{source}");
+        assert_eq!(
+            row(&setup.detail(id).await, "hang")["status"],
+            "running",
+            "{source}"
+        );
+
+        // Once the user ended the interactive step, its session resumes.
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let (status, body) = setup.resume_session(source, &talk).await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        assert!(setup.is_launched(source, &talk).await, "{source}");
+
+        // The hanging fake is killed with the Workflow.
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_session_of_a_gate_waiting_done_failed_or_stopped_step_resumes_as_a_launched_session() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("fine", source, "do fine", ""),
+                step_with("empty", source, "do it FAKE_NO_REPLY", ""),
+                step_with("gated", source, "Write.", "gate: true"),
+                step_with("late", source, "Write later.", "gate: true"),
+            ])
+            .await;
+        let detail = setup
+            .wait_for(id, "the steps to settle", |detail| {
+                row(detail, "fine")["status"] == "done"
+                    && row(detail, "empty")["status"] == "failed"
+                    && row(detail, "gated")["status"] == "waiting"
+                    && row(detail, "late")["status"] == "waiting"
+            })
+            .await;
+
+        for step in ["fine", "empty", "gated"] {
+            let session = session_id(&detail, step);
+            assert!(
+                !setup.is_launched(source, &session).await,
+                "{source}/{step}"
+            );
+
+            let (status, body) = setup.resume_session(source, &session).await;
+
+            assert_eq!(status, StatusCode::CREATED, "{source}/{step}: {body}");
+            assert!(setup.is_launched(source, &session).await, "{source}/{step}");
+        }
+
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup.stopped(id).await;
+        let late = session_id(&detail, "late");
+        let (status, body) = setup.resume_session(source, &late).await;
+        assert_eq!(status, StatusCode::CREATED, "{source}/late: {body}");
+        assert!(setup.is_launched(source, &late).await, "{source}/late");
+    }
+}

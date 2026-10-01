@@ -255,7 +255,8 @@ export interface LaunchRequest {
 /** A `400` (invalid model, name or directory) or `422` (program or
  * directory missing) is the user's to fix, not a failure: its plain-text
  * message is shown under the launch form. A resume adds the `404` of an
- * unknown session. */
+ * unknown session and the `409` of a session a Workflow step is running
+ * or waiting on (the message points to the Workflow). */
 export type LaunchResult = { ok: true; terminalId: string } | { ok: false; message: string }
 
 /** `POST /api/terminals` with `body`: the new Terminal's id, or the
@@ -300,7 +301,10 @@ export function resumeTerminal({
   model,
   name,
 }: ResumeRequest): Promise<LaunchResult> {
-  return postTerminal({ resume: { source, session_id: sessionId }, model, name }, [400, 404, 422])
+  return postTerminal(
+    { resume: { source, session_id: sessionId }, model, name },
+    [400, 404, 409, 422],
+  )
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]: a stale

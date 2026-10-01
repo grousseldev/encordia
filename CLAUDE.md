@@ -46,7 +46,12 @@ milestones and their status: `docs/roadmap.md`.
   the Terminal routes (launch or resume a session in a server-side PTY):
   `POST/GET /api/terminals`, `GET/DELETE /api/terminals/{id}` and the
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =
-  `resize`/`exit`; it also needs an `Origin` header, `403` without). Launching
+  `resize`/`exit`; it also needs an `Origin` header, `403` without). A resume
+  (`POST /api/terminals` with `resume`) answers `409` with a message
+  naming the Workflow when the session is that of a step that is `running`
+  or waiting for the user: a step's session is reopened from its Workflow
+  only (a step `pending`, `done`, `failed`, `stopped` or waiting for its
+  gate resumes as a Launched session). Launching
   is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries
   `workflow: {id, name, step_id} | null` (non-null for a Terminal that runs a

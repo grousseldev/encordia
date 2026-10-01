@@ -1060,17 +1060,61 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
     }
 }
 
+/// Why the session `(source, session_id)` must not be resumed from the
+/// Terminal routes: it is the session of a step that is `running` or
+/// waiting for the user, whose process or Terminal writes it. The message
+/// names the step and its Workflow and says where to go instead; `None`
+/// for a session no step ran, or a step in any other state (`pending`,
+/// `done`, `failed`, `stopped`, or waiting for its gate). The step is the
+/// one the session's badge shows (the latest Workflow's).
+fn step_writing_session(
+    conn: &rusqlite::Connection,
+    source: &str,
+    session_id: &str,
+) -> anyhow::Result<Option<String>> {
+    let Some(linked) = archive::session_workflow(conn, source, session_id)? else {
+        return Ok(None);
+    };
+    let Some(stored) = archive::read_workflow(conn, linked.id)? else {
+        return Ok(None);
+    };
+    let view = workflows::view(&stored)?;
+    let Some((step, row)) = view
+        .steps
+        .iter()
+        .find(|(step, _)| step.id == linked.step_id)
+    else {
+        return Ok(None);
+    };
+    let advice = if row.status == StepStatus::Running {
+        "which is running: follow it from the Workflow"
+    } else if execution::waiting_for(step, row.status, row.taken_over_at.is_some())
+        == Some(WaitingFor::User)
+    {
+        "which is waiting for you: open its Terminal from the Workflow (\"Reopen terminal\")"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "this session belongs to step \"{}\" of Workflow \"{}\" (#{}), {advice}, not from here",
+        linked.step_id, linked.name, linked.id
+    )))
+}
+
 /// Resume mode of `POST /api/terminals` `{"resume": {"source",
 /// "session_id"}, "model"?, "name"?}`: the archived session runs again in
 /// a new Terminal of its project, in the working directory it recorded.
 /// `400` for an invalid model or name; `404` for an unknown Source or a
-/// session not archived under it; `422` for a session with no recorded
-/// working directory or no project, a directory that is gone, or a
-/// program not on `serve`'s `PATH`; `500` when the PTY or the process
-/// cannot be created. `200` with the existing Terminal's id when the
-/// session is the current session of a running Terminal (nothing is
-/// started, the model and name are not applied); else `201` with the new
-/// Terminal's id, and the Terminal records the session as a Launched
+/// session not archived under it; `409` with a message pointing to the
+/// Workflow when the session is that of a step that is `running` or
+/// waiting for the user (no second process writes a session a step is
+/// writing: its Terminal is reopened from the Workflow); `422` for a
+/// session with no recorded working directory or no project, a directory
+/// that is gone, or a program not on `serve`'s `PATH`; `500` when the PTY
+/// or the process cannot be created. `200` with the existing Terminal's id
+/// when the session is the current session of a running Terminal (nothing
+/// is started, the model and name are not applied); else `201` with the
+/// new Terminal's id, and the Terminal records the session as a Launched
 /// session: an empty or absent name keeps the name it had.
 async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
     let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
@@ -1087,13 +1131,21 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         let session_id = session_id.clone();
         run_blocking(move || {
             let conn = archive::open_read_only(&db_path)?;
-            archive::session_resume_target(&conn, adapter.name(), &session_id)
+            if let Some(refusal) = step_writing_session(&conn, adapter.name(), &session_id)? {
+                return Ok(Err(refusal));
+            }
+            Ok(Ok(archive::session_resume_target(
+                &conn,
+                adapter.name(),
+                &session_id,
+            )?))
         })
         .await
     };
     let target = match lookup {
-        Ok(Some(target)) => target,
-        Ok(None) => return (StatusCode::NOT_FOUND, "session not archived").into_response(),
+        Ok(Err(refusal)) => return (StatusCode::CONFLICT, refusal).into_response(),
+        Ok(Ok(Some(target))) => target,
+        Ok(Ok(None)) => return (StatusCode::NOT_FOUND, "session not archived").into_response(),
         Err(response) => return *response,
     };
     let Some(cwd) = target.cwd.filter(|cwd| !cwd.is_empty()) else {
