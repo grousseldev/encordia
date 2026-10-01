@@ -1,7 +1,8 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
 // header (with its Stop button), then the frozen template's step graph with
 // each step's status and a side panel for the step `?step=<id>` selects,
-// where a `waiting` step is approved or refused. An unknown or malformed
+// where a step waiting for its gate is approved or refused and a step with a
+// Terminal is opened, reopened, taken over or ended (spec #109). An unknown or malformed
 // id shows "workflow not found". Live: `workflow-change` refetches it
 // (`live.ts`).
 
@@ -19,6 +20,7 @@ import {
   workflowKeys,
 } from '../lib/api'
 import { formatProject } from '../lib/format'
+import { useStepActions } from '../lib/useStepActions'
 
 export function WorkflowPage() {
   const { workflowId = '' } = useParams<{ workflowId: string }>()
@@ -46,6 +48,8 @@ export function WorkflowPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
   })
   const resetDecision = decide.reset
+  const stepActions = useStepActions(id ?? 0)
+  const resetStepActions = stepActions.reset
   // Refetched whatever the server said: a `409` means the Workflow is over
   // already, and the detail shows how.
   const stop = useMutation({
@@ -56,6 +60,7 @@ export function WorkflowPage() {
   const selectStep = useCallback(
     (stepId: string | null) => {
       resetDecision()
+      resetStepActions()
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current)
@@ -66,7 +71,7 @@ export function WorkflowPage() {
         { replace: true },
       )
     },
-    [setSearchParams, resetDecision],
+    [setSearchParams, resetDecision, resetStepActions],
   )
 
   if (id === null) {
@@ -108,6 +113,13 @@ export function WorkflowPage() {
           error: decisionError,
           onApprove: (stepId) => decide.mutate({ workflowId: detail.id, stepId, comment: null }),
           onRefuse: (stepId, comment) => decide.mutate({ workflowId: detail.id, stepId, comment }),
+        }}
+        actions={{
+          pending: stepActions.pending,
+          error: stepActions.error,
+          onDone: stepActions.done,
+          onReopen: stepActions.reopen,
+          onTakeOver: stepActions.takeOver,
         }}
         onSelectStep={selectStep}
       />

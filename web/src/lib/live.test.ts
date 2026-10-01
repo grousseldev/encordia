@@ -4,7 +4,7 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
-import { terminalRow } from '../test-data'
+import { terminalRow, workflowDetail, workflowStepRow } from '../test-data'
 import { projectKeys, sessionKeys, templateKeys, terminalKeys, workflowKeys } from './api'
 import {
   invalidateForEvent,
@@ -572,5 +572,88 @@ describe('invalidateForEvent, a step Terminal', () => {
         type,
       ).toBe(true)
     }
+  })
+})
+
+describe('the session of the step on screen on the Workflow page', () => {
+  const openStep = { workflowId: 5, stepId: 'spec' }
+
+  /** A client holding Workflow 5, whose steps `spec` (session s1) and
+   * `build` (session s2) have their last-reply Timeline cached. */
+  function withWorkflow() {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(workflowKeys.detail(5), {
+      found: true,
+      workflow: workflowDetail({
+        id: 5,
+        steps: [
+          workflowStepRow({ step: { id: 'spec' }, session: { source: 'omp', session_id: 's1' } }),
+          workflowStepRow({ step: { id: 'build' }, session: { source: 'claude-code', session_id: 's2' } }),
+          workflowStepRow({ step: { id: 'idle' }, session: null }),
+        ],
+      }),
+    })
+    queryClient.setQueryData(sessionKeys.agent('omp', 's1', 'main'), { agent_id: 'main', timeline: [] })
+    queryClient.setQueryData(sessionKeys.agent('claude-code', 's2', 'main'), { agent_id: 'main', timeline: [] })
+    return queryClient
+  }
+
+  it("is the selected step's session, under its Source", () => {
+    const queryClient = withWorkflow()
+
+    expect(openSessionOnScreen(queryClient, null, null, openStep)).toEqual({
+      source: 'omp',
+      sessionId: 's1',
+    })
+    expect(openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'build' })).toEqual({
+      source: 'claude-code',
+      sessionId: 's2',
+    })
+  })
+
+  it('is nothing while the Workflow is not loaded or gone, for an unknown step or a step with no session', () => {
+    expect(openSessionOnScreen(new QueryClient(), null, null, openStep)).toBeNull()
+    const gone = new QueryClient()
+    gone.setQueryData(workflowKeys.detail(5), { found: false })
+    expect(openSessionOnScreen(gone, null, null, openStep)).toBeNull()
+    const queryClient = withWorkflow()
+    expect(openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'nope' })).toBeNull()
+    expect(openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'idle' })).toBeNull()
+  })
+
+  function invalidate(queryClient: QueryClient, event: LiveEvent) {
+    invalidateForEvent(
+      queryClient,
+      event,
+      openSessionOnScreen(queryClient, null, null, openStep),
+      null,
+      null,
+      5,
+    )
+  }
+
+  it("refreshes the preview on a workflow-change, a session-change naming the step's session, a resync and a reconnection", () => {
+    const events: LiveEvent[] = [
+      { type: 'workflow-change', change: workflowChange({ workflow_id: 5 }) },
+      { type: 'session-change', change: change({ session_id: 's1' }) },
+      { type: 'resync' },
+      { type: 'reconnect' },
+    ]
+    for (const event of events) {
+      const queryClient = withWorkflow()
+
+      invalidate(queryClient, event)
+
+      expect(queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated, event.type).toBe(true)
+      expect(queryClient.getQueryState(sessionKeys.agent('claude-code', 's2', 'main'))?.isInvalidated, event.type).toBe(false)
+    }
+  })
+
+  it('leaves it alone on a session-change naming another session', () => {
+    const queryClient = withWorkflow()
+
+    invalidate(queryClient, { type: 'session-change', change: change({ session_id: 's2' }) })
+
+    expect(queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated).toBe(false)
   })
 })

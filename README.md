@@ -321,7 +321,7 @@ Source still runs, reopening hands back that Terminal and starts nothing,
 so a session never has two processes. A `/clear` in the Terminal starts a
 new session: the step follows it (**Step done** reads that conversation,
 Reopen resumes it) and the earlier sessions are no longer linked to the
-step. The web UI has no buttons for these yet.
+step. The Workflow page has the buttons for all this (see below).
 
 **Takeover.** You can take over an autonomous step that `failed` with a
 session, or that is `waiting` for its gate, to finish it by hand. vibetrace
@@ -541,8 +541,22 @@ the directory, the status (with the stop reason when stopped), the dates
 and a "Stop" button while it runs or waits. Clicking a step opens a panel:
 its status and dates, a link to its session page (the live Agent graph, so
 you can watch the step while it runs), its failure reason, its deliverable
-as plain text (never interpreted as HTML) and, for a `waiting` step,
-"Approve" and "Refuse with a comment". The project page's "Workflows"
+as plain text (never interpreted as HTML), "Approve" and "Refuse with a
+comment" for a step waiting for its gate, and the step's Terminal actions,
+each shown from the step row alone: **Open terminal** (a link to the step's
+Terminal page) when the step has a Terminal, **Reopen terminal** when it
+waits for you and its Terminal is gone or exited, **Take over** when the
+step can be taken over, and **Step done**, with the collapsible
+"Deliverable (last reply)" block above it (the text Step done would hand on,
+refreshed live), when it waits for you. A step you took over carries a
+"taken over" badge, in the panel and on its graph node; if it had failed,
+the panel shows its reason as history ("Failed before takeover: ..."), not
+as an error. The server's message for a refusal (the step moved on, a
+Terminal already runs the session, a program or skill that is gone...)
+shows next to the buttons. Reopen terminal and Take over land on the
+Terminal page; Step done keeps you on the Workflow page. Clicking a step
+whose Terminal is running goes straight to that Terminal's page; any other
+click opens the panel. The project page's "Workflows"
 section lists the project's Workflows, newest first (name, template,
 status, launch date); when there is none it says Workflows are launched from
 a template's page. A session that ran a step shows "Workflow <name> · step

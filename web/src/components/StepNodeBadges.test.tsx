@@ -1,0 +1,40 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type { StepGraphNode } from '../lib/graph'
+import { StepNodeBadges } from './StepNodeBadges'
+
+function node(overrides: Partial<StepGraphNode> = {}): StepGraphNode {
+  return {
+    id: 'spec',
+    source: 'omp',
+    model: 'm',
+    effort: 'high',
+    skills: [],
+    interactive: false,
+    gate: false,
+    forEach: null,
+    ...overrides,
+  }
+}
+
+describe('StepNodeBadges', () => {
+  it('shows the interactive, gate and for_each badges', () => {
+    const markup = renderToStaticMarkup(
+      <StepNodeBadges data={node({ interactive: true, gate: true, forEach: 'tickets' })} />,
+    )
+
+    expect(markup).toContain('>interactive<')
+    expect(markup).toContain('>gate<')
+    expect(markup).toContain('× tickets')
+  })
+
+  it('shows the taken over badge of a taken-over step only', () => {
+    expect(renderToStaticMarkup(<StepNodeBadges data={node({ takenOver: true })} />)).toContain(
+      '>taken over<',
+    )
+    expect(renderToStaticMarkup(<StepNodeBadges data={node({ takenOver: false })} />)).not.toContain(
+      'taken over',
+    )
+    expect(renderToStaticMarkup(<StepNodeBadges data={node()} />)).not.toContain('taken over')
+  })
+})

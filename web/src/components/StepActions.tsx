@@ -1,0 +1,82 @@
+// The actions on a step's Terminal in the Workflow page's panel (milestone
+// 6b, spec #109): which ones the step offers comes from its row alone ("Open
+// terminal" when it has a Terminal, "Reopen terminal" and "Step done" when it
+// waits for the user, "Take over" when the server says it can be). "Step
+// done" comes with the collapsible preview of the session's last Reply, what
+// it would take as the deliverable. The requests and the preview's query
+// belong to the page around it; the server's message for a refusal is shown
+// next to the buttons.
+
+import { Link } from 'react-router'
+import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
+import { terminalPath } from '../lib/format'
+import type { LastReply } from '../lib/useLastReply'
+import { DeliverableText } from './StepTerminalBanner'
+
+export interface StepActionsProps {
+  /** The session's last Reply; read only for a step waiting for the user. */
+  preview: LastReply
+  /** A request is on its way. */
+  pending: boolean
+  /** The server's message for the last request it refused, if any. */
+  error: string | null
+  onDone: () => void
+  onReopen: () => void
+  onTakeOver: () => void
+}
+
+const BUTTON =
+  'rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50'
+
+export function StepActions({
+  row,
+  preview,
+  pending,
+  error,
+  onDone,
+  onReopen,
+  onTakeOver,
+}: StepActionsProps & { row: WorkflowStepRow }) {
+  const waitingForUser = row.waiting_for === 'user'
+  const reopenable = waitingForUser && (row.terminal === null || row.terminal.state === 'exited')
+  if (row.terminal === null && !reopenable && !row.can_take_over && !waitingForUser) return null
+
+  return (
+    <section className="mt-4 border-t border-neutral-200 pt-3">
+      <h3 className="font-medium">Terminal</h3>
+      {waitingForUser && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-neutral-600">Deliverable (last reply)</summary>
+          <DeliverableText preview={preview} />
+        </details>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {row.terminal !== null && (
+          <Link to={terminalPath(row.terminal.id)} className={BUTTON}>
+            Open terminal
+          </Link>
+        )}
+        {reopenable && (
+          <button type="button" disabled={pending} onClick={onReopen} className={BUTTON}>
+            Reopen terminal
+          </button>
+        )}
+        {row.can_take_over && (
+          <button type="button" disabled={pending} onClick={onTakeOver} className={BUTTON}>
+            Take over
+          </button>
+        )}
+        {waitingForUser && (
+          <button type="button" disabled={pending} onClick={onDone} className={BUTTON}>
+            Step done
+          </button>
+        )}
+      </div>
+      {error !== null && (
+        <p role="alert" className="mt-2 break-words text-red-600">
+          {error}
+        </p>
+      )}
+    </section>
+  )
+}

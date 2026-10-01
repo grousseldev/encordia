@@ -13,9 +13,11 @@ import {
   launchTerminal,
   launchWorkflow,
   markStepDone,
+  reopenStepTerminal,
   resumeTerminal,
   setProjectHidden,
   stopWorkflow,
+  takeOverStep,
 } from './api'
 import { isUnauthorized, resetUnauthorized, UnauthorizedError } from './auth'
 
@@ -368,5 +370,41 @@ describe('markStepDone', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(markStepDone({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
+  })
+})
+
+describe.each([
+  ['reopenStepTerminal', reopenStepTerminal, 'reopen', [200, 201], [404, 409, 422]],
+  ['takeOverStep', takeOverStep, 'takeover', [201], [404, 409, 422]],
+] as const)('%s', (_name, call, action, opened, refused) => {
+  it.each(opened)('posts the %i and gives the Terminal the step now has', async (status) => {
+    const stub = stubFetch(
+      new Response(JSON.stringify({ terminal_id: 't9' }), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    const result = await call({ workflowId: 7, stepId: 'spec/1' })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe(`/api/workflows/7/steps/spec%2F1/${action}`)
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true, terminalId: 't9' })
+  })
+
+  it.each(refused)("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('the step is not waiting for the user', { status }))
+
+    expect(await call({ workflowId: 7, stepId: 'spec' })).toEqual({
+      ok: false,
+      message: 'the step is not waiting for the user',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(call({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
   })
 })
