@@ -21,7 +21,6 @@ bad-references (templates/.vibetrace/workflows/bad-references.yaml)
   line 17: step "second": "needs" lists "first" twice
   line 17: step "second": "needs" names "ghost", which is not a step
   line 25: step "third": "for_each" names "phantom", which is not a step
-  line 32: step "fourth": "for_each" names "first", which must also be listed in "needs"
   line 39: step "fifth": "skills" lists "grilling" twice
 bad-steps (templates/.vibetrace/workflows/bad-steps.yaml)
   line 2: "description" must be a string, found the number 12

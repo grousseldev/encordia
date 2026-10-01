@@ -36,7 +36,7 @@ steps:
     prompt: Create the feature branch.
     permissions: all
   - id: implement
-    needs: [tickets, branch]
+    needs: [branch]
     for_each: tickets
     source: claude-code
     model: model-medium
