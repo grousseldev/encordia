@@ -1,5 +1,5 @@
 // The session detail query, shared by the session page and the Terminal
-// control screen's graph: one key (`sessionKeys.detail`), so both read and
+// control screen's side panel: one key (`sessionKeys.detail`), so both read and
 // live-refresh the same cache entry.
 
 import { useQuery } from '@tanstack/react-query'

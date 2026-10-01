@@ -13,6 +13,7 @@ import {
   formatTimestamp,
   formatTokens,
 } from '../lib/format'
+import { sessionTimeRange } from '../lib/sessionUsage'
 import { Timeline, type TimelineQueryState } from './Timeline'
 
 export interface DetailPanelProps {
@@ -171,33 +172,6 @@ function Field({ label, value, mono }: { label: string; value: string; mono?: bo
       </span>
     </div>
   )
-}
-
-/** Earliest agent start / latest agent end, the same definition as the
- * session list row (`crates/vibetrace/src/archive.rs`'s `SessionSummary`,
- * spec #39). */
-function sessionTimeRange(agents: Agent[]): { startedAt: string | null; endedAt: string | null } {
-  let startedAt: string | null = null
-  let startedAtMs = Infinity
-  let endedAt: string | null = null
-  let endedAtMs = -Infinity
-  for (const agent of agents) {
-    if (agent.started_at) {
-      const ms = new Date(agent.started_at).getTime()
-      if (ms < startedAtMs) {
-        startedAtMs = ms
-        startedAt = agent.started_at
-      }
-    }
-    if (agent.ended_at) {
-      const ms = new Date(agent.ended_at).getTime()
-      if (ms > endedAtMs) {
-        endedAtMs = ms
-        endedAt = agent.ended_at
-      }
-    }
-  }
-  return { startedAt, endedAt }
 }
 
 /** The tool call (in the parent's own tool calls) that spawned this agent:

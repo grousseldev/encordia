@@ -3,7 +3,7 @@
 **Local tool to observe and drive AI-assisted dev workflows.** See your coding
 agents and their subagents as a live graph, with tokens, duration and cost for
 each of them, grouped by project, and launch or resume sessions from a project
-in a terminal shown in the browser next to that graph.
+in a terminal shown in the browser, with its live usage.
 
 > Status: early work in progress (milestone 6a). The CLI and a local web UI
 > (project list, sessions, agent graph, launching and resuming sessions in a
@@ -628,30 +628,34 @@ pseudo-terminal: macOS and Linux only.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its
-panel), the live Agent graph of the Terminal's current session on the
-right, with its detail panel collapsed until you pick an agent. The header
-shows the project link, Source, working directory, state (running, or
-exited with its code) and a Close button. The graph shows "waiting for
-session" until the Terminal's session is known and archived, and switches
-to the new session when you clear the conversation; a strip lists the
-Terminal's previous sessions as links to their session pages. A stale link
-shows "Terminal not found" with a link back. A project page lists its
-Terminals (Source, working directory, current session and, for a Terminal
-that runs a Workflow step, a "Workflow <name> · step <id>" link to the
-Workflow page, state, link to the control screen, Close), live.
+panel), a side panel on the right. The header shows the project link,
+Source, working directory, state (running, or exited with its code) and a
+Close button. The side panel links the Terminal's current session to its
+session page, where its Agent graph is, once the Source names it, lists the
+Terminal's previous sessions (after a clear) as links to their session
+pages, and has a **Usage** section, open by default and collapsible
+("waiting for session" until the session is known and archived): the current
+session's cost, time elapsed (counting up while the Terminal runs), input,
+output and cache tokens, LLM calls and agents, summed over the main agent
+and its subagents and refreshed as the session changes. A stale link shows
+"Terminal not found" with a link back. A project page lists its Terminals
+(Source, working directory, current session and, for a Terminal that runs a
+Workflow step, a "Workflow <name> · step <id>" link to the Workflow page,
+state, link to the control screen, Close), live.
 
 The control screen of a **step Terminal** (one that runs a Workflow step)
-adds a banner above the Terminal: "Workflow <name> · step <id>", a link back
-to that step on the Workflow page (`/workflows/<id>?step=<step id>`), a
-collapsible "Deliverable (last reply)" block and a **Step done** button. The
-block shows, as plain text, the last non-empty Reply of the session's main
-agent (the text Step done would hand on as the step's deliverable), and
-refreshes as the session changes; "No reply yet" until the agent has
+puts its step at the top of the side panel: "Workflow <name> · step <id>",
+a link back to that step on the Workflow page
+(`/workflows/<id>?step=<step id>`), the "Deliverable (last reply)" in full
+and a **Step done** button. The deliverable is, as plain text, the last
+non-empty Reply of the session's main agent (the text Step done would hand
+on), refreshed as the session changes; "No reply yet" until the agent has
 answered. Step done ends the step: on success you land on the Workflow
 page with the step selected, otherwise the server's message (the step is
-not waiting for you, the session has no Reply yet…) shows next to the
-button. The click is not guarded against the agent being mid-turn: vibetrace
-reads the last Reply at the moment of the click, so check the block first.
+not waiting for you, the session has no Reply yet…) shows under the
+button. The click is not guarded against the agent being mid-turn:
+vibetrace reads the last Reply at the moment of the click, so check the
+deliverable first.
 
 **Terminal lifetime.** A Terminal lives in `serve`, not in the tab: closing
 or reloading the tab, or opening the control screen in a second tab,

@@ -11,7 +11,7 @@ import { Link } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { terminalPath } from '../lib/format'
 import type { LastReply } from '../lib/useLastReply'
-import { DeliverableText } from './StepTerminalBanner'
+import { DeliverableText } from './StepTerminalPanel'
 
 export interface StepActionsProps {
   /** The session's last Reply; read only for a step waiting for the user. */

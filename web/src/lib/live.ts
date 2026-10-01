@@ -194,7 +194,7 @@ export function openStepFromPath(pathname: string, search: string): OpenStep | n
  * the cached Terminal detail, whose `source` is the session's Source), else,
  * on the Workflow page, the session of the selected step (read from the
  * cached Workflow detail: its last-reply preview queries that session), else
- * `null`. `openSessionFromPath` alone misses the control screen's graph,
+ * `null`. `openSessionFromPath` alone misses the control screen's panel,
  * which is fed by the same session detail query but lives under
  * `/terminals/{id}`.
  */
