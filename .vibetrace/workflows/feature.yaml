@@ -97,7 +97,9 @@ steps:
       code that passes, respecting the CLAUDE.md Rust rules. Then run cargo
       fmt, cargo clippy --all-targets -- -D warnings and cargo test (and
       npm run lint and npm run build in web/ if it changed). Commit on the
-      branch, Conventional Commits, Refs #<ticket>.
+      branch, Conventional Commits, with a Closes #<ticket> footer (not
+      Refs): the ticket then closes when the commit reaches main, whatever
+      the merge method.
     deliverable: |
       A recap of what changed (files, key functions), the commit, and the
       new snapshots to accept, if any.
