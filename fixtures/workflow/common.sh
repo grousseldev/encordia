@@ -106,8 +106,10 @@ split_tui_args() {
 #   session       switch to a new session (switch_session)
 #   args          add a Reply saying the flags this Source was started with
 #                 (a resume shows there which ones it got)
-# Any other line is ignored.
+# Any other line is ignored. Marker FAKE_IGNORE_HUP: neither SIGHUP nor the
+# end of its terminal ends the fake, only SIGKILL does.
 read_commands() {
+  has_marker FAKE_IGNORE_HUP && trap '' HUP
   while IFS= read -r line; do
     line=$(printf '%s' "$line" | tr -d '\r')
     case "$line" in
@@ -117,4 +119,7 @@ read_commands() {
       args) add_reply "args:$flags" ;;
     esac
   done
+  if has_marker FAKE_IGNORE_HUP; then
+    while :; do sleep 0.2; done
+  fi
 }

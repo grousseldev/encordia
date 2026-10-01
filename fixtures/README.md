@@ -21,7 +21,8 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   for a Reply that echoes the flags they started with) until
   killed; markers `FAKE_NO_REPLY`, `FAKE_NO_FILE` (Claude Code) and
   `FAKE_NO_STATE` (oh-my-pi) leave out the Reply, the session file or the
-  state file.
+  state file, and `FAKE_IGNORE_HUP` (both) makes them outlive `SIGHUP` and
+  the end of their terminal, so only `SIGKILL` ends them.
 - Two kinds: **synthetic** fixtures, written by hand for one scenario, and
   **real** fixtures, anonymized from a session actually produced by an
   agent (see `CONTEXT.md`). Add a real one with the `anonymise-trace` skill

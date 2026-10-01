@@ -16,7 +16,8 @@
 # until it is killed or the terminal closes (read_commands in common.sh:
 # `exit <code>`, `reply <text>`, `session`, `args`). Markers in the first line of the
 # prompt: FAKE_NO_FILE (a new session writes no session file), FAKE_NO_REPLY
-# (its file holds the user turn only). It records its pid (record_pid).
+# (its file holds the user turn only), FAKE_IGNORE_HUP (see read_commands).
+# It records its pid (record_pid).
 FAKE_NAME=fake-claude-tui
 . "$(dirname "$0")/common.sh"
 

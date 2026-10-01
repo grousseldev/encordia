@@ -3683,6 +3683,38 @@ async fn stop_closes_the_terminal_of_a_waiting_interactive_step_and_kills_a_para
 }
 
 #[tokio::test]
+async fn stop_kills_a_step_terminal_that_ignores_sighup_after_the_grace_and_answers_only_then() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "FAKE_IGNORE_HUP Talk.", "")])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+    let pids = setup.hanging(1).await;
+    let started = Instant::now();
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // `SIGHUP` did nothing: the Terminal's grace (3 s) ran out, then
+    // `SIGKILL`, before the answer.
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // Killed, but its Terminal's waiter may reap it a moment after the
+    // answer (as for a Terminal's own Close).
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while is_alive(pids[0]) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!is_alive(pids[0]), "{pids:?}");
+    assert_eq!(setup.terminal_count().await, 0);
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "talk")["status"], "stopped", "{detail:#}");
+}
+
+#[tokio::test]
 async fn stopping_a_step_whose_terminal_already_exited_or_was_closed_still_stops_it() {
     let setup = Setup::faked().await;
     let exited = setup.run(&[tui_step("talk", "omp", "Talk.", "")]).await;
