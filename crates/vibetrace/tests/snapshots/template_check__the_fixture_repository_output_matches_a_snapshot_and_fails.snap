@@ -48,6 +48,8 @@ cycle (templates/.vibetrace/workflows/cycle.yaml)
   line 32: dependency cycle: e -> f -> e (each step needs the next one)
 empty-steps (templates/.vibetrace/workflows/empty-steps.yaml)
   line 2: "steps" must not be empty
+interactive-gate (templates/.vibetrace/workflows/interactive-gate.yaml)
+  line 9: step "grill": an interactive step has no "gate": ending it approves it, remove "gate: true"
 missing-skill (templates/.vibetrace/workflows/missing-skill.yaml)
   line 5: step "first": skill "nope" not found in .agents/skills/ or .claude/skills/
   line 5: step "first": skill "also-missing" not found in .agents/skills/ or .claude/skills/
@@ -69,4 +71,4 @@ unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
   line 1: unsupported version: found the number 2, only version 1 is supported
 valid (templates/.vibetrace/workflows/valid.yaml)
   ok (5 steps)
-15 template(s) checked, 14 invalid
+16 template(s) checked, 15 invalid

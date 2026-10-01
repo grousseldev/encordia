@@ -7,7 +7,6 @@ steps:
     effort: max
     skills: [grilling]
     interactive: true
-    gate: true
     prompt: |
       Ask every question needed to settle the idea.
     deliverable: Every decision taken.

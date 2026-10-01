@@ -1,0 +1,26 @@
+version: 1
+description: A gate on an interactive step
+steps:
+  - id: grill
+    source: claude-code
+    model: model-large
+    effort: max
+    interactive: true
+    gate: true
+    prompt: Settle the idea.
+  - id: spec
+    needs: [grill]
+    source: omp
+    model: model-medium
+    effort: high
+    interactive: true
+    gate: false
+    prompt: Write the spec.
+  - id: tickets
+    needs: [spec]
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    gate: true
+    prompt: Split the spec.

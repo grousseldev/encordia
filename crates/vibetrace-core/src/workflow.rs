@@ -557,6 +557,23 @@ impl Checker {
         let skills = self.list(entries, "skills", &scope);
         let needs = self.list(entries, "needs", &scope);
         let gate = self.boolean(entries, "gate", Some(false), &scope);
+        // Ending an interactive step approves it (ADR 0009): a gate would
+        // ask for the same decision twice.
+        let gate = match (interactive, gate) {
+            (Some(true), Some(true)) => {
+                let line = find(entries, "gate").and_then(|e| line_of(&e.value.referenced));
+                self.error(
+                    line,
+                    format!(
+                        "{}: an interactive step has no \"gate\": ending it approves it, \
+                         remove \"gate: true\"",
+                        scope.label
+                    ),
+                );
+                None
+            }
+            _ => gate,
+        };
         let for_each = self.optional_text(entries, "for_each", &scope);
         let deliverable = self.optional_text(entries, "deliverable", &scope);
         let permissions = self.choice(
@@ -1291,6 +1308,50 @@ steps:
         let errors = check_frozen(&text).unwrap_err();
 
         assert_eq!(errors.len(), 1, "{errors:?}");
+    }
+
+    /// A step that is interactive; `extra` adds lines to it.
+    fn interactive_step(id: &str, extra: &str) -> String {
+        step(id, extra).replace("interactive: false", "interactive: true")
+    }
+
+    #[test]
+    fn a_gate_on_an_interactive_step_is_an_error_on_the_gate_line() {
+        let text = template_of(&[interactive_step("a", "gate: true")]);
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec![
+                "4: step \"a\": an interactive step has no \"gate\": ending it approves it, \
+                 remove \"gate: true\""
+            ]
+        );
+    }
+
+    #[test]
+    fn an_interactive_step_with_gate_false_or_no_gate_is_accepted() {
+        for extra in ["gate: false", ""] {
+            let text = template_of(&[interactive_step("a", extra)]);
+            let step = only_step_of(&text);
+            assert!(step.interactive && !step.gate, "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn a_gate_on_an_autonomous_step_is_still_accepted() {
+        let step = only_step_of(&template_of(&[step("a", "gate: true")]));
+
+        assert!(!step.interactive && step.gate);
+    }
+
+    #[test]
+    fn a_frozen_template_refuses_a_gate_on_an_interactive_step_too() {
+        let text = template_of(&[interactive_step("a", "gate: true")]);
+
+        let errors = check_frozen(&text).unwrap_err();
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].line, Some(4));
     }
 
     fn only_step_of(text: &str) -> Step {
