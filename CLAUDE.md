@@ -92,7 +92,8 @@ milestones and their status: `docs/roadmap.md`.
   `done`, its dependants start, then its Terminal is closed; `409` with a
   message when the step is not waiting for the user, another done of it is
   in progress, or it has no session, no session in the Archive or no Reply
-  (the step stays `waiting`); `404` as for approve), `POST .../reopen`
+  (the step stays `waiting`); `500` when the Archive cannot be indexed or
+  read (the step stays `waiting`); `404` as for approve), `POST .../reopen`
   (resumes the session the step follows with the step's flags and no
   prompt in a new Terminal: `201 {terminal_id}`, an exited Terminal the
   step left behind being closed; `200 {terminal_id}` with the Terminal that

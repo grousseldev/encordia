@@ -200,6 +200,9 @@ pub enum DoneOutcome {
     /// The step has no deliverable to hand on yet and goes on waiting: why
     /// (no session, session not in the Archive, no Reply).
     NoDeliverable(String),
+    /// The Archive could not be indexed or read: why. The step goes on
+    /// waiting.
+    Failed(String),
 }
 
 /// What reopening the Terminal of an interactive step did.
@@ -263,7 +266,7 @@ enum Request {
     Delivered {
         workflow_id: i64,
         step_id: String,
-        result: std::result::Result<Deliverable, String>,
+        result: std::result::Result<Deliverable, ReadFailure>,
     },
     /// From the API: the user approves the deliverable of a waiting step.
     Approve {
@@ -300,7 +303,7 @@ enum Request {
     DoneRead {
         workflow_id: i64,
         step_id: String,
-        result: std::result::Result<Deliverable, String>,
+        result: std::result::Result<Deliverable, ReadFailure>,
         reply: oneshot::Sender<DoneOutcome>,
     },
     /// From the API: the user reopens the Terminal of a step waiting for
@@ -1036,14 +1039,14 @@ impl Manager {
         &mut self,
         workflow_id: i64,
         step_id: &str,
-        result: std::result::Result<Deliverable, String>,
+        result: std::result::Result<Deliverable, ReadFailure>,
     ) {
         if !self.is_running(workflow_id, step_id) {
             return;
         }
         let Deliverable { text, replies } = match result {
             Ok(deliverable) => deliverable,
-            Err(reason) => return self.fail(workflow_id, step_id, &reason),
+            Err(failure) => return self.fail(workflow_id, step_id, &failure.into_reason()),
         };
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
@@ -1196,13 +1199,13 @@ impl Manager {
     /// The session of the step the user ends was read. With a Reply the
     /// step is `done` (its end is its approval), the steps that need it
     /// start, then its Terminal is closed, if it still has one. Without
-    /// one the step stays `waiting`; so it does when it was stopped
-    /// meanwhile, which `done` never undoes.
+    /// one, or when the Archive failed, the step stays `waiting`; so it
+    /// does when it was stopped meanwhile, which `done` never undoes.
     fn done_read(
         &mut self,
         workflow_id: i64,
         step_id: &str,
-        result: std::result::Result<Deliverable, String>,
+        result: std::result::Result<Deliverable, ReadFailure>,
     ) -> DoneOutcome {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.ending.remove(step_id);
@@ -1212,7 +1215,8 @@ impl Manager {
         }
         let Deliverable { text, replies } = match result {
             Ok(deliverable) => deliverable,
-            Err(reason) => return DoneOutcome::NoDeliverable(reason),
+            Err(ReadFailure::NoDeliverable(reason)) => return DoneOutcome::NoDeliverable(reason),
+            Err(ReadFailure::Archive(reason)) => return DoneOutcome::Failed(reason),
         };
         let active = self
             .active
@@ -1586,6 +1590,24 @@ struct Deliverable {
     replies: usize,
 }
 
+/// Why a session's deliverable could not be read.
+enum ReadFailure {
+    /// The Archive could not be indexed or read: why.
+    Archive(String),
+    /// The session has nothing to hand on: not in the Archive, or no (new)
+    /// Reply.
+    NoDeliverable(String),
+}
+
+impl ReadFailure {
+    /// The failure as a step's failure reason.
+    fn into_reason(self) -> String {
+        match self {
+            ReadFailure::Archive(reason) | ReadFailure::NoDeliverable(reason) => reason,
+        }
+    }
+}
+
 /// The paths of the skills of every step, by step id: see [`skill_paths`].
 /// `Err` names the step and the first of its skills that is in no skills
 /// directory.
@@ -1745,21 +1767,23 @@ fn drain_stdout(
 /// without answering never hands back the old Reply. The writer thread
 /// is asked to index that Source first, and again while the session is
 /// not in the Archive yet, up to `delay`, so an index older than the exit
-/// is never read. `Err` is the step's failure reason.
+/// is never read. `Err` says why not: the Archive failed, or the session
+/// has nothing to hand on.
 fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
     adapter: &'static (dyn SourceAdapter + Sync),
     (session_id, replies_before): (&str, usize),
     delay: Duration,
-) -> std::result::Result<Deliverable, String> {
+) -> std::result::Result<Deliverable, ReadFailure> {
     let deadline = Instant::now() + delay;
+    let none = |reason: &str| ReadFailure::NoDeliverable(reason.to_string());
     loop {
         ask_writer(writer, |reply| WriterRequest::IndexNow { adapter, reply })
-            .map_err(|err| format!("cannot index the session: {err:#}"))?;
+            .map_err(|err| ReadFailure::Archive(format!("cannot index the session: {err:#}")))?;
         let outcome = archive::open_read_only(db_path)
             .and_then(|conn| archive::read_session(&conn, adapter, session_id))
-            .map_err(|err| format!("cannot read the session: {err:#}"))?;
+            .map_err(|err| ReadFailure::Archive(format!("cannot read the session: {err:#}")))?;
         if let SessionReadOutcome::Found(session) = outcome {
             let replies = replies(&session);
             return match replies.last() {
@@ -1767,12 +1791,12 @@ fn read_deliverable(
                     text: last.to_string(),
                     replies: replies.len(),
                 }),
-                _ if replies_before == 0 => Err("the session has no Reply".to_string()),
-                _ => Err("the session has no new Reply".to_string()),
+                _ if replies_before == 0 => Err(none("the session has no Reply")),
+                _ => Err(none("the session has no new Reply")),
             };
         }
         if Instant::now() >= deadline {
-            return Err("session not found in the Archive".to_string());
+            return Err(none("session not found in the Archive"));
         }
         thread::sleep(INDEX_POLL);
     }

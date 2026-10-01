@@ -1756,7 +1756,8 @@ async fn find_step(
 /// message when the step is not waiting for the user, when another "Step
 /// done" of it is in progress, or when it has no deliverable yet (no
 /// session, a session the Archive lacks, no Reply: the step stays
-/// `waiting`); `404` for an unknown Workflow or step.
+/// `waiting`); `500` when the Archive cannot be indexed or read (the step
+/// stays `waiting`); `404` for an unknown Workflow or step.
 async fn done_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
@@ -1778,6 +1779,7 @@ async fn done_step(
         Ok(workflows::DoneOutcome::NoDeliverable(reason)) => {
             (StatusCode::CONFLICT, reason).into_response()
         }
+        Ok(workflows::DoneOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
         Err(err) => internal_error(err),
     }
 }
