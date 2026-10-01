@@ -108,12 +108,13 @@ milestones and their status: `docs/roadmap.md`.
   is `waiting` again with no end date, all in one write once the Terminal
   is open; approve and refuse then answer `409`, "Step done" approves it
   and accepts the last Reply even without a new one; a Workflow the
-  engine no longer holds is reloaded from the Archive, its skill paths
-  resolved again from the project root; `409` with a message when the
-  step is interactive, `pending`/`running`/`done`/`stopped`, already taken
-  over, without a session, when its Workflow is stopped, when its session
-  is not in the Archive or when a Terminal runs it; `422` for a program
-  not on `PATH`, a directory that is gone or a skill that is gone (named);
+  engine no longer holds is reloaded from the Archive, the skill paths of
+  its `pending` steps resolved again from the project root; `409` with a
+  message when the step is interactive, `pending`/`running`/`done`/
+  `stopped`, already taken over, without a session, when its Workflow is
+  stopped, when its session is not in the Archive or when a Terminal runs
+  it; `422` for a program not on `PATH`, a directory that is gone or a
+  skill of a `pending` step that is gone (named);
   `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
