@@ -829,6 +829,32 @@ async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_
 }
 
 #[tokio::test]
+async fn a_later_step_gets_the_skill_resolved_at_launch_even_once_it_is_deleted() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("first", "omp", "Write.", "gate: true"),
+            step_with(
+                "second",
+                "omp",
+                "Split it.",
+                "needs: [first]\nskills: [tdd]",
+            ),
+        ])
+        .await;
+    setup.waiting(id, "first").await;
+    std::fs::remove_dir_all(setup.repo.join(".agents/skills/tdd")).unwrap();
+
+    let (status, body) = setup.approve(id, "first").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let second = deliverable(&detail, "second");
+    assert!(second.contains("`.agents/skills/tdd/SKILL.md`"), "{second}");
+}
+
+#[tokio::test]
 async fn a_steps_session_carries_its_workflow_in_the_session_lists_and_detail() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;

@@ -1351,9 +1351,11 @@ struct LaunchedWorkflow {
 /// neither the project's root nor one of its worktrees; `404` for an
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
-/// errors in the body) or a template with an interactive or `for_each`
-/// step (named in the body). An empty or absent name becomes
-/// `<template> <YYYY-MM-DD HH:MM>` in local time.
+/// errors in the body), a template with an interactive or `for_each`
+/// step (named in the body) or a skill that is gone (step and skill
+/// named). The skills' paths are resolved here, once, from the project's
+/// root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
+/// in local time.
 async fn launch_workflow(
     State(state): State<AppState>,
     Path(project_segment): Path<String>,
@@ -1423,6 +1425,21 @@ async fn launch_workflow(
     let Some(project_root) = project.root else {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     };
+    let skill_paths = {
+        let steps = steps.clone();
+        run_blocking(move || {
+            Ok(workflows::step_skill_paths(
+                std::path::Path::new(&project_root),
+                &steps,
+            ))
+        })
+        .await
+    };
+    let skill_paths = match skill_paths {
+        Ok(Ok(paths)) => paths,
+        Ok(Err(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
+        Err(response) => return *response,
+    };
 
     let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
     let launched = state
@@ -1442,7 +1459,7 @@ async fn launch_workflow(
                     })
                     .collect(),
             },
-            project_root: PathBuf::from(project_root),
+            skill_paths,
         })
         .await;
     match launched {
