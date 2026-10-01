@@ -28,15 +28,15 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 Le MVP reste le socle (archive, serveur, interface, tableau de bord). Viennent ensuite, dans `docs/roadmap.md` :
 - **Templates de workflow** (jalon 5) : format YAML versionné dans le repo (`.vibetrace/workflows/`), validé strictement (ADR 0007), graph du workflow prévu. Chaque étape a son prompt initial et un livrable transmis aux étapes qui en dépendent, et tournera dans sa propre session (ADR 0006) : le template remplacera la skill `/feature`.
 - **Exécution des workflows** (jalon 6) : vibetrace lance chaque étape dans une session indépendante sur Claude Code ou oh-my-pi, depuis l'interface (moteur dans `serve`, ADR 0008). Étapes autonomes (lancement non interactif) ou interactives (terminal de la Source, puis validation de l'utilisateur dans vibetrace). Livrables transmis, archivés et visibles.
+- **Remplissage du contexte en direct** (jalon 6 bis) : taille du contexte de chaque appel LLM, pour suivre la fenêtre de contexte de la session en cours.
 - **Analyse des coûts par workflow** (jalon 7) : comparaison de deux exécutions étape par étape, évolution du coût d'un workflow dans le temps.
 - **Terminal de la Source dans l'interface** (jalon 8) : jalon vidé, son contenu passe au jalon 3 bis b (terminal interactif dans le navigateur, voir « Pilotage » plus haut).
-- **Remplissage du contexte en direct** (jalon 9) : taille du contexte de chaque appel LLM, pour suivre la fenêtre de contexte de la session en cours.
 
 ## V2
 - Pilotage : rejouer un sous-agent (prompt éventuellement modifié) dans un nouveau run isolé et le comparer à l'original.
 - Contrôle du run en cours : pause, stop, réorientation (hooks nécessaires).
 - Alertes et budgets, dont la détection des dérives de coût d'un workflow.
-- Contexte et skills par étape : compactions, skills réellement chargées et leur poids en tokens (le remplissage de la fenêtre de contexte passe au jalon 9).
+- Contexte et skills par étape : compactions, skills réellement chargées et leur poids en tokens (le remplissage de la fenêtre de contexte passe au jalon 6 bis).
 - Vue d'équipe : sessions et exécutions de plusieurs développeurs.
 - Autres sources : Copilot, Codex CLI, Cursor…
 
