@@ -1,9 +1,9 @@
 // The project page's "Templates" section (milestone 5, spec #87): one row
 // per template of the project's repository, with its name (a link to its
 // page), description and step count, or "invalid · N errors". An invalid
-// template stays listed. A valid one has a "Run" shortcut: its page with the
-// Run form already open (`?run`). The list belongs to the page around it
-// (`ProjectPage`); `null` is a list not loaded yet.
+// template stays listed. A valid one has a "Run" button, which opens the
+// launch form in a modal (`onRun`, owned by `ProjectView`). The list belongs
+// to the page around it (`ProjectPage`); `null` is a list not loaded yet.
 
 import { Link } from 'react-router'
 import type { TemplateRow } from '../bindings/TemplateRow'
@@ -12,18 +12,20 @@ import { plural, templatePath } from '../lib/format'
 export interface ProjectTemplatesProps {
   projectId: number
   templates: TemplateRow[] | null
+  /** Opens the launch form of a valid template. */
+  onRun: (templateName: string) => void
 }
 
-export function ProjectTemplates({ projectId, templates }: ProjectTemplatesProps) {
+export function ProjectTemplates({ projectId, templates, onRun }: ProjectTemplatesProps) {
   return (
     <section className="mt-6">
       <h2 className="text-lg font-semibold">Templates</h2>
-      <TemplateList projectId={projectId} templates={templates} />
+      <TemplateList projectId={projectId} templates={templates} onRun={onRun} />
     </section>
   )
 }
 
-function TemplateList({ projectId, templates }: ProjectTemplatesProps) {
+function TemplateList({ projectId, templates, onRun }: ProjectTemplatesProps) {
   if (templates === null) {
     return <p className="mt-2 text-sm text-neutral-500">Loading templates…</p>
   }
@@ -51,12 +53,13 @@ function TemplateList({ projectId, templates }: ProjectTemplatesProps) {
           ) : (
             <>
               <span className="shrink-0 text-neutral-500">{plural(template.step_count, 'step')}</span>
-              <Link
-                to={`${templatePath(projectId, template.name)}?run`}
+              <button
+                type="button"
+                onClick={() => onRun(template.name)}
                 className="shrink-0 rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
               >
                 Run
-              </Link>
+              </button>
             </>
           )}
         </li>

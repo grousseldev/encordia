@@ -53,10 +53,10 @@ describe('ProjectWorkflows', () => {
     }
   })
 
-  it("says Workflows are launched from a template's page when there is none", () => {
+  it('says Workflows are launched by running a template when there is none', () => {
     const markup = render([])
 
-    expect(markup).toContain('Workflows are launched from a template')
+    expect(markup).toContain('Run a template above to launch one')
     expect(markup).not.toContain('<ul')
   })
 
@@ -64,7 +64,7 @@ describe('ProjectWorkflows', () => {
     const markup = render(null)
 
     expect(markup).toContain('Loading workflows')
-    expect(markup).not.toContain('launched from a template')
+    expect(markup).not.toContain('Run a template above')
   })
 
   it('renders a Workflow name as text, never as HTML', () => {
