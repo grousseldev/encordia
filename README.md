@@ -291,9 +291,22 @@ runs the template).
 ## Workflows
 
 A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
-This version runs **autonomous** steps; a template with an `interactive`
-step or a `for_each` step is refused at launch, and so is this repository's
-own `feature.yaml` (it has both).
+This version runs **autonomous** and **interactive** steps; a template with a
+`for_each` step is refused at launch, and so is this repository's own
+`feature.yaml` (it has one).
+
+**Interactive steps.** An `interactive: true` step starts like any other
+once its `needs` are done, but instead of a background process it opens the
+Source's own interface in a **Terminal** of `serve`, in the Workflow's
+directory, with the step's prompt as the first message (the same prompt as
+an autonomous step, plus a note on the final reply). The step and the
+Workflow are then `waiting` for you: the step row shows its Terminal
+(`terminal: {id, state}`) and `waiting_for: user`. Approve and Refuse do not
+apply to it. If the Source's process ends (you quit it, it crashes), the
+step stays `waiting` and its Terminal reads `exited` until it is closed. A
+Terminal that cannot start (program not in the `PATH` of `serve`, directory
+gone) fails the step with that reason. Its session is the step's session,
+not a Session you launched. Ending the step is not available yet.
 
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
@@ -874,9 +887,9 @@ answers `403`, a missing or wrong token `401`):
   outside the project; `404` unknown project, `none`, or a template not in
   the project's listing; `422` the directory is gone, the template is
   invalid (the body lists its errors, one per line with its line number),
-  it has an `interactive` or `for_each` step (the body names them: `this
-  template cannot run yet: it has interactive steps (grill, …) and
-  for_each steps (implement)`), a step runs on a Source this `serve` does
+  it has a `for_each` step (the body names them: `this template cannot
+  run yet: it has for_each steps (implement)`; interactive steps are
+  accepted), a step runs on a Source this `serve` does
   not index (`--source`; the body names the Source and its steps) or one
   of its skills is gone (the body names the step and the skill). A Source
   program missing from `PATH` is not a launch error: the step fails.
@@ -911,8 +924,9 @@ answers `403`, a missing or wrong token `401`):
   take the step over (an autonomous step that failed, or that waits for its
   gate, has a session and whose Workflow was not stopped); `taken_over_at`
   is the date of that Takeover, `null` for a step not taken over; `terminal`
-  is `{id, state: "running" | "exited"}` once a step has a Terminal, `null`
-  for now (nothing opens one yet):
+  is `{id, state: "running" | "exited"}` while the step has an open
+  Terminal (an interactive step, from the moment it starts until the
+  Terminal is closed), `null` otherwise:
 
   ```json
   {

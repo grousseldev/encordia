@@ -68,3 +68,42 @@ hang_if_asked() {
     sleep 60
   fi
 }
+
+# split_tui_args "$@": like split_args for the interactive fakes, where the
+# prompt is optional (a resume has none, hence no `--`): every argument
+# before `--` goes in $flags, $has_prompt is `yes` or `no`, and $prompt and
+# $first_line are the one argument after `--` (empty without one).
+split_tui_args() {
+  flags=""
+  has_prompt=no
+  prompt=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "--" ]; then
+      shift
+      [ $# -eq 1 ] || fail "expected exactly one argument after --, got $#"
+      has_prompt=yes
+      prompt=$1
+      break
+    fi
+    flags="$flags $1"
+    shift
+  done
+  first_line=$(printf '%s\n' "$prompt" | sed -n 1p)
+}
+
+# read_commands: what the interactive fakes do with the lines typed into
+# their terminal, until it closes or they are killed:
+#   exit <code>   exit with that code
+#   reply <text>  add a Reply saying <text> to the session (add_reply)
+#   session       switch to a new session (switch_session)
+# Any other line is ignored.
+read_commands() {
+  while IFS= read -r line; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    case "$line" in
+      "exit "*) exit "${line#exit }" ;;
+      "reply "*) add_reply "${line#reply }" ;;
+      session) switch_session ;;
+    esac
+  done
+}

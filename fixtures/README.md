@@ -13,7 +13,11 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   arguments of a step's command line, print oh-my-pi's first line, write a
   synthetic session file and reply with what they received. Markers in a
   step's prompt (`FAKE_EXIT_3`, `FAKE_NO_REPLY`, …) pick another behaviour;
-  each script's header lists them.
+  each script's header lists them. `fake-claude-tui.sh` and
+  `fake-omp-tui.sh` stand in for the Sources' interactive interface in a
+  step Terminal (a real PTY): they check their arguments, write a session
+  and the Source's runtime state file, then read what is typed (`exit <code>`,
+  `reply <text>`, `session`) until killed.
 - Two kinds: **synthetic** fixtures, written by hand for one scenario, and
   **real** fixtures, anonymized from a session actually produced by an
   agent (see `CONTEXT.md`). Add a real one with the `anonymise-trace` skill

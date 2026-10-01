@@ -116,6 +116,9 @@ impl Server {
                 crate::workflows::WorkflowConfig::unavailable(),
                 db_path.clone(),
                 request_tx,
+                terminals.clone(),
+                // The engine's own channel: this seam reads `step_events` itself.
+                std::sync::mpsc::channel().1,
             ),
             sources: std::sync::Arc::new(crate::selected_sources(None)),
         };

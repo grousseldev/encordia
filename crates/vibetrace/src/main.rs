@@ -518,15 +518,14 @@ async fn run_serve(
     }
 
     // The step Terminals' events (current session changed, Source exited,
-    // Terminal closed): `serve` owns the receiving end and logs them until
-    // the Workflow engine consumes them (interactive steps, spec #109).
+    // Terminal closed) go to the Workflow engine, which runs the interactive
+    // steps (spec #109).
     let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        for event in step_events_rx {
-            tracing::debug!(?event, "step Terminal event");
-        }
-    });
-
+    let terminals = terminal::Terminals::start(
+        terminal::TerminalConfig::new(&home),
+        request_tx.clone(),
+        step_events_tx,
+    );
     let state = api::AppState {
         db_path: Arc::new(db_path.clone()),
         prices: prices.map(Arc::new),
@@ -535,16 +534,14 @@ async fn run_serve(
         writer: request_tx.clone(),
         token: Arc::new(token),
         port: addr.port(),
-        terminals: terminal::Terminals::start(
-            terminal::TerminalConfig::new(&home),
-            request_tx.clone(),
-            step_events_tx,
-        ),
         workflows: workflows::Workflows::start(
             workflows::WorkflowConfig::default(),
             db_path,
             request_tx,
+            terminals.clone(),
+            step_events_rx,
         ),
+        terminals,
         sources: Arc::new(sources),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
