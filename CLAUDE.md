@@ -48,7 +48,11 @@ milestones and their status: `docs/roadmap.md`.
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =
   `resize`/`exit`; it also needs an `Origin` header, `403` without). Launching
   is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
-  kills every Terminal's process on shutdown. The two read-only Template
+  kills every Terminal's process on shutdown. A `TerminalRow` also carries
+  `workflow: {id, name, step_id} | null` (non-null for a Terminal that runs a
+  Workflow step, 6b: such a Terminal records no Launched session and tells
+  `serve` of its session changes, Source exit and close; nothing opens one
+  yet). The two read-only Template
   routes `GET /api/projects/{id}/templates` (`[{name, description,
   step_count, errors}]`, invalid ones included, `[]` when none) and
   `GET /api/projects/{id}/templates/{name}` (`{name, description, steps,

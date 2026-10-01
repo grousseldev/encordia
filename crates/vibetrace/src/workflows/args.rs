@@ -1,10 +1,20 @@
-//! The command lines of the autonomous steps, one pure builder per Source
-//! (spec #97, ADR 0008), like the Terminal's launch arguments: every value
-//! is its own argument and the prompt is always the last one, after `--`,
-//! so a prompt that starts with `-` is never read as a flag. Both Sources
-//! honour `--` (checked on oh-my-pi 18.4: a prompt starting with `-` or
-//! `--model=…` reaches the session as text, where without `--` it is an
-//! "unknown flag" error).
+//! The command lines of the Workflow steps, one pure builder per Source
+//! and mode (spec #97, #109, ADR 0008), like the Terminal's launch
+//! arguments: every value is its own argument and the prompt is always the
+//! last one, after `--`, so a prompt that starts with `-` is never read as
+//! a flag. Both Sources honour `--`, in print mode (checked on oh-my-pi
+//! 18.4: a prompt starting with `-` or `--model=…` reaches the session as
+//! text, where without `--` it is an "unknown flag" error) and in
+//! interactive mode (checked by hand on Claude Code 2.1.286 and oh-my-pi
+//! 18.4.8, in a PTY: `claude --session-id <uuid> --model haiku --effort
+//! low -- "--model=bogus Reply with …"` and `omp --thinking low
+//! --approval-mode write -- "--model=bogus Reply with …"` both showed the
+//! whole string as the first user message and kept the model).
+//!
+//! The autonomous builders run a step with `-p`; the interactive ones
+//! (`*_interactive_*`) open the Source's own interface in a Terminal with
+//! the prompt as its initial message, and a resume carries no prompt at
+//! all (the Source reopens the session as it was).
 //!
 //! Permissions (`default` passes no flag). Checked on oh-my-pi 18.4: under
 //! `--approval-mode write` a `bash` tool call of a non-interactive run is
@@ -45,25 +55,71 @@ pub fn omp_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<Stri
     omp_args(Some(session_id), step, comment)
 }
 
+/// Claude Code's arguments for a new interactive step Terminal: no print
+/// flags, the session id vibetrace chose, the step's model and effort, the
+/// permission flag its `permissions` ask for, then the prompt after `--`.
+pub fn claude_interactive_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["--session-id", session_id].map(String::from).to_vec();
+    args.extend(claude_flags(step));
+    args.extend(["--".to_string(), prompt.to_string()]);
+    args
+}
+
+/// Claude Code's arguments to resume the session of an interactive step in
+/// a new Terminal: the same flags, no prompt and so no `--`.
+pub fn claude_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
+    let mut args: Vec<String> = ["--resume", session_id].map(String::from).to_vec();
+    args.extend(claude_flags(step));
+    args
+}
+
+/// oh-my-pi's arguments for a new interactive step Terminal: the step's
+/// model and thinking level, the approval mode its `permissions` ask for,
+/// then the prompt after `--`. oh-my-pi has no flag for a session id: the
+/// Terminal learns it from the Source's state file (ADR 0005).
+pub fn omp_interactive_step_args(step: &Step, prompt: &str) -> Vec<String> {
+    let mut args = omp_flags(step);
+    args.extend(["--".to_string(), prompt.to_string()]);
+    args
+}
+
+/// oh-my-pi's arguments to resume the session of an interactive step in a
+/// new Terminal: `--resume=<id>` (an optional-value flag, so attached),
+/// then the same flags, no prompt and so no `--`.
+pub fn omp_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
+    let mut args = vec![format!("--resume={session_id}")];
+    args.extend(omp_flags(step));
+    args
+}
+
 /// Claude Code's command line, new session or resume: `session` is the
 /// flag naming the session and its value.
 fn claude_args(session: [&str; 2], step: &Step, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
         .into_iter()
         .chain(session)
-        .chain(["--model", &step.model, "--effort", step.effort.as_str()])
         .map(String::from)
         .collect();
+    args.extend(claude_flags(step));
+    args.extend(["--".to_string(), prompt.to_string()]);
+    args
+}
+
+/// The flags a step gives Claude Code whatever the mode: model, effort and
+/// the permission mode its `permissions` ask for (none for `default`).
+fn claude_flags(step: &Step) -> Vec<String> {
+    let mut flags: Vec<String> = ["--model", &step.model, "--effort", step.effort.as_str()]
+        .map(String::from)
+        .to_vec();
     let mode = match step.permissions {
         Permissions::Default => None,
         Permissions::Edits => Some("acceptEdits"),
         Permissions::All => Some("bypassPermissions"),
     };
     if let Some(mode) = mode {
-        args.extend(["--permission-mode", mode].map(String::from));
+        flags.extend(["--permission-mode", mode].map(String::from));
     }
-    args.extend(["--".to_string(), prompt.to_string()]);
-    args
+    flags
 }
 
 /// oh-my-pi's command line, new session (`resume` `None`) or resume.
@@ -72,17 +128,26 @@ fn omp_args(resume: Option<&str>, step: &Step, prompt: &str) -> Vec<String> {
     if let Some(session_id) = resume {
         args.push(format!("--resume={session_id}"));
     }
-    args.extend(["--model", &step.model, "--thinking", step.effort.as_str()].map(String::from));
+    args.extend(omp_flags(step));
+    args.extend(["--".to_string(), prompt.to_string()]);
+    args
+}
+
+/// The flags a step gives oh-my-pi whatever the mode: model, thinking level
+/// and the approval mode its `permissions` ask for (none for `default`).
+fn omp_flags(step: &Step) -> Vec<String> {
+    let mut flags: Vec<String> = ["--model", &step.model, "--thinking", step.effort.as_str()]
+        .map(String::from)
+        .to_vec();
     let mode = match step.permissions {
         Permissions::Default => None,
         Permissions::Edits => Some("write"),
         Permissions::All => Some("yolo"),
     };
     if let Some(mode) = mode {
-        args.extend(["--approval-mode", mode].map(String::from));
+        flags.extend(["--approval-mode", mode].map(String::from));
     }
-    args.extend(["--".to_string(), prompt.to_string()]);
-    args
+    flags
 }
 
 /// The session id in oh-my-pi's first output line,
@@ -372,6 +437,123 @@ mod tests {
                     assert_eq!(args[args.len() - 2], "--");
                     // The separator appears once before the prompt: nothing
                     // built from the step sits after it.
+                    assert_eq!(args.iter().filter(|arg| *arg == "--").count(), {
+                        if prompt == "--" { 2 } else { 1 }
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_interactive_claude_code_step_has_no_print_flags_and_ends_with_the_prompt_after_two_dashes()
+     {
+        for (effort, name) in EFFORTS {
+            for (permissions, mode) in [
+                (Permissions::Default, None),
+                (Permissions::Edits, Some("acceptEdits")),
+                (Permissions::All, Some("bypassPermissions")),
+            ] {
+                let step = step(StepSource::ClaudeCode, effort, permissions);
+
+                let args = claude_interactive_step_args("the-id", &step, "Do it.");
+
+                let mut expected = vec![
+                    "--session-id",
+                    "the-id",
+                    "--model",
+                    "some-model",
+                    "--effort",
+                    name,
+                ];
+                if let Some(mode) = mode {
+                    expected.extend(["--permission-mode", mode]);
+                }
+                expected.extend(["--", "Do it."]);
+                assert_eq!(args, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_interactive_oh_my_pi_step_passes_model_thinking_and_approval_mode_then_the_prompt() {
+        for (effort, name) in EFFORTS {
+            for (permissions, mode) in [
+                (Permissions::Default, None),
+                (Permissions::Edits, Some("write")),
+                (Permissions::All, Some("yolo")),
+            ] {
+                let step = step(StepSource::Omp, effort, permissions);
+
+                let args = omp_interactive_step_args(&step, "Do it.");
+
+                let mut expected = vec!["--model", "some-model", "--thinking", name];
+                if let Some(mode) = mode {
+                    expected.extend(["--approval-mode", mode]);
+                }
+                expected.extend(["--", "Do it."]);
+                assert_eq!(args, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn resuming_an_interactive_step_passes_the_same_flags_but_no_prompt_and_no_separator() {
+        for (effort, name) in EFFORTS {
+            for (permissions, claude_mode, omp_mode) in [
+                (Permissions::Default, None, None),
+                (Permissions::Edits, Some("acceptEdits"), Some("write")),
+                (Permissions::All, Some("bypassPermissions"), Some("yolo")),
+            ] {
+                let claude = claude_interactive_resume_args(
+                    "the-id",
+                    &step(StepSource::ClaudeCode, effort, permissions),
+                );
+                let omp = omp_interactive_resume_args(
+                    "the-id",
+                    &step(StepSource::Omp, effort, permissions),
+                );
+
+                let mut expected = vec!["--resume", "the-id", "--model", "some-model"];
+                expected.extend(["--effort", name]);
+                if let Some(mode) = claude_mode {
+                    expected.extend(["--permission-mode", mode]);
+                }
+                assert_eq!(claude, expected);
+
+                let mut expected = vec!["--resume=the-id", "--model", "some-model"];
+                expected.extend(["--thinking", name]);
+                if let Some(mode) = omp_mode {
+                    expected.extend(["--approval-mode", mode]);
+                }
+                assert_eq!(omp, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn an_interactive_prompt_is_the_last_argument_whatever_it_looks_like() {
+        for prompt in [
+            "-starts with a dash",
+            "--model=other",
+            "--",
+            "@file.md",
+            "two\nlines",
+        ] {
+            for permissions in [Permissions::Default, Permissions::All] {
+                let claude = claude_interactive_step_args(
+                    "id",
+                    &step(StepSource::ClaudeCode, Effort::Low, permissions),
+                    prompt,
+                );
+                let omp = omp_interactive_step_args(
+                    &step(StepSource::Omp, Effort::Low, permissions),
+                    prompt,
+                );
+
+                for args in [claude, omp] {
+                    assert_eq!(args.last().map(String::as_str), Some(prompt));
+                    assert_eq!(args[args.len() - 2], "--");
                     assert_eq!(args.iter().filter(|arg| *arg == "--").count(), {
                         if prompt == "--" { 2 } else { 1 }
                     });

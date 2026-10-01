@@ -591,6 +591,25 @@ file names it for oh-my-pi and for any session begun after `/clear`. The
 requested model and the Session name go to the Terminal's first session
 only; the requested model is stored but not shown.
 
+**Step Terminals.** A Terminal can also run a step of a Workflow (milestone
+6b); nothing opens one yet (the Workflow engine will). It is an ordinary Terminal (same
+views, replay, session following and Close) with three differences. It is
+linked to its step (the `workflow` field of the Terminal row). Its sessions
+are not **Launched sessions**, because a step's session belongs to its
+Workflow: no `launched_sessions` row is written, at launch or after a
+`/clear`. And it tells `serve` (not the browser) when its current session
+changes, when its Source exits and when it is closed. Its command line is
+built from the step: Claude Code gets `--session-id <uuid> --model <model>
+--effort <effort> [--permission-mode acceptEdits|bypassPermissions] --
+<prompt>`, oh-my-pi `--model <model> --thinking <effort> [--approval-mode
+write|yolo] -- <prompt>` (a step with `permissions: default` passes no
+permission flag); resuming a step's session passes `--resume <id>` (oh-my-pi:
+`--resume=<id>`) and the same flags, no prompt and no `--`. The prompt is
+always the last argument after `--`, so a prompt that starts with `-` is
+never read as a flag; this was checked by hand on Claude Code 2.1.286 and
+oh-my-pi 18.4.8, whose interactive mode shows a prompt such as
+`--model=bogus Reply with …` as the first message and keeps the model.
+
 **Endpoints** (all need the token, see above; a foreign `Host` or `Origin`
 answers `403`, a missing or wrong token `401`):
 
@@ -967,7 +986,8 @@ answers `403`, a missing or wrong token `401`):
     "state": "running",
     "exit_code": null,
     "current_session": "5b0c6d1e-7f2a-4c3b-8d4e-9f0a1b2c3d4e",
-    "previous_sessions": []
+    "previous_sessions": [],
+    "workflow": null
   }
   ```
 
@@ -975,7 +995,8 @@ answers `403`, a missing or wrong token `401`):
   and when a signal killed the Source. `current_session` is `null` until
   the Source's state file names one (at once for Claude Code, which is
   given its session id); `previous_sessions` lists the earlier ones, most
-  recent first.
+  recent first. `workflow` is `{id, name, step_id}` for a Terminal that runs
+  a Workflow step (see "Step Terminals"), `null` for any other.
 - `DELETE /api/terminals/{terminal_id}`: closes the Terminal (kills the
   Source if it still runs, then forgets the Terminal): `204`, `404` if
   unknown.

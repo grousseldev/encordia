@@ -299,8 +299,9 @@ impl From<archive::SessionProject> for SessionProject {
     }
 }
 
-/// The Workflow step a session ran, as the API serializes it: what the
-/// "Workflow <name> · step <id>" badge shows and links to.
+/// The Workflow step a session ran or a Terminal runs, as the API
+/// serializes it: what the "Workflow <name> · step <id>" badge shows and
+/// links to.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct SessionWorkflow {
@@ -463,6 +464,8 @@ enum TerminalState {
 /// `current_session` from the start; an oh-my-pi launch has none until
 /// the Source's state file names one, and every later change of session
 /// (`previous_sessions`, most recent first) follows the state file too.
+/// `workflow` names the Workflow step the Terminal runs (spec #109),
+/// `null` for any other Terminal.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct TerminalRow {
@@ -477,6 +480,7 @@ struct TerminalRow {
     exit_code: Option<i32>,
     current_session: Option<String>,
     previous_sessions: Vec<String>,
+    workflow: Option<SessionWorkflow>,
 }
 
 impl From<terminal::TerminalInfo> for TerminalRow {
@@ -494,6 +498,11 @@ impl From<terminal::TerminalInfo> for TerminalRow {
             exit_code: info.exit.flatten(),
             current_session: info.current_session,
             previous_sessions: info.previous_sessions,
+            workflow: info.step.map(|step| SessionWorkflow {
+                id: step.workflow_id,
+                name: step.workflow_name,
+                step_id: step.step_id,
+            }),
         }
     }
 }
@@ -1032,6 +1041,7 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             cwd,
             model,
             name,
+            step: None,
         })
         .await;
     match launched {
@@ -1102,6 +1112,7 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
             session_id,
             model,
             name,
+            step: None,
         })
         .await;
     let resumed = match resumed {
@@ -2014,7 +2025,11 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(terminal_config(), writer.clone()),
+            terminals: Terminals::start(
+                terminal_config(),
+                writer.clone(),
+                std::sync::mpsc::channel().0,
+            ),
             workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
             sources: Arc::new(crate::selected_sources(None)),
         }
@@ -2041,7 +2056,11 @@ mod tests {
             events_tx,
         );
         AppState {
-            terminals: Terminals::start(terminal_config(), request_tx.clone()),
+            terminals: Terminals::start(
+                terminal_config(),
+                request_tx.clone(),
+                std::sync::mpsc::channel().0,
+            ),
             workflows: Workflows::start(
                 WorkflowConfig::unavailable(),
                 path.to_path_buf(),
@@ -2412,7 +2431,11 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(terminal_config(), writer.clone()),
+            terminals: Terminals::start(
+                terminal_config(),
+                writer.clone(),
+                std::sync::mpsc::channel().0,
+            ),
             workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
             sources: Arc::new(crate::selected_sources(None)),
         }
@@ -3290,6 +3313,7 @@ mod tests {
                     ..terminal_config()
                 },
                 state.writer.clone(),
+                std::sync::mpsc::channel().0,
             ),
             ..state
         })
