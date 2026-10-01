@@ -14,6 +14,7 @@ import {
   openSessionOnScreen,
   openWorkflowFromPath,
   queryKeysForEvent,
+  type LiveEvent,
   type OpenSession,
 } from './live'
 
@@ -516,6 +517,60 @@ describe('invalidateForEvent, Workflows', () => {
       ]) {
         expect(queryClient.getQueryState(key)?.isInvalidated, `${type} ${key.join('/')}`).toBe(true)
       }
+    }
+  })
+})
+
+describe('invalidateForEvent, a step Terminal', () => {
+  /** A client holding a step Terminal's detail and its session's main-agent
+   * Timeline (the deliverable preview's query), plus another session's. */
+  function withStepTerminal() {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(terminalKeys.detail('t1'), {
+      found: true,
+      terminal: terminalRow({
+        id: 't1',
+        source: 'omp',
+        current_session: 's1',
+        workflow: { id: 5, name: 'run', step_id: 'spec' },
+      }),
+    })
+    queryClient.setQueryData(sessionKeys.agent('omp', 's1', 'main'), { agent_id: 'main', timeline: [] })
+    queryClient.setQueryData(sessionKeys.agent('omp', 'other', 'main'), { agent_id: 'main', timeline: [] })
+    return queryClient
+  }
+
+  function invalidate(queryClient: QueryClient, event: LiveEvent) {
+    invalidateForEvent(queryClient, event, openSessionOnScreen(queryClient, null, 't1'), null, 't1')
+  }
+
+  it("refreshes the preview's Timeline on a session-change naming the step's session only", () => {
+    const queryClient = withStepTerminal()
+
+    invalidate(queryClient, { type: 'session-change', change: change({ session_id: 's1' }) })
+
+    expect(queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(sessionKeys.agent('omp', 'other', 'main'))?.isInvalidated).toBe(false)
+  })
+
+  it('leaves it alone when the change names another session', () => {
+    const queryClient = withStepTerminal()
+
+    invalidate(queryClient, { type: 'session-change', change: change({ session_id: 'other' }) })
+
+    expect(queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated).toBe(false)
+  })
+
+  it('refreshes it on a resync and on a reconnection', () => {
+    for (const type of ['resync', 'reconnect'] as const) {
+      const queryClient = withStepTerminal()
+
+      invalidate(queryClient, { type })
+
+      expect(
+        queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated,
+        type,
+      ).toBe(true)
     }
   })
 })

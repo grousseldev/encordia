@@ -3,6 +3,7 @@
 // reused by the `Timeline` component.
 
 import type { Agent } from '../bindings/Agent'
+import type { TimelineEntry } from '../bindings/TimelineEntry'
 import type { Session } from '../bindings/Session'
 import type { JsonValue } from '../bindings/serde_json/JsonValue'
 import { compareStartedDesc } from './graph'
@@ -62,4 +63,17 @@ export function spawnedSubagents(session: Session, agentId: string, toolCallId: 
       (a, b) =>
         compareStartedDesc(a.started_at, b.started_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     )
+}
+
+/**
+ * A step's deliverable as the engine reads it (`workflows.rs`): the text of
+ * the last Reply of an agent's Timeline that is not blank, untouched.
+ * `null` when there is none yet.
+ */
+export function lastReply(entries: TimelineEntry[]): string | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry.kind === 'reply' && entry.text.trim() !== '') return entry.text
+  }
+  return null
 }

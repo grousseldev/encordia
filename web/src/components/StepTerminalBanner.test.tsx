@@ -1,0 +1,78 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { describe, expect, it } from 'vitest'
+import { StepTerminalBanner, type StepTerminalBannerProps } from './StepTerminalBanner'
+
+function render(props: Partial<StepTerminalBannerProps> = {}) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <StepTerminalBanner
+        workflow={{ id: 7, name: 'Release run', step_id: 'implement' }}
+        preview={{ status: 'ready', reply: 'The plan.' }}
+        pending={false}
+        error={null}
+        onDone={() => {}}
+        {...props}
+      />
+    </MemoryRouter>,
+  )
+}
+
+/** The opening tag of the button whose label is `label`. */
+function buttonTag(markup: string, label: string): string {
+  const match = new RegExp(`<button[^>]*>${label}</button>`).exec(markup)
+  if (match === null) throw new Error(`no button ${label} in ${markup}`)
+  return match[0]
+}
+
+describe('StepTerminalBanner', () => {
+  it('names the Workflow and the step, linked back to the step on the Workflow page', () => {
+    const markup = render()
+
+    expect(markup).toContain('Workflow Release run · step implement')
+    expect(markup).toContain('href="/workflows/7?step=implement"')
+  })
+
+  it('escapes a Workflow name that looks like markup', () => {
+    const markup = render({ workflow: { id: 7, name: '<b>x</b>', step_id: 's' } })
+
+    expect(markup).not.toContain('<b>x</b>')
+    expect(markup).toContain('&lt;b&gt;x&lt;/b&gt;')
+  })
+
+  it('shows the last reply as plain text in a collapsible block', () => {
+    const markup = render({ preview: { status: 'ready', reply: 'Do <b>this</b>\nthen that' } })
+
+    expect(markup).toContain('<details')
+    expect(markup).toContain('Deliverable (last reply)')
+    expect(markup).toContain('Do &lt;b&gt;this&lt;/b&gt;\nthen that')
+    expect(markup).not.toContain('<b>this</b>')
+  })
+
+  it('says so when the session has no reply yet', () => {
+    const markup = render({ preview: { status: 'ready', reply: null } })
+
+    expect(markup).toContain('No reply yet')
+  })
+
+  it('says so while the reply loads and when it cannot be read', () => {
+    expect(render({ preview: { status: 'loading', reply: null } })).toContain('Loading')
+    expect(render({ preview: { status: 'error', reply: null } })).toContain('Could not read')
+  })
+
+  it('offers Step done, disabled while the request is on its way', () => {
+    expect(buttonTag(render(), 'Step done')).not.toContain('disabled=""')
+    expect(buttonTag(render({ pending: true }), 'Step done')).toContain('disabled=""')
+  })
+
+  it("shows the server's message for a refusal as plain text", () => {
+    const markup = render({ error: 'the session has <i>no reply</i>' })
+
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain('the session has &lt;i&gt;no reply&lt;/i&gt;')
+  })
+
+  it('shows no message without a refusal', () => {
+    expect(render()).not.toContain('role="alert"')
+  })
+})

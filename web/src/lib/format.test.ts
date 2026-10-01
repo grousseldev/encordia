@@ -10,6 +10,7 @@ import {
   formatTokens,
   defaultWorkflowName,
   workflowPath,
+  workflowStepPath,
 } from './format'
 
 describe('formatCost', () => {
@@ -156,6 +157,13 @@ describe('terminalPath', () => {
 describe('workflowPath', () => {
   it('routes to the Workflow page by numeric id', () => {
     expect(workflowPath(42)).toBe('/workflows/42')
+  })
+})
+
+describe('workflowStepPath', () => {
+  it('routes to the Workflow page with the step selected, the id percent-encoded', () => {
+    expect(workflowStepPath(42, 'implement')).toBe('/workflows/42?step=implement')
+    expect(workflowStepPath(42, 'a b&c')).toBe('/workflows/42?step=a%20b%26c')
   })
 })
 

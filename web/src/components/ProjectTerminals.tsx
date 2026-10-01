@@ -1,12 +1,14 @@
 // The project page's "Terminals" section (spec #72): one row per Terminal
-// of the project, with its Source, working directory, current session,
-// state, a link to its control screen and a Close button. The list and the
-// close request belong to the page around it (`ProjectPage`).
+// of the project, with its Source, working directory, current session (and
+// the Workflow step it runs, if any), state, a link to its control screen
+// and a Close button. The list and the close request belong to the page
+// around it (`ProjectPage`).
 
 import { Link } from 'react-router'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { formatAgentId, sessionPath, terminalPath } from '../lib/format'
 import { sourceLabel, terminalStateLabel } from '../lib/terminal'
+import { WorkflowBadge } from './WorkflowBadge'
 
 export interface ProjectTerminalsProps {
   terminals: TerminalRow[]
@@ -46,6 +48,7 @@ export function ProjectTerminals({ terminals, onClose, closing }: ProjectTermina
                   {formatAgentId(terminal.current_session)}
                 </Link>
               )}
+              <WorkflowBadge workflow={terminal.workflow} />
             </td>
             <td className="py-2 pr-4">{terminalStateLabel(terminal)}</td>
             <td className="flex gap-2 py-2">
