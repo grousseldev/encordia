@@ -119,8 +119,12 @@ milestones and their status: `docs/roadmap.md`.
   Workflow's directory. It reads the deliverable (last Reply of the main
   agent) from the Archive once the process exited, and **kills every
   running step's process group on shutdown** (`SIGTERM`, then `SIGKILL`
-  after 3 s), as it does for Terminals; a Workflow left in progress by a
-  previous `serve` is marked stopped (reason `serve`) at startup. Every
+  after 3 s), as it does for Terminals; a Workflow's Stop and `serve`'s
+  shutdown also close the Terminals of its interactive steps (`SIGHUP`,
+  then `SIGKILL` after 3 s, as `DELETE /api/terminals/{id}`), answer only
+  once no Source is left, and mark the `waiting` steps `stopped`; a
+  Workflow left in progress by a previous `serve` (a `waiting` step
+  included) is marked stopped (reason `serve`) at startup. Every
   `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints

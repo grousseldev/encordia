@@ -116,6 +116,8 @@ struct Setup {
     /// The handle the router's state holds: tests type into a step
     /// Terminal through it.
     terminals: Terminals,
+    /// The engine's handle: a test shuts the engine down alone through it.
+    workflows: Workflows,
 }
 
 impl Setup {
@@ -225,6 +227,13 @@ impl Setup {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
         let terminals = Terminals::start(terminal_config, request_tx.clone(), step_events_tx);
+        let workflows = Workflows::start(
+            config,
+            db_path.clone(),
+            request_tx.clone(),
+            terminals.clone(),
+            step_events_rx,
+        );
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: None,
@@ -234,13 +243,7 @@ impl Setup {
             token: std::sync::Arc::new(TOKEN.to_string()),
             port: PORT,
             terminals: terminals.clone(),
-            workflows: Workflows::start(
-                config,
-                db_path.clone(),
-                request_tx,
-                terminals.clone(),
-                step_events_rx,
-            ),
+            workflows: workflows.clone(),
             sources: std::sync::Arc::new(indexed.to_vec()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -258,6 +261,7 @@ impl Setup {
             _watcher: watcher,
             pids,
             terminals,
+            workflows,
         };
         setup.write_skill("tdd");
         setup
@@ -1947,6 +1951,7 @@ fn seed_workflow(
     project_id: i64,
     name: &str,
     statuses: &[(&str, vibetrace_core::execution::StepStatus)],
+    interactive: &[&str],
     ended: bool,
 ) -> i64 {
     use vibetrace_core::execution::StepStatus;
@@ -1960,7 +1965,11 @@ fn seed_workflow(
                 0 => String::new(),
                 _ => format!("needs: [{}]", statuses[index - 1].0),
             };
-            step_with(id, "omp", "do it", &needs)
+            let step = step_with(id, "omp", "do it", &needs);
+            match interactive.contains(id) {
+                true => step.replace("interactive: false", "interactive: true"),
+                false => step,
+            }
         })
         .collect();
     let now = "2026-09-20T09:00:00Z".parse().unwrap();
@@ -2018,7 +2027,7 @@ async fn workflows_left_in_progress_are_stopped_with_reason_serve_when_the_engin
     let setup = Setup::faked_after(|conn, project| {
         let mut seed = |name: &str, statuses: &[(&str, StepStatus)], ended| {
             ids.borrow_mut()
-                .push(seed_workflow(conn, project, name, statuses, ended));
+                .push(seed_workflow(conn, project, name, statuses, &[], ended));
         };
         // In progress: a running step; only a waiting gate; nothing started.
         seed(
@@ -2037,11 +2046,22 @@ async fn workflows_left_in_progress_are_stopped_with_reason_serve_when_the_engin
             [],
         )
         .unwrap();
+        // In progress: a step waiting for the user in its Terminal, which
+        // the previous `serve` took with it.
+        let talking = seed_workflow(
+            conn,
+            project,
+            "talking",
+            &[("talk", Waiting), ("b", Pending)],
+            &["talk"],
+            false,
+        );
+        ids.borrow_mut().push(talking);
     })
     .await;
     let ids = ids.into_inner();
-    let (running, waiting, never, done, failed, user) =
-        (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5]);
+    let (running, waiting, never, done, failed, user, talking) =
+        (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]);
 
     let detail = setup.stopped(running).await;
     assert_eq!(detail["stop_reason"], "serve");
@@ -2057,6 +2077,14 @@ async fn workflows_left_in_progress_are_stopped_with_reason_serve_when_the_engin
     assert!(detail["ended_at"].as_str().is_some());
     assert_eq!(row(&detail, "a")["status"], "stopped");
     assert!(row(&detail, "a")["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "b")["status"], "pending");
+
+    let detail = setup.stopped(talking).await;
+    assert_eq!(detail["stop_reason"], "serve");
+    assert!(detail["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "talk")["status"], "stopped");
+    assert!(row(&detail, "talk")["ended_at"].as_str().is_some());
+    assert_eq!(row(&detail, "talk")["terminal"], Value::Null);
     assert_eq!(row(&detail, "b")["status"], "pending");
 
     let detail = setup.stopped(never).await;
@@ -3559,4 +3587,145 @@ async fn the_session_of_a_gate_waiting_done_failed_or_stopped_step_resumes_as_a_
         assert_eq!(status, StatusCode::CREATED, "{source}/late: {body}");
         assert!(setup.is_launched(source, &late).await, "{source}/late");
     }
+}
+
+// --- Stop and `serve` shutdown close the Terminals of the steps (ticket #118).
+
+#[tokio::test]
+async fn stop_closes_the_terminal_of_a_waiting_interactive_step_and_kills_a_parallel_autonomous_one()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step("talk", source, "Talk it over.", ""),
+                step_with("hang", "omp", "do it FAKE_HANG", ""),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        setup.waiting_with_terminal(id, "talk").await;
+        // The interactive fake and the autonomous one.
+        let pids = setup.hanging(2).await;
+        assert!(pids.iter().all(|pid| is_alive(*pid)), "{source}");
+        let mut events = setup.events().await;
+
+        let (status, body) = setup.stop(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        // Both processes are gone when the answer comes.
+        assert!(pids.iter().all(|pid| !is_alive(*pid)), "{source}: {pids:?}");
+        assert_eq!(setup.get("/api/terminals").await.1, json!([]), "{source}");
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "stopped", "{source}: {detail:#}");
+        assert_eq!(detail["stop_reason"], "user", "{source}");
+        for stopped in ["talk", "hang"] {
+            let step = row(&detail, stopped);
+            assert_eq!(step["status"], "stopped", "{source}/{stopped}");
+            assert!(at(&step["ended_at"]) >= at(&step["started_at"]));
+        }
+        assert_eq!(row(&detail, "talk")["terminal"], Value::Null, "{source}");
+        assert_eq!(row(&detail, "last")["status"], "pending", "{source}");
+        assert_eq!(
+            next_workflow_change(&mut events).await,
+            json!({ "workflow_id": id, "project_id": setup.project_id }),
+            "{source}"
+        );
+        // Nothing starts or changes afterwards.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(setup.detail(id).await, detail, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_step_whose_terminal_already_exited_or_was_closed_still_stops_it() {
+    let setup = Setup::faked().await;
+    let exited = setup.run(&[tui_step("talk", "omp", "Talk.", "")]).await;
+    let closed = setup.run(&[tui_step("talk", "omp", "Talk.", "")]).await;
+    let exited_detail = setup.waiting_with_terminal(exited, "talk").await;
+    let closed_detail = setup.waiting_with_terminal(closed, "talk").await;
+    setup.type_line(&terminal_id(&exited_detail, "talk"), "exit 3");
+    setup
+        .close_terminal(&terminal_id(&closed_detail, "talk"))
+        .await;
+    setup
+        .wait_for(exited, "the Source to exit", |detail| {
+            row(detail, "talk")["terminal"]["state"] == "exited"
+        })
+        .await;
+
+    for id in [exited, closed] {
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "stopped", "{detail:#}");
+        assert_eq!(row(&detail, "talk")["status"], "stopped");
+        assert_eq!(row(&detail, "talk")["terminal"], Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn the_engines_shutdown_alone_closes_every_step_terminal_and_stops_every_workflow() {
+    let setup = Setup::faked().await;
+    let first = setup
+        .run(&[
+            tui_step("talk", "omp", "Talk.", ""),
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+        ])
+        .await;
+    let second = setup
+        .run(&[tui_step("talk", "claude-code", "Talk.", "")])
+        .await;
+    setup.waiting_with_terminal(first, "talk").await;
+    setup.waiting_with_terminal(second, "talk").await;
+    let pids = setup.hanging(3).await;
+    let mut events = setup.events().await;
+
+    // The Terminals' own shutdown is not called: the engine closes them.
+    setup.workflows.shutdown().await;
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    assert_eq!(setup.get("/api/terminals").await.1, json!([]));
+    for id in [first, second] {
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "stopped", "{detail:#}");
+        assert_eq!(detail["stop_reason"], "serve");
+        let talk = row(&detail, "talk");
+        assert_eq!(talk["status"], "stopped");
+        assert_eq!(talk["terminal"], Value::Null);
+        assert!(at(&talk["ended_at"]) >= at(&talk["started_at"]));
+    }
+    assert_eq!(row(&setup.detail(first).await, "hang")["status"], "stopped");
+    let mut announced = Vec::new();
+    for _ in 0..2 {
+        announced.push(next_workflow_change(&mut events).await["workflow_id"].clone());
+    }
+    announced.sort_by_key(|id| id.as_i64());
+    assert_eq!(announced, vec![json!(first), json!(second)]);
+}
+
+#[tokio::test]
+async fn serves_shutdown_leaves_no_step_terminal_process_alive() {
+    let mut setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            tui_step("talk", "claude-code", "Talk.", ""),
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+        ])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+    let pids = setup.hanging(2).await;
+
+    setup.shutdown.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), &mut setup.serving)
+        .await
+        .expect("serve returns within 10 seconds")
+        .unwrap()
+        .unwrap();
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "serve");
+    assert_eq!(row(&detail, "talk")["status"], "stopped");
+    assert_eq!(row(&detail, "hang")["status"], "stopped");
 }

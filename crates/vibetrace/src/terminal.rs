@@ -436,6 +436,13 @@ enum Request {
         terminal_id: String,
         reply: oneshot::Sender<bool>,
     },
+    /// Closes several Terminals at once: answers when no Source of theirs
+    /// is left running (at most [`CLOSE_GRACE`] in all). Unknown ids are
+    /// skipped.
+    CloseAll {
+        terminal_ids: Vec<String>,
+        reply: oneshot::Sender<()>,
+    },
     /// Closes every Terminal and answers once no Source is left running.
     Shutdown {
         reply: oneshot::Sender<()>,
@@ -572,6 +579,23 @@ impl Terminals {
             reply,
         });
         sent.is_ok() && answer.blocking_recv().unwrap_or(false)
+    }
+
+    /// Closes Terminals `terminal_ids` like [`Terminals::close`], at once:
+    /// the answer comes when every Source of theirs is gone (at most
+    /// [`CLOSE_GRACE`]), so a Workflow that is stopped leaves no session
+    /// running. Unknown ids are skipped. Never waits itself: wait for the
+    /// answer with `blocking_recv` from a thread that is not async (the
+    /// Workflow engine's manager or one of its helpers); the receiver
+    /// reports an error when the Terminals are gone, which also means
+    /// nothing is left to wait for.
+    pub fn close_all(&self, terminal_ids: Vec<String>) -> oneshot::Receiver<()> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.requests.send(Request::CloseAll {
+            terminal_ids,
+            reply,
+        });
+        answer
     }
 
     /// Closes every Terminal like [`Terminals::close`], but returns only
@@ -857,6 +881,24 @@ impl Manager {
                 }
                 Request::Close { terminal_id, reply } => {
                     let _ = reply.send(self.close(&terminal_id));
+                }
+                Request::CloseAll {
+                    terminal_ids,
+                    reply,
+                } => {
+                    let kills: Vec<Kill> = terminal_ids
+                        .iter()
+                        .filter_map(|terminal_id| self.forget(terminal_id))
+                        .flatten()
+                        .collect();
+                    // Waiting is for a helper: the manager keeps serving.
+                    thread::spawn(move || {
+                        let deadline = Instant::now() + CLOSE_GRACE;
+                        for kill in kills {
+                            kill.after(deadline.saturating_duration_since(Instant::now()));
+                        }
+                        let _ = reply.send(());
+                    });
                 }
                 Request::Shutdown { reply } => {
                     self.shutdown();
@@ -1300,20 +1342,29 @@ impl Manager {
             .collect()
     }
 
-    /// Forgets the Terminal (its views end) and `SIGHUP`s its Source, which
-    /// a helper thread `SIGKILL`s if it is still there [`CLOSE_GRACE`]
-    /// later. `false` when there is no such Terminal.
-    fn close(&mut self, terminal_id: &str) -> bool {
-        let Some(terminal) = self.terminals.remove(terminal_id) else {
-            return false;
-        };
+    /// Forgets the Terminal (its views end), `SIGHUP`s its Source and
+    /// announces it. `None` when there is no such Terminal; else what it
+    /// takes to `SIGKILL` the Source later, when it still ran.
+    fn forget(&mut self, terminal_id: &str) -> Option<Option<Kill>> {
+        let terminal = self.terminals.remove(terminal_id)?;
         let project_id = terminal.project_id;
         let step = terminal.step.clone();
-        if let Some(kill) = terminal.hang_up() {
-            thread::spawn(move || kill.after(CLOSE_GRACE));
-        }
+        let kill = terminal.hang_up();
         self.announce(terminal_id.to_string(), project_id);
         self.tell_owner(terminal_id, step, StepEventKind::Closed);
+        Some(kill)
+    }
+
+    /// Forgets the Terminal ([`Manager::forget`]); a helper thread
+    /// `SIGKILL`s its Source if it is still there [`CLOSE_GRACE`] later.
+    /// `false` when there is no such Terminal.
+    fn close(&mut self, terminal_id: &str) -> bool {
+        let Some(kill) = self.forget(terminal_id) else {
+            return false;
+        };
+        if let Some(kill) = kill {
+            thread::spawn(move || kill.after(CLOSE_GRACE));
+        }
         true
     }
 

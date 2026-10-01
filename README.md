@@ -410,12 +410,16 @@ no retry in this version.
 
 **Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
 to the process group of each running step (`SIGKILL` 3 seconds later if it
-is still there), marks the running and waiting steps `stopped` (pending ones
-stay pending) and records the stop reason `user`. Stopping `serve` (Ctrl-C)
-does the same to every Workflow, with the reason `serve`, so no step runs
-unattended once vibetrace is gone. A Workflow still in progress when `serve`
-starts (a crash, a `kill -9`) is marked stopped with the reason `serve`
-before any request is served: a stopped Workflow is not resumed.
+is still there), closes the Terminal of each interactive step (`SIGHUP`,
+then `SIGKILL` 3 seconds later, like closing a Terminal by hand), marks the
+running and waiting steps `stopped` (pending ones stay pending) and records
+the stop reason `user`. Stopping `serve` (Ctrl-C) does the same to every
+Workflow, with the reason `serve`, so no step runs unattended once
+vibetrace is gone. A Workflow still in progress when `serve` starts (a
+crash, a `kill -9`), one with a step waiting for you in its Terminal
+included, is marked stopped with the reason `serve` before any request is
+served: a stopped Workflow is not resumed and no step Terminal survives a
+restart.
 
 **Storage.** Workflows live in the Archive (schema version 5, migrated in
 place from version 4 without losing a row): `workflows` (id, project,
@@ -1007,9 +1011,9 @@ answers `403`, a missing or wrong token `401`):
   or has no session yet; `422` when the program is not on `serve`'s `PATH`
   or the directory is gone; `404` for an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
-  Workflow (see Workflows above), answering once the step processes are
-  gone. `204`; `409` when it is already `done`, `failed` or `stopped`;
-  `404` for an unknown id.
+  Workflow (see Workflows above), answering once the step processes and
+  Terminals are gone. `204`; `409` when it is already `done`, `failed` or
+  `stopped`; `404` for an unknown id.
 - `POST /api/terminals` (JSON, like the other writes): starts a Terminal
   and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
   launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |

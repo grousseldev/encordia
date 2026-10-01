@@ -543,7 +543,7 @@ impl Manager {
                 }
                 Request::Stop { workflow_id, reply } => {
                     match self.stop(workflow_id, StopReason::User) {
-                        Some(processes) => self.end_processes_then(processes, move || {
+                        Some(stopped) => self.end_then(stopped, move || {
                             let _ = reply.send(StopOutcome::Stopped);
                         }),
                         None => {
@@ -556,12 +556,14 @@ impl Manager {
                     // a second shutdown, queued behind this one, is only
                     // answered once every process is gone.
                     let ids: Vec<i64> = self.active.keys().copied().collect();
-                    let processes: Vec<Process> = ids
-                        .into_iter()
-                        .filter_map(|id| self.stop(id, StopReason::Serve))
-                        .flatten()
-                        .collect();
-                    end_processes(processes, self.config.kill_grace);
+                    let mut ended = Ended::default();
+                    for id in ids {
+                        if let Some(stopped) = self.stop(id, StopReason::Serve) {
+                            ended.processes.extend(stopped.processes);
+                            ended.terminals.extend(stopped.terminals);
+                        }
+                    }
+                    ended.wait(&self.terminals, self.config.kill_grace);
                     let _ = reply.send(());
                 }
                 Request::StepEvent(event) => self.step_event(event),
@@ -606,12 +608,14 @@ impl Manager {
     }
 
     /// Stops the Workflow the manager runs: it leaves `active` at once, so
-    /// the exit of a killed step, or a session read in flight, is ignored
-    /// and nothing else starts; every running step's process group gets
-    /// `SIGTERM` (the processes are returned, for
-    /// [`Manager::end_processes_then`]); the stop is
-    /// recorded and announced. `None` when the manager does not run it.
-    fn stop(&mut self, workflow_id: i64, reason: StopReason) -> Option<Vec<Process>> {
+    /// the exit of a killed step, the close of its Terminal, or a session
+    /// read in flight, is ignored and nothing else starts; every running
+    /// step's process group gets `SIGTERM` (the processes are returned,
+    /// with the ids of the Terminals of its steps, for
+    /// [`Manager::end_then`]); the stop is recorded (the running and
+    /// waiting steps are `stopped`) and announced. `None` when the manager
+    /// does not run it.
+    fn stop(&mut self, workflow_id: i64, reason: StopReason) -> Option<Ended> {
         let active = self.active.remove(&workflow_id)?;
         let processes: Vec<Process> = active.processes.into_values().collect();
         for process in &processes {
@@ -626,16 +630,19 @@ impl Manager {
             eprintln!("warning: cannot record the stop of workflow {workflow_id}: {err:#}");
         }
         self.announce(workflow_id, active.project_id);
-        Some(processes)
+        Some(Ended {
+            processes,
+            terminals: active.terminals.into_values().collect(),
+        })
     }
 
-    /// Runs `then` on a helper thread once every process of `processes`
-    /// (already sent `SIGTERM`) is gone: the ones still there after the
-    /// grace get `SIGKILL`. The manager never waits for it.
-    fn end_processes_then(&self, processes: Vec<Process>, then: impl FnOnce() + Send + 'static) {
+    /// Runs `then` on a helper thread once everything `ended` holds is gone
+    /// ([`Ended::wait`]). The manager never waits for it.
+    fn end_then(&self, ended: Ended, then: impl FnOnce() + Send + 'static) {
         let grace = self.config.kill_grace;
+        let terminals = self.terminals.clone();
         thread::spawn(move || {
-            end_processes(processes, grace);
+            ended.wait(&terminals, grace);
             then();
         });
     }
@@ -1402,6 +1409,27 @@ fn signal_group(group: u32, sig: libc::c_int) {
     // the normal outcome when the step just ended, and is ignored.
     unsafe {
         libc::killpg(group as libc::pid_t, sig);
+    }
+}
+
+/// What a stopped Workflow leaves to end: the processes of its running
+/// steps (already sent `SIGTERM`) and the ids of the Terminals of its
+/// interactive steps.
+#[derive(Default)]
+struct Ended {
+    processes: Vec<Process>,
+    terminals: Vec<String>,
+}
+
+impl Ended {
+    /// Closes the Terminals (`SIGHUP`, then `SIGKILL` after their grace) and
+    /// ends the processes ([`end_processes`]) together, and returns once
+    /// every Source is gone. Blocks: never call it from async code.
+    fn wait(self, terminals: &Terminals, grace: Duration) {
+        let closing = terminals.close_all(self.terminals);
+        end_processes(self.processes, grace);
+        // An error means the Terminals are gone: nothing left to wait for.
+        let _ = closing.blocking_recv();
     }
 }
 
