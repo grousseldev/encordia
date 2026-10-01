@@ -12,7 +12,8 @@
 #
 # Markers in the prompt pick another behaviour:
 #   FAKE_EXIT_3    exit with code 3, writing nothing
-#   FAKE_NO_REPLY  write a session with no Reply
+#   FAKE_NO_REPLY  write a session with no Reply (on a resume, append the
+#                  user turn only)
 #   FAKE_NO_FILE   write no session file, exit 0
 #   FAKE_SLEEP     sleep a second before writing the session file
 #   FAKE_DRAFT     write the session with the Reply "early draft", wait two
@@ -65,8 +66,9 @@ if [ "$session_flag" = --resume ]; then
   {
     printf '{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"%s","timestamp":"2026-09-20T10:10:00.000Z","cwd":"%s","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' \
       "$session_id" "$cwd" "$(json_escape "$prompt")"
-    printf '{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"%s","timestamp":"2026-09-20T10:10:05.000Z","cwd":"%s","isSidechain":false,"requestId":"req_2","message":{"id":"msg_2","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
-      "$session_id" "$cwd" "$(json_escape "$(reply_text)")"
+    has_marker FAKE_NO_REPLY ||
+      printf '{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"%s","timestamp":"2026-09-20T10:10:05.000Z","cwd":"%s","isSidechain":false,"requestId":"req_2","message":{"id":"msg_2","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+        "$session_id" "$cwd" "$(json_escape "$(reply_text)")"
   } >>"$file"
   echo '{"type":"result","subtype":"success"}'
   exit 0
