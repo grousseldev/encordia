@@ -534,6 +534,7 @@ async fn run_serve(
             db_path,
             request_tx,
         ),
+        sources: Arc::new(sources),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

@@ -1140,6 +1140,39 @@ pub fn unsupported_steps(steps: &[Step]) -> Option<String> {
     }
 }
 
+/// Why a template cannot run on this `serve`, naming each Source it does
+/// not index (`indexed`, from `--source`) and the steps that run on it:
+/// their sessions would never reach the Archive. `None` when every step's
+/// Source is indexed.
+pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
+    let mut parts = Vec::new();
+    for source in [StepSource::Omp, StepSource::ClaudeCode] {
+        if indexed.contains(&source_of(source)) {
+            continue;
+        }
+        let ids: Vec<&str> = steps
+            .iter()
+            .filter(|step| step.source == source)
+            .map(|step| step.id.as_str())
+            .collect();
+        if !ids.is_empty() {
+            parts.push(format!(
+                "{} (steps {})",
+                source_name(source),
+                ids.join(", ")
+            ));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "serve does not index {}: restart it without --source to run this template",
+            parts.join(" and ")
+        ))
+    }
+}
+
 /// A stored Workflow read through its frozen template: its steps in
 /// template order, each with its row, and its derived status.
 pub struct WorkflowView {

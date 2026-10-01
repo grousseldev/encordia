@@ -105,6 +105,7 @@ impl Server {
                 db_path.clone(),
                 request_tx,
             ),
+            sources: std::sync::Arc::new(crate::selected_sources(None)),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));
