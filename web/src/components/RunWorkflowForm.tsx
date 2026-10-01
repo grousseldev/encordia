@@ -9,6 +9,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Worktree } from '../bindings/Worktree'
 import { defaultWorkflowName } from '../lib/format'
+import { CwdSelect } from './CwdSelect'
 
 /** What the user chose: the launch body minus the template and the
  * project, which the page knows. */
@@ -70,14 +71,13 @@ export function RunWorkflowForm({
         </label>
         <label className="flex flex-col gap-1 text-sm">
           Working directory
-          <select value={cwd} onChange={(event) => setCwd(event.target.value)} className={FIELD}>
-            <option value={root}>{`${root} (project root)`}</option>
-            {worktrees.map((worktree) => (
-              <option key={worktree.path} value={worktree.path}>
-                {`${worktree.path} (worktree ${worktree.name})`}
-              </option>
-            ))}
-          </select>
+          <CwdSelect
+            root={root}
+            worktrees={worktrees}
+            value={cwd}
+            onChange={setCwd}
+            className={FIELD}
+          />
         </label>
         <div className="flex gap-2">
           <button
