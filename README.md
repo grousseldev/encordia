@@ -398,9 +398,10 @@ launched one (no Terminal ran it); its rows carry a `workflow` field (see
 Endpoints).
 
 **Known limits.** Parallel steps share one directory, so they can collide
-on the same files. `serve --source <one>` only indexes that Source, so the
-steps of the other Source fail with "session not found in the Archive":
-run Workflows with the default (both Sources).
+on the same files. A `serve` started with `--source <one>` only indexes
+that Source, so it refuses to launch a template with a step on the other
+one (`422`, naming that Source and its steps): run Workflows with the
+default (both Sources).
 
 ## Serve
 
@@ -853,9 +854,11 @@ answers `403`, a missing or wrong token `401`):
   invalid (the body lists its errors, one per line with its line number),
   it has an `interactive` or `for_each` step (the body names them: `this
   template cannot run yet: it has interactive steps (grill, …) and
-  for_each steps (implement)`) or one of its skills is gone (the body names
-  the step and the skill). A Source program missing from `PATH` is not a
-  launch error: the step fails. Messages are plain text.
+  for_each steps (implement)`), a step runs on a Source this `serve` does
+  not index (`--source`; the body names the Source and its steps) or one
+  of its skills is gone (the body names the step and the skill). A Source
+  program missing from `PATH` is not a launch error: the step fails.
+  Messages are plain text.
 - `GET /api/projects/{project_id}/workflows`: the project's Workflows,
   newest first, `[]` when it has none; `404` for an unknown id and for
   `none`. `status` is `running`, `waiting`, `failed`, `stopped` or `done`:

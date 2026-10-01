@@ -60,8 +60,9 @@ use crate::writer::WriterRequest;
 /// writes to the Archive, so it goes through the writer thread, the
 /// Archive's single writer), and what [`crate::security::guard`] checks
 /// every `/api` request against: the access token (read once at start)
-/// and the port `serve` listens on.
-/// `Clone` is cheap (three `Arc` clones, two `Sender` clones and a
+/// and the port `serve` listens on; and the Sources `serve` indexes
+/// (`--source`), as a Workflow step on another one could never be read.
+/// `Clone` is cheap (four `Arc` clones, two `Sender` clones and a
 /// `Receiver` clone): axum clones the state into every handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -74,6 +75,7 @@ pub struct AppState {
     pub port: u16,
     pub terminals: Terminals,
     pub workflows: Workflows,
+    pub sources: Arc<Vec<crate::Source>>,
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
@@ -1352,7 +1354,8 @@ struct LaunchedWorkflow {
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
 /// errors in the body), a template with an interactive or `for_each`
-/// step (named in the body) or a skill that is gone (step and skill
+/// step (named in the body), a step on a Source this `serve` does not
+/// index (Source and steps named) or a skill that is gone (step and skill
 /// named). The skills' paths are resolved here, once, from the project's
 /// root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
 /// in local time.
@@ -1417,6 +1420,9 @@ async fn launch_workflow(
         }
     };
     if let Some(message) = workflows::unsupported_steps(&steps) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
+    }
+    if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
         return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
     }
     let template_text = report
@@ -1947,6 +1953,7 @@ mod tests {
             port: TEST_PORT,
             terminals: Terminals::start(terminal_config(), writer.clone()),
             workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
+            sources: Arc::new(crate::selected_sources(None)),
         }
     }
 
@@ -2344,6 +2351,7 @@ mod tests {
             port: TEST_PORT,
             terminals: Terminals::start(terminal_config(), writer.clone()),
             workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
+            sources: Arc::new(crate::selected_sources(None)),
         }
     }
 

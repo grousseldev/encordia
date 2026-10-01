@@ -60,8 +60,9 @@ milestones and their status: `docs/roadmap.md`.
   {id}`; `400` for a bad name or a `cwd` that is neither the project's
   root nor one of its worktrees; `404` for an unknown project, `none` or
   an unlisted template; `422` for an invalid template, a template with an
-  `interactive` or `for_each` step (refused in 6a), a skill that is gone
-  (skill paths are resolved once, at launch) or a directory that is
+  `interactive` or `for_each` step (refused in 6a), a step on a Source
+  this `serve` does not index (`--source`), a skill that is gone (skill
+  paths are resolved once, at launch) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
   status, started_at, ended_at}]`, newest first), `GET /api/workflows/{id}`
   (`{id, name, project_id, template_name, cwd, status, stop_reason,

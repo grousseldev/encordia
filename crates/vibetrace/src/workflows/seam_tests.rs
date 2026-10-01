@@ -14,17 +14,16 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use clap::ValueEnum;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use tower::ServiceExt;
-use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::omp::OmpAdapter;
 
 use crate::api::{self, AppState};
 use crate::terminal::{TerminalConfig, Terminals};
 use crate::workflows::{WorkflowConfig, Workflows};
-use crate::{archive, watch as source_watch, writer};
+use crate::{Source, archive, watch as source_watch, writer};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const PORT: u16 = 4317;
@@ -122,19 +121,26 @@ impl Setup {
     /// Claude Code and oh-my-pi are fake programs when `claude` / `omp`
     /// is set, and missing otherwise.
     async fn with_fakes(claude: bool, omp: bool) -> Setup {
-        Setup::start(claude, omp, |_, _| {}).await
+        Setup::start(claude, omp, Source::value_variants(), |_, _| {}).await
+    }
+
+    /// Both Sources are fake programs, but `serve` indexes and watches
+    /// only `indexed` (its `--source`).
+    async fn indexing(indexed: &[Source]) -> Setup {
+        Setup::start(true, true, indexed, |_, _| {}).await
     }
 
     /// Both Sources are fake programs and `seed` writes to the Archive, the
     /// declared project's id at hand, before the engine starts: what a
     /// previous `serve` left behind.
     async fn faked_after(seed: impl FnOnce(&mut rusqlite::Connection, i64)) -> Setup {
-        Setup::start(true, true, seed).await
+        Setup::start(true, true, Source::value_variants(), seed).await
     }
 
     async fn start(
         claude: bool,
         omp: bool,
+        indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
     ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
@@ -172,12 +178,9 @@ impl Setup {
 
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let (events_tx, _events_rx) = std::sync::mpsc::channel();
-        let (watcher, watched) = source_watch::start_watching(
-            &[&ClaudeCodeAdapter, &OmpAdapter],
-            &home,
-            request_tx.clone(),
-        )
-        .unwrap();
+        let adapters: Vec<_> = indexed.iter().map(|source| source.adapter()).collect();
+        let (watcher, watched) =
+            source_watch::start_watching(&adapters, &home, request_tx.clone()).unwrap();
         writer::spawn(conn, Vec::new(), watched, request_rx, events_tx);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = AppState {
@@ -193,6 +196,7 @@ impl Setup {
                 request_tx.clone(),
             ),
             workflows: Workflows::start(config, db_path, request_tx),
+            sources: std::sync::Arc::new(indexed.to_vec()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
@@ -550,6 +554,33 @@ async fn a_template_with_an_interactive_or_a_for_each_step_answers_422_naming_th
     assert!(!text.contains("plain"), "{text}");
     assert!(!text.contains("spec"), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_step_on_a_source_serve_does_not_index_answers_422_naming_it_and_its_steps() {
+    let setup = Setup::indexing(&[Source::Omp]).await;
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("spec", "omp", "Write.", ""),
+            step_with("tickets", "claude-code", "Split.", "needs: [spec]"),
+            step_with("review", "claude-code", "Review.", "needs: [tickets]"),
+        ]),
+    );
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(
+        text.contains("claude-code (steps tickets, review)"),
+        "{text}"
+    );
+    assert!(!text.contains("spec"), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // A template whose steps all run on the indexed Source still runs.
+    let id = setup.run(&[step_with("spec", "omp", "Write.", "")]).await;
+    assert_eq!(setup.finished(id).await["status"], "done");
 }
 
 #[tokio::test]
