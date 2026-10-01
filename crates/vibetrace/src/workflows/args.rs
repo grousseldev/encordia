@@ -12,18 +12,7 @@
 //! available" and the run goes on without the command, so a step that must
 //! run commands needs `permissions: all`.
 
-use vibetrace_core::workflow::{Effort, Permissions, Step};
-
-/// The level as both Sources spell it (`--effort`, `--thinking`).
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Xhigh => "xhigh",
-        Effort::Max => "max",
-    }
-}
+use vibetrace_core::workflow::{Permissions, Step};
 
 /// Claude Code's arguments for a new step session: print mode with
 /// streamed JSON (`--verbose` is required with it), the session id
@@ -62,7 +51,7 @@ fn claude_args(session: [&str; 2], step: &Step, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = ["-p", "--output-format", "stream-json", "--verbose"]
         .into_iter()
         .chain(session)
-        .chain(["--model", &step.model, "--effort", effort_name(step.effort)])
+        .chain(["--model", &step.model, "--effort", step.effort.as_str()])
         .map(String::from)
         .collect();
     let mode = match step.permissions {
@@ -83,15 +72,7 @@ fn omp_args(resume: Option<&str>, step: &Step, prompt: &str) -> Vec<String> {
     if let Some(session_id) = resume {
         args.push(format!("--resume={session_id}"));
     }
-    args.extend(
-        [
-            "--model",
-            &step.model,
-            "--thinking",
-            effort_name(step.effort),
-        ]
-        .map(String::from),
-    );
+    args.extend(["--model", &step.model, "--thinking", step.effort.as_str()].map(String::from));
     let mode = match step.permissions {
         Permissions::Default => None,
         Permissions::Edits => Some("write"),
