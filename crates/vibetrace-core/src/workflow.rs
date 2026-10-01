@@ -73,12 +73,26 @@ pub enum Effort {
     Max,
 }
 
+impl Effort {
+    /// The level as templates and both Sources spell it (`--effort`,
+    /// `--thinking`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+}
+
 const EFFORTS: [(&str, Effort); 5] = [
-    ("low", Effort::Low),
-    ("medium", Effort::Medium),
-    ("high", Effort::High),
-    ("xhigh", Effort::Xhigh),
-    ("max", Effort::Max),
+    (Effort::Low.as_str(), Effort::Low),
+    (Effort::Medium.as_str(), Effort::Medium),
+    (Effort::High.as_str(), Effort::High),
+    (Effort::Xhigh.as_str(), Effort::Xhigh),
+    (Effort::Max.as_str(), Effort::Max),
 ];
 
 /// How freely a step may act without asking, mapped to each Source's own
