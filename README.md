@@ -389,11 +389,12 @@ unattended once vibetrace is gone. A Workflow still in progress when `serve`
 starts (a crash, a `kill -9`) is marked stopped with the reason `serve`
 before any request is served: a stopped Workflow is not resumed.
 
-**Storage.** Workflows live in the Archive (schema version 4, migrated in
-place from version 3 without losing a row): `workflows` (id, project,
+**Storage.** Workflows live in the Archive (schema version 5, migrated in
+place from version 4 without losing a row): `workflows` (id, project,
 template name and frozen text, name, directory, start and end dates, stop
 reason) and `workflow_steps` (one row per step: Source, session id, status,
-deliverable, failure reason, dates). Like projects and launched sessions
+deliverable, failure reason, dates, and the date the step was taken over,
+empty until a step is). Like projects and launched sessions
 they are user data: `index` and the live indexing never read, rebuild or
 delete them. The session of a step is an ordinary archived session, not a
 launched one (no Terminal ran it); its rows carry a `workflow` field (see
@@ -884,7 +885,15 @@ answers `403`, a missing or wrong token `401`):
   `pending`, `running`, `waiting`, `done`, `failed` or `stopped`; `session`
   is `null` until the step has one; `stop_reason` is `user` or `serve` when
   the Workflow was stopped, else `null`; `failure` is the one-line reason
-  of a failed step:
+  of a failed step. Each step also says what it offers, so a client holds
+  no rule: `waiting_for` is `"gate"` (the user's Approve or Refuse) or
+  `"user"` (the step waits for the user, not for a gate) for a `waiting`
+  step and `null` otherwise; `can_take_over` tells whether the user can
+  take the step over (an autonomous step that failed, or that waits for its
+  gate, has a session and whose Workflow was not stopped); `taken_over_at`
+  is the date of that Takeover, `null` for a step not taken over; `terminal`
+  is `{id, state: "running" | "exited"}` once a step has a Terminal, `null`
+  for now (nothing opens one yet):
 
   ```json
   {
@@ -905,7 +914,11 @@ answers `403`, a missing or wrong token `401`):
         "deliverable": "The spec is issue #97.",
         "failure": null,
         "started_at": "2026-09-30T09:12:44Z",
-        "ended_at": null
+        "ended_at": null,
+        "waiting_for": "gate",
+        "can_take_over": true,
+        "taken_over_at": null,
+        "terminal": null
       }
     ]
   }
@@ -913,12 +926,13 @@ answers `403`, a missing or wrong token `401`):
 
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/approve`: approves the
   deliverable of a `waiting` step and starts the steps that need it. `204`;
-  `409` when the step is not `waiting`; `404` for an unknown Workflow or
+  `409` when the step is not `waiting`, or waits for the user rather than
+  for its gate (`waiting_for` is `"user"`); `404` for an unknown Workflow or
   step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
-  trimming); `409` when the step is not `waiting`; `404` for an unknown
+  trimming); `409` as for approve; `404` for an unknown
   Workflow or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes are

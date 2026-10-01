@@ -126,7 +126,9 @@ pub fn startable_steps(
 }
 
 /// What a `waiting` step waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
 pub enum WaitingFor {
     /// The user's Approve or Refuse of its deliverable.
     Gate,

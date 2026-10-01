@@ -225,11 +225,15 @@ function stepRow(
   return {
     step: step(stepFields),
     status,
+    waiting_for: null,
+    can_take_over: false,
     session: null,
     deliverable: null,
     failure: null,
     started_at: null,
     ended_at: null,
+    taken_over_at: null,
+    terminal: null,
   }
 }
 

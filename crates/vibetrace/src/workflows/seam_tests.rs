@@ -92,6 +92,7 @@ fn write_fake(dir: &Path, program: &str, fixture_name: &str, root: &Path, pids: 
 /// A declared project on a fresh repository, its Archive and its router.
 struct Setup {
     _temp: tempfile::TempDir,
+    db_path: PathBuf,
     repo: PathBuf,
     project_id: i64,
     router: Router,
@@ -195,7 +196,7 @@ impl Setup {
                 TerminalConfig::new(std::path::Path::new("/nonexistent-home")),
                 request_tx.clone(),
             ),
-            workflows: Workflows::start(config, db_path, request_tx),
+            workflows: Workflows::start(config, db_path.clone(), request_tx),
             sources: std::sync::Arc::new(indexed.to_vec()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -204,6 +205,7 @@ impl Setup {
 
         let setup = Setup {
             _temp: temp,
+            db_path,
             repo,
             project_id,
             router,
@@ -2073,4 +2075,187 @@ async fn serves_shutdown_kills_every_running_step_and_stops_every_unfinished_wor
     let detail = setup.detail(done).await;
     assert_eq!(detail["status"], "done");
     assert_eq!(detail["stop_reason"], Value::Null);
+}
+
+// --- What each step offers (ticket #112).
+
+/// The status and the `waiting_for` / `can_take_over` / `taken_over_at` /
+/// `terminal` of step `id`, as one JSON object.
+fn offers(detail: &Value, id: &str) -> Value {
+    let step = row(detail, id);
+    json!({
+        "status": step["status"],
+        "waiting_for": step["waiting_for"],
+        "can_take_over": step["can_take_over"],
+        "taken_over_at": step["taken_over_at"],
+        "terminal": step["terminal"],
+    })
+}
+
+#[tokio::test]
+async fn a_step_row_says_what_it_waits_for_and_whether_it_can_be_taken_over() {
+    // Claude Code is missing, oh-my-pi is faked.
+    let setup = Setup::with_fakes(false, true).await;
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", "Write.", "gate: true"),
+            step_with("after", "omp", "do after", "needs: [draft]"),
+            step_with("fine", "omp", "do fine", ""),
+            step_with("no-session", "claude-code", "do it", ""),
+            step_with("no-reply", "omp", "do it FAKE_NO_REPLY", ""),
+        ])
+        .await;
+    let detail = setup
+        .wait_for(id, "the steps to settle", |detail| {
+            row(detail, "draft")["status"] == "waiting"
+                && row(detail, "fine")["status"] == "done"
+                && row(detail, "no-session")["status"] == "failed"
+                && row(detail, "no-reply")["status"] == "failed"
+        })
+        .await;
+
+    // Waiting for its gate, with a session: can be taken over.
+    assert_eq!(
+        offers(&detail, "draft"),
+        json!({
+            "status": "waiting", "waiting_for": "gate", "can_take_over": true,
+            "taken_over_at": null, "terminal": null
+        })
+    );
+    // Not waiting: nothing to wait for, nothing to take over.
+    for (step, status) in [("fine", "done"), ("after", "pending")] {
+        assert_eq!(
+            offers(&detail, step),
+            json!({
+                "status": status, "waiting_for": null, "can_take_over": false,
+                "taken_over_at": null, "terminal": null
+            }),
+            "{step}"
+        );
+    }
+    // Failed: can be taken over only when it has a session.
+    assert_eq!(
+        offers(&detail, "no-reply"),
+        json!({
+            "status": "failed", "waiting_for": null, "can_take_over": true,
+            "taken_over_at": null, "terminal": null
+        })
+    );
+    assert_eq!(
+        offers(&detail, "no-session"),
+        json!({
+            "status": "failed", "waiting_for": null, "can_take_over": false,
+            "taken_over_at": null, "terminal": null
+        })
+    );
+
+    // Once the Workflow is stopped, nothing can be taken over.
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.stopped(id).await;
+    for step in ["draft", "no-reply"] {
+        assert_eq!(row(&detail, step)["can_take_over"], false, "{step}");
+    }
+}
+
+/// `step` of a template made of `steps`, interactive.
+fn interactive_step(id: &str) -> String {
+    step_with(id, "omp", "talk", "").replace("interactive: false", "interactive: true")
+}
+
+impl Setup {
+    /// Records in the Archive, now that the engine runs (which does not
+    /// know it), a Workflow of `steps` whose step `waiting` is `waiting`
+    /// with a session, and `taken_over` when asked; returns its id.
+    fn seed_waiting(&self, steps: &[String], waiting: &str, taken_over: bool) -> i64 {
+        use vibetrace_core::execution::StepStatus;
+        let mut conn = archive::open(&self.db_path).unwrap();
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        let ids: Vec<String> = steps
+            .iter()
+            .map(|text| {
+                let line = text.lines().next().unwrap();
+                line.trim_start_matches("  - id: ").to_string()
+            })
+            .collect();
+        let id = archive::create_workflow(
+            &mut conn,
+            &archive::NewWorkflow {
+                project_id: self.project_id,
+                template_name: "flow".to_string(),
+                template_text: template_of(steps),
+                name: "seeded".to_string(),
+                cwd: "/tmp".to_string(),
+                steps: ids
+                    .iter()
+                    .map(|step_id| archive::NewWorkflowStep {
+                        step_id: step_id.clone(),
+                        source: "omp".to_string(),
+                    })
+                    .collect(),
+            },
+            now,
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            &mut conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: waiting.to_string(),
+                status: StepStatus::Waiting,
+                session_id: Some("a-session".to_string()),
+                deliverable: Some("the deliverable".to_string()),
+                failure: None,
+                workflow_ends: false,
+            },
+            now,
+        )
+        .unwrap();
+        if taken_over {
+            conn.execute(
+                "UPDATE workflow_steps SET taken_over_at = '2026-09-20T09:05:00Z'
+                 WHERE workflow_id = ?1 AND step_id = ?2",
+                rusqlite::params![id, waiting],
+            )
+            .unwrap();
+        }
+        id
+    }
+}
+
+#[tokio::test]
+async fn a_step_waiting_for_the_user_refuses_approve_and_refuse_with_409() {
+    let setup = Setup::faked().await;
+    // An interactive step waits for the user; so does a gated autonomous
+    // step once it was taken over.
+    let interactive = setup.seed_waiting(&[interactive_step("talk")], "talk", false);
+    let taken_over = setup.seed_waiting(
+        &[step_with("draft", "omp", "Write.", "gate: true")],
+        "draft",
+        true,
+    );
+
+    for (id, step) in [(interactive, "talk"), (taken_over, "draft")] {
+        let before = setup.detail(id).await;
+        let step_row = row(&before, step);
+        assert_eq!(step_row["status"], "waiting", "{step}");
+        assert_eq!(step_row["waiting_for"], "user", "{step}");
+        assert_eq!(step_row["can_take_over"], false, "{step}");
+
+        let (status, body) = setup.approve(id, step).await;
+        assert_eq!(status, StatusCode::CONFLICT, "approve {step}: {body}");
+        assert!(body.contains("user"), "approve {step}: {body}");
+        let (status, body) = setup.refuse(id, step, "comment").await;
+        assert_eq!(status, StatusCode::CONFLICT, "refuse {step}: {body}");
+        assert!(body.contains("user"), "refuse {step}: {body}");
+        // Nothing changed.
+        assert_eq!(setup.detail(id).await, before, "{step}");
+    }
+    let detail = setup.detail(taken_over).await;
+    assert_eq!(
+        at(&row(&detail, "draft")["taken_over_at"]),
+        "2026-09-20T09:05:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    );
 }

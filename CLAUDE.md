@@ -66,10 +66,17 @@ milestones and their status: `docs/roadmap.md`.
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
   status, started_at, ended_at}]`, newest first), `GET /api/workflows/{id}`
   (`{id, name, project_id, template_name, cwd, status, stop_reason,
-  started_at, ended_at, steps: [{step, status, session, deliverable,
-  failure, started_at, ended_at}]}`, steps in the frozen template's
-  order), `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
-  when the step is not `waiting`; `404` for an unknown Workflow or step),
+  started_at, ended_at, steps: [{step, status, waiting_for, can_take_over,
+  session, deliverable, failure, started_at, ended_at, taken_over_at,
+  terminal}]}`, steps in the frozen template's order; `waiting_for` is
+  `"gate" | "user" | null` (`null` unless the step is `waiting`),
+  `can_take_over` the pure rule of `vibetrace_core::execution`,
+  `taken_over_at` the date of a Takeover (the Archive's schema is v5;
+  nothing writes it yet) and `terminal` `{id, state: "running" |
+  "exited"} | null` (always `null` for now)),
+  `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
+  when the step is not `waiting` or waits for the user
+  (`waiting_for: "user"`); `404` for an unknown Workflow or step),
   `POST .../refuse` (`{comment}`: `204`; `400` for an empty comment; `409`
   and `404` as for approve) and `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
