@@ -82,7 +82,13 @@ milestones and their status: `docs/roadmap.md`.
   when the step is not `waiting` or waits for the user
   (`waiting_for: "user"`); `404` for an unknown Workflow or step),
   `POST .../refuse` (`{comment}`: `204`; `400` for an empty comment; `409`
-  and `404` as for approve) and `POST /api/workflows/{id}/stop` (`204`;
+  and `404` as for approve), `POST .../done` (`204`: the step's last
+  non-empty Reply, read after `IndexNow`, is its deliverable, the step is
+  `done`, its dependants start, then its Terminal is closed; `409` with a
+  message when the step is not waiting for the user, another done of it is
+  in progress, or it has no session, no session in the Archive or no Reply
+  (the step stays `waiting`); `404` as for approve) and
+  `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry

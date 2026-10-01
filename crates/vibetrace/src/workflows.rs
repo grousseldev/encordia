@@ -22,8 +22,13 @@
 //! memory only), follows the Terminal's session from its step events
 //! (`serve` hands their receiving end to [`Workflows::start`]) and
 //! announces every open, exit and close of a step Terminal; a Source that
-//! exits leaves the step `waiting`. Stopping a Workflow (the user's Stop, or
-//! `serve`'s shutdown) signals the process group of each running step
+//! exits leaves the step `waiting`. The user ends such a step with "Step
+//! done": a helper thread reads the last Reply of its session (the same
+//! read as for an autonomous step), the step is `done` (ending it is its
+//! approval, it has no gate), the steps that need it start, then its
+//! Terminal is closed; without a Reply the step stays `waiting`. Stopping a
+//! Workflow (the user's Stop, or `serve`'s shutdown) signals the process
+//! group of each running step
 //! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
 //! manager so no late event of a killed step starts anything, and records
 //! the stop. A Workflow the Archive holds as in progress when the manager
@@ -38,7 +43,7 @@
 
 pub(crate) mod args;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -169,6 +174,21 @@ pub enum StopOutcome {
     NotRunning,
 }
 
+/// What ending an interactive step ("Step done") did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoneOutcome {
+    /// The step is `done`, its dependants started, its Terminal closed.
+    Done,
+    /// The step is not `waiting` for the user (not interactive, not
+    /// waiting, or its Workflow is over): nothing changed.
+    NotWaiting,
+    /// The end of that step is already being read: nothing changed.
+    InProgress,
+    /// The step has no deliverable to hand on yet and goes on waiting: why
+    /// (no session, session not in the Archive, no Reply).
+    NoDeliverable(String),
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
@@ -219,6 +239,20 @@ enum Request {
     Shutdown { reply: oneshot::Sender<()> },
     /// From a step Terminal (through [`Terminals`]): what happened to it.
     StepEvent(StepEvent),
+    /// From the API: the user ends a step waiting for them.
+    StepDone {
+        workflow_id: i64,
+        step_id: String,
+        reply: oneshot::Sender<DoneOutcome>,
+    },
+    /// From a helper thread: what reading the session of a step the user
+    /// ends gave, with the API's `reply` to answer once it is handled.
+    DoneRead {
+        workflow_id: i64,
+        step_id: String,
+        result: std::result::Result<Deliverable, String>,
+        reply: oneshot::Sender<DoneOutcome>,
+    },
 }
 
 /// The handle on the Workflows: cheap to clone, every method talks to the
@@ -341,6 +375,23 @@ impl Workflows {
             let _ = answer.await;
         }
     }
+
+    /// Ends the interactive step `step_id`, `waiting` for the user ("Step
+    /// done"): reads the last Reply of its session, now, as its
+    /// deliverable. The step is `done`, the steps that need it start, then
+    /// its Terminal is closed. Returns once that is done, or why it was
+    /// not.
+    pub async fn step_done(&self, workflow_id: i64, step_id: &str) -> Result<DoneOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::StepDone {
+                workflow_id,
+                step_id: step_id.to_string(),
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
 }
 
 fn manager_gone() -> anyhow::Error {
@@ -371,6 +422,9 @@ struct ActiveWorkflow {
     /// The id of the open Terminal of each interactive step, by step id.
     /// Kept in memory only: a Terminal does not survive a restart either.
     terminals: HashMap<String, String>,
+    /// The steps the user is ending, whose session is being read, by step
+    /// id: a second "Step done" waits for the first.
+    ending: HashSet<String>,
 }
 
 impl ActiveWorkflow {
@@ -465,6 +519,19 @@ impl Manager {
                     let _ = reply.send(());
                 }
                 Request::StepEvent(event) => self.step_event(event),
+                Request::StepDone {
+                    workflow_id,
+                    step_id,
+                    reply,
+                } => self.step_done(workflow_id, step_id, reply),
+                Request::DoneRead {
+                    workflow_id,
+                    step_id,
+                    result,
+                    reply,
+                } => {
+                    let _ = reply.send(self.done_read(workflow_id, &step_id, result));
+                }
             }
         }
     }
@@ -547,6 +614,7 @@ impl Manager {
                 replies: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
+                ending: HashSet::new(),
             },
         );
         self.start_ready_steps(workflow_id);
@@ -943,6 +1011,116 @@ impl Manager {
             Err(reason) => self.fail(workflow_id, step_id, &reason),
         }
         GateOutcome::Decided
+    }
+
+    /// Whether the step is `waiting` for the user's own words in its
+    /// Terminal (an interactive step): "Step done" applies to it.
+    fn is_waiting_for_user(&self, workflow_id: i64, step_id: &str) -> bool {
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active.index_of(step_id).is_some_and(|index| {
+                let step = &active.steps[index];
+                execution::waiting_for(step, active.statuses[index], false)
+                    == Some(WaitingFor::User)
+            })
+        })
+    }
+
+    /// The user ends a step waiting for them: its session is read on a
+    /// helper thread (as a step that exited is), which answers with
+    /// [`Request::DoneRead`]. A step whose end is already being read, or
+    /// that has no session yet, is not touched.
+    fn step_done(
+        &mut self,
+        workflow_id: i64,
+        step_id: String,
+        reply: oneshot::Sender<DoneOutcome>,
+    ) {
+        if !self.is_waiting_for_user(workflow_id, &step_id) {
+            let _ = reply.send(DoneOutcome::NotWaiting);
+            return;
+        }
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("a step waiting for the user has its Workflow");
+        if active.ending.contains(&step_id) {
+            let _ = reply.send(DoneOutcome::InProgress);
+            return;
+        }
+        let Some(session_id) = active.sessions.get(&step_id).cloned() else {
+            let _ = reply.send(DoneOutcome::NoDeliverable(
+                "the step has no session yet: its Source has not named it".to_string(),
+            ));
+            return;
+        };
+        active.ending.insert(step_id.clone());
+        let adapter =
+            source_of(active.steps[active.index_of(&step_id).expect("a known step")].source)
+                .adapter();
+        let requests = self.requests.clone();
+        let writer = self.writer.clone();
+        let db_path = self.db_path.clone();
+        let delay = self.config.index_delay;
+        thread::spawn(move || {
+            // Every Reply counts: the user ended the step, not a resume.
+            let result = read_deliverable(&db_path, &writer, adapter, (&session_id, 0), delay);
+            let _ = requests.send(Request::DoneRead {
+                workflow_id,
+                step_id,
+                result,
+                reply,
+            });
+        });
+    }
+
+    /// The session of the step the user ends was read. With a Reply the
+    /// step is `done` (its end is its approval), the steps that need it
+    /// start, then its Terminal is closed, if it still has one. Without
+    /// one the step stays `waiting`; so it does when it was stopped
+    /// meanwhile, which `done` never undoes.
+    fn done_read(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        result: std::result::Result<Deliverable, String>,
+    ) -> DoneOutcome {
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.ending.remove(step_id);
+        }
+        if !self.is_waiting_for_user(workflow_id, step_id) {
+            return DoneOutcome::NotWaiting;
+        }
+        let Deliverable { text, replies } = match result {
+            Ok(deliverable) => deliverable,
+            Err(reason) => return DoneOutcome::NoDeliverable(reason),
+        };
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("a step waiting for the user has its Workflow");
+        let project_id = active.project_id;
+        // Forgotten here, so the Terminal's own `Closed` event is stale and
+        // the announce below is the only one.
+        let terminal = active.terminals.remove(step_id);
+        active
+            .deliverables
+            .insert(step_id.to_string(), text.clone());
+        active.replies.insert(step_id.to_string(), replies);
+        self.set_status(
+            workflow_id,
+            step_id,
+            StepStatus::Done,
+            Change {
+                deliverable: Some(text),
+                ..Change::default()
+            },
+        );
+        self.start_ready_steps(workflow_id);
+        if let Some(terminal_id) = terminal {
+            self.terminals.close_blocking(&terminal_id);
+        }
+        self.announce(workflow_id, project_id);
+        DoneOutcome::Done
     }
 
     fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {

@@ -306,7 +306,15 @@ apply to it. If the Source's process ends (you quit it, it crashes), the
 step stays `waiting` and its Terminal reads `exited` until it is closed. A
 Terminal that cannot start (program not in the `PATH` of `serve`, directory
 gone) fails the step with that reason. Its session is the step's session,
-not a Session you launched. Ending the step is not available yet.
+not a Session you launched. **Step done** ends the step: vibetrace reads the
+last Reply of its session as of that click (it asks the writer to index the
+Source first, so the Reply you just saw is the one handed on; it cannot
+know whether the agent is still answering, in which case the previous Reply
+is), the step is `done` (ending it is its approval: no gate), the steps that
+need it start, then its Terminal is closed. It works whether the Terminal
+is running, exited or already closed. Without a Reply (yet) it answers `409`
+and the step stays `waiting`: keep talking to the agent. The web UI has no
+button for it yet.
 
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
@@ -966,6 +974,16 @@ answers `403`, a missing or wrong token `401`):
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
   trimming); `409` as for approve; `404` for an unknown
+  Workflow or step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: ends a step
+  waiting for the user ("Step done"): the last non-empty Reply of its
+  session, read from the Archive after indexing its Source now, is its
+  deliverable; the step is `done`, the steps that need it start (their
+  prompt holds that Reply), then its Terminal is closed. `204`; `409` with
+  a plain-text message when the step is not waiting for the user, when
+  another "Step done" of it is in progress, or when it has no deliverable
+  yet (its Source has not named its session, the session is not in the
+  Archive, it has no Reply): the step stays `waiting`; `404` for an unknown
   Workflow or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes are

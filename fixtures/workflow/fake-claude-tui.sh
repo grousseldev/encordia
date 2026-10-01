@@ -13,7 +13,9 @@
 # needs that file to exist. Either way it writes its state file
 # ($FAKE_STATE/<pid>.json, naming the session), then reads what is typed
 # until it is killed or the terminal closes (read_commands in common.sh:
-# `exit <code>`, `reply <text>`, `session`).
+# `exit <code>`, `reply <text>`, `session`). Markers in the first line of the
+# prompt: FAKE_NO_FILE (a new session writes no session file), FAKE_NO_REPLY
+# (its file holds the user turn only). It records its pid (record_pid).
 FAKE_NAME=fake-claude-tui
 . "$(dirname "$0")/common.sh"
 
@@ -91,9 +93,13 @@ if [ "$session_flag" = --resume ]; then
   [ -f "$file" ] || fail "no session to resume: $session_id"
   n=$(wc -l <"$file" | tr -d ' ')
 else
-  add_user "$prompt"
-  add_reply "$(reply_text)"
+  # FAKE_NO_FILE: no session file at all; FAKE_NO_REPLY: only the user turn.
+  if ! has_marker FAKE_NO_FILE; then
+    add_user "$prompt"
+    has_marker FAKE_NO_REPLY || add_reply "$(reply_text)"
+  fi
 fi
+record_pid
 write_state
 echo "fake-claude-tui: ready"
 

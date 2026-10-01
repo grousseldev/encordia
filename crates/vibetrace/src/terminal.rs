@@ -562,6 +562,18 @@ impl Terminals {
         sent.is_ok() && answer.await.unwrap_or(false)
     }
 
+    /// [`Terminals::close`] for a thread that is not async (the Workflow
+    /// engine's manager). Never call it from async code: it blocks the
+    /// thread.
+    pub fn close_blocking(&self, terminal_id: &str) -> bool {
+        let (reply, answer) = oneshot::channel();
+        let sent = self.requests.send(Request::Close {
+            terminal_id: terminal_id.to_string(),
+            reply,
+        });
+        sent.is_ok() && answer.blocking_recv().unwrap_or(false)
+    }
+
     /// Closes every Terminal like [`Terminals::close`], but returns only
     /// once every Source is gone (at most [`CLOSE_GRACE`]), so the process
     /// may exit right after without leaving one behind.

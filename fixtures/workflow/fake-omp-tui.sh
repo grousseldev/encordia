@@ -13,7 +13,9 @@
 # exist. Either way it writes its state file ($FAKE_STATE/<tty>, the
 # working directory then the session file), then reads what is typed until
 # it is killed or the terminal closes (read_commands in common.sh: `exit
-# <code>`, `reply <text>`, `session`).
+# <code>`, `reply <text>`, `session`). Markers in the first line of the
+# prompt: FAKE_NO_REPLY (the file holds the user turn only), FAKE_NO_STATE
+# (no state file at first). It records its pid (record_pid).
 FAKE_NAME=fake-omp-tui
 . "$(dirname "$0")/common.sh"
 
@@ -101,9 +103,13 @@ if [ -n "$resume_id" ]; then
 else
   new_file "01fa0000-0000-7000-8000-$(printf '%012d' $$)"
   add_user "$prompt"
-  add_reply "$(reply_text)"
+  # FAKE_NO_REPLY: only the user turn.
+  has_marker FAKE_NO_REPLY || add_reply "$(reply_text)"
 fi
-write_state
+record_pid
+# FAKE_NO_STATE: no state file yet, so the session is not known (it is once
+# the user types `session`).
+has_marker FAKE_NO_STATE || write_state
 echo "fake-omp-tui: ready"
 
 read_commands
