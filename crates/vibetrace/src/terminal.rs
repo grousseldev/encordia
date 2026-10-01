@@ -629,7 +629,9 @@ impl Terminals {
     /// session of a running one (the check and the start are one step of
     /// the manager thread, so two resumes never start it twice). A new
     /// Terminal is answered once its session is recorded as a Launched
-    /// session.
+    /// session; the resume of a Workflow step (`request.step`) records
+    /// none and closes the exited Terminals of that step, once the new one
+    /// started.
     pub async fn resume(
         &self,
         request: ResumeRequest,
@@ -640,6 +642,25 @@ impl Terminals {
             .map_err(|_| manager_gone())?;
         let opened = answer.await.map_err(|_| manager_gone())??;
         let opened = opened.once_recorded().await;
+        Ok(Resumed {
+            terminal_id: opened.terminal_id,
+            already_running: opened.already_running,
+        })
+    }
+
+    /// [`Terminals::resume`] for a thread that is not async (the Workflow
+    /// engine's manager), for the Terminal of a step. A step Terminal
+    /// records no Launched session, so there is nothing to wait for. Never
+    /// call it from async code: it blocks the thread.
+    pub fn resume_blocking(
+        &self,
+        request: ResumeRequest,
+    ) -> std::result::Result<Resumed, LaunchError> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Resume { request, reply })
+            .map_err(|_| manager_gone())?;
+        let opened = answer.blocking_recv().map_err(|_| manager_gone())??;
         Ok(Resumed {
             terminal_id: opened.terminal_id,
             already_running: opened.already_running,
@@ -970,7 +991,20 @@ impl Manager {
             model: request.model,
             name: request.name,
         };
-        self.spawn(
+        // The exited Terminals the step left behind, closed once its new
+        // one runs (a resume that cannot start leaves them).
+        let left_behind: Vec<String> = match &request.step {
+            Some(resume) => self
+                .terminals
+                .iter()
+                .filter(|(_, terminal)| {
+                    terminal.exit.is_some() && terminal.step.as_ref() == Some(&resume.link)
+                })
+                .map(|(terminal_id, _)| terminal_id.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        let opened = self.spawn(
             request.project_id,
             request.source,
             request.cwd,
@@ -978,7 +1012,11 @@ impl Manager {
             Some(request.session_id),
             labels,
             request.step.map(|resume| resume.link),
-        )
+        )?;
+        for terminal_id in left_behind {
+            self.close(&terminal_id);
+        }
+        Ok(opened)
     }
 
     /// Starts the Source's program with `args` as the direct child of a new

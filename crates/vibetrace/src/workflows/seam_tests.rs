@@ -3049,3 +3049,394 @@ async fn step_done_sends_a_workflow_change_event_for_the_step_and_one_for_the_cl
     .await;
     assert!(more.is_err(), "unexpected event {more:?}");
 }
+
+// --- Reopen terminal (ticket #116): resumes the session of a step waiting
+// for the user, and the step follows a `/clear`.
+
+impl Setup {
+    /// `POST /api/workflows/{id}/steps/{step}/reopen`.
+    async fn reopen(&self, id: i64, step: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/reopen"),
+            None,
+        )
+        .await
+    }
+
+    /// The Workflow once step `step` has Terminal `terminal_id`, running.
+    async fn running_in(&self, id: i64, step: &str, terminal_id: &str) -> Value {
+        self.wait_for(id, "the step's Terminal to run", |detail| {
+            let terminal = &row(detail, step)["terminal"];
+            terminal["id"] == terminal_id && terminal["state"] == "running"
+        })
+        .await
+    }
+
+    /// Types `exit 0` into the step's Terminal and waits until it shows as
+    /// exited. The Source wrote its session before, as a resume needs it.
+    async fn exit_source(&self, id: i64, step: &str, source: &str) -> String {
+        let detail = self.waiting_with_terminal(id, step).await;
+        self.replies(source, &session_id(&detail, step), 1).await;
+        let terminal_id = terminal_id(&detail, step);
+        self.type_line(&terminal_id, "exit 0");
+        self.wait_for(id, "the Terminal to be exited", |detail| {
+            row(detail, step)["terminal"]["state"] == "exited"
+        })
+        .await;
+        terminal_id
+    }
+}
+
+/// The flags a resumed `talk` step (`permissions: edits`) must have been
+/// started with, as the fake echoes them.
+fn resume_flags(source: &str, session: &str) -> String {
+    if source == "omp" {
+        format!("args: --resume={session} --model m-talk --thinking low --approval-mode write")
+    } else {
+        format!(
+            "args: --resume {session} --model m-talk --effort low --permission-mode acceptEdits"
+        )
+    }
+}
+
+#[tokio::test]
+async fn reopen_resumes_the_same_session_with_the_steps_flags_and_no_prompt_and_a_second_one_starts_nothing()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step(
+                "talk",
+                source,
+                "Talk it over.",
+                "permissions: edits",
+            )])
+            .await;
+        let first = setup.exit_source(id, "talk", source).await;
+        let session = session_id(&setup.detail(id).await, "talk");
+
+        let (status, body) = setup.reopen(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        assert_ne!(reopened, first, "{source}");
+        let detail = setup.running_in(id, "talk", &reopened).await;
+        let talk = row(&detail, "talk");
+        assert_eq!(talk["status"], "waiting", "{source}");
+        assert_eq!(talk["waiting_for"], "user", "{source}");
+        assert_eq!(session_id(&detail, "talk"), session, "{source}");
+        assert_eq!(detail["status"], "waiting", "{source}");
+        // The exited Terminal left behind is closed: one Terminal remains,
+        // running the same session.
+        let (status, _) = setup.get(&format!("/api/terminals/{first}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{source}");
+        let (_, terminals) = setup.get("/api/terminals").await;
+        assert_eq!(terminals.as_array().unwrap().len(), 1, "{source}");
+        let terminal = setup.terminal(&reopened).await;
+        assert_eq!(terminal["current_session"], session.as_str(), "{source}");
+        assert_eq!(
+            terminal["workflow"],
+            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            "{source}"
+        );
+
+        // The resumed Source got the step's flags and no prompt (the fake
+        // refuses a resume that has one).
+        setup.type_line(&reopened, "args");
+        let replies = setup.replies(source, &session, 2).await;
+        assert_eq!(
+            replies.last().unwrap(),
+            &resume_flags(source, &session),
+            "{source}"
+        );
+
+        // Reopen again while the Source runs: the same Terminal, nothing
+        // started (two fakes ever ran: the first and the resume).
+        let (status, body) = setup.reopen(id, "talk").await;
+        assert_eq!(status, StatusCode::OK, "{source}: {body}");
+        assert_eq!(json_of(&body)["terminal_id"], reopened.as_str(), "{source}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(setup.hung_pids().len(), 2, "{source}");
+        let (_, terminals) = setup.get("/api/terminals").await;
+        assert_eq!(terminals.as_array().unwrap().len(), 1, "{source}");
+        assert_eq!(
+            row(&setup.detail(id).await, "talk")["terminal"]["id"],
+            reopened.as_str(),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reopen_after_the_terminal_was_closed_starts_a_new_one_announces_it_and_step_done_works() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step("talk", source, "Talk it over.", "permissions: edits"),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let session = session_id(&detail, "talk");
+        setup.replies(source, &session, 1).await;
+        let first = terminal_id(&detail, "talk");
+        setup.close_terminal(&first).await;
+        setup
+            .wait_for(id, "the Terminal to be closed", |detail| {
+                row(detail, "talk")["terminal"].is_null()
+            })
+            .await;
+        let mut events = setup.events().await;
+
+        let (status, body) = setup.reopen(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        let change = json!({ "workflow_id": id, "project_id": setup.project_id });
+        assert_eq!(next_workflow_change(&mut events).await, change, "{source}");
+        setup.running_in(id, "talk", &reopened).await;
+
+        // The user talks on in the reopened Terminal and ends the step.
+        setup.type_line(&reopened, "reply the plan after the reopen");
+        setup.session_file_holds("the plan after the reopen").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(
+            deliverable(&detail, "talk"),
+            "the plan after the reopen",
+            "{source}"
+        );
+        assert!(
+            deliverable(&detail, "last").contains("### talk\n\nthe plan after the reopen"),
+            "{source}"
+        );
+        setup
+            .wait_for(id, "the Terminal to be closed", |detail| {
+                row(detail, "talk")["terminal"].is_null()
+            })
+            .await;
+        assert_eq!(setup.get("/api/terminals").await.1, json!([]), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn reopen_of_a_step_that_does_not_wait_for_the_user_answers_409() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("gated", "omp", "do gated", "gate: true"),
+            step_with("after", "omp", "do after", "needs: [gated]"),
+            tui_step("talk", "claude-code", "Talk it over.", ""),
+        ])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    setup.waiting(id, "gated").await;
+    setup
+        .replies("claude-code", &session_id(&detail, "talk"), 1)
+        .await;
+
+    // Waiting for its gate, pending.
+    for step in ["gated", "after"] {
+        let before = setup.detail(id).await;
+        let (status, body) = setup.reopen(id, step).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{step}: {body}");
+        assert!(body.contains("waiting for the user"), "{step}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{step}");
+    }
+
+    // Done, then stopped.
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("waiting for the user"), "{body}");
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.reopen(id, "gated").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(setup.get("/api/terminals").await.1, json!([]));
+}
+
+#[tokio::test]
+async fn reopen_before_the_source_named_its_session_answers_409() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "omp", "FAKE_NO_STATE talk", "")])
+        .await;
+    let detail = setup
+        .wait_for(id, "the step to wait with a Terminal", |detail| {
+            row(detail, "talk")["terminal"].is_object()
+        })
+        .await;
+    assert_eq!(row(&detail, "talk")["session"], Value::Null);
+
+    let (status, body) = setup.reopen(id, "talk").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("session"), "{body}");
+    assert_eq!(
+        row(&setup.detail(id).await, "talk")["terminal"]["id"],
+        terminal_id(&detail, "talk").as_str()
+    );
+}
+
+#[tokio::test]
+async fn reopen_answers_422_for_a_program_that_is_gone_or_a_directory_that_is_gone_and_keeps_the_exited_terminal()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "omp", "Talk it over.", "")])
+        .await;
+    let first = setup.exit_source(id, "talk", "omp").await;
+
+    // The directory goes first, then the program.
+    let hidden = setup.repo.with_file_name("repo-away");
+    std::fs::rename(&setup.repo, &hidden).unwrap();
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("does not exist"), "{body}");
+    std::fs::rename(&hidden, &setup.repo).unwrap();
+
+    let program = setup.db_path.parent().unwrap().join("bin/omp-tui");
+    std::fs::remove_file(&program).unwrap();
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("not found"), "{body}");
+
+    // Nothing changed: the step still waits, its exited Terminal is there.
+    let detail = setup.detail(id).await;
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["status"], "waiting");
+    assert_eq!(talk["terminal"]["id"], first.as_str());
+    assert_eq!(talk["terminal"]["state"], "exited");
+    assert_eq!(detail["status"], "waiting");
+}
+
+#[tokio::test]
+async fn reopen_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "Talk it over.", "")])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+
+    for (workflow, step) in [("9999", "talk"), ("abc", "talk"), ("-1", "talk")] {
+        let (status, body) = setup
+            .send(
+                "POST",
+                &format!("/api/workflows/{workflow}/steps/{step}/reopen"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{workflow}: {body}");
+    }
+    let (status, body) = setup.reopen(id, "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(
+        setup
+            .get("/api/terminals")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn after_a_clear_the_step_follows_the_new_session_announces_it_and_step_done_reads_that_one()
+{
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step("talk", source, "Talk it over.", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+        let first = session_id(&detail, "talk");
+        setup.replies(source, &first, 1).await;
+        let mut events = setup.events().await;
+
+        // What `/clear` does: the Source goes on in a new session.
+        setup.type_line(&terminal_id, "session");
+
+        let change = json!({ "workflow_id": id, "project_id": setup.project_id });
+        assert_eq!(next_workflow_change(&mut events).await, change, "{source}");
+        let detail = setup
+            .wait_for(id, "the step to follow the new session", |detail| {
+                session_id_of(detail, "talk").is_some_and(|session| session != first)
+            })
+            .await;
+        let second = session_id(&detail, "talk");
+        setup.replies(source, &second, 1).await;
+
+        let (status, body) = setup.done(id, "talk").await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(
+            deliverable(&detail, "talk"),
+            format!("new session {second}"),
+            "{source}"
+        );
+        // Only the new session is linked to the step.
+        let (_, old) = setup.get(&format!("/api/sessions/{source}/{first}")).await;
+        assert_eq!(old["workflow"], Value::Null, "{source}");
+        let (_, new) = setup.get(&format!("/api/sessions/{source}/{second}")).await;
+        assert_eq!(
+            new["workflow"],
+            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reopen_after_a_clear_resumes_the_new_session() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step(
+                "talk",
+                source,
+                "Talk it over.",
+                "permissions: edits",
+            )])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let first = session_id(&detail, "talk");
+        setup.type_line(&terminal_id(&detail, "talk"), "session");
+        let detail = setup
+            .wait_for(id, "the step to follow the new session", |detail| {
+                session_id_of(detail, "talk").is_some_and(|session| session != first)
+            })
+            .await;
+        let second = session_id(&detail, "talk");
+        setup.exit_source(id, "talk", source).await;
+
+        let (status, body) = setup.reopen(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.running_in(id, "talk", &reopened).await;
+        setup.type_line(&reopened, "args");
+        let replies = setup.replies(source, &second, 2).await;
+        assert_eq!(
+            replies.last().unwrap(),
+            &resume_flags(source, &second),
+            "{source}"
+        );
+        assert_eq!(session_id(&setup.detail(id).await, "talk"), second);
+    }
+}
+
+/// The `session_id` of step `id`, `None` before it has one.
+fn session_id_of(detail: &Value, id: &str) -> Option<String> {
+    row(detail, id)["session"]["session_id"]
+        .as_str()
+        .map(str::to_string)
+}

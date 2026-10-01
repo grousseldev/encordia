@@ -135,6 +135,10 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/done",
             post(done_step),
         )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/reopen",
+            post(reopen_step),
+        )
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -1718,6 +1722,46 @@ async fn done_step(
         Ok(workflows::DoneOutcome::NoDeliverable(reason)) => {
             (StatusCode::CONFLICT, reason).into_response()
         }
+        Err(err) => internal_error(err),
+    }
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: the user
+/// reopens the Terminal of a step waiting for them (its Terminal was
+/// closed, or its Source exited): the session the step follows is resumed
+/// with the step's flags and no prompt. `201 {terminal_id}` for the new
+/// Terminal (an exited one the step left behind is closed); `200
+/// {terminal_id}` with the Terminal that still runs the session, nothing
+/// started; `409` with a message when the step is not waiting for the user
+/// or has no session yet; `422` when the program is not on `serve`'s
+/// `PATH` or the directory is gone; `500` when the PTY or the process
+/// cannot be created; `404` for an unknown Workflow or step.
+async fn reopen_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+        Ok((id, _)) => id,
+        Err(response) => return *response,
+    };
+    let opened =
+        |status, terminal_id| (status, Json(LaunchedTerminal { terminal_id })).into_response();
+    match state.workflows.reopen(id, &step_id).await {
+        Ok(workflows::ReopenOutcome::Opened(terminal_id)) => {
+            opened(StatusCode::CREATED, terminal_id)
+        }
+        Ok(workflows::ReopenOutcome::AlreadyRunning(terminal_id)) => {
+            opened(StatusCode::OK, terminal_id)
+        }
+        Ok(workflows::ReopenOutcome::NotWaiting) => {
+            (StatusCode::CONFLICT, "the step is not waiting for the user").into_response()
+        }
+        Ok(workflows::ReopenOutcome::NoSession) => (
+            StatusCode::CONFLICT,
+            "the step has no session yet: its Source has not named it",
+        )
+            .into_response(),
+        Ok(workflows::ReopenOutcome::Failed(err)) => launch_error_response(err),
         Err(err) => internal_error(err),
     }
 }
@@ -4444,7 +4488,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 23] = [
+    const API_ROUTES: [(&str, &str); 24] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4467,6 +4511,7 @@ mod tests {
         ("POST", "/api/workflows/1/steps/some-step/approve"),
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
         ("POST", "/api/workflows/1/steps/some-step/done"),
+        ("POST", "/api/workflows/1/steps/some-step/reopen"),
         ("POST", "/api/workflows/1/stop"),
     ];
 

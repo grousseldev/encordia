@@ -26,7 +26,12 @@
 //! done": a helper thread reads the last Reply of its session (the same
 //! read as for an autonomous step), the step is `done` (ending it is its
 //! approval, it has no gate), the steps that need it start, then its
-//! Terminal is closed; without a Reply the step stays `waiting`. Stopping a
+//! Terminal is closed; without a Reply the step stays `waiting`. A step
+//! whose Terminal is gone or whose Source exited can be reopened: its
+//! session is resumed in a new Terminal with the step's flags and no prompt
+//! (a Terminal that still runs it is handed back instead). After a `/clear`
+//! the Terminal runs a new session: the step follows it, so "Step done"
+//! reads that conversation and a reopen resumes it. Stopping a
 //! Workflow (the user's Stop, or `serve`'s shutdown) signals the process
 //! group of each running step
 //! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
@@ -68,8 +73,8 @@ use crate::archive::{
 };
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
-    LaunchError, StepEvent, StepEventKind, StepLaunch, StepLink, Terminals, find_program,
-    new_session_id,
+    LaunchError, ResumeRequest, StepEvent, StepEventKind, StepLaunch, StepLink, StepResume,
+    Terminals, find_program, new_session_id,
 };
 use crate::writer::WriterRequest;
 
@@ -189,6 +194,24 @@ pub enum DoneOutcome {
     NoDeliverable(String),
 }
 
+/// What reopening the Terminal of an interactive step did.
+#[derive(Debug)]
+pub enum ReopenOutcome {
+    /// A new Terminal resumes the step's session: its id.
+    Opened(String),
+    /// The Source still runs the step's session in a Terminal: its id,
+    /// nothing was started.
+    AlreadyRunning(String),
+    /// The step is not `waiting` for the user: nothing changed.
+    NotWaiting,
+    /// The step has no session to resume yet (its Source has not named
+    /// it): nothing changed.
+    NoSession,
+    /// The Terminal could not start (program not found, directory gone,
+    /// PTY): nothing changed.
+    Failed(LaunchError),
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
@@ -252,6 +275,13 @@ enum Request {
         step_id: String,
         result: std::result::Result<Deliverable, String>,
         reply: oneshot::Sender<DoneOutcome>,
+    },
+    /// From the API: the user reopens the Terminal of a step waiting for
+    /// them.
+    Reopen {
+        workflow_id: i64,
+        step_id: String,
+        reply: oneshot::Sender<ReopenOutcome>,
     },
 }
 
@@ -385,6 +415,22 @@ impl Workflows {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::StepDone {
+                workflow_id,
+                step_id: step_id.to_string(),
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
+
+    /// Reopens the Terminal of the interactive step `step_id`, `waiting`
+    /// for the user: its session is resumed with the step's flags and no
+    /// prompt in a new Terminal, unless a Terminal still runs it (then
+    /// that one is the answer and nothing starts).
+    pub async fn reopen(&self, workflow_id: i64, step_id: &str) -> Result<ReopenOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Reopen {
                 workflow_id,
                 step_id: step_id.to_string(),
                 reply,
@@ -531,6 +577,13 @@ impl Manager {
                     reply,
                 } => {
                     let _ = reply.send(self.done_read(workflow_id, &step_id, result));
+                }
+                Request::Reopen {
+                    workflow_id,
+                    step_id,
+                    reply,
+                } => {
+                    let _ = reply.send(self.reopen(workflow_id, &step_id));
                 }
             }
         }
@@ -1121,6 +1174,57 @@ impl Manager {
         }
         self.announce(workflow_id, project_id);
         DoneOutcome::Done
+    }
+
+    /// The user reopens the Terminal of a step waiting for them: the
+    /// session the step follows is resumed with the step's flags and no
+    /// prompt in a new Terminal, which the step then has; its exited
+    /// Terminal, if any, is closed ([`Terminals::resume_blocking`]). A
+    /// Terminal that still runs the session is the answer and nothing
+    /// starts. The step stays `waiting`; the new Terminal is announced.
+    fn reopen(&mut self, workflow_id: i64, step_id: &str) -> ReopenOutcome {
+        if !self.is_waiting_for_user(workflow_id, step_id) {
+            return ReopenOutcome::NotWaiting;
+        }
+        let active = &self.active[&workflow_id];
+        let Some(session_id) = active.sessions.get(step_id).cloned() else {
+            return ReopenOutcome::NoSession;
+        };
+        let step = active.steps[active.index_of(step_id).expect("a known step")].clone();
+        let request = ResumeRequest {
+            project_id: active.project_id,
+            source: source_of(step.source),
+            cwd: active.cwd.clone(),
+            session_id,
+            model: None,
+            name: None,
+            step: Some(StepResume {
+                link: StepLink {
+                    workflow_id,
+                    workflow_name: active.name.clone(),
+                    step_id: step_id.to_string(),
+                },
+                step,
+            }),
+        };
+        let project_id = active.project_id;
+        match self.terminals.resume_blocking(request) {
+            Ok(resumed) if resumed.already_running => {
+                ReopenOutcome::AlreadyRunning(resumed.terminal_id)
+            }
+            Ok(resumed) => {
+                // The events of the Terminal that was closed, still queued,
+                // are stale from now on.
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active
+                        .terminals
+                        .insert(step_id.to_string(), resumed.terminal_id.clone());
+                }
+                self.announce(workflow_id, project_id);
+                ReopenOutcome::Opened(resumed.terminal_id)
+            }
+            Err(err) => ReopenOutcome::Failed(err),
+        }
     }
 
     fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {
