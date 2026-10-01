@@ -164,7 +164,7 @@ steps:                          # required, not empty, in the order you want the
     effort: high                # low | medium | high | xhigh | max
     skills: [grilling]          # optional: skills the repository has
     interactive: true           # required: waits for the user, or runs alone
-    gate: true                  # optional, false by default: the user approves the deliverable
+    # no `gate` here: an interactive step has none, ending it approves it
     prompt: |                   # required: the step's initial prompt
       Grill the maintainer on the feature idea…
     deliverable: |              # optional: what the step hands over to the next ones
@@ -175,6 +175,7 @@ steps:                          # required, not empty, in the order you want the
     model: claude-opus-5-5
     effort: high
     interactive: false
+    gate: true                  # optional, false by default: the user approves the deliverable (autonomous steps only)
     prompt: Write the spec as a GitHub issue.
     deliverable: The spec issue number.
   - id: tickets
@@ -230,10 +231,11 @@ unquoted number is not text: write `id: "12"`, since YAML would read
 unknown `source` or `effort` (the message lists the accepted values), a
 malformed or duplicate step id or template name, a duplicate entry in
 `needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each`
-step not listed in its own `needs`, a dependency cycle (the steps in it are
-named), a skill the repository does not have, an unsupported `version`
-(reported alone) and a YAML syntax error. Nothing checks that a model
-exists.
+step not listed in its own `needs`, a `gate: true` on an `interactive` step
+(ending an interactive step approves it, so it has no gate), a dependency
+cycle (the steps in it are named), a skill the repository does not have, an
+unsupported `version` (reported alone) and a YAML syntax error. Nothing
+checks that a model exists.
 
 **`vibetrace template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:

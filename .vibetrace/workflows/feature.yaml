@@ -24,7 +24,6 @@ steps:
     effort: high
     skills: [grilling, domain-modeling]
     interactive: true
-    gate: true
     prompt: |
       Grill the maintainer on the feature idea, then record what you learn.
       Read docs/besoin-fonctionnel.md, docs/architecture.md and
@@ -61,7 +60,6 @@ steps:
     effort: high
     skills: [to-tickets]
     interactive: true
-    gate: true
     prompt: |
       Split the spec issue into tickets, following the to-tickets skill. Each
       ticket must keep cargo fmt, clippy and the tests green on its own.
@@ -112,7 +110,6 @@ steps:
     effort: high
     skills: [code-review]
     interactive: true
-    gate: true
     prompt: |
       Review the work of the whole branch against main, with the spec issue
       as the spec source, following the code-review skill. Present both

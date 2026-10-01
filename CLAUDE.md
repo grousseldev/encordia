@@ -96,6 +96,8 @@ milestones and their status: `docs/roadmap.md`.
   `.agents/skills/` and `.claude/skills/` there); with `<file>`, only that
   file (its stem is its name). Exit status: non-zero when any template is
   invalid, when `<file>` does not exist or when no template is found.
+  A `gate: true` on an `interactive` step is an error on the `gate` line:
+  ending an interactive step approves it (ADR 0009), so it has no gate.
   `cargo test` checks this repository's `.vibetrace/workflows/feature.yaml`.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`

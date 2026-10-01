@@ -2626,7 +2626,7 @@ mod tests {
         ),
         (
             "a.yaml",
-            "version: 1\ndescription: Two steps\nsteps:\n  - id: one\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    prompt: Do it.\n  - id: two\n    needs: [one]\n    source: claude-code\n    model: m2\n    effort: xhigh\n    interactive: true\n    gate: true\n    skills: [grilling]\n    for_each: one\n    permissions: all\n    deliverables_from: []\n    prompt: Do more.\n    deliverable: Done.\n",
+            "version: 1\ndescription: Two steps\nsteps:\n  - id: one\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Do it.\n  - id: two\n    needs: [one]\n    source: claude-code\n    model: m2\n    effort: xhigh\n    interactive: true\n    skills: [grilling]\n    for_each: one\n    permissions: all\n    deliverables_from: []\n    prompt: Do more.\n    deliverable: Done.\n",
         ),
         (
             "a-b.yaml",
@@ -2744,13 +2744,13 @@ mod tests {
                 "steps": [
                     {
                         "id": "one", "source": "omp", "model": "m1", "effort": "low",
-                        "interactive": false, "gate": false, "skills": [], "needs": [],
+                        "interactive": false, "gate": true, "skills": [], "needs": [],
                         "for_each": null, "prompt": "Do it.", "deliverable": null,
                         "permissions": "default", "deliverables_from": [],
                     },
                     {
                         "id": "two", "source": "claude-code", "model": "m2", "effort": "xhigh",
-                        "interactive": true, "gate": true, "skills": ["grilling"],
+                        "interactive": true, "gate": false, "skills": ["grilling"],
                         "needs": ["one"], "for_each": "one", "prompt": "Do more.",
                         "deliverable": "Done.", "permissions": "all",
                         "deliverables_from": [],
@@ -2772,6 +2772,26 @@ mod tests {
         assert_eq!(body["description"], "Broken one");
         assert_eq!(body["steps"], Value::Null);
         assert!(!body["errors"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn both_template_routes_report_a_gate_on_an_interactive_step() {
+        let (temp, path) = temp_archive();
+        let gated = "version: 1\nsteps:\n  - id: grill\n    source: omp\n    model: m\n    effort: low\n    interactive: true\n    gate: true\n    prompt: Go.\n";
+        let (router, id, _) = templates_project(&temp, &path, &[("g.yaml", gated)]).await;
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/templates")).await;
+        let (status, detail) = request(&router, &format!("/api/projects/{id}/templates/g")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let expected = serde_json::json!([{
+            "line": 8,
+            "message": "step \"grill\": an interactive step has no \"gate\": ending it approves it, remove \"gate: true\"",
+        }]);
+        assert_eq!(listed[0]["errors"], expected, "{listed}");
+        assert_eq!(listed[0]["step_count"], Value::Null);
+        assert_eq!(detail["errors"], expected, "{detail}");
+        assert_eq!(detail["steps"], Value::Null);
     }
 
     #[tokio::test]
