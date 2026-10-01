@@ -1,7 +1,8 @@
 // The project page's "Templates" section (milestone 5, spec #87): one row
 // per template of the project's repository, with its name (a link to its
 // page), description and step count, or "invalid · N errors". An invalid
-// template stays listed. The list belongs to the page around it
+// template stays listed. A valid one has a "Run" shortcut: its page with the
+// Run form already open (`?run`). The list belongs to the page around it
 // (`ProjectPage`); `null` is a list not loaded yet.
 
 import { Link } from 'react-router'
@@ -48,7 +49,15 @@ function TemplateList({ projectId, templates }: ProjectTemplatesProps) {
           {template.step_count === null ? (
             <span className="shrink-0 text-red-700">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
           ) : (
-            <span className="shrink-0 text-neutral-500">{plural(template.step_count, 'step')}</span>
+            <>
+              <span className="shrink-0 text-neutral-500">{plural(template.step_count, 'step')}</span>
+              <Link
+                to={`${templatePath(projectId, template.name)}?run`}
+                className="shrink-0 rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+              >
+                Run
+              </Link>
+            </>
           )}
         </li>
       ))}

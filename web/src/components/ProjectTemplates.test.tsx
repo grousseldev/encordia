@@ -66,6 +66,17 @@ describe('ProjectTemplates', () => {
     expect(markup).toContain('invalid · 1 error<')
   })
 
+  it('offers Run on a valid template only, opening its page with the Run form open', () => {
+    const markup = render([
+      templateRow({ name: 'a b', step_count: 2 }),
+      templateRow({ name: 'broken', step_count: null, errors: [{ line: 1, message: 'bad' }] }),
+    ])
+
+    expect(markup).toContain('href="/projects/7/templates/a%20b?run"')
+    expect(markup).not.toContain('/templates/broken?run')
+    expect(markup.match(/>Run</g)).toHaveLength(1)
+  })
+
   it('encodes a template name in its link', () => {
     const markup = render([templateRow({ name: 'a b' })])
 
