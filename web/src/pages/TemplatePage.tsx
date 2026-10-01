@@ -4,10 +4,11 @@
 // `?step=<id>` selects, or, for an invalid template, its error list; a
 // `404` shows "template not found". Templates are read on demand: no live
 // refresh. A valid template has a "Run" button (milestone 6, spec #97): its
-// form launches a Workflow and opens its page.
+// form launches a Workflow and opens its page. The form is open while the
+// URL has `?run`, so the project page's "Run" shortcut lands on it open.
 
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
@@ -26,7 +27,7 @@ export function TemplatePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedStepId = searchParams.get('step')
   const navigate = useNavigate()
-  const [runFormOpen, setRunFormOpen] = useState(false)
+  const runFormOpen = searchParams.has('run')
 
   const template = useQuery({
     queryKey: templateKeys.detail(projectId, name),
@@ -45,13 +46,14 @@ export function TemplatePage() {
     },
   })
 
-  const selectStep = useCallback(
-    (stepId: string | null) => {
+  /** Sets (or, with `null`, removes) one query parameter, keeping the others. */
+  const setParam = useCallback(
+    (key: 'step' | 'run', value: string | null) => {
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current)
-          if (stepId === null) next.delete('step')
-          else next.set('step', stepId)
+          if (value === null) next.delete(key)
+          else next.set(key, value)
           return next
         },
         { replace: true },
@@ -59,6 +61,7 @@ export function TemplatePage() {
     },
     [setSearchParams],
   )
+  const selectStep = useCallback((stepId: string | null) => setParam('step', stepId), [setParam])
 
   const backTo = `/projects/${encodeURIComponent(projectId)}`
 
@@ -103,7 +106,7 @@ export function TemplatePage() {
 
   function closeRunForm() {
     run.reset()
-    setRunFormOpen(false)
+    setParam('run', null)
   }
 
   return (
@@ -120,7 +123,7 @@ export function TemplatePage() {
           {detail.steps !== null && projectRoot !== null && !runFormOpen && (
             <button
               type="button"
-              onClick={() => setRunFormOpen(true)}
+              onClick={() => setParam('run', '')}
               className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
             >
               Run

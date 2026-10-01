@@ -533,7 +533,9 @@ archived, and the page does not refresh by itself (reload it after editing
 a file).
 
 **Running and following Workflows in the UI.** A valid template's page has
-a "Run" button (name and directory form, see Workflows above); on success
+a "Run" button (name and directory form, see Workflows above), and its row
+on the project page a "Run" shortcut that opens that page with the form
+already open (`?run` in the address); on success
 you land on `/workflows/:workflowId`, and a refusal shows the server's
 message (the template's errors, or the steps that cannot run yet). That page
 shows the frozen template's graph with a status badge on each step node,
