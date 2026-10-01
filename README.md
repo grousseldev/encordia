@@ -348,8 +348,8 @@ heading per step of `deliverables_from`, in that order, holding that
 step's deliverable.
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
-vibetrace asks the writer thread to index the Sources right away and reads
-the session from the Archive (never from an earlier index): the step's
+vibetrace asks the writer thread to index the step's Source right away and
+reads the session from the Archive (never from an earlier index): the step's
 **Deliverable** is the last non-blank Reply of the session's main agent. It
 is copied into the Workflow's record, so it stays visible even if the
 Source deletes the session file. A session still missing from the Archive

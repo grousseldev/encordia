@@ -8,7 +8,7 @@
 //! whose needed steps are done as a process of its Source in non-interactive
 //! mode ([`args`] builds the command line), with one waiter thread per
 //! process reporting its exit on the manager's channel. After a clean exit
-//! a helper thread asks the writer thread to index the Sources now and
+//! a helper thread asks the writer thread to index the step's Source now and
 //! reads the last Reply of the session's main agent: the step's
 //! deliverable, handed to the later steps in their prompt. A gated step
 //! then waits for the user: approving it starts the steps that need it,
@@ -1026,9 +1026,9 @@ fn drain_stdout(
 /// more Replies than `replies_before` (the count when the step's previous
 /// deliverable was read; `0` for a new session), so a resume that ended
 /// without answering never hands back the old Reply. The writer thread
-/// is asked to index the Sources first, and again while the session is not
-/// in the Archive yet, up to `delay`, so an index older than the exit is
-/// never read. `Err` is the step's failure reason.
+/// is asked to index that Source first, and again while the session is
+/// not in the Archive yet, up to `delay`, so an index older than the exit
+/// is never read. `Err` is the step's failure reason.
 fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
@@ -1038,7 +1038,7 @@ fn read_deliverable(
 ) -> std::result::Result<Deliverable, String> {
     let deadline = Instant::now() + delay;
     loop {
-        ask_writer(writer, |reply| WriterRequest::IndexNow { reply })
+        ask_writer(writer, |reply| WriterRequest::IndexNow { adapter, reply })
             .map_err(|err| format!("cannot index the session: {err:#}"))?;
         let outcome = archive::open_read_only(db_path)
             .and_then(|conn| archive::read_session(&conn, adapter, session_id))

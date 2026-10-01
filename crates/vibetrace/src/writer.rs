@@ -101,11 +101,14 @@ pub enum WriterRequest {
     StopWorkflowsInProgress {
         reply: Sender<Result<Vec<archive::StoppedWorkflow>>>,
     },
-    /// Re-index every watched Source now, as a [`WriterRequest::Batch`]
-    /// touching each of their roots would; answered once it is done, so
-    /// whatever a Source wrote before the request is in the Archive then.
-    /// A failure is answered, never fatal.
-    IndexNow { reply: Sender<Result<()>> },
+    /// Re-index the watched Source of `adapter` now (nothing when it is not
+    /// watched), as a [`WriterRequest::Batch`] touching its root would;
+    /// answered once it is done, so whatever that Source wrote before the
+    /// request is in the Archive then. A failure is answered, never fatal.
+    IndexNow {
+        adapter: &'static (dyn SourceAdapter + Sync),
+        reply: Sender<Result<()>>,
+    },
 }
 
 /// Spawns the writer thread: it takes ownership of `conn`, the
@@ -240,9 +243,12 @@ pub fn spawn(
                         chrono::Utc::now(),
                     ));
                 }
-                WriterRequest::IndexNow { reply } => {
-                    let roots: Vec<PathBuf> =
-                        watched.iter().map(|source| source.root.clone()).collect();
+                WriterRequest::IndexNow { adapter, reply } => {
+                    let roots: Vec<PathBuf> = watched
+                        .iter()
+                        .filter(|source| source.adapter.name() == adapter.name())
+                        .map(|source| source.root.clone())
+                        .collect();
                     let indexed = watch::handle_batch(&mut conn, &watched, &roots).map(|changes| {
                         for change in changes {
                             let _ = events_tx.send(WriterEvent::SessionChange(change));
@@ -464,6 +470,38 @@ mod tests {
         drop(batch_tx);
         let result = handle.join().unwrap();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn index_now_indexes_the_named_source_only() {
+        let setup = setup();
+        let conn = archive::open(&setup.db_path).unwrap();
+        let (request_tx, request_rx) = mpsc::channel();
+        let (events_tx, events_rx) = mpsc::channel();
+        // Both Sources watched, no full index: the Archive is empty.
+        let handle = spawn(conn, Vec::new(), setup.watched(), request_rx, events_tx);
+
+        let (reply, answer) = mpsc::channel();
+        request_tx
+            .send(WriterRequest::IndexNow {
+                adapter: &OmpAdapter,
+                reply,
+            })
+            .unwrap();
+        answer.recv().unwrap().unwrap();
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+
+        let mut expected: Vec<String> = OMP_SESSION_IDS
+            .iter()
+            .map(|id| format!("omp {id}: new"))
+            .collect();
+        expected.sort();
+        let events: Vec<WriterEvent> = events_rx
+            .iter()
+            .filter(|event| matches!(event, WriterEvent::SessionChange(_)))
+            .collect();
+        assert_eq!(session_change_strings(&events), expected);
     }
 
     #[test]
