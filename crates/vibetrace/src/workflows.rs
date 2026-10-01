@@ -31,7 +31,15 @@
 //! session is resumed in a new Terminal with the step's flags and no prompt
 //! (a Terminal that still runs it is handed back instead). After a `/clear`
 //! the Terminal runs a new session: the step follows it, so "Step done"
-//! reads that conversation and a reopen resumes it. Stopping a
+//! reads that conversation and a reopen resumes it. The user may also take
+//! over an autonomous step that `failed` with a session, or that waits for
+//! its gate (spec #109): its session is resumed (never forked) in a step
+//! Terminal with the step's flags and no prompt, and in one write the step
+//! is `waiting` for the user, marked taken over (its failure reason is
+//! kept) and a failed Workflow, which the manager no longer holds, is
+//! loaded back from the Archive, its skill paths resolved again, and
+//! `waiting` again. A taken-over step ends like an interactive one, and has
+//! no gate left. Stopping a
 //! Workflow (the user's Stop, or `serve`'s shutdown) signals the process
 //! group of each running step
 //! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
@@ -212,6 +220,25 @@ pub enum ReopenOutcome {
     Failed(LaunchError),
 }
 
+/// What taking over an autonomous step did.
+#[derive(Debug)]
+pub enum TakeoverOutcome {
+    /// A Terminal resumes the step's session: its id. The step is `waiting`
+    /// for the user, taken over.
+    Opened(String),
+    /// The step cannot be taken over: why (its status, an interactive
+    /// step, a stopped Workflow, already taken over, no session, a session
+    /// not in the Archive, a session that runs in a Terminal). Nothing
+    /// changed.
+    Refused(String),
+    /// A skill of the Workflow is gone from its repository: the message
+    /// names it. Nothing changed.
+    SkillGone(String),
+    /// The Terminal could not start (program not found, directory gone,
+    /// PTY), or the Archive could not be read. Nothing changed.
+    Failed(LaunchError),
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
@@ -282,6 +309,12 @@ enum Request {
         workflow_id: i64,
         step_id: String,
         reply: oneshot::Sender<ReopenOutcome>,
+    },
+    /// From the API: the user takes over a failed or gate-waiting step.
+    Takeover {
+        workflow_id: i64,
+        step_id: String,
+        reply: oneshot::Sender<TakeoverOutcome>,
     },
 }
 
@@ -438,6 +471,23 @@ impl Workflows {
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
+
+    /// Takes over the autonomous step `step_id`, `failed` with a session or
+    /// `waiting` for its gate: its session is resumed with the step's
+    /// flags and no prompt in a new Terminal, and the step is `waiting`
+    /// for the user. A Workflow the engine no longer holds is loaded back
+    /// from the Archive first.
+    pub async fn takeover(&self, workflow_id: i64, step_id: &str) -> Result<TakeoverOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Takeover {
+                workflow_id,
+                step_id: step_id.to_string(),
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
 }
 
 fn manager_gone() -> anyhow::Error {
@@ -471,6 +521,8 @@ struct ActiveWorkflow {
     /// The steps the user is ending, whose session is being read, by step
     /// id: a second "Step done" waits for the first.
     ending: HashSet<String>,
+    /// The steps the user took over, by step id.
+    taken_over: HashSet<String>,
 }
 
 impl ActiveWorkflow {
@@ -587,6 +639,13 @@ impl Manager {
                 } => {
                     let _ = reply.send(self.reopen(workflow_id, &step_id));
                 }
+                Request::Takeover {
+                    workflow_id,
+                    step_id,
+                    reply,
+                } => {
+                    let _ = reply.send(self.takeover(workflow_id, &step_id));
+                }
             }
         }
     }
@@ -675,6 +734,7 @@ impl Manager {
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
+                taken_over: HashSet::new(),
             },
         );
         self.start_ready_steps(workflow_id);
@@ -1025,13 +1085,19 @@ impl Manager {
     /// Whether the step is `waiting` for the user's Approve or Refuse: an
     /// interactive step waits for the user's own words, not for a gate.
     fn is_waiting_for_gate(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.active.get(&workflow_id).is_some_and(|active| {
-            active.index_of(step_id).is_some_and(|index| {
-                let step = &active.steps[index];
-                execution::waiting_for(step, active.statuses[index], false)
-                    == Some(WaitingFor::Gate)
-            })
-        })
+        self.waits_for(workflow_id, step_id) == Some(WaitingFor::Gate)
+    }
+
+    /// What the step waits for, `None` unless it is `waiting`: a taken-over
+    /// step waits for the user like an interactive one.
+    fn waits_for(&self, workflow_id: i64, step_id: &str) -> Option<WaitingFor> {
+        let active = self.active.get(&workflow_id)?;
+        let index = active.index_of(step_id)?;
+        execution::waiting_for(
+            &active.steps[index],
+            active.statuses[index],
+            active.taken_over.contains(step_id),
+        )
     }
 
     /// The user approved the deliverable of a waiting step: it is `done`,
@@ -1076,13 +1142,7 @@ impl Manager {
     /// Whether the step is `waiting` for the user's own words in its
     /// Terminal (an interactive step): "Step done" applies to it.
     fn is_waiting_for_user(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.active.get(&workflow_id).is_some_and(|active| {
-            active.index_of(step_id).is_some_and(|index| {
-                let step = &active.steps[index];
-                execution::waiting_for(step, active.statuses[index], false)
-                    == Some(WaitingFor::User)
-            })
-        })
+        self.waits_for(workflow_id, step_id) == Some(WaitingFor::User)
     }
 
     /// The user ends a step waiting for them: its session is read on a
@@ -1234,6 +1294,195 @@ impl Manager {
         }
     }
 
+    /// The user takes over a step. A Workflow the manager does not hold is
+    /// loaded back from the Archive ([`Manager::reload`]) and held while
+    /// the Takeover succeeds; one that is refused or fails to open leaves
+    /// nothing behind.
+    fn takeover(&mut self, workflow_id: i64, step_id: &str) -> TakeoverOutcome {
+        let reloaded = !self.active.contains_key(&workflow_id);
+        if reloaded {
+            match self.reload(workflow_id) {
+                Ok(active) => {
+                    self.active.insert(workflow_id, active);
+                }
+                Err(outcome) => return outcome,
+            }
+        }
+        let outcome = self.take_over(workflow_id, step_id, reloaded);
+        if reloaded && !matches!(outcome, TakeoverOutcome::Opened(_)) {
+            self.active.remove(&workflow_id);
+        }
+        outcome
+    }
+
+    /// The Workflow `workflow_id` as the Archive holds it, through its
+    /// frozen template: its steps' statuses, sessions and deliverables, its
+    /// directory and which steps were taken over. Its skill paths are not
+    /// known yet (see [`Manager::take_over`]). `Err` is why it cannot be
+    /// taken over from: unknown, stopped, or unreadable.
+    fn reload(&self, workflow_id: i64) -> std::result::Result<ActiveWorkflow, TakeoverOutcome> {
+        let unreadable = |err: anyhow::Error| TakeoverOutcome::Failed(LaunchError::Failed(err));
+        let stored = archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::read_workflow(&conn, workflow_id))
+            .map_err(unreadable)?
+            .ok_or_else(|| TakeoverOutcome::Refused("unknown workflow".to_string()))?;
+        if stored.stop_reason.is_some() {
+            return Err(TakeoverOutcome::Refused(
+                "the workflow is stopped: a step of a stopped workflow cannot be taken over"
+                    .to_string(),
+            ));
+        }
+        let view = view(&stored).map_err(unreadable)?;
+        let by_step = |keep: fn(&StoredWorkflowStep) -> Option<String>| -> HashMap<String, String> {
+            view.steps
+                .iter()
+                .filter_map(|(step, row)| keep(row).map(|value| (step.id.clone(), value)))
+                .collect()
+        };
+        Ok(ActiveWorkflow {
+            project_id: stored.project_id,
+            name: stored.name.clone(),
+            skill_paths: HashMap::new(),
+            cwd: PathBuf::from(&stored.cwd),
+            steps: view.steps.iter().map(|(step, _)| step.clone()).collect(),
+            statuses: view.steps.iter().map(|(_, row)| row.status).collect(),
+            sessions: by_step(|row| row.session_id.clone()),
+            deliverables: by_step(|row| row.deliverable.clone()),
+            replies: HashMap::new(),
+            processes: HashMap::new(),
+            terminals: HashMap::new(),
+            taken_over: view
+                .steps
+                .iter()
+                .filter(|(_, row)| row.taken_over_at.is_some())
+                .map(|(step, _)| step.id.clone())
+                .collect(),
+            ending: HashSet::new(),
+        })
+    }
+
+    /// Takes over step `step_id` of the Workflow the manager holds
+    /// (`reloaded` from the Archive just now, so its skills are still to
+    /// resolve). The checks come first and change nothing: the pure rule
+    /// ([`execution::can_take_over`]), the skills, the session in the
+    /// Archive (the Source is indexed now when it is not there yet: a
+    /// session written just before the step failed may not be indexed) and
+    /// no Terminal running it. Then the session is resumed in a Terminal
+    /// and, once it is open, the step is recorded `waiting` for the user.
+    fn take_over(&mut self, workflow_id: i64, step_id: &str, reloaded: bool) -> TakeoverOutcome {
+        let active = &self.active[&workflow_id];
+        let Some(index) = active.index_of(step_id) else {
+            return TakeoverOutcome::Refused("unknown step".to_string());
+        };
+        let step = active.steps[index].clone();
+        let session_id = active.sessions.get(step_id).cloned();
+        let allowed = execution::can_take_over(
+            &step,
+            active.statuses[index],
+            active.taken_over.contains(step_id),
+            session_id.is_some(),
+            None,
+        );
+        let Some(session_id) = session_id.filter(|_| allowed) else {
+            return TakeoverOutcome::Refused(takeover_refusal(
+                &step,
+                active.statuses[index],
+                active.taken_over.contains(step_id),
+            ));
+        };
+        let project_id = active.project_id;
+        let cwd = active.cwd.clone();
+        let name = active.name.clone();
+        if reloaded {
+            let skill_paths = archive::open_read_only(&self.db_path)
+                .and_then(|conn| archive::project_root(&conn, project_id))
+                .map_err(|err| TakeoverOutcome::Failed(LaunchError::Failed(err)));
+            let skill_paths = match skill_paths {
+                Ok(Some(root)) => step_skill_paths(Path::new(&root), &active.steps),
+                Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
+                Err(outcome) => return outcome,
+            };
+            match skill_paths {
+                Ok(paths) => {
+                    self.active
+                        .get_mut(&workflow_id)
+                        .expect("the Workflow is held")
+                        .skill_paths = paths;
+                }
+                Err(message) => return TakeoverOutcome::SkillGone(message),
+            }
+        }
+        match self.session_archived(step.source, &session_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return TakeoverOutcome::Refused(
+                    "the step's session is not in the Archive: its Source has not written it"
+                        .to_string(),
+                );
+            }
+            Err(err) => return TakeoverOutcome::Failed(LaunchError::Failed(err)),
+        }
+        let request = ResumeRequest {
+            project_id,
+            source: source_of(step.source),
+            cwd,
+            session_id,
+            model: None,
+            name: None,
+            step: Some(StepResume {
+                link: StepLink {
+                    workflow_id,
+                    workflow_name: name,
+                    step_id: step_id.to_string(),
+                },
+                step,
+            }),
+        };
+        match self.terminals.resume_blocking(request) {
+            Ok(resumed) if resumed.already_running => TakeoverOutcome::Refused(format!(
+                "the step's session runs in Terminal {}: close it first",
+                resumed.terminal_id
+            )),
+            Ok(resumed) => {
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active
+                        .terminals
+                        .insert(step_id.to_string(), resumed.terminal_id.clone());
+                }
+                self.set_status(
+                    workflow_id,
+                    step_id,
+                    StepStatus::Waiting,
+                    Change {
+                        taken_over: true,
+                        ..Change::default()
+                    },
+                );
+                TakeoverOutcome::Opened(resumed.terminal_id)
+            }
+            Err(err) => TakeoverOutcome::Failed(err),
+        }
+    }
+
+    /// Whether the Archive holds the session `session_id` of `source`. The
+    /// Source is indexed now (through the writer thread) when it does not
+    /// yet, then the Archive is read again.
+    fn session_archived(&self, source: StepSource, session_id: &str) -> Result<bool> {
+        let name = source_name(source);
+        let found = || -> Result<bool> {
+            let conn = archive::open_read_only(&self.db_path)?;
+            Ok(archive::session_resume_target(&conn, name, session_id)?.is_some())
+        };
+        if found()? {
+            return Ok(true);
+        }
+        ask_writer(&self.writer, |reply| WriterRequest::IndexNow {
+            adapter: source_of(source).adapter(),
+            reply,
+        })?;
+        found()
+    }
+
     fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {
         let failure = reason
             .lines()
@@ -1269,6 +1518,9 @@ impl Manager {
                 .sessions
                 .insert(step_id.to_string(), session_id.clone());
         }
+        if change.taken_over {
+            active.taken_over.insert(step_id.to_string());
+        }
         let over = matches!(
             execution::workflow_status(&active.steps, &active.statuses, None),
             WorkflowStatus::Done | WorkflowStatus::Failed
@@ -1282,6 +1534,7 @@ impl Manager {
             deliverable: change.deliverable,
             failure: change.failure,
             workflow_ends: over,
+            taken_over: change.taken_over,
         };
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
             update,
@@ -1325,6 +1578,8 @@ struct Change {
     session_id: Option<String>,
     deliverable: Option<String>,
     failure: Option<String>,
+    /// The change is the user's Takeover of the step.
+    taken_over: bool,
 }
 
 impl Change {
@@ -1383,6 +1638,23 @@ fn launch_failure(err: LaunchError) -> String {
         LaunchError::ProgramNotFound(program) => format!("program {program} not found on PATH"),
         LaunchError::DirectoryMissing(dir) => format!("directory {} does not exist", dir.display()),
         LaunchError::Failed(err) => format!("{err:#}"),
+    }
+}
+
+/// Why step `step` cannot be taken over, when its Workflow is not stopped:
+/// what is wrong with the step itself.
+fn takeover_refusal(step: &Step, status: StepStatus, taken_over: bool) -> String {
+    if step.interactive {
+        "the step is interactive: it already waits for you in its Terminal".to_string()
+    } else if taken_over {
+        "the step was already taken over".to_string()
+    } else if !matches!(status, StepStatus::Failed | StepStatus::Waiting) {
+        format!(
+            "the step is {}: only a failed step or one waiting for its gate can be taken over",
+            status.as_str()
+        )
+    } else {
+        "the step has no session to resume".to_string()
     }
 }
 

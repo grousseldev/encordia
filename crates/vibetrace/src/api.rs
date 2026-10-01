@@ -139,6 +139,10 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/reopen",
             post(reopen_step),
         )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/takeover",
+            post(takeover_step),
+        )
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -1818,6 +1822,43 @@ async fn reopen_step(
     }
 }
 
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/takeover`: the user
+/// takes over an autonomous step that `failed` with a session or waits for
+/// its gate: its session is resumed (never forked) in a new step Terminal
+/// with the step's flags and no prompt, and the step is `waiting` for the
+/// user, as an interactive one (Approve and Refuse then answer `409`, "Step
+/// done" approves it). A failed Workflow the engine no longer holds is
+/// loaded back from the Archive and is `waiting` again. `201
+/// {terminal_id}`; `409` with a message when the step cannot be taken over
+/// (its status, an interactive step, a stopped Workflow, already taken
+/// over, no session), when its session is not in the Archive or when a
+/// Terminal runs it; `422` for a program not on `serve`'s `PATH`, a
+/// directory that is gone or a skill that is gone (named in the message);
+/// `500` when the PTY or the process cannot be created; `404` for an
+/// unknown Workflow or step.
+async fn takeover_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+        Ok((id, _)) => id,
+        Err(response) => return *response,
+    };
+    match state.workflows.takeover(id, &step_id).await {
+        Ok(workflows::TakeoverOutcome::Opened(terminal_id)) => {
+            (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
+        }
+        Ok(workflows::TakeoverOutcome::Refused(message)) => {
+            (StatusCode::CONFLICT, message).into_response()
+        }
+        Ok(workflows::TakeoverOutcome::SkillGone(message)) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+        }
+        Ok(workflows::TakeoverOutcome::Failed(err)) => launch_error_response(err),
+        Err(err) => internal_error(err),
+    }
+}
+
 /// What both gate routes share: `404` for a Workflow or step the Archive
 /// does not know, `400` for a blank refusal comment (`refusal` is
 /// `Some(comment)`), `409` for a step that waits for the user (Approve and
@@ -3425,6 +3466,7 @@ mod tests {
                     deliverable: None,
                     failure: None,
                     workflow_ends: false,
+                    taken_over: false,
                 },
                 "2026-09-20T09:01:00Z".parse().unwrap(),
             )
@@ -4540,7 +4582,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 24] = [
+    const API_ROUTES: [(&str, &str); 25] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4564,6 +4606,7 @@ mod tests {
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
         ("POST", "/api/workflows/1/steps/some-step/done"),
         ("POST", "/api/workflows/1/steps/some-step/reopen"),
+        ("POST", "/api/workflows/1/steps/some-step/takeover"),
         ("POST", "/api/workflows/1/stop"),
     ];
 

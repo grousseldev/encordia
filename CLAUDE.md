@@ -80,8 +80,8 @@ milestones and their status: `docs/roadmap.md`.
   terminal}]}`, steps in the frozen template's order; `waiting_for` is
   `"gate" | "user" | null` (`null` unless the step is `waiting`),
   `can_take_over` the pure rule of `vibetrace_core::execution`,
-  `taken_over_at` the date of a Takeover (the Archive's schema is v5;
-  nothing writes it yet) and `terminal` `{id, state: "running" |
+  `taken_over_at` the date of a Takeover (`null` for a step not taken over)
+  and `terminal` `{id, state: "running" |
   "exited"} | null` (the step's open Terminal, `null` otherwise)),
   `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
   when the step is not `waiting` or waits for the user
@@ -98,7 +98,22 @@ milestones and their status: `docs/roadmap.md`.
   step left behind being closed; `200 {terminal_id}` with the Terminal that
   still runs the session, nothing started; `409` when the step is not
   waiting for the user or has no session yet; `422` for a program not on
-  `PATH` or a directory that is gone; `404` as for approve) and
+  `PATH` or a directory that is gone; `404` as for approve),
+  `POST .../takeover` (takes over an autonomous step that `failed` with a
+  session or waits for its gate: resumes its session, never a fork, in a
+  new step Terminal with the step's flags and no prompt: `201
+  {terminal_id}`; the step is then `waiting_for: "user"` with
+  `taken_over_at` set and its failure reason kept, and a failed Workflow
+  is `waiting` again with no end date, all in one write once the Terminal
+  is open; approve and refuse then answer `409`, "Step done" approves it
+  and accepts the last Reply even without a new one; a Workflow the
+  engine no longer holds is reloaded from the Archive, its skill paths
+  resolved again from the project root; `409` with a message when the
+  step is interactive, `pending`/`running`/`done`/`stopped`, already taken
+  over, without a session, when its Workflow is stopped, when its session
+  is not in the Archive or when a Terminal runs it; `422` for a program
+  not on `PATH`, a directory that is gone or a skill that is gone (named);
+  `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces

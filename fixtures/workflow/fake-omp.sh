@@ -12,6 +12,7 @@
 #
 # Markers in the prompt pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
+#   FAKE_EXIT_LATE  write the session as usual, then exit with code 3
 #   FAKE_NO_SESSION exit 0 before printing the session line
 #   FAKE_NO_REPLY   write a session with no Reply (on a resume, append the
 #                   user message only)
@@ -100,3 +101,5 @@ if has_marker FAKE_DRAFT; then
 fi
 write_session "$(reply_text)"
 echo '{"type":"agent_end"}'
+has_marker FAKE_EXIT_LATE && exit 3
+exit 0
