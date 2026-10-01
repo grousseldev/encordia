@@ -17,7 +17,8 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   `fake-omp-tui.sh` stand in for the Sources' interactive interface in a
   step Terminal (a real PTY): they check their arguments, write a session
   and the Source's runtime state file, record their pid in `$FAKE_PIDS`,
-  then read what is typed (`exit <code>`, `reply <text>`, `session`) until
+  then read what is typed (`exit <code>`, `reply <text>`, `session`, `args`
+  for a Reply that echoes the flags they started with) until
   killed; markers `FAKE_NO_REPLY`, `FAKE_NO_FILE` (Claude Code) and
   `FAKE_NO_STATE` (oh-my-pi) leave out the Reply, the session file or the
   state file.

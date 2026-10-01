@@ -104,6 +104,8 @@ split_tui_args() {
 #   exit <code>   exit with that code
 #   reply <text>  add a Reply saying <text> to the session (add_reply)
 #   session       switch to a new session (switch_session)
+#   args          add a Reply saying the flags this Source was started with
+#                 (a resume shows there which ones it got)
 # Any other line is ignored.
 read_commands() {
   while IFS= read -r line; do
@@ -112,6 +114,7 @@ read_commands() {
       "exit "*) exit "${line#exit }" ;;
       "reply "*) add_reply "${line#reply }" ;;
       session) switch_session ;;
+      args) add_reply "args:$flags" ;;
     esac
   done
 }

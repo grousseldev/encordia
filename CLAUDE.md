@@ -87,7 +87,13 @@ milestones and their status: `docs/roadmap.md`.
   `done`, its dependants start, then its Terminal is closed; `409` with a
   message when the step is not waiting for the user, another done of it is
   in progress, or it has no session, no session in the Archive or no Reply
-  (the step stays `waiting`); `404` as for approve) and
+  (the step stays `waiting`); `404` as for approve), `POST .../reopen`
+  (resumes the session the step follows with the step's flags and no
+  prompt in a new Terminal: `201 {terminal_id}`, an exited Terminal the
+  step left behind being closed; `200 {terminal_id}` with the Terminal that
+  still runs the session, nothing started; `409` when the step is not
+  waiting for the user or has no session yet; `422` for a program not on
+  `PATH` or a directory that is gone; `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
@@ -99,7 +105,9 @@ milestones and their status: `docs/roadmap.md`.
   Source exiting leaves it `waiting` (`terminal.state: "exited"`), a
   Terminal that cannot start (program, directory) fails it with the reason,
   and `workflow-change` is also sent when the Terminal opens, exits or is
-  closed. The engine runs each autonomous
+  closed. After a `/clear` the Terminal runs a new session: the step
+  follows it (`workflow-change` is sent, "Step done" reads that one and
+  reopen resumes it). The engine runs each autonomous
   step as its own process: `claude -p --output-format stream-json
   --verbose --session-id/--resume` or `omp -p --mode json [--resume=<id>]`,
   the prompt last after `--`, from `serve`'s `PATH` and environment, in the

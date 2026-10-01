@@ -13,7 +13,7 @@
 # exist. Either way it writes its state file ($FAKE_STATE/<tty>, the
 # working directory then the session file), then reads what is typed until
 # it is killed or the terminal closes (read_commands in common.sh: `exit
-# <code>`, `reply <text>`, `session`). Markers in the first line of the
+# <code>`, `reply <text>`, `session`, `args`). Markers in the first line of the
 # prompt: FAKE_NO_REPLY (the file holds the user turn only), FAKE_NO_STATE
 # (no state file at first). It records its pid (record_pid).
 FAKE_NAME=fake-omp-tui

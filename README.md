@@ -313,8 +313,15 @@ know whether the agent is still answering, in which case the previous Reply
 is), the step is `done` (ending it is its approval: no gate), the steps that
 need it start, then its Terminal is closed. It works whether the Terminal
 is running, exited or already closed. Without a Reply (yet) it answers `409`
-and the step stays `waiting`: keep talking to the agent. The web UI has no
-button for it yet.
+and the step stays `waiting`: keep talking to the agent. If you closed the
+Terminal or quit the Source, **Reopen terminal** resumes the step's session
+in a new Terminal, with the step's own flags (model, effort, permissions)
+and no prompt: the session does not get its first message twice. While the
+Source still runs, reopening hands back that Terminal and starts nothing,
+so a session never has two processes. A `/clear` in the Terminal starts a
+new session: the step follows it (**Step done** reads that conversation,
+Reopen resumes it) and the earlier sessions are no longer linked to the
+step. The web UI has no buttons for these yet.
 
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
@@ -985,6 +992,15 @@ answers `403`, a missing or wrong token `401`):
   yet (its Source has not named its session, the session is not in the
   Archive, it has no Reply): the step stays `waiting`; `404` for an unknown
   Workflow or step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: reopens the
+  Terminal of a step waiting for the user: its session (the one the step
+  follows, after a `/clear` the new one) is resumed with the step's flags
+  and no prompt. `201 {"terminal_id": "…"}` for a new Terminal (an exited
+  Terminal the step left behind is closed first); `200 {"terminal_id":
+  "…"}` with the Terminal that still runs the session, nothing started;
+  `409` with a plain-text message when the step is not waiting for the user
+  or has no session yet; `422` when the program is not on `serve`'s `PATH`
+  or the directory is gone; `404` for an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes are
   gone. `204`; `409` when it is already `done`, `failed` or `stopped`;
