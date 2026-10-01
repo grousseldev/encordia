@@ -66,11 +66,12 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
     MIGRATION_V4_SQL,
+    MIGRATION_V5_SQL,
 ];
 
 /// The Archive's schema version this build of vibetrace understands
@@ -314,6 +315,14 @@ CREATE TABLE workflow_steps (
 );
 
 CREATE INDEX workflow_steps_by_session ON workflow_steps (source, session_id);
+";
+
+/// The v4 -> v5 step (spec #109, ADR 0009): when a step was taken over,
+/// the user's Takeover of an autonomous step. `NULL` for every migrated
+/// row and every step not taken over. User data like the rest of
+/// `workflow_steps`: indexing never reads, rebuilds or deletes it.
+const MIGRATION_V5_SQL: &str = "
+ALTER TABLE workflow_steps ADD COLUMN taken_over_at TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -2161,6 +2170,9 @@ mod reads {
         pub failure: Option<String>,
         pub started_at: Option<DateTime<Utc>>,
         pub ended_at: Option<DateTime<Utc>>,
+        /// When the user took the step over; `None` for a step not taken
+        /// over.
+        pub taken_over_at: Option<DateTime<Utc>>,
     }
 
     /// The Workflow `id`; `None` when there is none.
@@ -2238,7 +2250,7 @@ mod reads {
         let mut stmt = conn
             .prepare(
                 "SELECT step_id, source, session_id, status, deliverable, failure,
-                        started_at, ended_at
+                        started_at, ended_at, taken_over_at
                  FROM workflow_steps WHERE workflow_id = ?1 ORDER BY rowid",
             )
             .context("preparing the workflow steps read")?;
@@ -2253,6 +2265,7 @@ mod reads {
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             })
             .context("reading the workflow steps")?
@@ -2260,7 +2273,9 @@ mod reads {
             .context("reading a workflow step row")?;
 
         let mut steps = Vec::new();
-        for (step_id, source, session_id, status, deliverable, failure, started, ended) in rows {
+        for (step_id, source, session_id, status, deliverable, failure, started, ended, taken) in
+            rows
+        {
             steps.push(StoredWorkflowStep {
                 status: StepStatus::parse(&status).with_context(|| {
                     format!("step {step_id} of workflow {workflow_id} has the status {status:?}")
@@ -2272,6 +2287,7 @@ mod reads {
                 failure,
                 started_at: parse_timestamp(started.as_deref())?,
                 ended_at: parse_timestamp(ended.as_deref())?,
+                taken_over_at: parse_timestamp(taken.as_deref())?,
             });
         }
         Ok(steps)
@@ -2374,7 +2390,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -2420,7 +2436,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -2477,7 +2493,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -2523,7 +2539,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -2535,6 +2551,62 @@ mod tests {
         assert_eq!(count("launched_sessions"), 1);
         assert_eq!(count("workflows"), 0);
         assert_eq!(count("workflow_steps"), 0);
+    }
+
+    #[test]
+    fn opening_a_v4_archive_migrates_it_in_place_and_keeps_its_workflows_not_taken_over() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'my run', '/work/app', '2026-09-20T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_id, source, session_id, status, deliverable, failure, started_at, ended_at)
+                 VALUES (1, 'spec', 'omp', 'abc', 'failed', 'text', 'boom', '2026-09-20T09:00:01Z', '2026-09-20T09:00:02Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'tickets', 'claude-code', 'pending')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        let workflow = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(workflow.name, "my run");
+        assert_eq!(workflow.steps.len(), 2);
+        let spec = &workflow.steps[0];
+        assert_eq!(spec.step_id, "spec");
+        assert_eq!(spec.status, StepStatus::Failed);
+        assert_eq!(spec.session_id.as_deref(), Some("abc"));
+        assert_eq!(spec.deliverable.as_deref(), Some("text"));
+        assert_eq!(spec.failure.as_deref(), Some("boom"));
+        for step in &workflow.steps {
+            assert_eq!(step.taken_over_at, None, "{}", step.step_id);
+        }
     }
 
     #[test]
@@ -2573,12 +2645,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 5).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('5'), "{error}");
+        assert!(error.contains('6'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -4776,7 +4848,16 @@ mod tests {
             "2026-09-20T09:00:00Z".parse().unwrap(),
         )
         .unwrap();
+        conn.execute(
+            "UPDATE workflow_steps SET taken_over_at = '2026-09-20T09:05:00Z' WHERE step_id = 'spec'",
+            [],
+        )
+        .unwrap();
         let before = read_workflow(&conn, id).unwrap();
+        assert_eq!(
+            before.as_ref().unwrap().steps[0].taken_over_at,
+            Some("2026-09-20T09:05:00Z".parse().unwrap())
+        );
 
         index_fixtures(&mut conn);
 

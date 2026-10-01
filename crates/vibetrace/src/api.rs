@@ -35,7 +35,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
-use vibetrace_core::execution::{StepStatus, StopReason, WorkflowStatus};
+use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{Step, TemplateError};
@@ -1225,17 +1225,35 @@ struct WorkflowDetail {
 }
 
 /// One step of a [`WorkflowDetail`]: the template API's `Step`, read from
-/// the frozen text, and what the run recorded for it.
+/// the frozen text, what the run recorded for it and what it offers, so
+/// the front holds no rule. `waiting_for` is `null` unless the step is
+/// `waiting`; `can_take_over` is the pure rule of
+/// [`execution::can_take_over`]; `taken_over_at` is the date of the
+/// step's Takeover; `terminal` is the step's Terminal, `null` until the
+/// engine opens one.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowStepRow {
     step: Step,
     status: StepStatus,
+    waiting_for: Option<WaitingFor>,
+    can_take_over: bool,
     session: Option<WorkflowSession>,
     deliverable: Option<String>,
     failure: Option<String>,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
+    taken_over_at: Option<DateTime<Utc>>,
+    terminal: Option<WorkflowStepTerminal>,
+}
+
+/// The Terminal of a step, as the step row shows it.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowStepTerminal {
+    id: String,
+    #[ts(inline)]
+    state: TerminalState,
 }
 
 /// The session a step ran.
@@ -1293,17 +1311,30 @@ fn workflow_detail_json(stored: &archive::StoredWorkflow) -> anyhow::Result<Work
         steps: view
             .steps
             .into_iter()
-            .map(|(step, row)| WorkflowStepRow {
-                step,
-                status: row.status,
-                session: row.session_id.map(|session_id| WorkflowSession {
-                    source: row.source,
-                    session_id,
-                }),
-                deliverable: row.deliverable,
-                failure: row.failure,
-                started_at: row.started_at,
-                ended_at: row.ended_at,
+            .map(|(step, row)| {
+                let taken_over = row.taken_over_at.is_some();
+                WorkflowStepRow {
+                    waiting_for: execution::waiting_for(&step, row.status, taken_over),
+                    can_take_over: execution::can_take_over(
+                        &step,
+                        row.status,
+                        taken_over,
+                        row.session_id.is_some(),
+                        stored.stop_reason,
+                    ),
+                    step,
+                    status: row.status,
+                    session: row.session_id.map(|session_id| WorkflowSession {
+                        source: row.source,
+                        session_id,
+                    }),
+                    deliverable: row.deliverable,
+                    failure: row.failure,
+                    started_at: row.started_at,
+                    ended_at: row.ended_at,
+                    taken_over_at: row.taken_over_at,
+                    terminal: None,
+                }
             })
             .collect(),
     })
@@ -1561,10 +1592,19 @@ async fn refuse_step(
     decide_gate(&state, &workflow_segment, &step_id, Some(comment)).await
 }
 
+/// What the Archive says of the step a gate route targets.
+enum GateTarget {
+    UnknownWorkflow,
+    UnknownStep,
+    /// The step exists; what it waits for (`None` unless `waiting`).
+    Step(Option<WaitingFor>),
+}
+
 /// What both gate routes share: `404` for a Workflow or step the Archive
 /// does not know, `400` for a blank refusal comment (`refusal` is
-/// `Some(comment)`), then the engine decides: `204`, or `409` when the
-/// step is not `waiting`.
+/// `Some(comment)`), `409` for a step that waits for the user (Approve and
+/// Refuse apply to a gate only), then the engine decides: `204`, or `409`
+/// when the step is not `waiting`.
 async fn decide_gate(
     state: &AppState,
     workflow_segment: &str,
@@ -1576,22 +1616,45 @@ async fn decide_gate(
     };
     let db_path = Arc::clone(&state.db_path);
     let wanted = step_id.to_string();
-    let known = run_blocking(move || {
+    let target = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        Ok(archive::read_workflow(&conn, id)?
-            .map(|stored| stored.steps.iter().any(|row| row.step_id == wanted)))
+        let Some(stored) = archive::read_workflow(&conn, id)? else {
+            return Ok(GateTarget::UnknownWorkflow);
+        };
+        let view = workflows::view(&stored)?;
+        Ok(
+            match view.steps.iter().find(|(step, _)| step.id == wanted) {
+                None => GateTarget::UnknownStep,
+                Some((step, row)) => GateTarget::Step(execution::waiting_for(
+                    step,
+                    row.status,
+                    row.taken_over_at.is_some(),
+                )),
+            },
+        )
     })
     .await;
-    match known {
-        Ok(Some(true)) => {}
-        Ok(Some(false)) => return (StatusCode::NOT_FOUND, "unknown step").into_response(),
-        Ok(None) => return (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+    let waiting_for = match target {
+        Ok(GateTarget::Step(waiting_for)) => waiting_for,
+        Ok(GateTarget::UnknownStep) => {
+            return (StatusCode::NOT_FOUND, "unknown step").into_response();
+        }
+        Ok(GateTarget::UnknownWorkflow) => {
+            return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
+        }
         Err(response) => return *response,
+    };
+    if refusal == Some("") {
+        return (StatusCode::BAD_REQUEST, "the comment must not be empty").into_response();
+    }
+    if waiting_for == Some(WaitingFor::User) {
+        return (
+            StatusCode::CONFLICT,
+            "the step is waiting for the user, not for a decision",
+        )
+            .into_response();
     }
     let outcome = match refusal {
-        Some("") => {
-            return (StatusCode::BAD_REQUEST, "the comment must not be empty").into_response();
-        }
         Some(comment) => state.workflows.refuse(id, step_id, comment).await,
         None => state.workflows.approve(id, step_id).await,
     };
