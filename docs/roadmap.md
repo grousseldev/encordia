@@ -56,5 +56,7 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [ ] évolution du coût par workflow et par étape
    - [ ] Questions ouvertes : comparer un coût enregistré (omp) et un coût estimé (Claude Code) dans une même exécution (ADR 0002), part du quota d'abonnement
 8. **Terminal de la Source dans l'interface** : jalon vidé, son contenu passe au jalon 3 bis b (terminal interactif dans le navigateur). Le numéro est conservé.
+9. **Remplissage du contexte en direct** : la taille du contexte envoyé au modèle à chaque appel LLM (tokens d'entrée et de cache), lue dans les sessions des deux Sources, pour voir où en est la fenêtre de contexte de la session en cours (section « Usage » de l'écran de pilotage d'un Terminal, panneau de détail d'un agent) et savoir quand compacter ou repartir d'une session vierge. Aujourd'hui l'Archive ne garde que des totaux de tokens par agent, qui ne disent rien de cette taille. Premier pas de « Contexte et skills par étape » (V2).
+   - [ ] Questions ouvertes : usage de chaque appel dans le modèle de session ou seulement du dernier par agent ; taille de la fenêtre du modèle (table LiteLLM) pour un pourcentage ; effet d'une compaction sur la mesure
 
-V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape, vue d'équipe, autres Sources.
+V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 9), vue d'équipe, autres Sources.
