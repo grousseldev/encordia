@@ -17,6 +17,7 @@ import {
   terminalKeys,
   workflowKeys,
   type TerminalResult,
+  type WorkflowResult,
 } from './api'
 
 /** The session page currently open, if any: what a `session-change` is
@@ -173,10 +174,26 @@ export function openWorkflowFromPath(pathname: string): number | null {
   return match ? Number(match[1]) : null
 }
 
+/** The step selected (`?step=`) on the open Workflow page. */
+export interface OpenStep {
+  workflowId: number
+  stepId: string
+}
+
+/** The selected step of the open Workflow page, from a route pathname and
+ * its query string, else `null`. */
+export function openStepFromPath(pathname: string, search: string): OpenStep | null {
+  const workflowId = openWorkflowFromPath(pathname)
+  const stepId = new URLSearchParams(search).get('step')
+  return workflowId === null || stepId === null ? null : { workflowId, stepId }
+}
+
 /**
  * The session whose detail is on screen: the session page's session, else,
  * on a Terminal's control screen, the Terminal's current session (read from
- * the cached Terminal detail, whose `source` is the session's Source), else
+ * the cached Terminal detail, whose `source` is the session's Source), else,
+ * on the Workflow page, the session of the selected step (read from the
+ * cached Workflow detail: its last-reply preview queries that session), else
  * `null`. `openSessionFromPath` alone misses the control screen's graph,
  * which is fed by the same session detail query but lives under
  * `/terminals/{id}`.
@@ -185,11 +202,20 @@ export function openSessionOnScreen(
   queryClient: QueryClient,
   pathSession: OpenSession | null,
   openTerminalId: string | null,
+  openStep: OpenStep | null = null,
 ): OpenSession | null {
-  if (pathSession !== null || openTerminalId === null) return pathSession
+  if (pathSession !== null) return pathSession
+  if (openTerminalId === null) return openStep === null ? null : stepSession(queryClient, openStep)
   const cached = queryClient.getQueryData<TerminalResult>(terminalKeys.detail(openTerminalId))
   if (!cached?.found || cached.terminal.current_session === null) return null
   return { source: cached.terminal.source, sessionId: cached.terminal.current_session }
+}
+
+function stepSession(queryClient: QueryClient, openStep: OpenStep): OpenSession | null {
+  const cached = queryClient.getQueryData<WorkflowResult>(workflowKeys.detail(openStep.workflowId))
+  if (!cached?.found) return null
+  const session = cached.workflow.steps.find((row) => row.step.id === openStep.stepId)?.session
+  return session ? { source: session.source, sessionId: session.session_id } : null
 }
 
 /**
@@ -207,6 +233,7 @@ export function useLiveSync(): void {
   const openProjectRef = useRef<string | null>(null)
   const openTerminalRef = useRef<string | null>(null)
   const openWorkflowRef = useRef<number | null>(null)
+  const openStepRef = useRef<OpenStep | null>(null)
 
   // Kept in refs, updated from their own effect rather than during render,
   // so the event-stream effect below can read the latest open session,
@@ -217,14 +244,20 @@ export function useLiveSync(): void {
     openProjectRef.current = openProjectFromPath(location.pathname)
     openTerminalRef.current = openTerminalFromPath(location.pathname)
     openWorkflowRef.current = openWorkflowFromPath(location.pathname)
-  }, [location.pathname])
+    openStepRef.current = openStepFromPath(location.pathname, location.search)
+  }, [location.pathname, location.search])
 
   useEffect(() => {
     function invalidate(event: LiveEvent) {
       invalidateForEvent(
         queryClient,
         event,
-        openSessionOnScreen(queryClient, openSessionRef.current, openTerminalRef.current),
+        openSessionOnScreen(
+          queryClient,
+          openSessionRef.current,
+          openTerminalRef.current,
+          openStepRef.current,
+        ),
         openProjectRef.current,
         openTerminalRef.current,
         openWorkflowRef.current,

@@ -490,3 +490,34 @@ export async function markStepDone({ workflowId, stepId }: StepRef): Promise<Ste
   }
   return { ok: true }
 }
+
+/** `POST /api/workflows/{id}/steps/{step_id}/{action}` for the two routes
+ * that give a step a Terminal: the new (or already running) Terminal's id,
+ * or the plain-text message of a refusal (`404`, `409`, `422`), shown next
+ * to the button. */
+async function postStepTerminal(
+  { workflowId, stepId }: StepRef,
+  action: 'reopen' | 'takeover',
+): Promise<LaunchResult> {
+  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/${action}`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409, 422].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  const { terminal_id } = (await response.json()) as { terminal_id: string }
+  return { ok: true, terminalId: terminal_id }
+}
+
+/** Reopens the Terminal of a step waiting for the user (`201`: a new one;
+ * `200`: the one that still runs the session). */
+export function reopenStepTerminal(step: StepRef): Promise<LaunchResult> {
+  return postStepTerminal(step, 'reopen')
+}
+
+/** Takes over an autonomous step that failed or waits for its gate (`201`). */
+export function takeOverStep(step: StepRef): Promise<LaunchResult> {
+  return postStepTerminal(step, 'takeover')
+}

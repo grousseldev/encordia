@@ -19,6 +19,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import type { AgentFlowNode, StepFlowNode } from '../lib/layout'
 import { StatusBadge } from './StatusBadge'
+import { StepNodeBadges } from './StepNodeBadges'
 
 function nodeClassName(selected: boolean | undefined): string {
   return `flex h-full flex-col justify-between rounded-md border bg-white px-3 py-2 text-xs shadow-sm ${
@@ -48,17 +49,6 @@ function AgentNodeView({ data, selected }: NodeProps<AgentFlowNode>) {
   )
 }
 
-function Badge({ children, title }: { children: string; title?: string }) {
-  return (
-    <span
-      title={title}
-      className="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] text-neutral-700"
-    >
-      {children}
-    </span>
-  )
-}
-
 function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
   const skills = data.skills.join(', ')
   return (
@@ -79,13 +69,7 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
       <div className="truncate text-neutral-500" title={skills}>
         {skills === '' ? 'no skill' : skills}
       </div>
-      <div className="flex flex-wrap gap-1">
-        {data.interactive && <Badge>interactive</Badge>}
-        {data.gate && <Badge>gate</Badge>}
-        {data.forEach !== null && (
-          <Badge title={`Runs once for each item of ${data.forEach}`}>{`× ${data.forEach}`}</Badge>
-        )}
-      </div>
+      <StepNodeBadges data={data} />
       <Handle type="source" position={Position.Bottom} style={{ visibility: 'hidden' }} />
     </div>
   )

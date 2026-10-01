@@ -1,0 +1,56 @@
+// The requests behind the step panel's Terminal actions (spec #109): "Step
+// done", "Reopen terminal" and "Take over". Reopen and Take over take the
+// user to the Terminal page; Step done keeps them on the step. The Workflow
+// is refetched whatever the server said: a `409` means the step moved on,
+// and the detail shows where. A refusal's message is kept until `reset`.
+
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router'
+import { reopenStepTerminal, takeOverStep, workflowKeys } from './api'
+import { terminalPath } from './format'
+import { completeStep } from './stepDone'
+
+export interface StepActionRequests {
+  pending: boolean
+  /** The server's message for the last request it refused, or a generic one
+   * when the request itself failed. */
+  error: string | null
+  done: (stepId: string) => void
+  reopen: (stepId: string) => void
+  takeOver: (stepId: string) => void
+  /** Forgets the last error (another step opens). */
+  reset: () => void
+}
+
+type Action = 'done' | 'reopen' | 'takeOver'
+
+export function useStepActions(workflowId: number): StepActionRequests {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  // One mutation for the three actions: a step offers one request at a time,
+  // and the last one's outcome is the only message worth showing.
+  const request = useMutation({
+    mutationFn: async ({ action, stepId }: { action: Action; stepId: string }) => {
+      const step = { workflowId, stepId }
+      if (action === 'done') return completeStep(step, (path) => navigate(path))
+      const result = await (action === 'reopen' ? reopenStepTerminal(step) : takeOverStep(step))
+      if (result.ok) navigate(terminalPath(result.terminalId))
+      return result
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(workflowId) }),
+  })
+
+  let error: string | null = null
+  if (request.data?.ok === false) error = request.data.message
+  else if (request.isError) error = 'The request failed. Try again.'
+
+  return {
+    pending: request.isPending,
+    error,
+    done: (stepId) => request.mutate({ action: 'done', stepId }),
+    reopen: (stepId) => request.mutate({ action: 'reopen', stepId }),
+    takeOver: (stepId) => request.mutate({ action: 'takeOver', stepId }),
+    reset: request.reset,
+  }
+}

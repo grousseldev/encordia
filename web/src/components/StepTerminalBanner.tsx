@@ -60,7 +60,8 @@ export function StepTerminalBanner({
   )
 }
 
-function DeliverableText({ preview }: { preview: LastReply }) {
+/** The session's last Reply as the deliverable "Step done" would take. */
+export function DeliverableText({ preview }: { preview: LastReply }) {
   if (preview.status === 'loading') return <p className="mt-1 text-neutral-500">Loading…</p>
   if (preview.status === 'error') {
     return <p className="mt-1 text-red-600">Could not read the session's last reply.</p>

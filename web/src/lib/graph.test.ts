@@ -265,7 +265,21 @@ describe('workflowToGraph', () => {
 
     expect(graph.edges).toEqual([{ source: 'spec', target: 'build' }])
     expect(graph.edges).toEqual(planned.edges)
-    expect(graph.nodes.map(({ status: _status, ...node }) => node)).toEqual(planned.nodes)
+    expect(
+      graph.nodes.map(({ status: _status, takenOver: _takenOver, ...node }) => node),
+    ).toEqual(planned.nodes)
+  })
+
+  it('marks the nodes of the steps that were taken over', () => {
+    const { nodes } = workflowToGraph([
+      { ...stepRow({ id: 'spec' }, 'waiting'), taken_over_at: '2026-01-01T10:00:00Z' },
+      stepRow({ id: 'build', needs: ['spec'] }, 'pending'),
+    ])
+
+    expect(nodes.map((node) => [node.id, node.takenOver])).toEqual([
+      ['spec', true],
+      ['build', false],
+    ])
   })
 
   it('leaves a template graph node without a status', () => {
