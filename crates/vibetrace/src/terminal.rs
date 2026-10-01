@@ -584,6 +584,35 @@ impl Terminals {
         Ok(opened.once_recorded().await.terminal_id)
     }
 
+    /// Opens a Terminal for a new session of a Workflow step, from a thread
+    /// that is not async (the Workflow engine's manager): `step` decides the
+    /// command line and its link, the Terminal runs in `cwd` for project
+    /// `project_id`. Returns the Terminal's id once it is started. A step
+    /// Terminal records no Launched session, so there is nothing to wait
+    /// for. Never call it from async code: it blocks the thread.
+    pub fn launch_step_blocking(
+        &self,
+        project_id: i64,
+        source: Source,
+        cwd: PathBuf,
+        step: StepLaunch,
+    ) -> std::result::Result<String, LaunchError> {
+        let (reply, answer) = oneshot::channel();
+        let request = LaunchRequest {
+            project_id,
+            source,
+            cwd,
+            model: None,
+            name: None,
+            step: Some(step),
+        };
+        self.requests
+            .send(Request::Launch { request, reply })
+            .map_err(|_| manager_gone())?;
+        let opened = answer.blocking_recv().map_err(|_| manager_gone())??;
+        Ok(opened.terminal_id)
+    }
+
     /// Resumes a session in a new Terminal, unless it is the current
     /// session of a running one (the check and the start are one step of
     /// the manager thread, so two resumes never start it twice). A new

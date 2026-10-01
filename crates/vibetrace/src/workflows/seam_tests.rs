@@ -74,13 +74,20 @@ fn fixture(name: &str) -> PathBuf {
 
 /// A wrapper script in `dir` that runs the fake Source `fixture_name` with
 /// `root` as the Source's session directory (how a fake learns where to
-/// write its session files) and `pids` as the directory where a hanging
-/// fake records its pid.
-fn write_fake(dir: &Path, program: &str, fixture_name: &str, root: &Path, pids: &Path) -> String {
+/// write its session files), `state` as the directory of the Source's
+/// runtime state files (only the interactive fakes write one) and `pids`
+/// as the directory where a hanging fake records its pid.
+fn write_fake(
+    dir: &Path,
+    program: &str,
+    fixture_name: &str,
+    (root, state, pids): (&Path, &Path, &Path),
+) -> String {
     let path = dir.join(program);
     let script = format!(
-        "#!/bin/sh\nFAKE_ROOT='{}' FAKE_PIDS='{}' exec /bin/sh '{}' \"$@\"\n",
+        "#!/bin/sh\nFAKE_ROOT='{}' FAKE_STATE='{}' FAKE_PIDS='{}' exec /bin/sh '{}' \"$@\"\n",
         root.display(),
+        state.display(),
         pids.display(),
         fixture(fixture_name).display()
     );
@@ -106,6 +113,9 @@ struct Setup {
     _watcher: source_watch::FsDebouncer,
     /// Where hanging fakes record their pids.
     pids: PathBuf,
+    /// The handle the router's state holds: tests type into a step
+    /// Terminal through it.
+    terminals: Terminals,
 }
 
 impl Setup {
@@ -158,19 +168,48 @@ impl Setup {
         let bin = temp_root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let pids = temp_root.join("pids");
+        let claude_state = home.join(".claude").join("sessions");
+        let omp_state = home.join(".omp").join("agent").join("terminal-sessions");
+        std::fs::create_dir_all(&claude_state).unwrap();
+        std::fs::create_dir_all(&omp_state).unwrap();
+        // Each Source's program: the fake, or one that exists nowhere. The
+        // Workflow engine runs the print-mode fake, a step Terminal the
+        // interactive one.
+        let program = |faked: bool, name: &str, print: &str, tui: &str, dirs: (&Path, &Path)| {
+            if faked {
+                let print = write_fake(&bin, name, print, (dirs.0, dirs.1, &pids));
+                let tui = write_fake(&bin, &format!("{name}-tui"), tui, (dirs.0, dirs.1, &pids));
+                (print, tui)
+            } else {
+                (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
+            }
+        };
+        let (claude_program, claude_tui) = program(
+            claude,
+            "claude",
+            "fake-claude.sh",
+            "fake-claude-tui.sh",
+            (&claude_root, &claude_state),
+        );
+        let (omp_program, omp_tui) = program(
+            omp,
+            "omp",
+            "fake-omp.sh",
+            "fake-omp-tui.sh",
+            (&omp_root, &omp_state),
+        );
         let config = WorkflowConfig {
-            claude_program: if claude {
-                write_fake(&bin, "claude", "fake-claude.sh", &claude_root, &pids)
-            } else {
-                MISSING_PROGRAM.to_string()
-            },
-            omp_program: if omp {
-                write_fake(&bin, "omp", "fake-omp.sh", &omp_root, &pids)
-            } else {
-                MISSING_PROGRAM.to_string()
-            },
+            claude_program,
+            omp_program,
             index_delay: Duration::from_millis(500),
             kill_grace: Duration::from_millis(300),
+        };
+        let terminal_config = TerminalConfig {
+            claude_program: claude_tui,
+            omp_program: omp_tui,
+            claude_state_dir: claude_state,
+            omp_state_dir: omp_state,
+            poll_interval: Duration::from_millis(50),
         };
 
         let mut conn = archive::open(&db_path).unwrap();
@@ -184,6 +223,8 @@ impl Setup {
             source_watch::start_watching(&adapters, &home, request_tx.clone()).unwrap();
         writer::spawn(conn, Vec::new(), watched, request_rx, events_tx);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
+        let terminals = Terminals::start(terminal_config, request_tx.clone(), step_events_tx);
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: None,
@@ -192,12 +233,14 @@ impl Setup {
             writer: request_tx.clone(),
             token: std::sync::Arc::new(TOKEN.to_string()),
             port: PORT,
-            terminals: Terminals::start(
-                TerminalConfig::new(std::path::Path::new("/nonexistent-home")),
-                request_tx.clone(),
-                std::sync::mpsc::channel().0,
+            terminals: terminals.clone(),
+            workflows: Workflows::start(
+                config,
+                db_path.clone(),
+                request_tx,
+                terminals.clone(),
+                step_events_rx,
             ),
-            workflows: Workflows::start(config, db_path.clone(), request_tx),
             sources: std::sync::Arc::new(indexed.to_vec()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -214,6 +257,7 @@ impl Setup {
             serving,
             _watcher: watcher,
             pids,
+            terminals,
         };
         setup.write_skill("tdd");
         setup
@@ -537,7 +581,7 @@ async fn an_invalid_template_answers_422_with_its_errors_and_launches_nothing() 
 }
 
 #[tokio::test]
-async fn a_template_with_an_interactive_or_a_for_each_step_answers_422_naming_them() {
+async fn a_template_with_a_for_each_step_answers_422_naming_it_but_not_its_interactive_steps() {
     let setup = Setup::new().await;
     setup.write_template(
         "flow",
@@ -552,8 +596,10 @@ async fn a_template_with_an_interactive_or_a_for_each_step_answers_422_naming_th
     let (status, text) = setup.launch(json!({})).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-    assert!(text.contains("grill"), "{text}");
+    assert!(text.contains("for_each"), "{text}");
     assert!(text.contains("each"), "{text}");
+    assert!(!text.contains("interactive"), "{text}");
+    assert!(!text.contains("grill"), "{text}");
     assert!(!text.contains("plain"), "{text}");
     assert!(!text.contains("spec"), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
@@ -2259,4 +2305,392 @@ async fn a_step_waiting_for_the_user_refuses_approve_and_refuse_with_409() {
             .parse::<chrono::DateTime<chrono::Utc>>()
             .unwrap()
     );
+}
+
+// --- Interactive steps (ticket #114): the fake interactive Sources run on a
+// real PTY (`fixtures/workflow/fake-*-tui.sh`) and write their state file.
+
+/// One interactive step named `id` on `source`, with `extra` lines after
+/// its prompt.
+fn tui_step(id: &str, source: &str, prompt: &str, extra: &str) -> String {
+    step_with(id, source, prompt, extra).replace("interactive: false", "interactive: true")
+}
+
+/// The `terminal` of step `id`, the Terminal's id when it has one.
+fn terminal_id(detail: &Value, id: &str) -> String {
+    row(detail, id)["terminal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("step {id} has no terminal: {detail:#}"))
+        .to_string()
+}
+
+fn session_id(detail: &Value, id: &str) -> String {
+    row(detail, id)["session"]["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("step {id} has no session: {detail:#}"))
+        .to_string()
+}
+
+/// The next `workflow-change` event's data, skipping the other events.
+async fn next_workflow_change(events: &mut Body) -> Value {
+    loop {
+        let (name, data) = next_event(events).await;
+        if name == "workflow-change" {
+            return data;
+        }
+    }
+}
+
+impl Setup {
+    /// The Workflow once step `step` is `waiting` with a Terminal and a
+    /// session (oh-my-pi's comes with its state file, a moment later).
+    async fn waiting_with_terminal(&self, id: i64, step: &str) -> Value {
+        self.wait_for(
+            id,
+            "the interactive step to wait in its terminal",
+            |detail| {
+                let step = row(detail, step);
+                step["status"] == "waiting"
+                    && step["terminal"].is_object()
+                    && step["session"].is_object()
+            },
+        )
+        .await
+    }
+
+    async fn terminal(&self, terminal_id: &str) -> Value {
+        let (status, body) = self.get(&format!("/api/terminals/{terminal_id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// Types `line` and Enter into a Terminal, as its user would.
+    fn type_line(&self, terminal_id: &str, line: &str) {
+        self.terminals
+            .input(terminal_id, format!("{line}\n").into_bytes());
+    }
+
+    async fn close_terminal(&self, terminal_id: &str) {
+        let (status, body) = self
+            .send("DELETE", &format!("/api/terminals/{terminal_id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    /// The Replies of the main agent of a session, once the watch indexed
+    /// at least `at_least` of them.
+    async fn replies(&self, source: &str, session_id: &str, at_least: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (status, session) = self
+                .get(&format!("/api/sessions/{source}/{session_id}"))
+                .await;
+            if status == StatusCode::OK {
+                let agent = session["session"]["agents"][0]["id"].as_str().unwrap();
+                let (_, timeline) = self
+                    .get(&format!(
+                        "/api/sessions/{source}/{session_id}/agents/{agent}"
+                    ))
+                    .await;
+                let replies: Vec<String> = timeline["timeline"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|entry| entry["kind"] == "reply")
+                    .map(|entry| entry["text"].as_str().unwrap().to_string())
+                    .collect();
+                if replies.len() >= at_least {
+                    return replies;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {at_least} replies of {session_id}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the_workflow_waits() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("first", "omp", "Write the spec.", ""),
+                tui_step("talk", source, "Talk it over.", "needs: [first]"),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+
+        assert_eq!(detail["status"], "waiting", "{source}: {detail:#}");
+        assert_eq!(row(&detail, "first")["status"], "done");
+        let talk = row(&detail, "talk");
+        assert_eq!(talk["waiting_for"], "user", "{source}");
+        assert_eq!(talk["can_take_over"], false, "{source}");
+        assert_eq!(talk["deliverable"], Value::Null, "{source}");
+        assert_eq!(talk["ended_at"], Value::Null, "{source}");
+        assert!(talk["started_at"].as_str().is_some(), "{source}");
+        assert_eq!(talk["terminal"]["state"], "running", "{source}");
+        assert_eq!(talk["session"]["source"], source);
+        let later = row(&detail, "last");
+        assert_eq!(later["status"], "pending", "{source}");
+        assert_eq!(later["terminal"], Value::Null, "{source}");
+
+        // The Terminal carries the link to its step and runs its session.
+        let terminal_id = terminal_id(&detail, "talk");
+        let session = session_id(&detail, "talk");
+        let terminal = setup.terminal(&terminal_id).await;
+        assert_eq!(
+            terminal["workflow"],
+            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            "{source}"
+        );
+        assert_eq!(terminal["source"], source);
+        assert_eq!(terminal["cwd"], setup.repo.to_str().unwrap());
+        assert_eq!(terminal["state"], "running");
+        assert_eq!(terminal["current_session"], session.as_str(), "{source}");
+        let (_, terminals) = setup.get("/api/terminals").await;
+        assert_eq!(terminals.as_array().unwrap().len(), 1, "{source}");
+
+        // The Source got the built prompt after `--` and the step's flags
+        // for an interactive session (no print flags).
+        let replies = setup.replies(source, &session, 1).await;
+        let reply = replies.last().unwrap();
+        assert!(reply.contains("prompt:\nTalk it over."), "{reply}");
+        assert!(reply.contains("Write the spec."), "{reply}");
+        let flags = if source == "omp" {
+            "args: --model m-talk --thinking low\ncwd:".to_string()
+        } else {
+            format!("args: --session-id {session} --model m-talk --effort low\ncwd:")
+        };
+        assert!(reply.starts_with(&flags), "{source}: {reply}");
+
+        // Not a Launched session, but still the step's session.
+        let (status, archived) = setup
+            .get(&format!("/api/sessions/{source}/{session}"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(archived["launched"], false, "{source}");
+        assert_eq!(archived["name"], Value::Null, "{source}");
+        assert_eq!(
+            archived["workflow"],
+            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_independent_autonomous_branch_keeps_running_while_an_interactive_step_waits() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            tui_step("talk", "claude-code", "Talk it over.", ""),
+            step_with("other", "omp", "do other FAKE_SLEEP", ""),
+            step_with("after", "omp", "do after", "needs: [other]"),
+        ])
+        .await;
+
+    let detail = setup
+        .wait_for(id, "the branch to finish while the step waits", |detail| {
+            row(detail, "after")["status"] == "done"
+                && row(detail, "talk")["status"] == "waiting"
+                && row(detail, "talk")["terminal"].is_object()
+        })
+        .await;
+
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    assert_eq!(row(&detail, "talk")["waiting_for"], "user");
+    assert_eq!(row(&detail, "other")["status"], "done");
+}
+
+#[tokio::test]
+async fn when_the_source_exits_the_step_stays_waiting_with_an_exited_terminal_until_it_is_closed() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step("talk", source, "Talk it over.", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+
+        setup.type_line(&terminal_id, "exit 3");
+
+        let detail = setup
+            .wait_for(id, "the Terminal to be exited", |detail| {
+                row(detail, "talk")["terminal"]["state"] == "exited"
+            })
+            .await;
+        let talk = row(&detail, "talk");
+        assert_eq!(talk["status"], "waiting", "{source}");
+        assert_eq!(talk["waiting_for"], "user", "{source}");
+        assert_eq!(talk["failure"], Value::Null, "{source}");
+        assert_eq!(talk["terminal"]["id"], terminal_id.as_str());
+        assert_eq!(detail["status"], "waiting", "{source}");
+        let terminal = setup.terminal(&terminal_id).await;
+        assert_eq!(terminal["state"], "exited");
+        assert_eq!(terminal["exit_code"], 3);
+
+        // Closing the Terminal leaves the step waiting, with no Terminal.
+        setup.close_terminal(&terminal_id).await;
+        let detail = setup
+            .wait_for(id, "the Terminal to be closed", |detail| {
+                row(detail, "talk")["terminal"].is_null()
+            })
+            .await;
+        assert_eq!(row(&detail, "talk")["status"], "waiting", "{source}");
+        assert_eq!(detail["status"], "waiting", "{source}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_change_of_the_terminal_moves_the_step_to_the_new_session() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step("talk", source, "Talk it over.", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+        let first = session_id(&detail, "talk");
+
+        setup.type_line(&terminal_id, "session");
+
+        let detail = setup
+            .wait_for(id, "the step to follow the new session", |detail| {
+                row(detail, "talk")["session"]["session_id"]
+                    .as_str()
+                    .is_some_and(|session| session != first)
+            })
+            .await;
+        let second = session_id(&detail, "talk");
+        let terminal = setup.terminal(&terminal_id).await;
+        assert_eq!(terminal["current_session"], second.as_str(), "{source}");
+        assert_eq!(terminal["previous_sessions"], json!([first]), "{source}");
+        assert_eq!(row(&detail, "talk")["status"], "waiting", "{source}");
+
+        // The fake adds a Reply to the session it now has when it is told.
+        setup.type_line(&terminal_id, "reply and one more");
+        let replies = setup.replies(source, &second, 2).await;
+        assert_eq!(replies.last().unwrap(), "and one more", "{source}");
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_step_whose_program_is_missing_fails_with_the_reason_and_opens_no_terminal()
+{
+    // Claude Code is missing, oh-my-pi is faked.
+    let setup = Setup::with_fakes(false, true).await;
+    let id = setup
+        .run(&[
+            tui_step("talk", "claude-code", "Talk it over.", ""),
+            step_with("after", "omp", "do after", "needs: [talk]"),
+            step_with("independent", "omp", "do independent", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["status"], "failed");
+    let failure = talk["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(MISSING_PROGRAM) && failure.contains("not found"),
+        "{failure}"
+    );
+    assert_eq!(talk["terminal"], Value::Null);
+    assert_eq!(talk["session"], Value::Null);
+    assert_eq!(row(&detail, "after")["status"], "pending");
+    assert_eq!(row(&detail, "independent")["status"], "done");
+    assert_eq!(setup.get("/api/terminals").await.1, json!([]));
+}
+
+#[tokio::test]
+async fn an_interactive_step_whose_directory_is_gone_fails_with_the_reason() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("first", "omp", "do first FAKE_SLEEP", ""),
+            tui_step("talk", "omp", "Talk it over.", "needs: [first]"),
+        ])
+        .await;
+    // The first step runs in the directory, which goes while it sleeps.
+    std::fs::remove_dir_all(&setup.repo).unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(row(&detail, "first")["status"], "done");
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["status"], "failed");
+    let failure = talk["failure"].as_str().unwrap();
+    assert!(
+        failure.contains("does not exist") && failure.contains(setup.repo.to_str().unwrap()),
+        "{failure}"
+    );
+    assert_eq!(talk["terminal"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_interactive_step_on_a_source_serve_does_not_index_answers_422() {
+    let setup = Setup::indexing(&[Source::Omp]).await;
+    setup.write_template(
+        "flow",
+        &template_of(&[tui_step("talk", "claude-code", "Talk it over.", "")]),
+    );
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("claude-code (steps talk)"), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_step_terminal_that_opens_exits_and_closes_sends_a_workflow_change_event_each() {
+    let setup = Setup::faked().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[tui_step("talk", "claude-code", "Talk it over.", "")]),
+    );
+    let mut events = setup.events().await;
+
+    let id = setup.launch_ok(json!({})).await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    let terminal_id = terminal_id(&detail, "talk");
+
+    // Created, waiting with its Terminal, then its session.
+    let change = json!({ "workflow_id": id, "project_id": setup.project_id });
+    for _ in 0..3 {
+        assert_eq!(next_workflow_change(&mut events).await, change);
+    }
+    let more = tokio::time::timeout(
+        Duration::from_millis(300),
+        next_workflow_change(&mut events),
+    )
+    .await;
+    assert!(more.is_err(), "unexpected event {more:?}");
+
+    setup.type_line(&terminal_id, "exit 0");
+    assert_eq!(next_workflow_change(&mut events).await, change);
+    let more = tokio::time::timeout(
+        Duration::from_millis(300),
+        next_workflow_change(&mut events),
+    )
+    .await;
+    assert!(more.is_err(), "unexpected event {more:?}");
+
+    setup.close_terminal(&terminal_id).await;
+    assert_eq!(next_workflow_change(&mut events).await, change);
+    let more = tokio::time::timeout(
+        Duration::from_millis(300),
+        next_workflow_change(&mut events),
+    )
+    .await;
+    assert!(more.is_err(), "unexpected event {more:?}");
 }

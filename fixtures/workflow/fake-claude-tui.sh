@@ -1,0 +1,100 @@
+#!/bin/sh
+# Fake Claude Code interface (its terminal UI), for the interactive steps of
+# the Workflow seam. It runs in a PTY, as the real one does for a step
+# Terminal. The test's wrapper sets FAKE_ROOT to the Claude Code projects
+# directory it watches and FAKE_STATE to the directory of Claude Code's
+# runtime state files.
+#
+# It checks its arguments: --session-id <uuid> --model <m> --effort <e>
+# [--permission-mode <p>] -- <prompt> for a new session, or --resume <uuid>
+# --model <m> --effort <e> [--permission-mode <p>] with no prompt for a
+# resume. A new session gets a session file whose last Reply echoes the
+# flags, the working directory and the prompt (see reply_text); a resume
+# needs that file to exist. Either way it writes its state file
+# ($FAKE_STATE/<pid>.json, naming the session), then reads what is typed
+# until it is killed or the terminal closes (read_commands in common.sh:
+# `exit <code>`, `reply <text>`, `session`).
+FAKE_NAME=fake-claude-tui
+. "$(dirname "$0")/common.sh"
+
+split_tui_args "$@"
+case "$flags" in
+  " --session-id "*" --model "*" --effort "*)
+    [ "$has_prompt" = yes ] || fail "a new session needs its prompt after --"
+    session_flag=--session-id
+    ;;
+  " --resume "*" --model "*" --effort "*)
+    [ "$has_prompt" = no ] || fail "a resume takes no prompt"
+    session_flag=--resume
+    ;;
+  *) fail "unexpected arguments:$flags" ;;
+esac
+case "$flags" in
+  *" --permission-mode "*)
+    mode=$(flag_value --permission-mode)
+    case "$mode" in
+      acceptEdits | bypassPermissions) ;;
+      *) fail "unexpected permission mode: $mode" ;;
+    esac
+    ;;
+esac
+session_id=$(flag_value "$session_flag")
+case "$session_id" in
+  ????????-????-????-????-????????????) ;;
+  *) fail "session id is not a uuid: $session_id" ;;
+esac
+
+dir="$FAKE_ROOT/-fake-project"
+mkdir -p "$dir" "$FAKE_STATE"
+cwd=$(json_escape "$PWD")
+file="$dir/$session_id.jsonl"
+# Lines of the session file so far: numbers the next one.
+n=0
+switches=0
+
+# stamp: the timestamp of line number $n, always later than the previous.
+stamp() {
+  printf '2026-09-20T10:%02d:00.000Z' "$n"
+}
+
+# add_user <text>: appends a user turn to the session file.
+add_user() {
+  n=$((n + 1))
+  printf '{"type":"user","uuid":"u%s","parentUuid":"p%s","sessionId":"%s","timestamp":"%s","cwd":"%s","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' \
+    "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$(json_escape "$1")" >>"$file"
+}
+
+# add_reply <text>: appends a Reply of the main agent.
+add_reply() {
+  n=$((n + 1))
+  printf '{"type":"assistant","uuid":"a%s","parentUuid":"p%s","sessionId":"%s","timestamp":"%s","cwd":"%s","isSidechain":false,"requestId":"req_%s","message":{"id":"msg_%s","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+    "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$n" "$n" "$(json_escape "$1")" >>"$file"
+}
+
+# write_state: the state file, naming the current session.
+write_state() {
+  printf '{"pid":%s,"sessionId":"%s"}\n' "$$" "$session_id" >"$FAKE_STATE/$$.json"
+}
+
+# switch_session: a new session (what /clear does), with its own file.
+switch_session() {
+  switches=$((switches + 1))
+  session_id=$(printf '%08d-0000-4000-8000-%012d' "$$" "$switches")
+  file="$dir/$session_id.jsonl"
+  n=0
+  add_user "(new session)"
+  add_reply "new session $session_id"
+  write_state
+}
+
+if [ "$session_flag" = --resume ]; then
+  [ -f "$file" ] || fail "no session to resume: $session_id"
+  n=$(wc -l <"$file" | tr -d ' ')
+else
+  add_user "$prompt"
+  add_reply "$(reply_text)"
+fi
+write_state
+echo "fake-claude-tui: ready"
+
+read_commands

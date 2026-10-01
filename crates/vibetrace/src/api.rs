@@ -1307,7 +1307,37 @@ fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow>
     })
 }
 
-fn workflow_detail_json(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowDetail> {
+/// The Terminal a step has open, if any: the most recently started
+/// Terminal of the engine that runs this step (`terminals` lists the most
+/// recent first). A closed Terminal is forgotten by the Terminals, so a
+/// step has none once it was closed.
+fn step_terminal(
+    terminals: &[terminal::TerminalInfo],
+    workflow_id: i64,
+    step_id: &str,
+) -> Option<WorkflowStepTerminal> {
+    terminals
+        .iter()
+        .find(|info| {
+            info.step
+                .as_ref()
+                .is_some_and(|link| link.workflow_id == workflow_id && link.step_id == step_id)
+        })
+        .map(|info| WorkflowStepTerminal {
+            id: info.id.clone(),
+            state: match info.exit {
+                None => TerminalState::Running,
+                Some(_) => TerminalState::Exited,
+            },
+        })
+}
+
+/// A Workflow read through its frozen template, with the step Terminals
+/// that are open now (`terminals`, from the Terminals handle).
+fn workflow_detail_json(
+    stored: &archive::StoredWorkflow,
+    terminals: &[terminal::TerminalInfo],
+) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
     Ok(WorkflowDetail {
         id: stored.id,
@@ -1324,6 +1354,7 @@ fn workflow_detail_json(stored: &archive::StoredWorkflow) -> anyhow::Result<Work
             .into_iter()
             .map(|(step, row)| {
                 let taken_over = row.taken_over_at.is_some();
+                let terminal = step_terminal(terminals, stored.id, &step.id);
                 WorkflowStepRow {
                     waiting_for: execution::waiting_for(&step, row.status, taken_over),
                     can_take_over: execution::can_take_over(
@@ -1344,7 +1375,7 @@ fn workflow_detail_json(stored: &archive::StoredWorkflow) -> anyhow::Result<Work
                     started_at: row.started_at,
                     ended_at: row.ended_at,
                     taken_over_at: row.taken_over_at,
-                    terminal: None,
+                    terminal,
                 }
             })
             .collect(),
@@ -1395,8 +1426,8 @@ struct LaunchedWorkflow {
 /// neither the project's root nor one of its worktrees; `404` for an
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
-/// errors in the body), a template with an interactive or `for_each`
-/// step (named in the body), a step on a Source this `serve` does not
+/// errors in the body), a template with a `for_each` step (named in the
+/// body; interactive steps are accepted), a step on a Source this `serve` does not
 /// index (Source and steps named) or a skill that is gone (step and skill
 /// named). The skills' paths are resolved here, once, from the project's
 /// root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
@@ -1549,7 +1580,8 @@ async fn list_workflows(
 }
 
 /// `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
-/// frozen template's order; `404` for an unknown id.
+/// frozen template's order, each interactive step with its open Terminal
+/// (`terminal`); `404` for an unknown id.
 async fn workflow_detail(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,
@@ -1557,12 +1589,13 @@ async fn workflow_detail(
     let Some(id) = parse_workflow_id(&workflow_segment) else {
         return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
     };
+    let terminals = state.terminals.list(None).await;
     let db_path = Arc::clone(&state.db_path);
     let detail = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         archive::read_workflow(&conn, id)?
             .as_ref()
-            .map(workflow_detail_json)
+            .map(|stored| workflow_detail_json(stored, &terminals))
             .transpose()
     })
     .await;
@@ -1961,6 +1994,8 @@ mod tests {
     use crate::archive::index_source;
     use crate::terminal::TerminalConfig;
     use crate::workflows::WorkflowConfig;
+    use crate::writer::WriterRequest;
+    use std::sync::mpsc::Sender;
 
     const TEST_PORT: u16 = 4317;
     const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2017,6 +2052,7 @@ mod tests {
     /// writes only cares about `db_path` and `prices`.
     fn state_at(path: &Path, prices: Option<PriceTable>) -> AppState {
         let writer = std::sync::mpsc::channel().0;
+        let (terminals, workflows) = engine_at(path, &writer);
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: prices.map(Arc::new),
@@ -2025,12 +2061,8 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(
-                terminal_config(),
-                writer.clone(),
-                std::sync::mpsc::channel().0,
-            ),
-            workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
+            terminals,
+            workflows,
             sources: Arc::new(crate::selected_sources(None)),
         }
     }
@@ -2039,6 +2071,22 @@ mod tests {
     /// does not exist: no test reads the developer's real ones.
     fn terminal_config() -> TerminalConfig {
         TerminalConfig::new(Path::new("/nonexistent-home"))
+    }
+
+    /// The Terminals and the Workflows of a test state, wired as in
+    /// `serve`: the engine holds the Terminals' handle and reads the step
+    /// events. No test here launches a Workflow: its programs do not exist.
+    fn engine_at(path: &Path, writer: &Sender<WriterRequest>) -> (Terminals, Workflows) {
+        let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
+        let terminals = Terminals::start(terminal_config(), writer.clone(), step_events_tx);
+        let workflows = Workflows::start(
+            WorkflowConfig::unavailable(),
+            path.to_path_buf(),
+            writer.clone(),
+            terminals.clone(),
+            step_events_rx,
+        );
+        (terminals, workflows)
     }
 
     /// [`state_at`] with a real writer thread on the Archive at `path`
@@ -2055,17 +2103,10 @@ mod tests {
             request_rx,
             events_tx,
         );
+        let (terminals, workflows) = engine_at(path, &request_tx);
         AppState {
-            terminals: Terminals::start(
-                terminal_config(),
-                request_tx.clone(),
-                std::sync::mpsc::channel().0,
-            ),
-            workflows: Workflows::start(
-                WorkflowConfig::unavailable(),
-                path.to_path_buf(),
-                request_tx.clone(),
-            ),
+            terminals,
+            workflows,
             writer: request_tx,
             ..state_at(path, prices)
         }
@@ -2423,6 +2464,7 @@ mod tests {
         shutdown: watch::Receiver<bool>,
     ) -> AppState {
         let writer = std::sync::mpsc::channel().0;
+        let (terminals, workflows) = engine_at(path, &writer);
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: None,
@@ -2431,12 +2473,8 @@ mod tests {
             writer: writer.clone(),
             token: Arc::new(TEST_TOKEN.to_string()),
             port: TEST_PORT,
-            terminals: Terminals::start(
-                terminal_config(),
-                writer.clone(),
-                std::sync::mpsc::channel().0,
-            ),
-            workflows: Workflows::start(WorkflowConfig::unavailable(), path.to_path_buf(), writer),
+            terminals,
+            workflows,
             sources: Arc::new(crate::selected_sources(None)),
         }
     }

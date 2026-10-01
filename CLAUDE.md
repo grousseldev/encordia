@@ -63,10 +63,10 @@ milestones and their status: `docs/roadmap.md`.
   `POST /api/projects/{id}/workflows` (`{template, name?, cwd}`: `201
   {id}`; `400` for a bad name or a `cwd` that is neither the project's
   root nor one of its worktrees; `404` for an unknown project, `none` or
-  an unlisted template; `422` for an invalid template, a template with an
-  `interactive` or `for_each` step (refused in 6a), a step on a Source
-  this `serve` does not index (`--source`), a skill that is gone (skill
-  paths are resolved once, at launch) or a directory that is
+  an unlisted template; `422` for an invalid template, a template with a
+  `for_each` step (refused until 6c; `interactive` steps are accepted), a
+  step on a Source this `serve` does not index (`--source`), a skill that
+  is gone (skill paths are resolved once, at launch) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
   status, started_at, ended_at}]`, newest first), `GET /api/workflows/{id}`
   (`{id, name, project_id, template_name, cwd, status, stop_reason,
@@ -77,7 +77,7 @@ milestones and their status: `docs/roadmap.md`.
   `can_take_over` the pure rule of `vibetrace_core::execution`,
   `taken_over_at` the date of a Takeover (the Archive's schema is v5;
   nothing writes it yet) and `terminal` `{id, state: "running" |
-  "exited"} | null` (always `null` for now)),
+  "exited"} | null` (the step's open Terminal, `null` otherwise)),
   `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
   when the step is not `waiting` or waits for the user
   (`waiting_for: "user"`); `404` for an unknown Workflow or step),
@@ -86,7 +86,14 @@ milestones and their status: `docs/roadmap.md`.
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
-  `workflow: {id, name, step_id} | null`. The engine runs each autonomous
+  `workflow: {id, name, step_id} | null`. An interactive step is not a
+  process: the engine opens a step Terminal (Source's own interface, the
+  built prompt after `--`, in the Workflow's directory) once its needs are
+  done and the step is `waiting` for the user (`waiting_for: "user"`); the
+  Source exiting leaves it `waiting` (`terminal.state: "exited"`), a
+  Terminal that cannot start (program, directory) fails it with the reason,
+  and `workflow-change` is also sent when the Terminal opens, exits or is
+  closed. The engine runs each autonomous
   step as its own process: `claude -p --output-format stream-json
   --verbose --session-id/--resume` or `omp -p --mode json [--resume=<id>]`,
   the prompt last after `--`, from `serve`'s `PATH` and environment, in the

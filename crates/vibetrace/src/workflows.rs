@@ -15,7 +15,14 @@
 //! refusing it resumes the same session with the user's comment (a second
 //! process, same flags) and reads the new deliverable, which replaces the
 //! old one and is gated again (a resume that adds no Reply fails the
-//! step). Stopping a Workflow (the user's Stop, or
+//! step). An interactive step (spec #109, ADR 0009) is not run as a process
+//! but opened in a Terminal of [`crate::terminal`] once its needed steps
+//! are done, with the built prompt as the Source's first message, and is
+//! `waiting` for the user. The manager keeps each step's Terminal id (in
+//! memory only), follows the Terminal's session from its step events
+//! (`serve` hands their receiving end to [`Workflows::start`]) and
+//! announces every open, exit and close of a step Terminal; a Source that
+//! exits leaves the step `waiting`. Stopping a Workflow (the user's Stop, or
 //! `serve`'s shutdown) signals the process group of each running step
 //! (`SIGTERM`, then `SIGKILL` after a grace), drops the Workflow from the
 //! manager so no late event of a killed step starts anything, and records
@@ -44,7 +51,7 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, PreviousDeliverable, StepStatus, StopReason, WorkflowStatus,
+    self, PreviousDeliverable, StepStatus, StopReason, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
@@ -55,7 +62,10 @@ use crate::archive::{
     self, NewWorkflow, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::template::SKILLS_DIRS;
-use crate::terminal::{find_program, new_session_id};
+use crate::terminal::{
+    LaunchError, StepEvent, StepEventKind, StepLaunch, StepLink, Terminals, find_program,
+    new_session_id,
+};
 use crate::writer::WriterRequest;
 
 /// How many Workflow changes a subscriber may lag behind.
@@ -140,10 +150,11 @@ pub struct LaunchWorkflow {
 /// What deciding a gate did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateOutcome {
-    /// The step was `waiting`: the decision is taken.
+    /// The step was `waiting` for its gate: the decision is taken.
     Decided,
-    /// The step is not `waiting` (never reached its gate, already decided,
-    /// failed, stopped, or its Workflow is over): nothing changed.
+    /// The step is not `waiting` for its gate (never reached it, already
+    /// decided, failed, stopped, waiting for the user in its Terminal, or
+    /// its Workflow is over): nothing changed.
     NotWaiting,
 }
 
@@ -206,6 +217,8 @@ enum Request {
     /// From `serve`'s shutdown: every Workflow is stopped with reason
     /// `serve`. Answered once their processes are gone.
     Shutdown { reply: oneshot::Sender<()> },
+    /// From a step Terminal (through [`Terminals`]): what happened to it.
+    StepEvent(StepEvent),
 }
 
 /// The handle on the Workflows: cheap to clone, every method talks to the
@@ -217,12 +230,17 @@ pub struct Workflows {
 }
 
 impl Workflows {
-    /// Starts the manager thread, which records through `writer` and reads
-    /// the Archive at `db_path`.
+    /// Starts the manager thread, which records through `writer`, reads
+    /// the Archive at `db_path`, opens the Terminals of interactive steps
+    /// through `terminals` and learns what happens to them from
+    /// `step_events`, the receiving end of the channel `terminals` was
+    /// started with.
     pub fn start(
         config: WorkflowConfig,
         db_path: PathBuf,
         writer: Sender<WriterRequest>,
+        terminals: Terminals,
+        step_events: Receiver<StepEvent>,
     ) -> Workflows {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
@@ -230,11 +248,23 @@ impl Workflows {
             config,
             db_path,
             writer,
+            terminals,
             requests: requests.clone(),
             changes: changes.clone(),
             active: HashMap::new(),
         };
         thread::spawn(move || manager.run(inbox));
+        {
+            // The manager reads one channel: the step events join it.
+            let requests = requests.clone();
+            thread::spawn(move || {
+                for event in step_events {
+                    if requests.send(Request::StepEvent(event)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         Workflows { requests, changes }
     }
 
@@ -321,6 +351,7 @@ fn manager_gone() -> anyhow::Error {
 /// of each, until every step is done, failed or can never start.
 struct ActiveWorkflow {
     project_id: i64,
+    name: String,
     /// The paths of each step's skills, resolved at launch, by step id.
     skill_paths: HashMap<String, Vec<String>>,
     cwd: PathBuf,
@@ -337,6 +368,9 @@ struct ActiveWorkflow {
     /// The process of each running step (its pid, also its process group's
     /// id), by step id.
     processes: HashMap<String, Process>,
+    /// The id of the open Terminal of each interactive step, by step id.
+    /// Kept in memory only: a Terminal does not survive a restart either.
+    terminals: HashMap<String, String>,
 }
 
 impl ActiveWorkflow {
@@ -350,6 +384,8 @@ struct Manager {
     config: WorkflowConfig,
     db_path: PathBuf,
     writer: Sender<WriterRequest>,
+    /// Opens the Terminals of interactive steps.
+    terminals: Terminals,
     /// Handed to the threads of each process to report back.
     requests: Sender<Request>,
     changes: broadcast::Sender<WorkflowChange>,
@@ -428,6 +464,7 @@ impl Manager {
                     end_processes(processes, self.config.kill_grace);
                     let _ = reply.send(());
                 }
+                Request::StepEvent(event) => self.step_event(event),
             }
         }
     }
@@ -489,6 +526,7 @@ impl Manager {
         let template = workflow::check_frozen(&launch.workflow.template_text)
             .map_err(|errors| anyhow!("the template to launch is invalid: {errors:?}"))?;
         let project_id = launch.workflow.project_id;
+        let name = launch.workflow.name.clone();
         let cwd = PathBuf::from(&launch.workflow.cwd);
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
             workflow: launch.workflow,
@@ -499,6 +537,7 @@ impl Manager {
             workflow_id,
             ActiveWorkflow {
                 project_id,
+                name,
                 skill_paths: launch.skill_paths,
                 cwd,
                 statuses: vec![StepStatus::Pending; template.steps.len()],
@@ -507,6 +546,7 @@ impl Manager {
                 deliverables: HashMap::new(),
                 replies: HashMap::new(),
                 processes: HashMap::new(),
+                terminals: HashMap::new(),
             },
         );
         self.start_ready_steps(workflow_id);
@@ -532,9 +572,10 @@ impl Manager {
         }
     }
 
-    /// Runs one step: its prompt, its process, then `running` (with its
-    /// session when it is known already). A step that cannot start is
-    /// `failed` at once.
+    /// Runs one step: its prompt, then its process (autonomous) or its
+    /// Terminal (interactive). An autonomous step is then `running` (with
+    /// its session when it is known already), an interactive one `waiting`
+    /// for the user. A step that cannot start is `failed` at once.
     fn start_step(&mut self, workflow_id: i64, step_id: &str) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
@@ -553,6 +594,9 @@ impl Manager {
             })
             .collect();
         let prompt = execution::build_prompt(&step, &skill_paths, &previous);
+        if step.interactive {
+            return self.open_terminal(workflow_id, &step, prompt);
+        }
         match self.spawn(workflow_id, &step, &cwd, &Run::New { prompt }) {
             Ok((session_id, process)) => {
                 self.track(workflow_id, step_id, process);
@@ -567,6 +611,87 @@ impl Manager {
                 );
             }
             Err(reason) => self.fail(workflow_id, step_id, &reason),
+        }
+    }
+
+    /// Opens a Terminal running the Source's own interface on `prompt` for
+    /// an interactive step, in the Workflow's directory, then sets the step
+    /// `waiting` for the user. The step's session comes with the Terminal's
+    /// [`StepEvent`]s: at once for Claude Code, with the Source's state
+    /// file for oh-my-pi. A Terminal that cannot start (program not found,
+    /// directory gone, PTY) `failed` the step.
+    fn open_terminal(&mut self, workflow_id: i64, step: &Step, prompt: String) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let launch = StepLaunch {
+            link: StepLink {
+                workflow_id,
+                workflow_name: active.name.clone(),
+                step_id: step.id.clone(),
+            },
+            step: step.clone(),
+            prompt,
+        };
+        let opened = self.terminals.launch_step_blocking(
+            active.project_id,
+            source_of(step.source),
+            active.cwd.clone(),
+            launch,
+        );
+        match opened {
+            Ok(terminal_id) => {
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active.terminals.insert(step.id.clone(), terminal_id);
+                }
+                self.set_status(
+                    workflow_id,
+                    &step.id,
+                    StepStatus::Waiting,
+                    Change::default(),
+                );
+            }
+            Err(err) => self.fail(workflow_id, &step.id, &launch_failure(err)),
+        }
+    }
+
+    /// What a step Terminal reported. Only the Terminal a step currently
+    /// has counts (a stale one, or one of a Workflow that is over, is
+    /// ignored). The step follows the Terminal's current session; a Source
+    /// that exited, or a Terminal that was closed, leaves the step
+    /// `waiting`: it is announced, so a client reads the Terminal's new
+    /// state.
+    fn step_event(&mut self, event: StepEvent) {
+        let StepEvent {
+            terminal_id,
+            link,
+            kind,
+        } = event;
+        let Some(active) = self.active.get_mut(&link.workflow_id) else {
+            return;
+        };
+        let current = active.terminals.get(&link.step_id);
+        if current != Some(&terminal_id) {
+            return;
+        }
+        let project_id = active.project_id;
+        match kind {
+            StepEventKind::SessionChanged { session_id } => {
+                let known = active.sessions.get(&link.step_id) == Some(&session_id);
+                if !known && self.is_waiting(link.workflow_id, &link.step_id) {
+                    self.set_status(
+                        link.workflow_id,
+                        &link.step_id,
+                        StepStatus::Waiting,
+                        Change::session(session_id),
+                    );
+                }
+            }
+            StepEventKind::SourceExited { .. } => self.announce(link.workflow_id, project_id),
+            StepEventKind::Closed => {
+                active.terminals.remove(&link.step_id);
+                self.announce(link.workflow_id, project_id);
+            }
         }
     }
 
@@ -769,10 +894,22 @@ impl Manager {
         })
     }
 
+    /// Whether the step is `waiting` for the user's Approve or Refuse: an
+    /// interactive step waits for the user's own words, not for a gate.
+    fn is_waiting_for_gate(&self, workflow_id: i64, step_id: &str) -> bool {
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active.index_of(step_id).is_some_and(|index| {
+                let step = &active.steps[index];
+                execution::waiting_for(step, active.statuses[index], false)
+                    == Some(WaitingFor::Gate)
+            })
+        })
+    }
+
     /// The user approved the deliverable of a waiting step: it is `done`,
     /// the steps that need it may start.
     fn approve(&mut self, workflow_id: i64, step_id: &str) -> GateOutcome {
-        if !self.is_waiting(workflow_id, step_id) {
+        if !self.is_waiting_for_gate(workflow_id, step_id) {
             return GateOutcome::NotWaiting;
         }
         self.set_status(workflow_id, step_id, StepStatus::Done, Change::default());
@@ -784,7 +921,7 @@ impl Manager {
     /// resumed with `comment` and the step is `running` again; a resume
     /// that cannot start `failed` it.
     fn refuse(&mut self, workflow_id: i64, step_id: &str, comment: &str) -> GateOutcome {
-        if !self.is_waiting(workflow_id, step_id) {
+        if !self.is_waiting_for_gate(workflow_id, step_id) {
             return GateOutcome::NotWaiting;
         }
         let active = &self.active[&workflow_id];
@@ -951,6 +1088,15 @@ fn skill_paths(project_root: &Path, skills: &[String]) -> std::result::Result<Ve
         .collect()
 }
 
+/// Why a step Terminal could not start, as the step's failure reason.
+fn launch_failure(err: LaunchError) -> String {
+    match err {
+        LaunchError::ProgramNotFound(program) => format!("program {program} not found on PATH"),
+        LaunchError::DirectoryMissing(dir) => format!("directory {} does not exist", dir.display()),
+        LaunchError::Failed(err) => format!("{err:#}"),
+    }
+}
+
 /// Why a process that ended is a failure: its exit code or the signal that
 /// killed it. `None` for exit code `0`.
 fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
@@ -1110,32 +1256,20 @@ pub fn source_name(source: StepSource) -> &'static str {
     source_of(source).adapter().name()
 }
 
-/// Why a template cannot be launched yet, naming the steps: 6a runs
-/// autonomous steps only (interactive steps are 6b, `for_each` 6c).
-/// `None` when every step can run.
+/// Why a template cannot be launched yet, naming the steps: `for_each`
+/// steps are still refused (milestone 6c). `None` when every step can run.
 pub fn unsupported_steps(steps: &[Step]) -> Option<String> {
-    let ids = |wanted: fn(&Step) -> bool| -> Vec<&str> {
-        steps
-            .iter()
-            .filter(|step| wanted(step))
-            .map(|step| step.id.as_str())
-            .collect()
-    };
-    let interactive = ids(|step| step.interactive);
-    let for_each = ids(|step| step.for_each.is_some());
-    let mut parts = Vec::new();
-    if !interactive.is_empty() {
-        parts.push(format!("interactive steps ({})", interactive.join(", ")));
-    }
-    if !for_each.is_empty() {
-        parts.push(format!("for_each steps ({})", for_each.join(", ")));
-    }
-    if parts.is_empty() {
+    let for_each: Vec<&str> = steps
+        .iter()
+        .filter(|step| step.for_each.is_some())
+        .map(|step| step.id.as_str())
+        .collect();
+    if for_each.is_empty() {
         None
     } else {
         Some(format!(
-            "this template cannot run yet: it has {}",
-            parts.join(" and ")
+            "this template cannot run yet: it has for_each steps ({})",
+            for_each.join(", ")
         ))
     }
 }
