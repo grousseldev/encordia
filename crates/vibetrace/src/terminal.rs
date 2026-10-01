@@ -41,6 +41,26 @@ struct Labels {
     name: Option<String>,
 }
 
+/// Whose sessions a new Terminal runs: the user's, recorded as Launched
+/// sessions with the launch's labels, or a Workflow step's, recorded as
+/// none (the step's link names them).
+enum Owner {
+    Launched(Labels),
+    Step(StepLink),
+}
+
+/// What [`Manager::spawn`] starts: the Source's program with `args` in
+/// `cwd`, for project `project_id`, running `session_id` from the start
+/// when it is known (a Claude Code launch's `--session-id`, a resume).
+struct NewTerminal {
+    project_id: i64,
+    source: Source,
+    cwd: PathBuf,
+    args: Vec<String>,
+    session_id: Option<String>,
+    owner: Owner,
+}
+
 /// The output a new view is replayed: the last 256 KiB.
 const REPLAY_CAPACITY: usize = 256 * 1024;
 
@@ -965,16 +985,17 @@ impl Manager {
     }
 
     fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Opened, LaunchError> {
-        let (args, session_id) = match (&request.step, request.source) {
+        let (args, session_id, owner) = match (request.step, request.source) {
             (Some(launch), Source::ClaudeCode) => {
                 let session_id = new_session_id()?;
                 let args =
                     args::claude_interactive_step_args(&session_id, &launch.step, &launch.prompt);
-                (args, Some(session_id))
+                (args, Some(session_id), Owner::Step(launch.link))
             }
             (Some(launch), Source::Omp) => (
                 args::omp_interactive_step_args(&launch.step, &launch.prompt),
                 None,
+                Owner::Step(launch.link),
             ),
             (None, Source::ClaudeCode) => {
                 let session_id = new_session_id()?;
@@ -983,23 +1004,29 @@ impl Manager {
                     request.model.as_deref(),
                     request.name.as_deref(),
                 );
-                (args, Some(session_id))
+                let labels = Labels {
+                    model: request.model,
+                    name: request.name,
+                };
+                (args, Some(session_id), Owner::Launched(labels))
             }
-            (None, Source::Omp) => (omp_launch_args(request.model.as_deref()), None),
+            (None, Source::Omp) => {
+                let args = omp_launch_args(request.model.as_deref());
+                let labels = Labels {
+                    model: request.model,
+                    name: request.name,
+                };
+                (args, None, Owner::Launched(labels))
+            }
         };
-        let labels = Labels {
-            model: request.model,
-            name: request.name,
-        };
-        self.spawn(
-            request.project_id,
-            request.source,
-            request.cwd,
-            &args,
+        self.spawn(NewTerminal {
+            project_id: request.project_id,
+            source: request.source,
+            cwd: request.cwd,
+            args,
             session_id,
-            labels,
-            request.step.map(|launch| launch.link),
-        )
+            owner,
+        })
     }
 
     fn resume(&mut self, request: ResumeRequest) -> std::result::Result<Opened, LaunchError> {
@@ -1015,72 +1042,76 @@ impl Manager {
                 recorded: None,
             });
         }
-        let args = match (&request.step, request.source) {
-            (Some(resume), Source::ClaudeCode) => {
-                args::claude_interactive_resume_args(&request.session_id, &resume.step)
-            }
-            (Some(resume), Source::Omp) => {
-                args::omp_interactive_resume_args(&request.session_id, &resume.step)
-            }
-            (None, Source::ClaudeCode) => claude_resume_args(
-                &request.session_id,
-                request.model.as_deref(),
-                request.name.as_deref(),
+        let (args, owner) = match (request.step, request.source) {
+            (Some(resume), Source::ClaudeCode) => (
+                args::claude_interactive_resume_args(&request.session_id, &resume.step),
+                Owner::Step(resume.link),
             ),
-            (None, Source::Omp) => omp_resume_args(&request.session_id, request.model.as_deref()),
-        };
-        let labels = Labels {
-            model: request.model,
-            name: request.name,
+            (Some(resume), Source::Omp) => (
+                args::omp_interactive_resume_args(&request.session_id, &resume.step),
+                Owner::Step(resume.link),
+            ),
+            (None, source) => {
+                let args = match source {
+                    Source::ClaudeCode => claude_resume_args(
+                        &request.session_id,
+                        request.model.as_deref(),
+                        request.name.as_deref(),
+                    ),
+                    Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
+                };
+                let labels = Labels {
+                    model: request.model,
+                    name: request.name,
+                };
+                (args, Owner::Launched(labels))
+            }
         };
         // The exited Terminals the step left behind, closed once its new
         // one runs (a resume that cannot start leaves them).
-        let left_behind: Vec<String> = match &request.step {
-            Some(resume) => self
+        let left_behind: Vec<String> = match &owner {
+            Owner::Step(link) => self
                 .terminals
                 .iter()
                 .filter(|(_, terminal)| {
-                    terminal.exit.is_some() && terminal.step.as_ref() == Some(&resume.link)
+                    terminal.exit.is_some() && terminal.step.as_ref() == Some(link)
                 })
                 .map(|(terminal_id, _)| terminal_id.clone())
                 .collect(),
-            None => Vec::new(),
+            Owner::Launched(_) => Vec::new(),
         };
-        let opened = self.spawn(
-            request.project_id,
-            request.source,
-            request.cwd,
-            &args,
-            Some(request.session_id),
-            labels,
-            request.step.map(|resume| resume.link),
-        )?;
+        let opened = self.spawn(NewTerminal {
+            project_id: request.project_id,
+            source: request.source,
+            cwd: request.cwd,
+            args,
+            session_id: Some(request.session_id),
+            owner,
+        })?;
         for terminal_id in left_behind {
             self.close(&terminal_id);
         }
         Ok(opened)
     }
 
-    /// Starts the Source's program with `args` as the direct child of a new
-    /// PTY and registers the Terminal, with `session_id` as its current
-    /// session. A session known from the start (a Claude Code launch's
-    /// `--session-id`, a resume) is recorded as a Launched session with
-    /// `labels` and the Terminal is announced once it is
-    /// ([`Manager::record_launched_session`]); otherwise `labels` wait for
-    /// the first session the state file names. A step Terminal (`step`)
-    /// records nothing: it is announced at once and its owner is told the
-    /// session it starts with.
-    #[allow(clippy::too_many_arguments)]
-    fn spawn(
-        &mut self,
-        project_id: i64,
-        source: Source,
-        cwd: PathBuf,
-        args: &[String],
-        session_id: Option<String>,
-        labels: Labels,
-        step: Option<StepLink>,
-    ) -> std::result::Result<Opened, LaunchError> {
+    /// Starts the Source's program of `new` as the direct child of a new
+    /// PTY and registers the Terminal, with its `session_id` as its current
+    /// session. For a Terminal of the user ([`Owner::Launched`]), a session
+    /// known from the start is recorded as a Launched session with the
+    /// labels and the Terminal is announced once it is
+    /// ([`Manager::record_launched_session`]); otherwise the labels wait
+    /// for the first session the state file names. A step Terminal
+    /// ([`Owner::Step`]) records nothing: it is announced at once and its
+    /// owner is told the session it starts with.
+    fn spawn(&mut self, new: NewTerminal) -> std::result::Result<Opened, LaunchError> {
+        let NewTerminal {
+            project_id,
+            source,
+            cwd,
+            args,
+            session_id,
+            owner,
+        } = new;
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
@@ -1150,10 +1181,12 @@ impl Manager {
         // A known session is recorded now; else the labels wait for the
         // first session the state file names. A step's sessions are never
         // recorded as Launched sessions.
-        let (first_session_labels, to_record) = match (&session_id, &step) {
-            (_, Some(_)) => (None, None),
-            (Some(known), None) => (None, Some((known.clone(), labels))),
-            (None, None) => (Some(labels), None),
+        let (first_session_labels, to_record, step) = match owner {
+            Owner::Step(link) => (None, None, Some(link)),
+            Owner::Launched(labels) => match &session_id {
+                Some(known) => (None, Some((known.clone(), labels)), None),
+                None => (Some(labels), None, None),
+            },
         };
         let started_with = session_id.clone();
         self.launched += 1;
