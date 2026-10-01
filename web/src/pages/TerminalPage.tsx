@@ -1,17 +1,24 @@
 // The `/terminals/{terminalId}` control screen (spec #72): a header
 // (project link, Source, working directory, state, Close), the Source's own
 // interface in xterm on the left and the live Agent graph of the Terminal's
-// current session on the right. A Terminal the API answers `404` for (a
-// stale link after a restart of `serve` or a Close) shows "Terminal not
-// found".
+// current session on the right. A Terminal that runs a Workflow step (spec
+// #109) adds a banner above them: the link back to the step, the preview of
+// the session's last Reply and "Step done". A Terminal the API answers `404`
+// for (a stale link after a restart of `serve` or a Close) shows "Terminal
+// not found".
 
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
+import type { SessionWorkflow } from '../bindings/SessionWorkflow'
+import type { TerminalRow } from '../bindings/TerminalRow'
+import { StepTerminalBanner } from '../components/StepTerminalBanner'
 import { TerminalGraphPane } from '../components/TerminalGraphPane'
 import { TerminalView } from '../components/TerminalView'
 import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
+import { completeStep } from '../lib/stepDone'
 import { sourceLabel, terminalStateLabel } from '../lib/terminal'
+import { useLastReply } from '../lib/useLastReply'
 
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
@@ -62,6 +69,8 @@ export function TerminalPage() {
         </button>
       </header>
 
+      {terminal.workflow !== null && <StepBanner terminal={terminal} workflow={terminal.workflow} />}
+
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 bg-black p-2">
           <TerminalView terminalId={terminal.id} />
@@ -75,6 +84,31 @@ export function TerminalPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+/** The banner of a step's Terminal: it owns the preview's queries and the
+ * "Step done" request, so a plain Terminal never runs either. */
+function StepBanner({ terminal, workflow }: { terminal: TerminalRow; workflow: SessionWorkflow }) {
+  const navigate = useNavigate()
+  const preview = useLastReply(terminal.source, terminal.current_session)
+  const done = useMutation({
+    mutationFn: () =>
+      completeStep({ workflowId: workflow.id, stepId: workflow.step_id }, (path) => navigate(path)),
+  })
+
+  let error: string | null = null
+  if (done.data?.ok === false) error = done.data.message
+  else if (done.isError) error = 'Could not end the step. Try again.'
+
+  return (
+    <StepTerminalBanner
+      workflow={workflow}
+      preview={preview}
+      pending={done.isPending}
+      error={error}
+      onDone={() => done.mutate()}
+    />
   )
 }
 

@@ -464,3 +464,29 @@ export async function stopWorkflow(workflowId: number): Promise<StopResult> {
   }
   return { ok: true }
 }
+
+/** A `404` (the Workflow or step is gone) or `409` (the step is not
+ * waiting for the user, or its session has no Reply yet, say) is the
+ * user's to read, not a failure: its plain-text message is shown next to
+ * the Step done button. */
+export type StepDoneResult = { ok: true } | { ok: false; message: string }
+
+/** Which step to end: a Workflow's id and the step's id. */
+export interface StepRef {
+  workflowId: number
+  stepId: string
+}
+
+/** `POST /api/workflows/{id}/steps/{step_id}/done`: `204` once the engine
+ * took the session's last Reply as the step's deliverable. */
+export async function markStepDone({ workflowId, stepId }: StepRef): Promise<StepDoneResult> {
+  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/done`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}

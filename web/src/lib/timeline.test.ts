@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
-import { MAX_TIMELINE_CHARS, MAX_TIMELINE_LINES, cutForDisplay, formatArguments, spawnedSubagents } from './timeline'
+import type { TimelineEntry } from '../bindings/TimelineEntry'
+import {
+  MAX_TIMELINE_CHARS,
+  MAX_TIMELINE_LINES,
+  cutForDisplay,
+  formatArguments,
+  lastReply,
+  spawnedSubagents,
+} from './timeline'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
   return {
@@ -135,5 +143,35 @@ describe('spawnedSubagents', () => {
     const sub = agent({ id: 'sub', parent_id: 'other', spawned_by_tool_call: 'call-1' })
 
     expect(spawnedSubagents(session([main, otherParent, sub]), 'main', 'call-1')).toEqual([])
+  })
+})
+
+describe('lastReply', () => {
+  const reply = (text: string): TimelineEntry => ({ kind: 'reply', timestamp: null, text })
+  const prompt = (text: string): TimelineEntry => ({ kind: 'prompt', timestamp: null, text })
+
+  it('is the text of the last Reply, whatever follows it', () => {
+    const entries: TimelineEntry[] = [
+      prompt('go'),
+      reply('first'),
+      reply('the plan'),
+      { kind: 'thinking', timestamp: null, text: 'hmm' },
+      prompt('thanks'),
+    ]
+
+    expect(lastReply(entries)).toBe('the plan')
+  })
+
+  it('skips empty and blank trailing Replies, as the engine does', () => {
+    expect(lastReply([reply('the plan'), reply(''), reply('  \n ')])).toBe('the plan')
+  })
+
+  it('keeps the text of the Reply untouched', () => {
+    expect(lastReply([reply('  indented\n\nbody\n')])).toBe('  indented\n\nbody\n')
+  })
+
+  it('is null without any Reply, or with only blank ones', () => {
+    expect(lastReply([])).toBeNull()
+    expect(lastReply([prompt('go'), reply('')])).toBeNull()
   })
 })

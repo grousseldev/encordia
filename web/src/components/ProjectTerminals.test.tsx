@@ -55,3 +55,16 @@ describe('ProjectTerminals', () => {
     expect(markup).not.toContain('<table')
   })
 })
+
+describe('ProjectTerminals, a step Terminal', () => {
+  it("links to the step's Workflow, and only for a Terminal that runs a step", () => {
+    const markup = render([
+      terminalRow({ id: 't1', workflow: { id: 7, name: 'Release run', step_id: 'implement' } }),
+      terminalRow({ id: 't2', workflow: null }),
+    ])
+
+    expect(markup).toContain('Workflow Release run · step implement')
+    expect(markup).toContain('href="/workflows/7"')
+    expect(markup.match(/href="\/workflows\//g)).toHaveLength(1)
+  })
+})

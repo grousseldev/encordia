@@ -12,6 +12,7 @@ import {
   fetchWorkflows,
   launchTerminal,
   launchWorkflow,
+  markStepDone,
   resumeTerminal,
   setProjectHidden,
   stopWorkflow,
@@ -339,5 +340,33 @@ describe('fetchWorkflow', () => {
     stubFetch(new Response('unknown workflow', { status: 404 }))
 
     expect(await fetchWorkflow(7)).toEqual({ found: false })
+  })
+})
+
+describe('markStepDone', () => {
+  it('posts the end of the step and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await markStepDone({ workflowId: 7, stepId: 'spec/1' })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/workflows/7/steps/spec%2F1/done')
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([404, 409])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('the session has no reply yet', { status }))
+
+    expect(await markStepDone({ workflowId: 7, stepId: 'spec' })).toEqual({
+      ok: false,
+      message: 'the session has no reply yet',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(markStepDone({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
   })
 })

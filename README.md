@@ -621,8 +621,22 @@ session" until the Terminal's session is known and archived, and switches
 to the new session when you clear the conversation; a strip lists the
 Terminal's previous sessions as links to their session pages. A stale link
 shows "Terminal not found" with a link back. A project page lists its
-Terminals (Source, working directory, current session, state, link to the
-control screen, Close), live.
+Terminals (Source, working directory, current session and, for a Terminal
+that runs a Workflow step, a "Workflow <name> · step <id>" link to the
+Workflow page, state, link to the control screen, Close), live.
+
+The control screen of a **step Terminal** (one that runs a Workflow step)
+adds a banner above the Terminal: "Workflow <name> · step <id>", a link back
+to that step on the Workflow page (`/workflows/<id>?step=<step id>`), a
+collapsible "Deliverable (last reply)" block and a **Step done** button. The
+block shows, as plain text, the last non-empty Reply of the session's main
+agent (the text Step done would hand on as the step's deliverable), and
+refreshes as the session changes; "No reply yet" until the agent has
+answered. Step done ends the step: on success you land on the Workflow
+page with the step selected, otherwise the server's message (the step is
+not waiting for you, the session has no Reply yet…) shows next to the
+button. The click is not guarded against the agent being mid-turn: vibetrace
+reads the last Reply at the moment of the click, so check the block first.
 
 **Terminal lifetime.** A Terminal lives in `serve`, not in the tab: closing
 or reloading the tab, or opening the control screen in a second tab,
@@ -649,7 +663,8 @@ requested model and the Session name go to the Terminal's first session
 only; the requested model is stored but not shown.
 
 **Step Terminals.** A Terminal can also run a step of a Workflow (milestone
-6b); nothing opens one yet (the Workflow engine will). It is an ordinary Terminal (same
+6b): the Workflow engine opens one for an interactive step, for **Reopen
+terminal**, and for a Takeover. It is an ordinary Terminal (same
 views, replay, session following and Close) with three differences. It is
 linked to its step (the `workflow` field of the Terminal row). Its sessions
 are not **Launched sessions**, because a step's session belongs to its

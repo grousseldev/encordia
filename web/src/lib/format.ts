@@ -105,6 +105,12 @@ export function workflowPath(workflowId: number): string {
   return `/workflows/${workflowId}`
 }
 
+/** The front route of a Workflow's page with the step `stepId` selected
+ * (`?step=`). */
+export function workflowStepPath(workflowId: number, stepId: string): string {
+  return `${workflowPath(workflowId)}?step=${encodeURIComponent(stepId)}`
+}
+
 /** The name the server gives a Workflow launched without one:
  * `<template> <YYYY-MM-DD HH:MM>` in local time (`workflows::default_name`). */
 export function defaultWorkflowName(templateName: string, launchedAt: Date): string {
