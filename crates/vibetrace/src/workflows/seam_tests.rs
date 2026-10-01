@@ -2925,6 +2925,44 @@ async fn step_done_on_a_session_the_archive_lacks_answers_409_and_a_second_one_m
 }
 
 #[tokio::test]
+async fn a_stop_while_step_done_reads_the_session_wins_and_the_step_done_answers_409() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "FAKE_NO_FILE talk", "")])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+
+    // Step done waits for the Archive up to the delay (500 ms here); the
+    // Stop comes once a second Step done, sent after it, says the first is
+    // in progress.
+    let (done, stop) = tokio::join!(setup.done(id, "talk"), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, body) = setup.done(id, "talk").await;
+            if body.contains("in progress") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no Step done in progress");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        setup.stop(id).await
+    });
+
+    assert_eq!(stop.0, StatusCode::NO_CONTENT, "{}", stop.1);
+    // The read that ends after the Stop changes nothing.
+    assert_eq!(done.0, StatusCode::CONFLICT, "{}", done.1);
+    assert_eq!(done.1, "the step is not waiting for the user");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["status"], "stopped");
+    assert_eq!(talk["deliverable"], Value::Null);
+    assert_eq!(talk["terminal"], Value::Null);
+    assert_eq!(setup.terminal_count().await, 0);
+}
+
+#[tokio::test]
 async fn step_done_works_after_the_source_exited_and_ends_the_workflow() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
