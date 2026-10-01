@@ -1,6 +1,6 @@
 // The actions on a step's Terminal in the Workflow page's panel (milestone
 // 6b, spec #109): which ones the step offers comes from its row alone ("Open
-// terminal" when it has a Terminal, "Reopen terminal" and "Step done" when it
+// terminal" when its Terminal runs, "Reopen terminal" and "Step done" when it
 // waits for the user, "Take over" when the server says it can be). "Step
 // done" comes with the collapsible preview of the session's last Reply, what
 // it would take as the deliverable. The requests and the preview's query
@@ -38,8 +38,10 @@ export function StepActions({
   onTakeOver,
 }: StepActionsProps & { row: WorkflowStepRow }) {
   const waitingForUser = row.waiting_for === 'user'
-  const reopenable = waitingForUser && (row.terminal === null || row.terminal.state === 'exited')
-  if (row.terminal === null && !reopenable && !row.can_take_over && !waitingForUser) return null
+  // An exited Terminal shows a dead screen: "Reopen terminal" replaces it.
+  const running = row.terminal?.state === 'running' ? row.terminal : null
+  const reopenable = waitingForUser && running === null
+  if (running === null && !row.can_take_over && !waitingForUser) return null
 
   return (
     <section className="mt-4 border-t border-neutral-200 pt-3">
@@ -51,8 +53,8 @@ export function StepActions({
         </details>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
-        {row.terminal !== null && (
-          <Link to={terminalPath(row.terminal.id)} className={BUTTON}>
+        {running !== null && (
+          <Link to={terminalPath(running.id)} className={BUTTON}>
             Open terminal
           </Link>
         )}
