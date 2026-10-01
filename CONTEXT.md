@@ -118,6 +118,18 @@ _Avoid_: manual mode, fallback
 What a step's session may do without asking the user, as its template says: the Source's own settings, file edits, or everything.
 _Avoid_: approval mode, permission mode (those are the Sources' own settings)
 
+**Item**:
+One unit of work a repeated step runs once for, listed by the step it repeats over in its deliverable's items block: an id, the items it needs and a prompt, nothing that changes what the session may do. Each item has its own session, status and deliverable, and its own approval when the step has a gate; the step's status follows its items. Items that do not need each other are independent, like steps.
+_Avoid_: element, entry, iteration, sub-step, ticket (that is one possible kind of item)
+
+**Retry**:
+Running a failed step again in a new session, from its prompt, the earlier session staying linked to the step. For a repeated step, the retry starts again from the failed item. As opposed to a takeover, which resumes the failed session itself.
+_Avoid_: rerun, restart, relaunch
+
+**Resume**:
+Putting a stopped workflow back in progress, so its steps continue from where the stop left them. Not to be confused with a Source resuming a session (`--resume`), which is how a gate refusal, a reopen or a takeover continues one session.
+_Avoid_: restart, unpause, continue
+
 ### Agents
 
 **Main agent**:
