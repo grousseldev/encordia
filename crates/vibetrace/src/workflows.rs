@@ -81,8 +81,8 @@ use crate::archive::{
 };
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
-    LaunchError, ResumeRequest, StepEvent, StepEventKind, StepLaunch, StepLink, StepResume,
-    Terminals, find_program, new_session_id,
+    LaunchError, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch, StepLink,
+    StepResume, Terminals, find_program, new_session_id,
 };
 use crate::writer::WriterRequest;
 
@@ -1258,6 +1258,33 @@ impl Manager {
             return ReopenOutcome::NoSession;
         };
         let step = active.steps[active.index_of(step_id).expect("a known step")].clone();
+        let project_id = active.project_id;
+        match self.resume_in_terminal(workflow_id, step, session_id) {
+            Ok(resumed) if resumed.already_running => {
+                ReopenOutcome::AlreadyRunning(resumed.terminal_id)
+            }
+            Ok(resumed) => {
+                self.announce(workflow_id, project_id);
+                ReopenOutcome::Opened(resumed.terminal_id)
+            }
+            Err(err) => ReopenOutcome::Failed(err),
+        }
+    }
+
+    /// Resumes the session `session_id` of `step` in a step Terminal of its
+    /// Workflow, with the step's flags and no prompt
+    /// ([`Terminals::resume_blocking`]). A new Terminal becomes the step's
+    /// (the events of the one it replaces, still queued, are stale from
+    /// then on); a Terminal that already runs the session is answered as
+    /// it is (`already_running`) and the step's is left unchanged.
+    fn resume_in_terminal(
+        &mut self,
+        workflow_id: i64,
+        step: Step,
+        session_id: String,
+    ) -> std::result::Result<Resumed, LaunchError> {
+        let active = &self.active[&workflow_id];
+        let step_id = step.id.clone();
         let request = ResumeRequest {
             project_id: active.project_id,
             source: source_of(step.source),
@@ -1269,29 +1296,20 @@ impl Manager {
                 link: StepLink {
                     workflow_id,
                     workflow_name: active.name.clone(),
-                    step_id: step_id.to_string(),
+                    step_id: step_id.clone(),
                 },
                 step,
             }),
         };
-        let project_id = active.project_id;
-        match self.terminals.resume_blocking(request) {
-            Ok(resumed) if resumed.already_running => {
-                ReopenOutcome::AlreadyRunning(resumed.terminal_id)
-            }
-            Ok(resumed) => {
-                // The events of the Terminal that was closed, still queued,
-                // are stale from now on.
-                if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active
-                        .terminals
-                        .insert(step_id.to_string(), resumed.terminal_id.clone());
-                }
-                self.announce(workflow_id, project_id);
-                ReopenOutcome::Opened(resumed.terminal_id)
-            }
-            Err(err) => ReopenOutcome::Failed(err),
+        let resumed = self.terminals.resume_blocking(request)?;
+        if !resumed.already_running
+            && let Some(active) = self.active.get_mut(&workflow_id)
+        {
+            active
+                .terminals
+                .insert(step_id, resumed.terminal_id.clone());
         }
+        Ok(resumed)
     }
 
     /// The user takes over a step. A Workflow the manager does not hold is
@@ -1391,8 +1409,6 @@ impl Manager {
             ));
         };
         let project_id = active.project_id;
-        let cwd = active.cwd.clone();
-        let name = active.name.clone();
         if reloaded {
             let skill_paths = archive::open_read_only(&self.db_path)
                 .and_then(|conn| archive::project_root(&conn, project_id))
@@ -1422,33 +1438,12 @@ impl Manager {
             }
             Err(err) => return TakeoverOutcome::Failed(LaunchError::Failed(err)),
         }
-        let request = ResumeRequest {
-            project_id,
-            source: source_of(step.source),
-            cwd,
-            session_id,
-            model: None,
-            name: None,
-            step: Some(StepResume {
-                link: StepLink {
-                    workflow_id,
-                    workflow_name: name,
-                    step_id: step_id.to_string(),
-                },
-                step,
-            }),
-        };
-        match self.terminals.resume_blocking(request) {
+        match self.resume_in_terminal(workflow_id, step, session_id) {
             Ok(resumed) if resumed.already_running => TakeoverOutcome::Refused(format!(
                 "the step's session runs in Terminal {}: close it first",
                 resumed.terminal_id
             )),
             Ok(resumed) => {
-                if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active
-                        .terminals
-                        .insert(step_id.to_string(), resumed.terminal_id.clone());
-                }
                 self.set_status(
                     workflow_id,
                     step_id,
