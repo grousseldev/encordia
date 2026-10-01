@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 
 use vibetrace_core::execution::{
-    PreviousDeliverable, StepStatus, StopReason, WorkflowStatus, build_prompt, startable_steps,
-    workflow_status,
+    PreviousDeliverable, StepStatus, StopReason, WaitingFor, WorkflowStatus, build_prompt,
+    can_take_over, startable_steps, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Step, check};
 
@@ -254,4 +254,117 @@ fn prompt_with_everything() {
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     let deliverables = [previous("tickets", "- ticket 1")];
     insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables));
+}
+
+/// The last step of `step_text`, made interactive.
+fn last_interactive_step(extra: &str) -> Step {
+    let text = step_text(extra).replace(
+        "interactive: false\n    prompt: |",
+        "interactive: true\n    prompt: |",
+    );
+    steps_of(&text).pop().unwrap()
+}
+
+#[test]
+fn prompt_of_an_interactive_step_says_the_last_reply_is_its_deliverable() {
+    let step =
+        last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
+    assert!(step.interactive);
+    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+}
+
+#[test]
+fn prompt_of_an_interactive_step_with_everything() {
+    let step = last_interactive_step(
+        "skills: [tdd]\ndeliverable: The list of commits made.\ndeliverables_from: [tickets]",
+    );
+    let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
+    let deliverables = [previous("tickets", "- ticket 1")];
+    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables));
+}
+
+/// An autonomous step and an interactive one.
+fn autonomous_and_interactive() -> [(&'static str, Step); 2] {
+    [
+        ("autonomous", last_step("deliverables_from: []")),
+        (
+            "interactive",
+            last_interactive_step("deliverables_from: []"),
+        ),
+    ]
+}
+
+const ALL_STATUSES: [StepStatus; 6] = [Pending, Running, Waiting, Done, Failed, Stopped];
+
+#[test]
+fn what_a_step_waits_for_is_derived_from_how_it_is_driven() {
+    for (kind, step) in autonomous_and_interactive() {
+        for status in ALL_STATUSES {
+            for taken_over in [false, true] {
+                let expected = if status != Waiting {
+                    None
+                } else if step.interactive || taken_over {
+                    Some(WaitingFor::User)
+                } else {
+                    Some(WaitingFor::Gate)
+                };
+                assert_eq!(
+                    waiting_for(&step, status, taken_over),
+                    expected,
+                    "{kind} step, {status:?}, taken over: {taken_over}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_can_be_taken_over_only_when_autonomous_failed_or_gated_with_a_session_and_not_stopped() {
+    for (kind, step) in autonomous_and_interactive() {
+        for status in ALL_STATUSES {
+            for taken_over in [false, true] {
+                for has_session in [false, true] {
+                    for stop in [None, Some(StopReason::User), Some(StopReason::Serve)] {
+                        let expected = kind == "autonomous"
+                            && !taken_over
+                            && has_session
+                            && stop.is_none()
+                            && matches!(status, Failed | Waiting);
+                        assert_eq!(
+                            can_take_over(&step, status, taken_over, has_session, stop),
+                            expected,
+                            "{kind} step, {status:?}, taken over: {taken_over}, \
+                             session: {has_session}, stop: {stop:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_waiting_interactive_step_makes_the_workflow_waiting() {
+    let text = "version: 1\nsteps:\n  - id: talk\n    source: omp\n    model: m\n    effort: low\n    interactive: true\n    prompt: talk\n  - id: after\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: go\n    needs: [talk]\n";
+    let steps = steps_of(text);
+    assert_eq!(
+        workflow_status(&steps, &[Waiting, Pending], None),
+        WorkflowStatus::Waiting
+    );
+    assert!(startable_steps(&steps, &[Waiting, Pending], None).is_empty());
+}
+
+/// Takeover of a failed step: the step goes `failed` → `waiting`, and the
+/// failed Workflow is `waiting` again until the step is ended.
+#[test]
+fn a_failed_workflow_is_waiting_again_when_its_failed_step_is_taken_over() {
+    let steps = diamond();
+    assert_eq!(
+        workflow_status(&steps, &[Done, Failed, Done, Pending], None),
+        WorkflowStatus::Failed
+    );
+    assert_eq!(
+        workflow_status(&steps, &[Done, Waiting, Done, Pending], None),
+        WorkflowStatus::Waiting
+    );
 }

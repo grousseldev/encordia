@@ -1,7 +1,8 @@
-//! The rules of a Workflow's execution (milestone 6a, spec #97, ADR 0008):
-//! which steps can start, the derived Workflow status and the prompt a step
-//! gets. Pure: values in, values out, no process and no disk. The engine
-//! inside `serve` applies them.
+//! The rules of a Workflow's execution (milestones 6a and 6b, specs #97 and
+//! #109, ADR 0008, ADR 0009): which steps can start, the derived Workflow
+//! status, what a waiting step waits for, which steps can be taken over and
+//! the prompt a step gets. Pure: values in, values out, no process and no
+//! disk. The engine inside `serve` applies them.
 //!
 //! Step statuses are passed as a slice in the same order as the steps
 //! (the template's order, which is how the Archive stores them).
@@ -124,6 +125,48 @@ pub fn startable_steps(
         .collect()
 }
 
+/// What a `waiting` step waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingFor {
+    /// The user's Approve or Refuse of its deliverable.
+    Gate,
+    /// The user, in the step's Terminal: "Step done" ends the step and
+    /// approves it, "Reopen terminal" resumes its session.
+    User,
+}
+
+/// What a step waits for: `None` unless it is `waiting`. Derived, never
+/// stored: the user when the step is interactive or was taken over, else
+/// its gate. Approve and Refuse apply only to a step waiting for its
+/// [`Gate`](WaitingFor::Gate), "Step done" and "Reopen terminal" only to a
+/// step waiting for the [`User`](WaitingFor::User).
+pub fn waiting_for(step: &Step, status: StepStatus, taken_over: bool) -> Option<WaitingFor> {
+    if status != StepStatus::Waiting {
+        None
+    } else if step.interactive || taken_over {
+        Some(WaitingFor::User)
+    } else {
+        Some(WaitingFor::Gate)
+    }
+}
+
+/// Whether the user can take a step over: it is autonomous, its Workflow
+/// has no stop reason, it is `failed` or waiting for its gate (not already
+/// taken over) and it has a session id. The engine adds the checks that
+/// need the disk (the session is in the Archive, no running Terminal has
+/// it as its current session).
+pub fn can_take_over(
+    step: &Step,
+    status: StepStatus,
+    taken_over: bool,
+    has_session: bool,
+    stop_reason: Option<StopReason>,
+) -> bool {
+    let failed_or_gated = status == StepStatus::Failed
+        || waiting_for(step, status, taken_over) == Some(WaitingFor::Gate);
+    !step.interactive && !taken_over && has_session && stop_reason.is_none() && failed_or_gated
+}
+
 /// The Workflow's status. Precedence: stopped (a stop reason) > waiting (a
 /// step is waiting) > running (a step is running or can start) > failed (a
 /// step failed) > done (every step done).
@@ -164,9 +207,10 @@ pub struct PreviousDeliverable {
 /// verbatim; one line per skill telling to read and follow it
 /// (`skill_paths`: the paths of their `SKILL.md`, relative to the
 /// repository root, in the step's order); a note that the session's final
-/// message is its deliverable, then the step's `deliverable` description;
-/// the deliverables of previous steps, one heading per step, in the order
-/// given.
+/// message is its deliverable (for an interactive step: that the last reply
+/// when the user ends the step is), then the step's `deliverable`
+/// description; the deliverables of previous steps, one heading per step,
+/// in the order given.
 pub fn build_prompt(
     step: &Step,
     skill_paths: &[String],
@@ -184,9 +228,11 @@ pub fn build_prompt(
     }
 
     end_paragraph(&mut prompt);
-    prompt.push_str(
-        "The final message of this session is its deliverable, handed to the steps that come next.",
-    );
+    prompt.push_str(if step.interactive {
+        "When the user ends this step, the last reply of this session is its deliverable, handed to the steps that come next."
+    } else {
+        "The final message of this session is its deliverable, handed to the steps that come next."
+    });
     if let Some(description) = &step.deliverable {
         prompt.push('\n');
         prompt.push_str(description);
