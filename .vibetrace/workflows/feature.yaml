@@ -66,7 +66,10 @@ steps:
       Create the tickets as GitHub sub-issues of the spec when possible. Run
       the skill's quiz with the maintainer on the proposed breakdown.
     deliverable: |
-      The ticket numbers, one per line, in dependency order.
+      The items to implement: one per ticket, in dependency order. Each
+      item's id is t<number> (the ticket's issue number), its needs are the
+      items of the tickets it is blocked by, and its prompt gives the
+      ticket's number, title and link.
 
   - id: branch
     needs: [spec]
@@ -80,7 +83,7 @@ steps:
     deliverable: The branch name.
 
   - id: implement
-    needs: [tickets, branch]
+    needs: [branch]
     for_each: tickets
     source: omp
     model: claude-sonnet-5-5
@@ -89,8 +92,8 @@ steps:
     interactive: false
     gate: true
     prompt: |
-      Implement one ticket on the feature branch, following the implement
-      skill and the tdd skill. Red first: write the failing test at the seam
+      Implement the ticket of the Item section on the feature branch,
+      following the implement skill and the tdd skill. Red first: write the failing test at the seam
       chosen in the spec, run it and show the failure. Green: the minimal
       code that passes, respecting the CLAUDE.md Rust rules. Then run cargo
       fmt, cargo clippy --all-targets -- -D warnings and cargo test (and

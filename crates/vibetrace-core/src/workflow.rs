@@ -623,6 +623,14 @@ impl Checker {
                 let names = |located: &[Located]| -> Vec<String> {
                     located.iter().map(|item| item.name.clone()).collect()
                 };
+                // `for_each` implies the dependency on its step (ADR 0010):
+                // appended after the listed needs, once.
+                let mut all_needs = names(&needs);
+                if let Some(repeated) = &for_each
+                    && !all_needs.contains(repeated)
+                {
+                    all_needs.push(repeated.clone());
+                }
                 let step = Step {
                     id,
                     source,
@@ -631,15 +639,15 @@ impl Checker {
                     interactive,
                     gate,
                     skills: names(&skills),
-                    needs: names(&needs),
+                    deliverables_from: match &deliverables_from {
+                        Some(listed) => names(listed),
+                        None => all_needs.clone(),
+                    },
+                    needs: all_needs,
                     for_each: for_each.clone(),
                     prompt,
                     deliverable,
                     permissions,
-                    deliverables_from: match &deliverables_from {
-                        Some(listed) => names(listed),
-                        None => names(&needs),
-                    },
                 };
                 let refs = Refs {
                     needs,
@@ -862,8 +870,8 @@ fn ancestors_of(id: &str, needs_of: &HashMap<String, Vec<String>>) -> HashSet<St
 impl Checker {
     /// The checks that need the other steps or the repository's skills:
     /// duplicate ids, unknown or repeated names in `needs`, `for_each`,
-    /// `skills` and `deliverables_from`, `for_each` missing from `needs`,
-    /// a `deliverables_from` step that is not an ancestor.
+    /// `skills` and `deliverables_from`, a `deliverables_from` step that is
+    /// not an ancestor.
     fn references(&mut self, steps: &[Parsed], skills: Option<&HashSet<String>>) {
         let mut ids: HashMap<String, Option<u32>> = HashMap::new();
         for parsed in steps {
@@ -917,24 +925,16 @@ impl Checker {
                 }
             }
 
-            if let Some(for_each) = &refs.for_each {
-                if !ids.contains_key(&for_each.name) {
-                    self.error(
-                        for_each.line,
-                        format!(
-                            "{label}: \"for_each\" names {:?}, which is not a step",
-                            for_each.name
-                        ),
-                    );
-                } else if !step.needs.contains(&for_each.name) {
-                    self.error(
-                        for_each.line,
-                        format!(
-                            "{label}: \"for_each\" names {:?}, which must also be listed in \"needs\"",
-                            for_each.name
-                        ),
-                    );
-                }
+            if let Some(for_each) = &refs.for_each
+                && !ids.contains_key(&for_each.name)
+            {
+                self.error(
+                    for_each.line,
+                    format!(
+                        "{label}: \"for_each\" names {:?}, which is not a step",
+                        for_each.name
+                    ),
+                );
             }
 
             if let Some(deliverables) = &refs.deliverables_from {
@@ -1504,5 +1504,95 @@ steps:
             found[1].contains("\"deliverables_from\" must hold strings, found the number 7"),
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn for_each_is_appended_to_the_needs_after_the_listed_ones() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", ""),
+            step("c", "needs: [b]\nfor_each: a"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[2].needs, vec!["b", "a"]);
+        assert_eq!(template.steps[2].for_each.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn for_each_alone_is_the_only_need() {
+        let text = template_of(&[step("a", ""), step("b", "for_each: a")]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[1].needs, vec!["a"]);
+    }
+
+    #[test]
+    fn for_each_listed_in_needs_too_is_valid_and_counted_once() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", ""),
+            step("c", "needs: [a, b]\nfor_each: a"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[2].needs, vec!["a", "b"]);
+        assert_eq!(template.steps[2].deliverables_from, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn the_default_deliverables_from_includes_the_for_each_step() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", ""),
+            step("c", "needs: [b]\nfor_each: a"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[2].deliverables_from, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn deliverables_from_accepts_an_ancestor_reached_through_a_for_each() {
+        // `c` depends on `b` only through its `for_each`; `a` is behind `b`.
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "needs: [a]"),
+            step("c", "for_each: b\ndeliverables_from: [b, a]"),
+        ]);
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        assert_eq!(template.steps[2].deliverables_from, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn a_cycle_through_a_for_each_is_reported() {
+        // `a` repeats over `b`, which needs `a`.
+        let text = template_of(&[step("a", "for_each: b"), step("b", "needs: [a]")]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec!["3: dependency cycle: a -> b -> a (each step needs the next one)"]
+        );
+    }
+
+    #[test]
+    fn a_for_each_naming_no_step_is_still_an_error_at_its_line() {
+        let text = template_of(&[step("a", ""), step("b", "needs: [a]\nfor_each: ghost")]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec!["11: step \"b\": \"for_each\" names \"ghost\", which is not a step"]
+        );
+    }
+
+    #[test]
+    fn a_frozen_template_with_for_each_listed_in_needs_is_read_unchanged() {
+        let text = template_of(&[step("a", ""), step("b", "needs: [a]\nfor_each: a")]);
+        let template = check_frozen(&text).unwrap();
+
+        assert_eq!(template.steps[1].needs, vec!["a"]);
     }
 }

@@ -157,6 +157,10 @@ milestones and their status: `docs/roadmap.md`.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
   `cargo test` checks this repository's `.vibetrace/workflows/feature.yaml`.
+  `for_each: <step>` implies the dependency on that step (ADR 0010): the
+  validated step's `needs` holds it, appended after the listed ones, once
+  (listing it too stays valid), so every consumer of `needs` (cycles, the
+  default `deliverables_from`, its ancestors) sees it.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`
   passes no flag (the Source's own settings apply), `edits` is Claude

@@ -194,10 +194,10 @@ steps:                          # required, not empty, in the order you want the
     interactive: false
     prompt: Create the feature branch.
   - id: implement
-    needs: [tickets, branch]
+    needs: [branch]
     deliverables_from: [spec, tickets, branch]   # optional: whose deliverables the prompt gets
     permissions: edits          # optional: default | edits | all
-    for_each: tickets           # optional: once per item of that step's deliverable; must be in `needs`
+    for_each: tickets           # optional: once per item of that step's deliverable; implies a need on that step
     source: claude-code
     model: claude-sonnet-5-5
     effort: high
@@ -219,6 +219,11 @@ every entry must be a step this one depends on, directly or through other
 `needs` (so a late step, a review say, can also get the spec from the
 start of the chain), without duplicate.
 
+`for_each: <step>` implies the dependency on that step: it does not have to
+be listed in `needs` (it may be), and it counts as a direct need everywhere,
+so a step that repeats over `tickets` gets its deliverable by default and a
+cycle through it is reported.
+
 **Strict validation.** Unlike session files, which vibetrace reads
 tolerantly (their formats are not stable), a template is written by the team
 that runs it, so a silently ignored typo would run a step with the wrong
@@ -230,8 +235,7 @@ unquoted number is not text: write `id: "12"`, since YAML would read
 `model: 0x10` as 16), an
 unknown `source` or `effort` (the message lists the accepted values), a
 malformed or duplicate step id or template name, a duplicate entry in
-`needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each`
-step not listed in its own `needs`, a `gate: true` on an `interactive` step
+`needs` or `skills`, a `needs` or `for_each` naming no step, a `gate: true` on an `interactive` step
 (ending an interactive step approves it, so it has no gate), a dependency
 cycle (the steps in it are named), a skill the repository does not have, an
 unsupported `version` (reported alone) and a YAML syntax error. Nothing
