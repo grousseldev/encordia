@@ -10,6 +10,7 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { Worktree } from '../bindings/Worktree'
 import type { LaunchRequest } from '../lib/api'
 import { modelSuggestions, TERMINAL_SOURCES, type TerminalSource } from '../lib/terminal'
+import { CwdSelect } from './CwdSelect'
 
 /** What the user chose: the launch body minus the project, which the page
  * knows. */
@@ -89,14 +90,13 @@ export function NewSessionForm({
         </label>
         <label className="flex flex-col gap-1 text-sm">
           Working directory
-          <select value={cwd} onChange={(event) => setCwd(event.target.value)} className={FIELD}>
-            <option value={root}>{`${root} (project root)`}</option>
-            {worktrees.map((worktree) => (
-              <option key={worktree.path} value={worktree.path}>
-                {`${worktree.path} (worktree ${worktree.name})`}
-              </option>
-            ))}
-          </select>
+          <CwdSelect
+            root={root}
+            worktrees={worktrees}
+            value={cwd}
+            onChange={setCwd}
+            className={FIELD}
+          />
         </label>
         <label className="flex flex-col gap-1 text-sm">
           Session name
