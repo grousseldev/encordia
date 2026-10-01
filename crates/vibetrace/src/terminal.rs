@@ -5,6 +5,14 @@
 //! them (`SIGHUP`, then `SIGKILL` after [`CLOSE_GRACE`]) and announces every
 //! open, exit, close and change of current session on a broadcast channel.
 //! [`state_files`] tells which session each Terminal runs.
+//!
+//! A Terminal may run a Workflow step instead (spec #109): the request then
+//! carries a [`StepLink`] and the step, whose model, effort and permissions
+//! build the command line ([`crate::workflows::args`]). It is an ordinary
+//! Terminal, except that its sessions are not Launched sessions (a step's
+//! session belongs to its Workflow) and that it tells its owner, on the
+//! channel given to [`Terminals::start`], when its current session
+//! changes, when its Source exits and when it is closed ([`StepEvent`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -19,7 +27,10 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::Sender as ViewSender;
 use tokio::sync::{broadcast, oneshot};
 
+use vibetrace_core::workflow::Step;
+
 use crate::Source;
+use crate::workflows::args;
 use crate::writer::WriterRequest;
 
 /// The requested model and Session name of a session; none for a session
@@ -234,20 +245,49 @@ impl TerminalConfig {
     }
 }
 
+/// The Workflow step a Terminal runs: what `TerminalRow.workflow` shows and
+/// what [`StepEvent`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepLink {
+    pub workflow_id: i64,
+    pub workflow_name: String,
+    pub step_id: String,
+}
+
+/// A new session for a Workflow step: the step (its model, effort and
+/// permissions build the command line) and the prompt, which the Source
+/// receives as its first message.
+pub struct StepLaunch {
+    pub link: StepLink,
+    pub step: Step,
+    pub prompt: String,
+}
+
+/// The session of a Workflow step to reopen: no prompt, the Source reopens
+/// the session as it was.
+pub struct StepResume {
+    pub link: StepLink,
+    pub step: Step,
+}
+
 /// What to start: a new session of `source` in the directory `cwd` for
 /// project `project_id`, with the model and Session name already validated
-/// ([`validate_model`], [`validate_name`]).
+/// ([`validate_model`], [`validate_name`]). With a `step`, the step's own
+/// model decides, `model` and `name` are not used and the session is not
+/// recorded as a Launched session.
 pub struct LaunchRequest {
     pub project_id: i64,
     pub source: Source,
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub name: Option<String>,
+    pub step: Option<StepLaunch>,
 }
 
 /// What to resume: session `session_id` of `source`, in the directory
 /// `cwd` it recorded, for its project `project_id`; the model and Session
-/// name already validated like a launch's.
+/// name already validated like a launch's. With a `step`, the same rules as
+/// for a [`LaunchRequest`].
 pub struct ResumeRequest {
     pub project_id: i64,
     pub source: Source,
@@ -255,6 +295,7 @@ pub struct ResumeRequest {
     pub session_id: String,
     pub model: Option<String>,
     pub name: Option<String>,
+    pub step: Option<StepResume>,
 }
 
 /// The Terminal a resume ended up with. `already_running` is set when the
@@ -318,6 +359,30 @@ pub struct TerminalInfo {
     pub exit: Option<Option<i32>>,
     pub current_session: Option<String>,
     pub previous_sessions: Vec<String>,
+    /// The Workflow step the Terminal runs, if any.
+    pub step: Option<StepLink>,
+}
+
+/// What a step Terminal tells its owner, on the channel given to
+/// [`Terminals::start`]: which Terminal and step, and what happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepEvent {
+    pub terminal_id: String,
+    pub link: StepLink,
+    pub kind: StepEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEventKind {
+    /// The Terminal now runs `session_id`: the session it starts with when
+    /// that is known from the start, then each change (`/clear`, or the
+    /// first session oh-my-pi's state file names).
+    SessionChanged { session_id: String },
+    /// The Source exited (`exit_code` is `None` when a signal killed it);
+    /// the Terminal stays, exited, until it is closed.
+    SourceExited { exit_code: Option<i32> },
+    /// The Terminal was closed, by [`Terminals::close`] or the shutdown.
+    Closed,
 }
 
 /// A Terminal was opened, closed, its Source exited or its current
@@ -424,8 +489,13 @@ pub struct Terminals {
 }
 
 impl Terminals {
-    /// Starts the manager thread.
-    pub fn start(config: TerminalConfig, writer: Sender<WriterRequest>) -> Terminals {
+    /// Starts the manager thread. The events of the step Terminals go to
+    /// `step_events` (a dropped receiver is not an error).
+    pub fn start(
+        config: TerminalConfig,
+        writer: Sender<WriterRequest>,
+        step_events: Sender<StepEvent>,
+    ) -> Terminals {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let poll_interval = config.poll_interval;
@@ -436,6 +506,7 @@ impl Terminals {
             terminals: HashMap::new(),
             launched: 0,
             writer,
+            step_events,
         };
         thread::spawn(move || manager.run(inbox));
         let poller = requests.clone();
@@ -579,6 +650,8 @@ struct Terminal {
     launch_order: u64,
     current_session: Option<String>,
     previous_sessions: Vec<String>,
+    /// The Workflow step the Terminal runs, if any.
+    step: Option<StepLink>,
     /// The requested model and Session name, kept for the first session
     /// the state file names when the launch did not know its id (oh-my-pi).
     first_session_labels: Option<Labels>,
@@ -624,6 +697,7 @@ impl Terminal {
             exit: self.exit,
             current_session: self.current_session.clone(),
             previous_sessions: self.previous_sessions.clone(),
+            step: self.step.clone(),
         }
     }
 
@@ -695,6 +769,8 @@ struct Manager {
     launched: u64,
     /// The writer thread, which records the sessions the Terminals run.
     writer: Sender<WriterRequest>,
+    /// Where the step Terminals' events go ([`StepEvent`]).
+    step_events: Sender<StepEvent>,
 }
 
 impl Manager {
@@ -760,7 +836,13 @@ impl Manager {
                         terminal.exit = Some(exit_code);
                         terminal.finish_if_exited(false);
                         let project_id = terminal.project_id;
-                        self.announce(terminal_id, project_id);
+                        let step = terminal.step.clone();
+                        self.announce(terminal_id.clone(), project_id);
+                        self.tell_owner(
+                            &terminal_id,
+                            step,
+                            StepEventKind::SourceExited { exit_code },
+                        );
                     }
                 }
                 Request::ExitGrace { terminal_id } => {
@@ -779,8 +861,18 @@ impl Manager {
     }
 
     fn launch(&mut self, request: LaunchRequest) -> std::result::Result<Opened, LaunchError> {
-        let (args, session_id) = match request.source {
-            Source::ClaudeCode => {
+        let (args, session_id) = match (&request.step, request.source) {
+            (Some(launch), Source::ClaudeCode) => {
+                let session_id = new_session_id()?;
+                let args =
+                    args::claude_interactive_step_args(&session_id, &launch.step, &launch.prompt);
+                (args, Some(session_id))
+            }
+            (Some(launch), Source::Omp) => (
+                args::omp_interactive_step_args(&launch.step, &launch.prompt),
+                None,
+            ),
+            (None, Source::ClaudeCode) => {
                 let session_id = new_session_id()?;
                 let args = claude_launch_args(
                     &session_id,
@@ -789,7 +881,7 @@ impl Manager {
                 );
                 (args, Some(session_id))
             }
-            Source::Omp => (omp_launch_args(request.model.as_deref()), None),
+            (None, Source::Omp) => (omp_launch_args(request.model.as_deref()), None),
         };
         let labels = Labels {
             model: request.model,
@@ -802,6 +894,7 @@ impl Manager {
             &args,
             session_id,
             labels,
+            request.step.map(|launch| launch.link),
         )
     }
 
@@ -818,13 +911,19 @@ impl Manager {
                 recorded: None,
             });
         }
-        let args = match request.source {
-            Source::ClaudeCode => claude_resume_args(
+        let args = match (&request.step, request.source) {
+            (Some(resume), Source::ClaudeCode) => {
+                args::claude_interactive_resume_args(&request.session_id, &resume.step)
+            }
+            (Some(resume), Source::Omp) => {
+                args::omp_interactive_resume_args(&request.session_id, &resume.step)
+            }
+            (None, Source::ClaudeCode) => claude_resume_args(
                 &request.session_id,
                 request.model.as_deref(),
                 request.name.as_deref(),
             ),
-            Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
+            (None, Source::Omp) => omp_resume_args(&request.session_id, request.model.as_deref()),
         };
         let labels = Labels {
             model: request.model,
@@ -837,6 +936,7 @@ impl Manager {
             &args,
             Some(request.session_id),
             labels,
+            request.step.map(|resume| resume.link),
         )
     }
 
@@ -846,7 +946,10 @@ impl Manager {
     /// `--session-id`, a resume) is recorded as a Launched session with
     /// `labels` and the Terminal is announced once it is
     /// ([`Manager::record_launched_session`]); otherwise `labels` wait for
-    /// the first session the state file names.
+    /// the first session the state file names. A step Terminal (`step`)
+    /// records nothing: it is announced at once and its owner is told the
+    /// session it starts with.
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         &mut self,
         project_id: i64,
@@ -855,6 +958,7 @@ impl Manager {
         args: &[String],
         session_id: Option<String>,
         labels: Labels,
+        step: Option<StepLink>,
     ) -> std::result::Result<Opened, LaunchError> {
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
@@ -923,11 +1027,14 @@ impl Manager {
         }
 
         // A known session is recorded now; else the labels wait for the
-        // first session the state file names.
-        let (first_session_labels, to_record) = match &session_id {
-            Some(known) => (None, Some((known.clone(), labels))),
-            None => (Some(labels), None),
+        // first session the state file names. A step's sessions are never
+        // recorded as Launched sessions.
+        let (first_session_labels, to_record) = match (&session_id, &step) {
+            (_, Some(_)) => (None, None),
+            (Some(known), None) => (None, Some((known.clone(), labels))),
+            (None, None) => (Some(labels), None),
         };
+        let started_with = session_id.clone();
         self.launched += 1;
         self.terminals.insert(
             terminal_id.clone(),
@@ -940,6 +1047,7 @@ impl Manager {
                 first_session_labels,
                 current_session: session_id,
                 previous_sessions: Vec::new(),
+                step: step.clone(),
                 pid,
                 tty,
                 reaped,
@@ -958,6 +1066,13 @@ impl Manager {
         if recorded.is_none() {
             self.announce(terminal_id.clone(), project_id);
         }
+        if let Some(session_id) = started_with {
+            self.tell_owner(
+                &terminal_id,
+                step,
+                StepEventKind::SessionChanged { session_id },
+            );
+        }
         Ok(Opened {
             terminal_id,
             already_running: false,
@@ -973,6 +1088,19 @@ impl Manager {
             terminal_id,
             project_id,
         });
+    }
+
+    /// Tells the owner of the step Terminals what happened to Terminal
+    /// `terminal_id`; nothing when it runs no step.
+    fn tell_owner(&self, terminal_id: &str, step: Option<StepLink>, kind: StepEventKind) {
+        if let Some(link) = step {
+            // The owner may be gone (shutdown): not an error.
+            let _ = self.step_events.send(StepEvent {
+                terminal_id: terminal_id.to_string(),
+                link,
+                kind,
+            });
+        }
     }
 
     /// Reads the state file of every running Terminal ([`state_files`])
@@ -1003,7 +1131,8 @@ impl Manager {
     /// launch's model and name if it is the Terminal's first). The change
     /// is announced once the writer thread recorded it
     /// ([`Request::SessionRecorded`]), so a subscriber that reacts to it
-    /// finds the session launched.
+    /// finds the session launched. A step Terminal's session is not
+    /// recorded: its change is announced at once and its owner is told.
     fn follow_session(&mut self, terminal_id: &str, session_id: String) {
         let Some(terminal) = self.terminals.get_mut(terminal_id) else {
             return;
@@ -1021,7 +1150,19 @@ impl Manager {
         let labels = terminal.first_session_labels.take().unwrap_or_default();
         let project_id = terminal.project_id;
         let source = terminal.source;
+        let step = terminal.step.clone();
 
+        if step.is_some() {
+            // A step's session is not a Launched session: nothing to
+            // record, so the change is announced at once.
+            self.announce(terminal_id.to_string(), project_id);
+            self.tell_owner(
+                terminal_id,
+                step,
+                StepEventKind::SessionChanged { session_id },
+            );
+            return;
+        }
         if self
             .record_launched_session(terminal_id, source, session_id, labels)
             .is_none()
@@ -1088,21 +1229,24 @@ impl Manager {
             return false;
         };
         let project_id = terminal.project_id;
+        let step = terminal.step.clone();
         if let Some(kill) = terminal.hang_up() {
             thread::spawn(move || kill.after(CLOSE_GRACE));
         }
         self.announce(terminal_id.to_string(), project_id);
+        self.tell_owner(terminal_id, step, StepEventKind::Closed);
         true
     }
 
     /// Closes every Terminal and waits until their Sources are gone, at
     /// most [`CLOSE_GRACE`] in all.
     fn shutdown(&mut self) {
-        let kills: Vec<Kill> = self
-            .terminals
-            .drain()
-            .filter_map(|(_, terminal)| terminal.hang_up())
-            .collect();
+        let closed: Vec<(String, Terminal)> = self.terminals.drain().collect();
+        let mut kills = Vec::new();
+        for (terminal_id, terminal) in closed {
+            self.tell_owner(&terminal_id, terminal.step.clone(), StepEventKind::Closed);
+            kills.extend(terminal.hang_up());
+        }
         let deadline = Instant::now() + CLOSE_GRACE;
         for kill in kills {
             kill.after(deadline.saturating_duration_since(Instant::now()));
@@ -1418,6 +1562,7 @@ mod tests {
                 ..TerminalConfig::new(Path::new("/nonexistent-home"))
             },
             mpsc::channel().0,
+            mpsc::channel().0,
         );
         let dir = tempfile::TempDir::new().unwrap();
         let launched = terminals
@@ -1427,6 +1572,7 @@ mod tests {
                 cwd: dir.path().to_path_buf(),
                 model: None,
                 name: None,
+                step: None,
             })
             .await
             .unwrap();
@@ -1487,6 +1633,7 @@ mod tests {
                 ..TerminalConfig::new(Path::new("/nonexistent-home"))
             },
             mpsc::channel().0,
+            mpsc::channel().0,
         );
         let dir = tempfile::TempDir::new().unwrap();
         let launched = terminals
@@ -1496,6 +1643,7 @@ mod tests {
                 cwd: dir.path().to_path_buf(),
                 model: None,
                 name: None,
+                step: None,
             })
             .await
             .unwrap();
@@ -1555,6 +1703,7 @@ mod tests {
                 ..TerminalConfig::new(Path::new("/nonexistent-home"))
             },
             writer,
+            mpsc::channel().0,
         );
         let mut changes = terminals.subscribe();
         let dir = tempfile::TempDir::new().unwrap();
@@ -1571,6 +1720,7 @@ mod tests {
                         cwd,
                         model: Some("opus".to_string()),
                         name: Some("first".to_string()),
+                        step: None,
                     })
                     .await
             }
@@ -1607,6 +1757,7 @@ mod tests {
                         session_id: "omp-sid".to_string(),
                         model: None,
                         name: Some("again".to_string()),
+                        step: None,
                     })
                     .await
             }

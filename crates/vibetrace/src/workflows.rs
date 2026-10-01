@@ -29,7 +29,7 @@
 //! pure rules of `vibetrace_core::execution`, which the manager also uses
 //! to know what to start and when a Workflow is over.
 
-mod args;
+pub(crate) mod args;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};

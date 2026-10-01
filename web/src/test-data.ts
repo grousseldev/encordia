@@ -65,6 +65,7 @@ export function terminalRow(overrides: Partial<TerminalRow> = {}): TerminalRow {
     exit_code: null,
     current_session: null,
     previous_sessions: [],
+    workflow: null,
     ...overrides,
   }
 }

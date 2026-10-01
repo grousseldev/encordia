@@ -21,10 +21,14 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tower::ServiceExt;
+use vibetrace_core::workflow::{Effort, Permissions, Step, StepSource};
 
 use crate::api::{self, AppState};
-use crate::terminal::{TerminalConfig, Terminals};
-use crate::{archive, writer};
+use crate::terminal::{
+    LaunchRequest, ResumeRequest, StepEvent, StepEventKind, StepLaunch, StepLink, StepResume,
+    TerminalConfig, Terminals,
+};
+use crate::{Source, archive, writer};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -56,6 +60,11 @@ struct Server {
     /// are looked for.
     claude_state_dir: PathBuf,
     omp_state_dir: PathBuf,
+    /// The handle the router's state holds, to open Terminals for a
+    /// Workflow step (no route does it yet).
+    terminals: Terminals,
+    /// What the Terminals tell the engine about step Terminals.
+    step_events: std::sync::mpsc::Receiver<StepEvent>,
     _temp: tempfile::TempDir,
 }
 
@@ -74,12 +83,24 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let (events_tx, _events_rx) = std::sync::mpsc::channel();
+        let (step_events_tx, step_events) = std::sync::mpsc::channel();
         writer::spawn(
             archive::open(&db_path).unwrap(),
             Vec::new(),
             Vec::new(),
             request_rx,
             events_tx,
+        );
+        let terminals = Terminals::start(
+            TerminalConfig {
+                claude_program: claude_program.to_string(),
+                omp_program: omp_program.to_string(),
+                claude_state_dir: claude_state_dir.clone(),
+                omp_state_dir: omp_state_dir.clone(),
+                poll_interval: Duration::from_millis(50),
+            },
+            request_tx.clone(),
+            step_events_tx,
         );
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = AppState {
@@ -90,16 +111,7 @@ impl Server {
             writer: request_tx.clone(),
             token: std::sync::Arc::new(TOKEN.to_string()),
             port,
-            terminals: Terminals::start(
-                TerminalConfig {
-                    claude_program: claude_program.to_string(),
-                    omp_program: omp_program.to_string(),
-                    claude_state_dir: claude_state_dir.clone(),
-                    omp_state_dir: omp_state_dir.clone(),
-                    poll_interval: Duration::from_millis(50),
-                },
-                request_tx.clone(),
-            ),
+            terminals: terminals.clone(),
             workflows: crate::workflows::Workflows::start(
                 crate::workflows::WorkflowConfig::unavailable(),
                 db_path.clone(),
@@ -120,6 +132,8 @@ impl Server {
             serving,
             claude_state_dir,
             omp_state_dir,
+            terminals,
+            step_events,
             _temp: temp,
         };
         let (status, body) = server
@@ -1146,4 +1160,345 @@ async fn unreadable_state_files_leave_the_terminal_without_a_new_session() {
         Value::Null
     );
     assert!(server.launched_rows().is_empty());
+}
+
+fn step(source: StepSource, permissions: Permissions) -> Step {
+    Step {
+        id: "implement".to_string(),
+        source,
+        model: "some-model".to_string(),
+        effort: Effort::Low,
+        interactive: true,
+        gate: false,
+        skills: Vec::new(),
+        needs: Vec::new(),
+        for_each: None,
+        prompt: "unused: the prompt is a launch argument".to_string(),
+        deliverable: None,
+        permissions,
+        deliverables_from: Vec::new(),
+    }
+}
+
+fn link() -> StepLink {
+    StepLink {
+        workflow_id: 7,
+        workflow_name: "Add login".to_string(),
+        step_id: "implement".to_string(),
+    }
+}
+
+impl Server {
+    /// Opens a Terminal for a Workflow step, in the project root.
+    async fn launch_step(&self, source: Source, step: Step, prompt: &str) -> String {
+        self.terminals
+            .launch(LaunchRequest {
+                project_id: self.project_id,
+                source,
+                cwd: PathBuf::from(&self.project_root),
+                model: None,
+                name: None,
+                step: Some(StepLaunch {
+                    link: link(),
+                    step,
+                    prompt: prompt.to_string(),
+                }),
+            })
+            .await
+            .expect("the step Terminal starts")
+    }
+
+    /// Resumes the session of a Workflow step in a new Terminal.
+    async fn resume_step(&self, source: Source, session_id: &str, step: Step) -> String {
+        let resumed = self
+            .terminals
+            .resume(ResumeRequest {
+                project_id: self.project_id,
+                source,
+                cwd: PathBuf::from(&self.project_root),
+                session_id: session_id.to_string(),
+                model: None,
+                name: None,
+                step: Some(StepResume { link: link(), step }),
+            })
+            .await
+            .expect("the step Terminal starts");
+        assert!(!resumed.already_running);
+        resumed.terminal_id
+    }
+
+    /// The next event the Terminals told the engine; blocks the test
+    /// thread only, the Terminals run on their own.
+    fn next_step_event(&self) -> StepEvent {
+        self.step_events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a step event arrives within 10 seconds")
+    }
+
+    fn expect_no_step_event(&self) {
+        let more = self.step_events.recv_timeout(Duration::from_millis(600));
+        assert!(more.is_err(), "unexpected step event {more:?}");
+    }
+}
+
+fn session_changed(terminal_id: &str, session_id: &str) -> StepEvent {
+    StepEvent {
+        terminal_id: terminal_id.to_string(),
+        link: link(),
+        kind: StepEventKind::SessionChanged {
+            session_id: session_id.to_string(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_step_terminal_row_carries_the_step_link_and_any_other_terminal_carries_none() {
+    let program = fixture_script("args-and-cat.sh");
+    let server = Server::start(&program, &program).await;
+    let ordinary = server.launch("omp", json!({})).await;
+    let for_step = server
+        .launch_step(
+            Source::ClaudeCode,
+            step(StepSource::ClaudeCode, Permissions::Default),
+            "Do it.",
+        )
+        .await;
+
+    let step_row = server.terminal_row(&for_step).await;
+    assert_eq!(
+        step_row["workflow"],
+        json!({ "id": 7, "name": "Add login", "step_id": "implement" })
+    );
+    assert_eq!(
+        server.terminal_row(&ordinary).await["workflow"],
+        Value::Null
+    );
+    let (_, listed) = server.get("/api/terminals").await;
+    let workflows: Vec<&Value> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["workflow"])
+        .collect();
+    assert_eq!(
+        workflows,
+        [
+            &json!({ "id": 7, "name": "Add login", "step_id": "implement" }),
+            &Value::Null
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_claude_code_step_terminal_runs_the_interactive_command_line_and_records_no_launched_session()
+ {
+    let server = Server::start("/bin/cat", &fixture_script("args-and-cat.sh")).await;
+    let id = server
+        .launch_step(
+            Source::ClaudeCode,
+            step(StepSource::ClaudeCode, Permissions::Edits),
+            "--model=other $(rm -rf) 'quoted'",
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, " 'quoted'\r\n").await;
+    let session_id = server.terminal_row(&id).await["current_session"]
+        .as_str()
+        .expect("Claude Code's session id is known from the start")
+        .to_string();
+
+    let expected = format!(
+        "arg:--session-id\r\narg:{session_id}\r\narg:--model\r\narg:some-model\r\narg:--effort\r\narg:low\r\narg:--permission-mode\r\narg:acceptEdits\r\narg:--\r\narg:--model=other $(rm -rf) 'quoted'\r\n"
+    );
+    assert!(output.contains(&expected), "{output:?}");
+    assert!(server.launched_rows().is_empty());
+    assert_eq!(
+        server.next_step_event(),
+        session_changed(&id, &session_id),
+        "the session the Terminal starts with"
+    );
+}
+
+#[tokio::test]
+async fn a_new_oh_my_pi_step_terminal_runs_the_interactive_command_line() {
+    let server = Server::start(&fixture_script("args-and-cat.sh"), "/bin/cat").await;
+    let id = server
+        .launch_step(
+            Source::Omp,
+            step(StepSource::Omp, Permissions::All),
+            "-Do it.",
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, "arg:-Do it.\r\n").await;
+
+    let expected = "arg:--model\r\narg:some-model\r\narg:--thinking\r\narg:low\r\narg:--approval-mode\r\narg:yolo\r\narg:--\r\narg:-Do it.\r\n";
+    assert!(output.contains(expected), "{output:?}");
+    // oh-my-pi names its session in its state file only.
+    assert_eq!(
+        server.terminal_row(&id).await["current_session"],
+        Value::Null
+    );
+    assert!(server.launched_rows().is_empty());
+    server.expect_no_step_event();
+}
+
+#[tokio::test]
+async fn resuming_a_step_terminal_passes_the_resume_flag_and_no_prompt() {
+    let program = fixture_script("args-and-cat.sh");
+    let server = Server::start(&program, &program).await;
+
+    let claude = server
+        .resume_step(
+            Source::ClaudeCode,
+            "claude-sid",
+            step(StepSource::ClaudeCode, Permissions::Default),
+        )
+        .await;
+    let omp = server
+        .resume_step(
+            Source::Omp,
+            "omp-sid",
+            step(StepSource::Omp, Permissions::Edits),
+        )
+        .await;
+
+    let mut ws = server.connect(&claude).await;
+    let output = read_until(&mut ws, "arg:low\r\n").await;
+    assert_eq!(
+        output,
+        "arg:--resume\r\narg:claude-sid\r\narg:--model\r\narg:some-model\r\narg:--effort\r\narg:low\r\n"
+    );
+    let mut ws = server.connect(&omp).await;
+    let output = read_until(&mut ws, "arg:write\r\n").await;
+    assert_eq!(
+        output,
+        "arg:--resume=omp-sid\r\narg:--model\r\narg:some-model\r\narg:--thinking\r\narg:low\r\narg:--approval-mode\r\narg:write\r\n"
+    );
+    for (id, session) in [(&claude, "claude-sid"), (&omp, "omp-sid")] {
+        let row = server.terminal_row(id).await;
+        assert_eq!(row["current_session"], session);
+        assert_eq!(row["workflow"]["step_id"], "implement");
+    }
+    assert!(server.launched_rows().is_empty());
+}
+
+#[tokio::test]
+async fn a_step_terminal_tells_the_engine_each_session_it_moves_to_and_records_none_as_launched() {
+    let server = Server::start(
+        &fixture_script("pid-tty-and-cat.sh"),
+        &fixture_script("pid-and-cat.sh"),
+    )
+    .await;
+    let mut events = server.events().await;
+
+    // Claude Code: its own session first, then what `/clear` starts.
+    let claude = server
+        .launch_step(
+            Source::ClaudeCode,
+            step(StepSource::ClaudeCode, Permissions::Default),
+            "p",
+        )
+        .await;
+    expect_terminal_change(&mut events, &claude).await;
+    let first = server.terminal_row(&claude).await["current_session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(server.next_step_event(), session_changed(&claude, &first));
+    let mut ws = server.connect(&claude).await;
+    let pid = read_pid(&mut ws).await;
+    server.write_claude_state(pid, &first);
+    server.expect_no_step_event();
+    server.write_claude_state(pid, "after-clear");
+    assert_eq!(
+        server.next_step_event(),
+        session_changed(&claude, "after-clear")
+    );
+    expect_terminal_change(&mut events, &claude).await;
+    let row = server.terminal_row(&claude).await;
+    assert_eq!(row["current_session"], "after-clear");
+    assert_eq!(row["previous_sessions"], json!([first]));
+
+    // oh-my-pi: the first session its state file names, then another.
+    let omp = server
+        .launch_step(
+            Source::Omp,
+            step(StepSource::Omp, Permissions::Default),
+            "p",
+        )
+        .await;
+    expect_terminal_change(&mut events, &omp).await;
+    let mut ws = server.connect(&omp).await;
+    let (_, tty) = read_pid_and_tty(&mut ws).await;
+    server.write_omp_state(&tty, "omp-first");
+    assert_eq!(server.next_step_event(), session_changed(&omp, "omp-first"));
+    server.write_omp_state(&tty, "omp-second");
+    assert_eq!(
+        server.next_step_event(),
+        session_changed(&omp, "omp-second")
+    );
+
+    assert!(server.launched_rows().is_empty());
+}
+
+#[tokio::test]
+async fn a_step_terminal_tells_the_engine_when_its_source_exits() {
+    let server = Server::start("/bin/cat", &fixture_script("exit-3.sh")).await;
+    let id = server
+        .launch_step(
+            Source::ClaudeCode,
+            step(StepSource::ClaudeCode, Permissions::Default),
+            "p",
+        )
+        .await;
+
+    let event = loop {
+        let event = server.next_step_event();
+        if !matches!(event.kind, StepEventKind::SessionChanged { .. }) {
+            break event;
+        }
+    };
+
+    assert_eq!(
+        event,
+        StepEvent {
+            terminal_id: id.clone(),
+            link: link(),
+            kind: StepEventKind::SourceExited { exit_code: Some(3) },
+        }
+    );
+    // The Terminal stays, exited, until it is closed.
+    assert_eq!(server.terminal_row(&id).await["state"], "exited");
+}
+
+#[tokio::test]
+async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells_nothing() {
+    let program = fixture_script("args-and-cat.sh");
+    let server = Server::start(&program, &program).await;
+    let ordinary = server.launch("omp", json!({})).await;
+    let id = server
+        .launch_step(
+            Source::Omp,
+            step(StepSource::Omp, Permissions::Default),
+            "p",
+        )
+        .await;
+
+    assert_eq!(server.close(&ordinary).await, StatusCode::NO_CONTENT);
+    server.expect_no_step_event();
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        server.next_step_event(),
+        StepEvent {
+            terminal_id: id,
+            link: link(),
+            kind: StepEventKind::Closed,
+        }
+    );
+    // The killed program's exit is nobody's news any more.
+    server.expect_no_step_event();
 }

@@ -195,6 +195,7 @@ impl Setup {
             terminals: Terminals::start(
                 TerminalConfig::new(std::path::Path::new("/nonexistent-home")),
                 request_tx.clone(),
+                std::sync::mpsc::channel().0,
             ),
             workflows: Workflows::start(config, db_path.clone(), request_tx),
             sources: std::sync::Arc::new(indexed.to_vec()),
