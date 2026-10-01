@@ -1711,7 +1711,7 @@ enum StepTarget {
 /// What every route on one step starts with: `404` for a Workflow or step
 /// the Archive does not know. `Ok` is the Workflow's id and what the step
 /// waits for, `Err` the response to send (boxed, as clippy asks).
-async fn step_waiting_for(
+async fn find_step(
     state: &AppState,
     workflow_segment: &str,
     step_id: &str,
@@ -1761,7 +1761,7 @@ async fn done_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+    let id = match find_step(&state, &workflow_segment, &step_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
@@ -1796,7 +1796,7 @@ async fn reopen_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+    let id = match find_step(&state, &workflow_segment, &step_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
@@ -1840,7 +1840,7 @@ async fn takeover_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+    let id = match find_step(&state, &workflow_segment, &step_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
@@ -1870,7 +1870,7 @@ async fn decide_gate(
     step_id: &str,
     refusal: Option<&str>,
 ) -> Response {
-    let (id, waiting_for) = match step_waiting_for(state, workflow_segment, step_id).await {
+    let (id, waiting_for) = match find_step(state, workflow_segment, step_id).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
