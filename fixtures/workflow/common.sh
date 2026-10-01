@@ -69,6 +69,14 @@ hang_if_asked() {
   fi
 }
 
+# record_pid: an interactive fake records its pid as a file named after it
+# in $FAKE_PIDS (as hang_if_asked does), so the tests look it up to see it
+# gone once its Terminal is closed.
+record_pid() {
+  mkdir -p "$FAKE_PIDS"
+  : >"$FAKE_PIDS/$$"
+}
+
 # split_tui_args "$@": like split_args for the interactive fakes, where the
 # prompt is optional (a resume has none, hence no `--`): every argument
 # before `--` goes in $flags, $has_prompt is `yes` or `no`, and $prompt and

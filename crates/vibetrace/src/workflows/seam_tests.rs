@@ -2694,3 +2694,358 @@ async fn a_step_terminal_that_opens_exits_and_closes_sends_a_workflow_change_eve
     .await;
     assert!(more.is_err(), "unexpected event {more:?}");
 }
+
+// --- Step done (ticket #115): ends an interactive step, hands its last
+// Reply on and closes its Terminal.
+
+impl Setup {
+    /// `POST /api/workflows/{id}/steps/{step}/done`.
+    async fn done(&self, id: i64, step: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/done"),
+            None,
+        )
+        .await
+    }
+
+    /// Waits until a session file under the fakes' home holds `text`: the
+    /// Source wrote it, whether or not the watch indexed it yet.
+    async fn session_file_holds(&self, text: &str) {
+        fn holds(dir: &Path, text: &str) -> bool {
+            std::fs::read_dir(dir).is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        holds(&path, text)
+                    } else {
+                        path.extension().is_some_and(|ext| ext == "jsonl")
+                            && std::fs::read_to_string(&path).is_ok_and(|file| file.contains(text))
+                    }
+                })
+            })
+        }
+        let home = self.db_path.parent().unwrap().join("home");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !holds(&home, text) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {text:?} in a session file"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits until process `pid` is gone.
+    async fn wait_gone(&self, pid: i32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while is_alive(pid) {
+            assert!(Instant::now() < deadline, "process {pid} is still alive");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn step_done_hands_the_last_reply_on_closes_the_terminal_and_the_workflow_goes_on() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("first", "omp", "Write the spec.", ""),
+                tui_step("talk", source, "Talk it over.", "needs: [first]"),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+        let pid = setup.hanging(1).await[0];
+
+        // The user talks on; the click comes as soon as the Source wrote its
+        // Reply, so the index it reads is the click's own, not the watch's.
+        setup.type_line(&terminal_id, "reply the agreed plan");
+        setup.session_file_holds("the agreed plan").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        let talk = row(&detail, "talk");
+        assert_eq!(talk["status"], "done", "{source}");
+        assert_eq!(talk["waiting_for"], Value::Null, "{source}");
+        assert_eq!(talk["deliverable"], "the agreed plan", "{source}");
+        assert!(at(&talk["ended_at"]) >= at(&talk["started_at"]));
+        // The next step's prompt holds that Reply, and started after it.
+        let last = deliverable(&detail, "last");
+        assert!(
+            last.contains("### talk\n\nthe agreed plan"),
+            "{source}: {last}"
+        );
+        assert!(at(&row(&detail, "last")["started_at"]) >= at(&talk["ended_at"]));
+
+        // The Terminal is closed and its process gone.
+        let detail = setup
+            .wait_for(id, "the Terminal to be closed", |detail| {
+                row(detail, "talk")["terminal"].is_null()
+            })
+            .await;
+        assert_eq!(detail["status"], "done", "{source}");
+        setup.wait_gone(pid).await;
+        assert_eq!(setup.get("/api/terminals").await.1, json!([]), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then_ends_with_a_later_reply()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step("talk", source, "FAKE_NO_REPLY talk", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+
+        let (status, body) = setup.done(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert!(body.contains("Reply"), "{source}: {body}");
+        let still = setup.detail(id).await;
+        let talk = row(&still, "talk");
+        assert_eq!(talk["status"], "waiting", "{source}");
+        assert_eq!(talk["terminal"]["id"], terminal_id.as_str(), "{source}");
+        assert_eq!(talk["terminal"]["state"], "running", "{source}");
+
+        // The user goes on talking: the agent answers, the step can end.
+        setup.type_line(&terminal_id, "reply now there is one");
+        setup.session_file_holds("now there is one").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(
+            row(&detail, "talk")["deliverable"],
+            "now there is one",
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn step_done_before_the_source_named_its_session_answers_409_and_works_once_it_did() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "omp", "FAKE_NO_STATE talk", "")])
+        .await;
+    let detail = setup
+        .wait_for(id, "the step to wait with a Terminal", |detail| {
+            row(detail, "talk")["terminal"].is_object()
+        })
+        .await;
+    let terminal_id = terminal_id(&detail, "talk");
+    assert_eq!(row(&detail, "talk")["session"], Value::Null);
+
+    let (status, body) = setup.done(id, "talk").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("session"), "{body}");
+    assert_eq!(setup.detail(id).await["steps"][0]["status"], "waiting");
+
+    // The Source switches to a session it names: the step can end.
+    setup.type_line(&terminal_id, "session");
+    setup
+        .wait_for(id, "the session to be known", |detail| {
+            row(detail, "talk")["session"].is_object()
+        })
+        .await;
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert!(
+        deliverable(&detail, "talk").starts_with("new session "),
+        "{detail:#}"
+    );
+}
+
+#[tokio::test]
+async fn step_done_on_a_session_the_archive_lacks_answers_409_and_a_second_one_meanwhile_answers_409()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "FAKE_NO_FILE talk", "")])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+
+    // The first waits for the Archive up to the delay (500 ms here).
+    let (first, second) = tokio::join!(setup.done(id, "talk"), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        setup.done(id, "talk").await
+    });
+
+    assert_eq!(first.0, StatusCode::CONFLICT, "{}", first.1);
+    assert!(first.1.contains("Archive"), "{}", first.1);
+    assert_eq!(second.0, StatusCode::CONFLICT, "{}", second.1);
+    assert!(second.1.contains("in progress"), "{}", second.1);
+    // Nothing is in progress any more, the step still waits.
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("Archive"), "{body}");
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "talk")["status"], "waiting");
+    assert!(row(&detail, "talk")["terminal"].is_object());
+}
+
+#[tokio::test]
+async fn step_done_works_after_the_source_exited_and_ends_the_workflow() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step("talk", source, "Talk it over.", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        setup.type_line(&terminal_id(&detail, "talk"), "exit 0");
+        setup
+            .wait_for(id, "the Terminal to be exited", |detail| {
+                row(detail, "talk")["terminal"]["state"] == "exited"
+            })
+            .await;
+
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        let detail = setup
+            .wait_for(id, "the workflow to be done", |detail| {
+                detail["status"] == "done" && row(detail, "talk")["terminal"].is_null()
+            })
+            .await;
+        let talk = row(&detail, "talk");
+        assert!(
+            talk["deliverable"]
+                .as_str()
+                .unwrap()
+                .contains("prompt:\nTalk it over."),
+            "{source}: {talk}"
+        );
+        assert!(detail["ended_at"].is_string(), "{source}");
+        assert_eq!(setup.get("/api/terminals").await.1, json!([]), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn step_done_works_after_the_terminal_was_closed() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "Talk it over.", "")])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    // The Source wrote its session before it is hung up.
+    setup
+        .replies("claude-code", &session_id(&detail, "talk"), 1)
+        .await;
+    setup.close_terminal(&terminal_id(&detail, "talk")).await;
+    setup
+        .wait_for(id, "the Terminal to be closed", |detail| {
+            row(detail, "talk")["terminal"].is_null()
+        })
+        .await;
+
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done");
+    assert!(
+        deliverable(&detail, "talk").contains("prompt:\nTalk it over."),
+        "{detail:#}"
+    );
+}
+
+#[tokio::test]
+async fn step_done_on_a_step_that_does_not_wait_for_the_user_answers_409() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("gated", "omp", "do gated", "gate: true"),
+            step_with("after", "omp", "do after", "needs: [gated]"),
+            tui_step("talk", "claude-code", "Talk it over.", ""),
+        ])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    setup.waiting(id, "gated").await;
+    // The Source wrote its first Reply, which the click will read.
+    setup
+        .replies("claude-code", &session_id(&detail, "talk"), 1)
+        .await;
+
+    // Waiting for its gate, pending.
+    for step in ["gated", "after"] {
+        let before = setup.detail(id).await;
+        let (status, body) = setup.done(id, step).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{step}: {body}");
+        assert!(body.contains("waiting for the user"), "{step}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{step}");
+    }
+
+    // Done once, then done already.
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("waiting for the user"), "{body}");
+    assert_eq!(row(&setup.detail(id).await, "talk")["status"], "done");
+}
+
+#[tokio::test]
+async fn step_done_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "claude-code", "Talk it over.", "")])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+
+    for (workflow, step) in [("9999", "talk"), ("abc", "talk"), ("-1", "talk")] {
+        let (status, body) = setup
+            .send(
+                "POST",
+                &format!("/api/workflows/{workflow}/steps/{step}/done"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{workflow}: {body}");
+    }
+    let (status, body) = setup.done(id, "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(row(&setup.detail(id).await, "talk")["status"], "waiting");
+}
+
+#[tokio::test]
+async fn step_done_sends_a_workflow_change_event_for_the_step_and_one_for_the_closed_terminal() {
+    let setup = Setup::faked().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[tui_step("talk", "claude-code", "Talk it over.", "")]),
+    );
+    let mut events = setup.events().await;
+    let id = setup.launch_ok(json!({})).await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    setup
+        .replies("claude-code", &session_id(&detail, "talk"), 1)
+        .await;
+    // Created, waiting with its Terminal, then its session.
+    let change = json!({ "workflow_id": id, "project_id": setup.project_id });
+    for _ in 0..3 {
+        assert_eq!(next_workflow_change(&mut events).await, change);
+    }
+
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    for _ in 0..2 {
+        assert_eq!(next_workflow_change(&mut events).await, change);
+    }
+    let more = tokio::time::timeout(
+        Duration::from_millis(300),
+        next_workflow_change(&mut events),
+    )
+    .await;
+    assert!(more.is_err(), "unexpected event {more:?}");
+}

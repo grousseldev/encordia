@@ -131,6 +131,10 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/refuse",
             post(refuse_step),
         )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/done",
+            post(done_step),
+        )
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -1636,12 +1640,86 @@ async fn refuse_step(
     decide_gate(&state, &workflow_segment, &step_id, Some(comment)).await
 }
 
-/// What the Archive says of the step a gate route targets.
-enum GateTarget {
+/// What the Archive says of the step a step route targets.
+enum StepTarget {
     UnknownWorkflow,
     UnknownStep,
     /// The step exists; what it waits for (`None` unless `waiting`).
     Step(Option<WaitingFor>),
+}
+
+/// What every route on one step starts with: `404` for a Workflow or step
+/// the Archive does not know. `Ok` is the Workflow's id and what the step
+/// waits for, `Err` the response to send (boxed, as clippy asks).
+async fn step_waiting_for(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+) -> Result<(i64, Option<WaitingFor>), Box<Response>> {
+    let unknown =
+        |message: &'static str| Box::new((StatusCode::NOT_FOUND, message).into_response());
+    let Some(id) = parse_workflow_id(workflow_segment) else {
+        return Err(unknown("unknown workflow"));
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let wanted = step_id.to_string();
+    let target = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(stored) = archive::read_workflow(&conn, id)? else {
+            return Ok(StepTarget::UnknownWorkflow);
+        };
+        let view = workflows::view(&stored)?;
+        Ok(
+            match view.steps.iter().find(|(step, _)| step.id == wanted) {
+                None => StepTarget::UnknownStep,
+                Some((step, row)) => StepTarget::Step(execution::waiting_for(
+                    step,
+                    row.status,
+                    row.taken_over_at.is_some(),
+                )),
+            },
+        )
+    })
+    .await;
+    match target {
+        Ok(StepTarget::Step(waiting_for)) => Ok((id, waiting_for)),
+        Ok(StepTarget::UnknownStep) => Err(unknown("unknown step")),
+        Ok(StepTarget::UnknownWorkflow) => Err(unknown("unknown workflow")),
+        Err(response) => Err(response),
+    }
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: the user ends
+/// a step waiting for them ("Step done"): the last Reply of its session,
+/// read now, is its deliverable; the step is `done`, the steps that need it
+/// start, then its Terminal is closed. `204` once it is done; `409` with a
+/// message when the step is not waiting for the user, when another "Step
+/// done" of it is in progress, or when it has no deliverable yet (no
+/// session, a session the Archive lacks, no Reply: the step stays
+/// `waiting`); `404` for an unknown Workflow or step.
+async fn done_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    let id = match step_waiting_for(&state, &workflow_segment, &step_id).await {
+        Ok((id, _)) => id,
+        Err(response) => return *response,
+    };
+    match state.workflows.step_done(id, &step_id).await {
+        Ok(workflows::DoneOutcome::Done) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::DoneOutcome::NotWaiting) => {
+            (StatusCode::CONFLICT, "the step is not waiting for the user").into_response()
+        }
+        Ok(workflows::DoneOutcome::InProgress) => (
+            StatusCode::CONFLICT,
+            "another Step done of this step is in progress",
+        )
+            .into_response(),
+        Ok(workflows::DoneOutcome::NoDeliverable(reason)) => {
+            (StatusCode::CONFLICT, reason).into_response()
+        }
+        Err(err) => internal_error(err),
+    }
 }
 
 /// What both gate routes share: `404` for a Workflow or step the Archive
@@ -1655,37 +1733,8 @@ async fn decide_gate(
     step_id: &str,
     refusal: Option<&str>,
 ) -> Response {
-    let Some(id) = parse_workflow_id(workflow_segment) else {
-        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
-    };
-    let db_path = Arc::clone(&state.db_path);
-    let wanted = step_id.to_string();
-    let target = run_blocking(move || {
-        let conn = archive::open_read_only(&db_path)?;
-        let Some(stored) = archive::read_workflow(&conn, id)? else {
-            return Ok(GateTarget::UnknownWorkflow);
-        };
-        let view = workflows::view(&stored)?;
-        Ok(
-            match view.steps.iter().find(|(step, _)| step.id == wanted) {
-                None => GateTarget::UnknownStep,
-                Some((step, row)) => GateTarget::Step(execution::waiting_for(
-                    step,
-                    row.status,
-                    row.taken_over_at.is_some(),
-                )),
-            },
-        )
-    })
-    .await;
-    let waiting_for = match target {
-        Ok(GateTarget::Step(waiting_for)) => waiting_for,
-        Ok(GateTarget::UnknownStep) => {
-            return (StatusCode::NOT_FOUND, "unknown step").into_response();
-        }
-        Ok(GateTarget::UnknownWorkflow) => {
-            return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
-        }
+    let (id, waiting_for) = match step_waiting_for(state, workflow_segment, step_id).await {
+        Ok(found) => found,
         Err(response) => return *response,
     };
     if refusal == Some("") {
@@ -4395,7 +4444,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 22] = [
+    const API_ROUTES: [(&str, &str); 23] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4417,6 +4466,7 @@ mod tests {
         ("GET", "/api/workflows/1"),
         ("POST", "/api/workflows/1/steps/some-step/approve"),
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
+        ("POST", "/api/workflows/1/steps/some-step/done"),
         ("POST", "/api/workflows/1/stop"),
     ];
 
