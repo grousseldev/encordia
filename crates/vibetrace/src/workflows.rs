@@ -1384,7 +1384,9 @@ impl Manager {
 
     /// Takes over step `step_id` of the Workflow the manager holds
     /// (`reloaded` from the Archive just now, so its skills are still to
-    /// resolve). The checks come first and change nothing: the pure rule
+    /// resolve: those of its `pending` steps only, the ones that may still
+    /// start with a prompt; a resume, the Takeover's included, has no
+    /// prompt). The checks come first and change nothing: the pure rule
     /// ([`execution::takeover_refusal`]), the skills, the session in the
     /// Archive (the Source is indexed now when it is not there yet: a
     /// session written just before the step failed may not be indexed) and
@@ -1411,7 +1413,16 @@ impl Manager {
                 .and_then(|conn| archive::project_root(&conn, project_id))
                 .map_err(|err| TakeoverOutcome::Failed(LaunchError::Failed(err)));
             let skill_paths = match skill_paths {
-                Ok(Some(root)) => step_skill_paths(Path::new(&root), &active.steps),
+                Ok(Some(root)) => {
+                    let pending: Vec<Step> = active
+                        .steps
+                        .iter()
+                        .zip(&active.statuses)
+                        .filter(|(_, status)| **status == StepStatus::Pending)
+                        .map(|(step, _)| step.clone())
+                        .collect();
+                    step_skill_paths(Path::new(&root), &pending)
+                }
                 Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
                 Err(outcome) => return outcome,
             };

@@ -3932,32 +3932,55 @@ async fn takeover_of_a_failed_step_of_a_workflow_the_engine_still_holds_ignores_
 }
 
 #[tokio::test]
-async fn takeover_of_a_workflow_the_engine_no_longer_holds_resolves_its_skills_again_and_answers_422_naming_a_skill_that_is_gone()
+async fn takeover_of_a_workflow_the_engine_no_longer_holds_resolves_the_skills_of_its_pending_steps_only()
  {
     let setup = Setup::faked().await;
+    setup.write_skill("grilling");
+    setup.write_skill("review");
+    // `spec` is done, `draft` fails with its session, `last` is pending.
     let id = setup
-        .run(&[step_with(
-            "draft",
-            "omp",
-            "FAKE_EXIT_LATE Write.",
-            "skills: [tdd]",
-        )])
+        .run(&[
+            step_with("spec", "omp", "Write.", "skills: [grilling]"),
+            step_with(
+                "draft",
+                "omp",
+                "FAKE_EXIT_LATE Write.",
+                "needs: [spec]\nskills: [tdd]",
+            ),
+            step_with("last", "omp", "Finish.", "needs: [draft]\nskills: [review]"),
+        ])
         .await;
     let failed = setup.finished(id).await;
     assert_eq!(failed["status"], "failed", "{failed:#}");
-    std::fs::remove_dir_all(setup.repo.join(".agents/skills/tdd")).unwrap();
+    let skills = setup.repo.join(".agents/skills");
 
+    // A skill of the pending step is gone: `last` could not start.
+    std::fs::remove_dir_all(skills.join("review")).unwrap();
     let (status, body) = setup.takeover(id, "draft").await;
-
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body.contains("tdd"), "{body}");
+    assert!(body.contains("review"), "{body}");
     assert_eq!(setup.detail(id).await, failed);
     assert_eq!(setup.terminal_count().await, 0);
 
-    // The skill is back: the same Takeover now works.
-    setup.write_skill("tdd");
+    // The skills of the done step and of the step taken over (resumed with
+    // no prompt) are never needed again: their absence blocks nothing.
+    setup.write_skill("review");
+    std::fs::remove_dir_all(skills.join("grilling")).unwrap();
+    std::fs::remove_dir_all(skills.join("tdd")).unwrap();
     let (status, body) = setup.takeover(id, "draft").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.running_in(id, "draft", &terminal).await;
+
+    // The pending step starts with the skill resolved at the Takeover.
+    setup.type_line(&terminal, "reply the finished draft");
+    setup.session_file_holds("the finished draft").await;
+    let (status, body) = setup.done(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let last = deliverable(&detail, "last");
+    assert!(last.contains("`.agents/skills/review/SKILL.md`"), "{last}");
 }
 
 #[tokio::test]

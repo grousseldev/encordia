@@ -335,13 +335,14 @@ ends like an interactive one: **Step done** approves it (a gated step needs
 no second approval) and hands on its last Reply, even when you added none;
 Approve and Refuse answer `409`, and Reopen terminal works as for an
 interactive step. A Workflow `serve` no longer holds (it failed, or `serve`
-was restarted since) is loaded back from the Archive, its steps' skills
-looked up again in the project's root. Not possible (`409`) for an
-interactive step, one that is `pending`, `running`, `done` or `stopped`, a
-step already taken over or with no session, a stopped Workflow (resuming
-it comes later), a session the Archive does not hold, or one a Terminal
-already runs. `422` when the program is not in the `PATH` of `serve`, the
-directory is gone or a skill is gone. A launch error changes nothing.
+was restarted since) is loaded back from the Archive, the skills of its
+`pending` steps (the ones that may still start with a prompt) looked up
+again in the project's root. Not possible (`409`) for an interactive step,
+one that is `pending`, `running`, `done` or `stopped`, a step already taken
+over or with no session, a stopped Workflow (resuming it comes later), a
+session the Archive does not hold, or one a Terminal already runs. `422`
+when the program is not in the `PATH` of `serve`, the directory is gone or
+a skill of a `pending` step is gone. A launch error changes nothing.
 
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
@@ -1068,8 +1069,8 @@ answers `403`, a missing or wrong token `401`):
   interactive step, a stopped Workflow, already taken over, no session),
   when its session is not in the Archive, or when a Terminal runs it;
   `422` when the program is not on `serve`'s `PATH`, the directory is gone
-  or a skill is gone (named in the message); `404` for an unknown Workflow
-  or step.
+  or a skill of a `pending` step is gone (named in the message); `404` for
+  an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes and
   Terminals are gone. `204`; `409` when it is already `done`, `failed` or
