@@ -65,7 +65,7 @@ The interactive terminal, shown in vibetrace's interface, in which vibetrace run
 _Avoid_: console, shell, PTY (that is the mechanism)
 
 **Launched session**:
-A session that ran in one of vibetrace's terminals: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk.
+A session that ran in one of vibetrace's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal).
 _Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
 
 **Session name**:
@@ -103,15 +103,15 @@ The text a step hands to later steps: the final message of its session. By defau
 _Avoid_: output, handoff, artifact, result
 
 **Interactive step**:
-A step whose session the user talks to, in a terminal. The other steps are autonomous: they run without the user.
+A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in vibetrace, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.
 _Avoid_: manual step
 
 **Gate**:
-The user's approval of a step's deliverable, required before the steps that need it start. An autonomous step can have a gate. Refusing it sends the user's comment back to the same session, which produces a new deliverable.
+The user's approval of an autonomous step's deliverable, required before the steps that need it start. Refusing it sends the user's comment back to the same session, which produces a new deliverable. An interactive step has no gate: the user approves it by ending it.
 _Avoid_: checkpoint, validation, review
 
 **Takeover**:
-The user resuming, in a terminal, the session of an autonomous step that failed or waits for its gate, and finishing the step by hand.
+The user resuming, in a terminal, the session of an autonomous step that failed or waits for its gate, and finishing the step by hand, as for an interactive step. Ending the step approves it.
 _Avoid_: manual mode, fallback
 
 **Permissions**:
