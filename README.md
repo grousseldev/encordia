@@ -567,7 +567,12 @@ directory it recorded, with an optional model and Session name (an empty
 name keeps the name the session already had). It is offered for sessions
 that have a project; when the session is already the current session of a
 running Terminal, the page shows "Open terminal" instead, and resuming it
-through the API starts no second process.
+through the API starts no second process. A session that a Workflow step
+is running, or that an interactive step waits on, cannot be resumed from
+its page: the API answers `409` and the page shows a message naming the
+Workflow, where "Reopen terminal" resumes it. The sessions of the steps
+that are pending, done, failed, stopped or waiting for their gate resume
+like any other.
 
 What runs is `claude` or `omp`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
