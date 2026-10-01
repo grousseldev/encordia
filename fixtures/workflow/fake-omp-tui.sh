@@ -16,7 +16,8 @@
 # it is killed or the terminal closes (read_commands in common.sh: `exit
 # <code>`, `reply <text>`, `session`, `args`). Markers in the first line of the
 # prompt: FAKE_NO_REPLY (the file holds the user turn only), FAKE_NO_STATE
-# (no state file at first). It records its pid (record_pid).
+# (no state file at first), FAKE_IGNORE_HUP (see read_commands). It records
+# its pid (record_pid).
 FAKE_NAME=fake-omp-tui
 . "$(dirname "$0")/common.sh"
 
