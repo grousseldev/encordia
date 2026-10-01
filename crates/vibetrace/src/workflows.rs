@@ -69,7 +69,7 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, PreviousDeliverable, StepStatus, StopReason, WaitingFor, WorkflowStatus,
+    self, PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
@@ -1345,10 +1345,9 @@ impl Manager {
             .map_err(unreadable)?
             .ok_or_else(|| TakeoverOutcome::Refused("unknown workflow".to_string()))?;
         if stored.stop_reason.is_some() {
-            return Err(TakeoverOutcome::Refused(
-                "the workflow is stopped: a step of a stopped workflow cannot be taken over"
-                    .to_string(),
-            ));
+            return Err(TakeoverOutcome::Refused(refusal_message(
+                TakeoverRefusal::Stopped,
+            )));
         }
         let view = view(&stored).map_err(unreadable)?;
         let by_step = |keep: fn(&StoredWorkflowStep) -> Option<String>| -> HashMap<String, String> {
@@ -1382,7 +1381,7 @@ impl Manager {
     /// Takes over step `step_id` of the Workflow the manager holds
     /// (`reloaded` from the Archive just now, so its skills are still to
     /// resolve). The checks come first and change nothing: the pure rule
-    /// ([`execution::can_take_over`]), the skills, the session in the
+    /// ([`execution::takeover_refusal`]), the skills, the session in the
     /// Archive (the Source is indexed now when it is not there yet: a
     /// session written just before the step failed may not be indexed) and
     /// no Terminal running it. Then the session is resumed in a Terminal
@@ -1393,21 +1392,15 @@ impl Manager {
             return TakeoverOutcome::Refused("unknown step".to_string());
         };
         let step = active.steps[index].clone();
+        let status = active.statuses[index];
+        let taken_over = active.taken_over.contains(step_id);
         let session_id = active.sessions.get(step_id).cloned();
-        let allowed = execution::can_take_over(
-            &step,
-            active.statuses[index],
-            active.taken_over.contains(step_id),
-            session_id.is_some(),
-            None,
-        );
-        let Some(session_id) = session_id.filter(|_| allowed) else {
-            return TakeoverOutcome::Refused(takeover_refusal(
-                &step,
-                active.statuses[index],
-                active.taken_over.contains(step_id),
-            ));
-        };
+        if let Some(refusal) =
+            execution::takeover_refusal(&step, status, taken_over, session_id.is_some(), None)
+        {
+            return TakeoverOutcome::Refused(refusal_message(refusal));
+        }
+        let session_id = session_id.expect("the rule asks for a session");
         let project_id = active.project_id;
         if reloaded {
             let skill_paths = archive::open_read_only(&self.db_path)
@@ -1636,20 +1629,21 @@ fn launch_failure(err: LaunchError) -> String {
     }
 }
 
-/// Why step `step` cannot be taken over, when its Workflow is not stopped:
-/// what is wrong with the step itself.
-fn takeover_refusal(step: &Step, status: StepStatus, taken_over: bool) -> String {
-    if step.interactive {
-        "the step is interactive: it already waits for you in its Terminal".to_string()
-    } else if taken_over {
-        "the step was already taken over".to_string()
-    } else if !matches!(status, StepStatus::Failed | StepStatus::Waiting) {
-        format!(
+/// The message of a Takeover refused by the pure rule.
+fn refusal_message(refusal: TakeoverRefusal) -> String {
+    match refusal {
+        TakeoverRefusal::Stopped => {
+            "the workflow is stopped: a step of a stopped workflow cannot be taken over".to_string()
+        }
+        TakeoverRefusal::Interactive => {
+            "the step is interactive: it already waits for you in its Terminal".to_string()
+        }
+        TakeoverRefusal::AlreadyTakenOver => "the step was already taken over".to_string(),
+        TakeoverRefusal::Status(status) => format!(
             "the step is {}: only a failed step or one waiting for its gate can be taken over",
             status.as_str()
-        )
-    } else {
-        "the step has no session to resume".to_string()
+        ),
+        TakeoverRefusal::NoSession => "the step has no session to resume".to_string(),
     }
 }
 
