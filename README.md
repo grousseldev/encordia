@@ -339,12 +339,13 @@ step that must run commands needs `permissions: all`.
 **The prompt** of a step is, in this order: the step's `prompt` as written;
 for each skill, the line ``Read and follow the skill at `<path>`.`` (the
 path of its `SKILL.md`, relative to the repository root, looked up in
-`.agents/skills/` then `.claude/skills/` of the project's root when the
-step starts; a skill found in neither fails the step); a note that the
-session's final message is its deliverable, followed by the step's
-`deliverable` description; then, if the step receives any, `## Deliverables
-of previous steps` with one `### <step id>` heading per step of
-`deliverables_from`, in that order, holding that step's deliverable.
+`.agents/skills/` then `.claude/skills/` of the project's root once, when
+the Workflow is launched, for every step; a skill found in neither refuses
+the launch); a note that the session's final message is its deliverable,
+followed by the step's `deliverable` description; then, if the step
+receives any, `## Deliverables of previous steps` with one `### <step id>`
+heading per step of `deliverables_from`, in that order, holding that
+step's deliverable.
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
 vibetrace asks the writer thread to index the Sources right away and reads
@@ -372,10 +373,10 @@ steps, never stored, with this precedence: `stopped` (it has a stop reason),
 **Failure.** A step fails, with a one-line reason shown on its page, when
 its process exits non-zero (`exit code N`) or is killed (`killed by signal
 N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
-session id, when its session is not found in the Archive, when it has no
-Reply (no new Reply after a refused gate), or when a skill it lists is
-gone. The steps that need a failed step stay `pending`; branches that do
-not need it keep running. There is no retry in this version.
+session id, when its session is not found in the Archive, or when it has no
+Reply (no new Reply after a refused gate). The steps that need a failed
+step stay `pending`; branches that do not need it keep running. There is
+no retry in this version.
 
 **Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
 to the process group of each running step (`SIGKILL` 3 seconds later if it
@@ -844,16 +845,17 @@ answers `403`, a missing or wrong token `401`):
   characters, no control character); empty or absent, it becomes
   `<template> <YYYY-MM-DD HH:MM>` in `serve`'s local time. `cwd` must be the
   project's root or one of its `worktrees` (as for `POST /api/terminals`).
-  The template is read and frozen at that moment; the first steps are
-  started before the answer, the rest go on by themselves. Answers: `400`
-  invalid name, or a `cwd` outside the project; `404` unknown project,
-  `none`, or a template not in the project's listing; `422` the directory
-  is gone, the template is invalid (the body lists its errors, one per line
-  with its line number) or it has an `interactive` or `for_each` step (the
-  body names them: `this template cannot run yet: it has interactive steps
-  (grill, …) and for_each steps (implement)`). A Source program missing
-  from `PATH` is not a launch error: the step fails. Messages are plain
-  text.
+  The template is read and frozen at that moment, and the paths of its
+  steps' skills resolved; the first steps are started before the answer,
+  the rest go on by themselves. Answers: `400` invalid name, or a `cwd`
+  outside the project; `404` unknown project, `none`, or a template not in
+  the project's listing; `422` the directory is gone, the template is
+  invalid (the body lists its errors, one per line with its line number),
+  it has an `interactive` or `for_each` step (the body names them: `this
+  template cannot run yet: it has interactive steps (grill, …) and
+  for_each steps (implement)`) or one of its skills is gone (the body names
+  the step and the skill). A Source program missing from `PATH` is not a
+  launch error: the step fails. Messages are plain text.
 - `GET /api/projects/{project_id}/workflows`: the project's Workflows,
   newest first, `[]` when it has none; `404` for an unknown id and for
   `none`. `status` is `running`, `waiting`, `failed`, `stopped` or `done`:

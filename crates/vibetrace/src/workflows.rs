@@ -129,11 +129,12 @@ pub struct WorkflowChange {
     pub project_id: i64,
 }
 
-/// A Workflow to record and run: `project_root` is where its skills are
-/// looked up, `workflow.cwd` where its steps run.
+/// A Workflow to record and run: `workflow.cwd` is where its steps run,
+/// `skill_paths` the paths of each step's skills, by step id, resolved at
+/// launch from the project's root ([`step_skill_paths`]).
 pub struct LaunchWorkflow {
     pub workflow: NewWorkflow,
-    pub project_root: PathBuf,
+    pub skill_paths: HashMap<String, Vec<String>>,
 }
 
 /// What deciding a gate did.
@@ -320,7 +321,8 @@ fn manager_gone() -> anyhow::Error {
 /// of each, until every step is done, failed or can never start.
 struct ActiveWorkflow {
     project_id: i64,
-    project_root: PathBuf,
+    /// The paths of each step's skills, resolved at launch, by step id.
+    skill_paths: HashMap<String, Vec<String>>,
     cwd: PathBuf,
     steps: Vec<Step>,
     /// One per step, in the same order.
@@ -497,7 +499,7 @@ impl Manager {
             workflow_id,
             ActiveWorkflow {
                 project_id,
-                project_root: launch.project_root,
+                skill_paths: launch.skill_paths,
                 cwd,
                 statuses: vec![StepStatus::Pending; template.steps.len()],
                 steps: template.steps,
@@ -541,10 +543,7 @@ impl Manager {
             return;
         };
         let cwd = active.cwd.clone();
-        let skill_paths = match skill_paths(&active.project_root, &step.skills) {
-            Ok(paths) => paths,
-            Err(reason) => return self.fail(workflow_id, step_id, &reason),
-        };
+        let skill_paths = active.skill_paths.get(step_id).cloned().unwrap_or_default();
         let previous: Vec<PreviousDeliverable> = step
             .deliverables_from
             .iter()
@@ -916,6 +915,23 @@ impl Change {
 struct Deliverable {
     text: String,
     replies: usize,
+}
+
+/// The paths of the skills of every step, by step id: see [`skill_paths`].
+/// `Err` names the step and the first of its skills that is in no skills
+/// directory.
+pub fn step_skill_paths(
+    project_root: &Path,
+    steps: &[Step],
+) -> std::result::Result<HashMap<String, Vec<String>>, String> {
+    steps
+        .iter()
+        .map(|step| {
+            skill_paths(project_root, &step.skills)
+                .map(|paths| (step.id.clone(), paths))
+                .map_err(|reason| format!("step {}: {reason}", step.id))
+        })
+        .collect()
 }
 
 /// The paths, relative to the repository root, of the `SKILL.md` of each
