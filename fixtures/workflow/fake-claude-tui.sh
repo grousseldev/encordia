@@ -8,7 +8,8 @@
 # It checks its arguments: --session-id <uuid> --model <m> --effort <e>
 # [--permission-mode <p>] -- <prompt> for a new session, or --resume <uuid>
 # --model <m> --effort <e> [--permission-mode <p>] with no prompt for a
-# resume. A new session gets a session file whose last Reply echoes the
+# step's resume (any other --resume <uuid> is a resume from the session
+# page). A new session gets a session file whose last Reply echoes the
 # flags, the working directory and the prompt (see reply_text); a resume
 # needs that file to exist. Either way it writes its state file
 # ($FAKE_STATE/<pid>.json, naming the session), then reads what is typed
@@ -26,6 +27,11 @@ case "$flags" in
     session_flag=--session-id
     ;;
   " --resume "*" --model "*" --effort "*)
+    [ "$has_prompt" = no ] || fail "a resume takes no prompt"
+    session_flag=--resume
+    ;;
+  " --resume "*)
+    # A resume from the session page: the session alone, no step flags.
     [ "$has_prompt" = no ] || fail "a resume takes no prompt"
     session_flag=--resume
     ;;

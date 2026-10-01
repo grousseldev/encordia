@@ -2010,6 +2010,7 @@ fn seed_workflow(
                 deliverable: None,
                 failure: None,
                 workflow_ends: ended && index == last_recorded,
+                taken_over: false,
             },
             now,
         )
@@ -2282,6 +2283,7 @@ impl Setup {
                 deliverable: Some("the deliverable".to_string()),
                 failure: None,
                 workflow_ends: false,
+                taken_over: false,
             },
             now,
         )
@@ -3119,11 +3121,17 @@ impl Setup {
 /// The flags a resumed `talk` step (`permissions: edits`) must have been
 /// started with, as the fake echoes them.
 fn resume_flags(source: &str, session: &str) -> String {
+    step_resume_flags(source, session, "talk")
+}
+
+/// The flags a resumed step `step` (`permissions: edits`) must have been
+/// started with, as the fake echoes them.
+fn step_resume_flags(source: &str, session: &str, step: &str) -> String {
     if source == "omp" {
-        format!("args: --resume={session} --model m-talk --thinking low --approval-mode write")
+        format!("args: --resume={session} --model m-{step} --thinking low --approval-mode write")
     } else {
         format!(
-            "args: --resume {session} --model m-talk --effort low --permission-mode acceptEdits"
+            "args: --resume {session} --model m-{step} --effort low --permission-mode acceptEdits"
         )
     }
 }
@@ -3728,4 +3736,363 @@ async fn serves_shutdown_leaves_no_step_terminal_process_alive() {
     assert_eq!(detail["stop_reason"], "serve");
     assert_eq!(row(&detail, "talk")["status"], "stopped");
     assert_eq!(row(&detail, "hang")["status"], "stopped");
+}
+
+// --- Takeover of a failed or gate-waiting autonomous step (ticket #119).
+
+impl Setup {
+    /// `POST /api/workflows/{id}/steps/{step}/takeover`.
+    async fn takeover(&self, id: i64, step: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/takeover"),
+            None,
+        )
+        .await
+    }
+
+    /// How many Terminals are open.
+    async fn terminal_count(&self) -> usize {
+        self.get("/api/terminals").await.1.as_array().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn takeover_of_a_failed_step_revives_the_workflow_resumes_its_session_without_a_prompt_and_step_done_ends_it()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        // `draft` writes its session then exits non-zero; its Workflow is
+        // over (`last` can never start), so the engine no longer holds it.
+        let id = setup
+            .run(&[
+                step_with(
+                    "draft",
+                    source,
+                    "FAKE_EXIT_LATE Write.",
+                    "permissions: edits",
+                ),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let failed = setup.finished(id).await;
+        assert_eq!(failed["status"], "failed", "{source}: {failed:#}");
+        assert!(failed["ended_at"].is_string(), "{source}");
+        let draft = row(&failed, "draft");
+        assert_eq!(draft["failure"], "exit code 3", "{source}");
+        assert_eq!(draft["can_take_over"], true, "{source}");
+        let session = session_id(&failed, "draft");
+        let mut events = setup.events().await;
+
+        let (status, body) = setup.takeover(id, "draft").await;
+
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        let detail = setup.running_in(id, "draft", &terminal).await;
+        // One write: the Workflow is waiting again, the step waits for the
+        // user and was taken over, its failure reason is kept.
+        assert_eq!(detail["status"], "waiting", "{source}: {detail:#}");
+        assert_eq!(detail["ended_at"], Value::Null, "{source}");
+        let draft = row(&detail, "draft");
+        assert_eq!(draft["status"], "waiting", "{source}");
+        assert_eq!(draft["waiting_for"], "user", "{source}");
+        assert_eq!(draft["can_take_over"], false, "{source}");
+        assert_eq!(draft["failure"], "exit code 3", "{source}");
+        assert_eq!(draft["ended_at"], Value::Null, "{source}");
+        assert!(draft["taken_over_at"].is_string(), "{source}");
+        assert_eq!(session_id(&detail, "draft"), session, "{source}");
+        assert_eq!(row(&detail, "last")["status"], "pending", "{source}");
+        assert_eq!(
+            next_workflow_change(&mut events).await,
+            json!({ "workflow_id": id, "project_id": setup.project_id }),
+            "{source}"
+        );
+
+        // The same session resumed (never a fork), with the step's flags and
+        // no prompt (the fake refuses a resume that has one).
+        setup.type_line(&terminal, "args");
+        let replies = setup.replies(source, &session, 2).await;
+        assert_eq!(
+            replies.last().unwrap(),
+            &step_resume_flags(source, &session, "draft"),
+            "{source}"
+        );
+        // Taken over once: no second Takeover.
+        let (status, _) = setup.takeover(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+
+        // The user finishes the draft by hand: Step done ends the step and
+        // starts its dependant.
+        setup.type_line(&terminal, "reply the finished draft");
+        setup.session_file_holds("the finished draft").await;
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        let draft = row(&detail, "draft");
+        assert_eq!(draft["status"], "done", "{source}");
+        assert_eq!(draft["deliverable"], "the finished draft", "{source}");
+        assert!(draft["taken_over_at"].is_string(), "{source}");
+        assert!(at(&draft["ended_at"]) >= at(&draft["started_at"]));
+        assert!(
+            deliverable(&detail, "last").contains("### draft\n\nthe finished draft"),
+            "{source}"
+        );
+        let detail = setup
+            .wait_for(id, "the Terminal to be closed", |detail| {
+                row(detail, "draft")["terminal"].is_null()
+            })
+            .await;
+        assert!(detail["ended_at"].is_string(), "{source}");
+        assert_eq!(setup.terminal_count().await, 0, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn takeover_of_a_gate_waiting_step_refuses_approve_and_step_done_approves_it_even_without_a_new_reply()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("draft", source, "Write.", "gate: true"),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let waiting = setup.waiting(id, "draft").await;
+        assert_eq!(row(&waiting, "draft")["waiting_for"], "gate", "{source}");
+        assert_eq!(row(&waiting, "draft")["can_take_over"], true, "{source}");
+        let original = deliverable(&waiting, "draft");
+
+        let (status, body) = setup.takeover(id, "draft").await;
+
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        let detail = setup.running_in(id, "draft", &terminal).await;
+        let draft = row(&detail, "draft");
+        assert_eq!(draft["status"], "waiting", "{source}");
+        assert_eq!(draft["waiting_for"], "user", "{source}");
+        assert!(draft["taken_over_at"].is_string(), "{source}");
+        // The gate is gone: the step is the user's now.
+        let (status, body) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        let (status, body) = setup.refuse(id, "draft", "again").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert_eq!(row(&setup.detail(id).await, "last")["status"], "pending");
+
+        // Step done with no new Reply: the last one is the deliverable, and
+        // it is also the approval (no second one is needed).
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        let draft = row(&detail, "draft");
+        assert_eq!(draft["status"], "done", "{source}");
+        assert_eq!(draft["deliverable"], original.as_str(), "{source}");
+        assert!(draft["taken_over_at"].is_string(), "{source}");
+        assert_eq!(row(&detail, "last")["status"], "done", "{source}");
+    }
+}
+
+#[tokio::test]
+async fn takeover_of_a_failed_step_of_a_workflow_the_engine_still_holds_ignores_a_skill_gone_since_launch()
+ {
+    let setup = Setup::faked().await;
+    // `hang` keeps the Workflow in progress, so the engine holds it.
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", "FAKE_EXIT_LATE Write.", "skills: [tdd]"),
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+        ])
+        .await;
+    let detail = setup
+        .wait_for(id, "draft to fail and hang to run", |detail| {
+            row(detail, "draft")["status"] == "failed" && row(detail, "hang")["status"] == "running"
+        })
+        .await;
+    assert_eq!(detail["ended_at"], Value::Null);
+    std::fs::remove_dir_all(setup.repo.join(".agents/skills/tdd")).unwrap();
+
+    let (status, body) = setup.takeover(id, "draft").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    let detail = setup.running_in(id, "draft", &terminal).await;
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    assert_eq!(row(&detail, "hang")["status"], "running");
+
+    // Stop closes the taken-over step's Terminal and kills the other step.
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.stopped(id).await;
+    assert_eq!(row(&detail, "draft")["status"], "stopped");
+    assert_eq!(row(&detail, "draft")["terminal"], Value::Null);
+    assert_eq!(setup.terminal_count().await, 0);
+}
+
+#[tokio::test]
+async fn takeover_of_a_workflow_the_engine_no_longer_holds_resolves_its_skills_again_and_answers_422_naming_a_skill_that_is_gone()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "omp",
+            "FAKE_EXIT_LATE Write.",
+            "skills: [tdd]",
+        )])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    std::fs::remove_dir_all(setup.repo.join(".agents/skills/tdd")).unwrap();
+
+    let (status, body) = setup.takeover(id, "draft").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("tdd"), "{body}");
+    assert_eq!(setup.detail(id).await, failed);
+    assert_eq!(setup.terminal_count().await, 0);
+
+    // The skill is back: the same Takeover now works.
+    setup.write_skill("tdd");
+    let (status, body) = setup.takeover(id, "draft").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn takeover_answers_409_when_the_step_cannot_be_taken_over_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    let no_session = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_3 do it", "")])
+        .await;
+    let not_archived = setup
+        .run(&[step_with("only", "omp", "FAKE_NO_FILE do it", "")])
+        .await;
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    let pending = setup
+        .run(&[
+            step_with("first", "omp", "FAKE_EXIT_3 do it", ""),
+            step_with("second", "omp", "do it", "needs: [first]"),
+        ])
+        .await;
+    let interactive = setup.run(&[tui_step("talk", "omp", "Talk.", "")]).await;
+    let running_and_failed = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("late", "omp", "FAKE_EXIT_LATE do it", ""),
+        ])
+        .await;
+    let in_terminal = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")])
+        .await;
+    for id in [no_session, not_archived, done, pending, in_terminal] {
+        setup.finished(id).await;
+    }
+    setup.waiting_with_terminal(interactive, "talk").await;
+    setup
+        .wait_for(
+            running_and_failed,
+            "hang to run and late to fail",
+            |detail| {
+                row(detail, "hang")["status"] == "running"
+                    && row(detail, "late")["status"] == "failed"
+            },
+        )
+        .await;
+    // A Terminal of the user runs the session of `in_terminal`'s step.
+    let session = session_id(&setup.detail(in_terminal).await, "only");
+    let (status, body) = setup.resume_session("omp", &session).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // A stopped Workflow: its failed step is not taken over any more.
+    let stopped = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("late", "omp", "FAKE_EXIT_LATE do it", ""),
+        ])
+        .await;
+    setup
+        .wait_for(stopped, "hang to run and late to fail", |detail| {
+            row(detail, "hang")["status"] == "running" && row(detail, "late")["status"] == "failed"
+        })
+        .await;
+    let (status, body) = setup.stop(stopped).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let cases = [
+        (no_session, "only", "no session"),
+        (not_archived, "only", "Archive"),
+        (done, "only", "done"),
+        (pending, "second", "pending"),
+        (interactive, "talk", "interactive"),
+        (running_and_failed, "hang", "running"),
+        (in_terminal, "only", "Terminal"),
+        (stopped, "late", "stopped"),
+    ];
+    let terminals_before = setup.terminal_count().await;
+    for (id, step, reason) in cases {
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.takeover(id, step).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{step} of {id}: {body}");
+        assert!(body.contains(reason), "{step} of {id}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{step} of {id}");
+        assert_eq!(setup.terminal_count().await, terminals_before, "{step}");
+    }
+}
+
+#[tokio::test]
+async fn takeover_answers_422_for_a_directory_or_a_program_that_is_gone_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    let directory = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")])
+        .await;
+    let program = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")])
+        .await;
+    let before = (
+        setup.finished(directory).await,
+        setup.finished(program).await,
+    );
+
+    // The directory goes first.
+    let hidden = setup.repo.with_file_name("repo-away");
+    std::fs::rename(&setup.repo, &hidden).unwrap();
+    let (status, body) = setup.takeover(directory, "only").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("does not exist"), "{body}");
+    std::fs::rename(&hidden, &setup.repo).unwrap();
+    assert_eq!(setup.detail(directory).await, before.0);
+
+    let tui = setup.db_path.parent().unwrap().join("bin/omp-tui");
+    std::fs::remove_file(&tui).unwrap();
+    let (status, body) = setup.takeover(program, "only").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("not found"), "{body}");
+    assert_eq!(setup.detail(program).await, before.1);
+    assert_eq!(setup.terminal_count().await, 0);
+}
+
+#[tokio::test]
+async fn takeover_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")])
+        .await;
+    setup.finished(id).await;
+
+    for (workflow, step) in [("9999", "only"), ("abc", "only"), ("-1", "only")] {
+        let (status, body) = setup
+            .send(
+                "POST",
+                &format!("/api/workflows/{workflow}/steps/{step}/takeover"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{workflow}: {body}");
+    }
+    let (status, body) = setup.takeover(id, "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(setup.terminal_count().await, 0);
 }

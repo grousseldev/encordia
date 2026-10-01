@@ -1349,7 +1349,12 @@ pub fn create_workflow(
 /// `session_id`, `deliverable` and `failure` replaces the stored value
 /// when given and keeps it when `None`. `workflow_ends` is set when this
 /// change leaves the Workflow done, or failed with nothing left that can
-/// start: its end date is written in the same transaction.
+/// start: its end date is written in the same transaction. `taken_over` is
+/// set when this change is the user's Takeover of the step (spec #109): its
+/// `taken_over_at` is set (kept if it already is), its own end date is
+/// cleared (it is waiting for the user, it has not ended) and so is the
+/// Workflow's, which a failed Workflow gets back to `waiting`, in the same
+/// transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepUpdate {
     pub workflow_id: i64,
@@ -1359,6 +1364,7 @@ pub struct StepUpdate {
     pub deliverable: Option<String>,
     pub failure: Option<String>,
     pub workflow_ends: bool,
+    pub taken_over: bool,
 }
 
 /// Records a change of a step of a Workflow at `now`, in one transaction.
@@ -1387,7 +1393,9 @@ pub fn update_workflow_step(
                  deliverable = COALESCE(?5, deliverable),
                  failure = COALESCE(?6, failure),
                  started_at = COALESCE(started_at, ?7),
-                 ended_at = CASE WHEN ?8 THEN ?7 ELSE ended_at END
+                 ended_at = CASE WHEN ?8 THEN ?7 WHEN ?9 THEN NULL ELSE ended_at END,
+                 taken_over_at = CASE WHEN ?9 THEN COALESCE(taken_over_at, ?7)
+                                      ELSE taken_over_at END
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
                 update.workflow_id,
@@ -1397,7 +1405,8 @@ pub fn update_workflow_step(
                 update.deliverable,
                 update.failure,
                 now,
-                ended
+                ended,
+                update.taken_over
             ],
         )
         .context("recording the workflow step")?;
@@ -1408,7 +1417,13 @@ pub fn update_workflow_step(
             update.step_id
         );
     }
-    if update.workflow_ends {
+    if update.taken_over {
+        tx.execute(
+            "UPDATE workflows SET ended_at = NULL WHERE id = ?1",
+            params![update.workflow_id],
+        )
+        .context("reviving the workflow")?;
+    } else if update.workflow_ends {
         tx.execute(
             "UPDATE workflows SET ended_at = COALESCE(ended_at, ?2) WHERE id = ?1",
             params![update.workflow_id, now],
@@ -2181,6 +2196,17 @@ mod reads {
         Ok(workflows.pop())
     }
 
+    /// The root of project `id`; `None` when there is no such project.
+    pub fn project_root(conn: &Connection, id: i64) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT root FROM projects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("reading the project's root")
+    }
+
     /// The Workflows of project `project_id`, newest first (ids grow with
     /// every launch); empty when it has none.
     pub fn list_workflows(conn: &Connection, project_id: i64) -> Result<Vec<StoredWorkflow>> {
@@ -2297,8 +2323,9 @@ mod reads {
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredWorkflow, StoredWorkflowStep,
-    list_projects, list_sessions, list_workflows, open_read_only, read_project, read_session,
-    read_workflow, session_launch, session_project, session_resume_target, session_workflow,
+    list_projects, list_sessions, list_workflows, open_read_only, project_root, read_project,
+    read_session, read_workflow, session_launch, session_project, session_resume_target,
+    session_workflow,
 };
 
 #[cfg(test)]

@@ -323,6 +323,26 @@ new session: the step follows it (**Step done** reads that conversation,
 Reopen resumes it) and the earlier sessions are no longer linked to the
 step. The web UI has no buttons for these yet.
 
+**Takeover.** You can take over an autonomous step that `failed` with a
+session, or that is `waiting` for its gate, to finish it by hand. vibetrace
+resumes its session (never a fork: the conversation goes on) in a step
+Terminal, in the Workflow's directory, with the step's own flags (model,
+effort, permissions) and no prompt. Once the Terminal is open the step is
+`waiting` for you (`waiting_for: user`) and records the date of the
+Takeover (`taken_over_at`); a failed step keeps its failure reason, and a
+failed Workflow is `waiting` again, with no end date. A taken-over step
+ends like an interactive one: **Step done** approves it (a gated step needs
+no second approval) and hands on its last Reply, even when you added none;
+Approve and Refuse answer `409`, and Reopen terminal works as for an
+interactive step. A Workflow `serve` no longer holds (it failed, or `serve`
+was restarted since) is loaded back from the Archive, its steps' skills
+looked up again in the project's root. Not possible (`409`) for an
+interactive step, one that is `pending`, `running`, `done` or `stopped`, a
+step already taken over or with no session, a stopped Workflow (resuming
+it comes later), a session the Archive does not hold, or one a Terminal
+already runs. `422` when the program is not in the `PATH` of `serve`, the
+directory is gone or a skill is gone. A launch error changes nothing.
+
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
 `<template> <YYYY-MM-DD HH:MM>` in the local time of `serve`; names need not
@@ -1010,6 +1030,16 @@ answers `403`, a missing or wrong token `401`):
   `409` with a plain-text message when the step is not waiting for the user
   or has no session yet; `422` when the program is not on `serve`'s `PATH`
   or the directory is gone; `404` for an unknown Workflow or step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/takeover`: takes over
+  an autonomous step that `failed` with a session or waits for its gate
+  (see Workflows above): its session is resumed in a new Terminal with the
+  step's flags and no prompt. `201 {"terminal_id": "…"}`; `409` with a
+  plain-text message when the step cannot be taken over (its status, an
+  interactive step, a stopped Workflow, already taken over, no session),
+  when its session is not in the Archive, or when a Terminal runs it;
+  `422` when the program is not on `serve`'s `PATH`, the directory is gone
+  or a skill is gone (named in the message); `404` for an unknown Workflow
+  or step.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes and
   Terminals are gone. `204`; `409` when it is already `done`, `failed` or

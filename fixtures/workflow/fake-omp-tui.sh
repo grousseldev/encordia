@@ -7,7 +7,8 @@
 #
 # It checks its arguments: --model <m> --thinking <e> [--approval-mode <a>]
 # -- <prompt> for a new session, or --resume=<id> --model <m> --thinking
-# <e> [--approval-mode <a>] with no prompt for a resume. A new session
+# <e> [--approval-mode <a>] with no prompt for a step's resume (any other
+# --resume=<id> is a resume from the session page). A new session
 # gets a session file whose last Reply echoes the flags, the working
 # directory and the prompt (see reply_text); a resume needs that file to
 # exist. Either way it writes its state file ($FAKE_STATE/<tty>, the
@@ -26,6 +27,11 @@ case "$flags" in
     [ "$has_prompt" = yes ] || fail "a new session needs its prompt after --"
     ;;
   " --resume="*" --model "*" --thinking "*)
+    [ "$has_prompt" = no ] || fail "a resume takes no prompt"
+    resume_id=$(printf '%s' "$flags" | sed -n 's/.* --resume=\([^ ]*\).*/\1/p')
+    ;;
+  " --resume="*)
+    # A resume from the session page: the session alone, no step flags.
     [ "$has_prompt" = no ] || fail "a resume takes no prompt"
     resume_id=$(printf '%s' "$flags" | sed -n 's/.* --resume=\([^ ]*\).*/\1/p')
     ;;
