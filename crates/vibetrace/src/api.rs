@@ -1074,10 +1074,11 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
 }
 
 /// Why the session `(source, session_id)` must not be resumed from the
-/// Terminal routes: it is the session of a step (or item) that is
+/// Terminal routes: it is the current session of a step (or item) that is
 /// `running` or waiting for the user, whose process or Terminal writes it.
 /// The message names the step and its Workflow and says where to go
-/// instead; `None` for a session no step ran, or a step in any other state
+/// instead; `None` for a session no step ran, an earlier session of a step
+/// (replaced by a Retry or a Resume), or a step in any other state
 /// (`pending`, `done`, `failed`, `stopped`, or waiting for its gate). The
 /// step is the one the session's badge shows (the latest Workflow's).
 fn step_writing_session(
@@ -1099,13 +1100,27 @@ fn step_writing_session(
     else {
         return Ok(None);
     };
-    let (status, taken_over) = match &linked.item_id {
-        None => (row.status, row.taken_over_at.is_some()),
+    // Only the current session of the step or item is written by its
+    // process or Terminal: an earlier one (replaced by a Retry or a
+    // Resume) resumes like any other session.
+    let (status, taken_over, current) = match &linked.item_id {
+        None => (
+            row.status,
+            row.taken_over_at.is_some(),
+            row.session_id.as_deref(),
+        ),
         Some(item_id) => match row.items.iter().find(|item| &item.item_id == item_id) {
-            Some(item) => (item.status, item.taken_over_at.is_some()),
+            Some(item) => (
+                item.status,
+                item.taken_over_at.is_some(),
+                item.session_id.as_deref(),
+            ),
             None => return Ok(None),
         },
     };
+    if current != Some(session_id) {
+        return Ok(None);
+    }
     let advice = if status == StepStatus::Running {
         "which is running: follow it from the Workflow"
     } else if execution::waiting_for(step, status, taken_over) == Some(WaitingFor::User) {
