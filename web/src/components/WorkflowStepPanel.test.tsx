@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { workflowStepRow } from '../test-data'
+import { workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
 import { WorkflowStepPanel } from './WorkflowStepPanel'
 
@@ -211,5 +211,152 @@ describe('WorkflowStepPanel', () => {
       expect(markup).not.toContain('text-red-700')
       expect(markup).not.toContain('>Failure<')
     })
+  })
+})
+
+describe('WorkflowStepPanel, an item of a repeated step', () => {
+  const items = [
+    workflowItemRow({
+      id: 't1',
+      status: 'done',
+      prompt: 'Do ticket 1.',
+      deliverable: 'Ticket 1 done.',
+      started_at: '2026-01-01T10:00:00Z',
+      ended_at: '2026-01-01T10:05:00Z',
+      session: { source: 'omp', session_id: 'sess-1' },
+    }),
+    workflowItemRow({
+      id: 't2',
+      status: 'waiting',
+      prompt: 'Do ticket 2.',
+      session: { source: 'omp', session_id: 'sess-2' },
+    }),
+    workflowItemRow({ id: 't3', prompt: 'Do ticket 3.' }),
+  ]
+  const repeated = (overrides: Parameters<typeof workflowStepRow>[0] = {}) =>
+    workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets', gate: true },
+      status: 'waiting',
+      waiting_for: 'gate',
+      current_item: 't2',
+      session: { source: 'omp', session_id: 'sess-2' },
+      items,
+      ...overrides,
+    })
+
+  function renderItem(row: WorkflowStepRow, itemId: string, overrides: Partial<StepActionsProps> = {}) {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel
+          row={row}
+          itemId={itemId}
+          gate={gate}
+          actions={{ ...actions, ...overrides }}
+        />
+      </MemoryRouter>,
+    )
+  }
+
+  it("shows the item's status, dates, session and deliverable, not the step's", () => {
+    const markup = renderItem(repeated({ deliverable: 'The step deliverable.' }), 't1')
+
+    expect(markup).toContain('implement · t1')
+    expect(markup).toContain('>done<')
+    expect(markup).toContain(new Date('2026-01-01T10:00:00Z').toLocaleString())
+    expect(markup).toContain(new Date('2026-01-01T10:05:00Z').toLocaleString())
+    expect(markup).toContain('href="/sessions/omp/sess-1"')
+    expect(markup).toContain('Ticket 1 done.')
+    expect(markup).not.toContain('The step deliverable.')
+  })
+
+  it('shows its prompt in full as preformatted plain text, never as HTML', () => {
+    const prompt = 'Fix <script>alert(1)</script>\nthen\n  indent <b>bold</b>'
+    const row = repeated({ items: [workflowItemRow({ id: 't1', prompt })] })
+
+    const markup = renderItem(row, 't1')
+
+    expect(markup).toContain('Prompt')
+    expect(markup).toContain('<pre')
+    expect(markup).toContain(
+      'Fix &lt;script&gt;alert(1)&lt;/script&gt;\nthen\n  indent &lt;b&gt;bold&lt;/b&gt;',
+    )
+    expect(markup).not.toContain('<script')
+    expect(markup).not.toContain('<b>')
+  })
+
+  it("shows the item's failure and its taken-over history like a step's", () => {
+    const failed = repeated({
+      items: [workflowItemRow({ id: 't1', status: 'failed', failure: 'exit code 1 <i>x</i>' })],
+    })
+    expect(renderItem(failed, 't1')).toContain('Failure')
+    expect(renderItem(failed, 't1')).toContain('exit code 1 &lt;i&gt;x&lt;/i&gt;')
+
+    const takenOver = repeated({
+      items: [
+        workflowItemRow({
+          id: 't1',
+          status: 'waiting',
+          failure: 'exit code 1',
+          taken_over_at: '2026-01-01T10:00:00Z',
+        }),
+      ],
+    })
+    const markup = renderItem(takenOver, 't1')
+    expect(markup).toContain('Failed before takeover: exit code 1')
+    expect(markup).toContain('>taken over<')
+  })
+
+  it('says an item has no session or deliverable yet', () => {
+    const markup = renderItem(repeated(), 't3')
+
+    expect(markup).toContain('No session yet')
+    expect(markup).toContain('No deliverable yet')
+  })
+
+  it("offers the gate and the step's actions on the current item only", () => {
+    const row = repeated({
+      waiting_for: 'user',
+      terminal: { id: 't9', state: 'running' },
+      can_take_over: true,
+    })
+
+    const current = renderItem(row, 't2')
+    expect(offered(current)).toEqual(['Open terminal', 'Take over', 'Step done'])
+    expect(current).toContain('The last reply.')
+
+    for (const other of ['t1', 't3']) {
+      const markup = renderItem(row, other)
+      expect(offered(markup), other).toEqual([])
+      expect(markup, other).not.toContain('Deliverable (last reply)')
+      expect(markup, other).not.toContain('Terminal</h3>')
+    }
+  })
+
+  it('asks the gate of the current item only', () => {
+    const row = repeated()
+
+    expect(renderItem(row, 't2')).toContain('Approve')
+    expect(renderItem(row, 't2')).toContain('Refuse with a comment')
+    expect(renderItem(row, 't1')).not.toContain('Approve')
+    expect(renderItem(row, 't3')).not.toContain('Refuse')
+  })
+
+  it("shows the step's own panel for an item the step does not have", () => {
+    const markup = renderItem(repeated(), 'nope')
+
+    expect(markup).toContain('>implement<')
+    expect(markup).not.toContain('Prompt')
+  })
+
+  it('keeps the step panel for a step shown without an item', () => {
+    const markup = renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel row={repeated()} gate={gate} actions={actions} />
+      </MemoryRouter>,
+    )
+
+    expect(markup).toContain('>implement<')
+    expect(markup).toContain('Approve')
+    expect(markup).not.toContain('Prompt')
   })
 })

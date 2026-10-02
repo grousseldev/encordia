@@ -7,6 +7,7 @@ import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
 import type { StepStatus } from '../bindings/StepStatus'
+import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
 
@@ -35,7 +36,9 @@ export interface GraphModel<N extends { id: string } = GraphNode> {
  * step a `for_each` step iterates over, `null` for any other step.
  * `status` is what a Workflow's run recorded for the step (milestone 6,
  * spec #97) and `takenOver` whether the user took the step over (spec
- * #109): both absent on the planned template's graph. */
+ * #109): both absent on the planned template's graph. An item node of a
+ * repeated step (spec #123) has `label` ("<step> · <item>"), `stepId` and
+ * `itemId`, and no `forEach`: it is the step's run, not its plan. */
 export interface StepGraphNode {
   id: string
   source: Step['source']
@@ -47,6 +50,9 @@ export interface StepGraphNode {
   forEach: string | null
   status?: StepStatus
   takenOver?: boolean
+  label?: string
+  stepId?: string
+  itemId?: string
 }
 
 /**
@@ -72,20 +78,74 @@ export function templateToGraph(steps: Step[]): GraphModel<StepGraphNode> {
   }
 }
 
+/** The id of the node of an item of a repeated step: a step id never
+ * holds a `/`, so it cannot be a step's. */
+export function itemNodeId(stepId: string, itemId: string): string {
+  return `${stepId}/${itemId}`
+}
+
 /**
  * A Workflow's graph: the frozen template's (`templateToGraph`, steps in
- * template order), each node carrying its step's recorded status.
+ * template order), each node carrying its step's recorded status. A
+ * repeated step whose items are frozen (spec #123) is replaced by one node
+ * per item, in run order, labelled "<step> · <item>" with the item's
+ * status: every edge into the step goes to each item without `needs`,
+ * every edge out of it leaves each item no other item needs, and the items'
+ * `needs` are edges between them. Until then it is one node, as planned.
  */
 export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNode> {
-  const graph = templateToGraph(rows.map((row) => row.step))
-  return {
-    nodes: graph.nodes.map((node, index) => ({
-      ...node,
-      status: rows[index].status,
-      takenOver: rows[index].taken_over_at !== null,
-    })),
-    edges: graph.edges,
+  const planned = templateToGraph(rows.map((row) => row.step))
+  const itemsOf = new Map<string, WorkflowItemRow[]>()
+  for (const row of rows) {
+    if (row.items !== null && row.items.length > 0) itemsOf.set(row.step.id, row.items)
   }
+
+  // The nodes an edge into the step reaches, and the ones an edge out of it
+  // leaves: the step itself unless it is expanded into its items.
+  function entries(stepId: string): string[] {
+    const items = itemsOf.get(stepId)
+    if (items === undefined) return [stepId]
+    return items.filter((item) => item.needs.length === 0).map((item) => itemNodeId(stepId, item.id))
+  }
+  function exits(stepId: string): string[] {
+    const items = itemsOf.get(stepId)
+    if (items === undefined) return [stepId]
+    return items
+      .filter((item) => !items.some((other) => other.needs.includes(item.id)))
+      .map((item) => itemNodeId(stepId, item.id))
+  }
+
+  const nodes: StepGraphNode[] = planned.nodes.flatMap((node, index) => {
+    const row = rows[index]
+    const items = itemsOf.get(node.id)
+    if (items === undefined) {
+      return [{ ...node, status: row.status, takenOver: row.taken_over_at !== null }]
+    }
+    return items.map((item) => ({
+      ...node,
+      id: itemNodeId(node.id, item.id),
+      label: `${node.id} · ${item.id}`,
+      stepId: node.id,
+      itemId: item.id,
+      forEach: null,
+      status: item.status,
+      takenOver: item.taken_over_at !== null,
+    }))
+  })
+
+  const edges: GraphEdge[] = planned.edges.flatMap((edge) =>
+    exits(edge.source).flatMap((source) =>
+      entries(edge.target).map((target) => ({ source, target })),
+    ),
+  )
+  for (const [stepId, items] of itemsOf) {
+    for (const item of items) {
+      for (const needed of item.needs) {
+        edges.push({ source: itemNodeId(stepId, needed), target: itemNodeId(stepId, item.id) })
+      }
+    }
+  }
+  return { nodes, edges }
 }
 
 /**

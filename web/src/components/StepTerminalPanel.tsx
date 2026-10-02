@@ -1,6 +1,7 @@
 // The step section of a step's Terminal control screen (milestone 6b, spec
-// #109), at the top of its side panel: "Workflow <name> · step <id>" linking
-// back to the step on the Workflow page, the session's last Reply shown in
+// #109), at the top of its side panel: "Workflow <name> · step <id>[ ·
+// item <item>]" (spec #123) linking back to the step (or item) on the
+// Workflow page, the session's last Reply shown in
 // full (what "Step done" would take as the deliverable) and the "Step done"
 // button. The request and the preview's query belong to the page around it
 // (`TerminalPage`); the server's message for a refusal is shown under the
@@ -9,7 +10,7 @@
 
 import { Link } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
-import { workflowStepPath } from '../lib/format'
+import { workflowLabel, workflowStepPath } from '../lib/format'
 import type { LastReply } from '../lib/useLastReply'
 
 export interface StepTerminalPanelProps {
@@ -32,10 +33,10 @@ export function StepTerminalPanel({
   return (
     <section className="flex min-h-0 flex-1 flex-col border-b border-neutral-200 bg-violet-50 px-4 py-3 text-sm">
       <Link
-        to={workflowStepPath(workflow.id, workflow.step_id)}
+        to={workflowStepPath(workflow.id, workflow.step_id, workflow.item_id)}
         className="shrink-0 truncate font-medium underline"
       >
-        {`Workflow ${workflow.name} · step ${workflow.step_id}`}
+        {workflowLabel(workflow)}
       </Link>
       <h2 className="mt-3 shrink-0 font-medium">Deliverable (last reply)</h2>
       <div className="min-h-0 flex-1 overflow-auto">

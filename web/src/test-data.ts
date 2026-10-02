@@ -7,6 +7,7 @@ import type { SessionRow } from './bindings/SessionRow'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
+import type { WorkflowItemRow } from './bindings/WorkflowItemRow'
 import type { WorkflowRow } from './bindings/WorkflowRow'
 import type { WorkflowStepRow } from './bindings/WorkflowStepRow'
 
@@ -120,6 +121,24 @@ export function workflowStepRow(
     current_item: null,
     earlier_sessions: [],
     ...row,
+  }
+}
+
+/** A pending item of a repeated step, overridden field by field. */
+export function workflowItemRow(overrides: Partial<WorkflowItemRow> = {}): WorkflowItemRow {
+  return {
+    id: 't1',
+    needs: [],
+    prompt: 'Do the first ticket.',
+    status: 'pending',
+    session: null,
+    deliverable: null,
+    failure: null,
+    started_at: null,
+    ended_at: null,
+    taken_over_at: null,
+    earlier_sessions: [],
+    ...overrides,
   }
 }
 

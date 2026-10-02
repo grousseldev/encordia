@@ -3,7 +3,9 @@ import type { Agent } from '../bindings/Agent'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
+import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
+import { workflowItemRow } from '../test-data'
 import { sessionToGraph, templateToGraph, workflowToGraph } from './graph'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
@@ -290,5 +292,117 @@ describe('workflowToGraph', () => {
     const { nodes } = templateToGraph([step({ id: 'spec' })])
 
     expect(nodes[0].status).toBeUndefined()
+  })
+})
+
+describe('workflowToGraph, a repeated step', () => {
+  const tickets = (): WorkflowStepRow => stepRow({ id: 'tickets' }, 'done')
+  const review = (): WorkflowStepRow => stepRow({ id: 'review', needs: ['implement'] }, 'pending')
+  const implement = (items: WorkflowItemRow[] | null): WorkflowStepRow => ({
+    ...stepRow(
+      { id: 'implement', needs: ['tickets'], for_each: 'tickets', interactive: true, gate: true },
+      'running',
+    ),
+    items,
+  })
+
+  it('stays one node with its for_each badge data until its items are known', () => {
+    const { nodes, edges } = workflowToGraph([tickets(), implement(null), review()])
+
+    expect(nodes.map((node) => node.id)).toEqual(['tickets', 'implement', 'review'])
+    expect(nodes[1].forEach).toBe('tickets')
+    expect(nodes[1].label).toBeUndefined()
+    expect(edges).toEqual([
+      { source: 'tickets', target: 'implement' },
+      { source: 'implement', target: 'review' },
+    ])
+  })
+
+  it('is replaced by one node per item, in run order, labelled "<step> · <item>" with the item status', () => {
+    const { nodes } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 't1', status: 'done' }),
+        workflowItemRow({ id: 't2', status: 'waiting', taken_over_at: '2026-01-01T10:00:00Z' }),
+        workflowItemRow({ id: 't3' }),
+      ]),
+      review(),
+    ])
+
+    expect(nodes.map((node) => node.id)).toEqual([
+      'tickets',
+      'implement/t1',
+      'implement/t2',
+      'implement/t3',
+      'review',
+    ])
+    expect(nodes.slice(1, 4).map((node) => [node.label, node.status, node.takenOver])).toEqual([
+      ['implement · t1', 'done', false],
+      ['implement · t2', 'waiting', true],
+      ['implement · t3', 'pending', false],
+    ])
+    expect(nodes[1]).toMatchObject({
+      stepId: 'implement',
+      itemId: 't1',
+      interactive: true,
+      gate: true,
+      forEach: null,
+    })
+    expect(nodes[0].label).toBeUndefined()
+  })
+
+  it('links every edge into the step to each item without needs and every edge out of it from each item no other item needs', () => {
+    const { edges } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 'a' }),
+        workflowItemRow({ id: 'b' }),
+        workflowItemRow({ id: 'c', needs: ['a', 'b'] }),
+        workflowItemRow({ id: 'd', needs: ['a'] }),
+      ]),
+      review(),
+    ])
+
+    expect(edges).toEqual([
+      { source: 'tickets', target: 'implement/a' },
+      { source: 'tickets', target: 'implement/b' },
+      { source: 'implement/c', target: 'review' },
+      { source: 'implement/d', target: 'review' },
+      { source: 'implement/a', target: 'implement/c' },
+      { source: 'implement/b', target: 'implement/c' },
+      { source: 'implement/a', target: 'implement/d' },
+    ])
+  })
+
+  it('chains one item after another through their needs, one line of nodes for a plain list', () => {
+    const { edges } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 't1' }),
+        workflowItemRow({ id: 't2', needs: ['t1'] }),
+      ]),
+      review(),
+    ])
+
+    expect(edges).toEqual([
+      { source: 'tickets', target: 'implement/t1' },
+      { source: 'implement/t2', target: 'review' },
+      { source: 'implement/t1', target: 'implement/t2' },
+    ])
+  })
+
+  it('links two repeated steps item to item through their boundary items', () => {
+    const second: WorkflowStepRow = {
+      ...stepRow({ id: 'verify', needs: ['implement'], for_each: 'tickets' }, 'pending'),
+      items: [workflowItemRow({ id: 'v1' })],
+    }
+    const { edges } = workflowToGraph([
+      tickets(),
+      implement([workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2' })]),
+      second,
+    ])
+
+    expect(edges).toContainEqual({ source: 'implement/t1', target: 'verify/v1' })
+    expect(edges).toContainEqual({ source: 'implement/t2', target: 'verify/v1' })
   })
 })

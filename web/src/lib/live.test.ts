@@ -4,12 +4,13 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
-import { terminalRow, workflowDetail, workflowStepRow } from '../test-data'
+import { terminalRow, workflowDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import { projectKeys, sessionKeys, templateKeys, terminalKeys, workflowKeys } from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
   openSessionFromPath,
+  openStepFromPath,
   openTerminalFromPath,
   openSessionOnScreen,
   openWorkflowFromPath,
@@ -655,5 +656,61 @@ describe('the session of the step on screen on the Workflow page', () => {
     invalidate(queryClient, { type: 'session-change', change: change({ session_id: 's2' }) })
 
     expect(queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated).toBe(false)
+  })
+})
+
+describe('the session of the item on screen on the Workflow page', () => {
+  function withRepeatedStep() {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(workflowKeys.detail(5), {
+      found: true,
+      workflow: workflowDetail({
+        id: 5,
+        steps: [
+          workflowStepRow({
+            step: { id: 'implement' },
+            current_item: 't2',
+            session: { source: 'omp', session_id: 's2' },
+            items: [
+              workflowItemRow({ id: 't1', session: { source: 'omp', session_id: 's1' } }),
+              workflowItemRow({ id: 't2', session: { source: 'omp', session_id: 's2' } }),
+              workflowItemRow({ id: 't3', session: null }),
+            ],
+          }),
+        ],
+      }),
+    })
+    return queryClient
+  }
+
+  it("is the selected item's session, whatever the step's current one is", () => {
+    const queryClient = withRepeatedStep()
+    const open = (itemId: string) =>
+      openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'implement', itemId })
+
+    expect(open('t1')).toEqual({ source: 'omp', sessionId: 's1' })
+    expect(open('t2')).toEqual({ source: 'omp', sessionId: 's2' })
+    expect(open('t3')).toBeNull()
+    expect(open('nope')).toBeNull()
+  })
+
+  it("falls back to the step's session for a step shown without an item", () => {
+    expect(
+      openSessionOnScreen(withRepeatedStep(), null, null, { workflowId: 5, stepId: 'implement' }),
+    ).toEqual({ source: 'omp', sessionId: 's2' })
+  })
+
+  it('reads the item from the query string', () => {
+    expect(openStepFromPath('/workflows/5', '?step=implement&item=t2')).toEqual({
+      workflowId: 5,
+      stepId: 'implement',
+      itemId: 't2',
+    })
+    expect(openStepFromPath('/workflows/5', '?step=implement')).toEqual({
+      workflowId: 5,
+      stepId: 'implement',
+      itemId: null,
+    })
+    expect(openStepFromPath('/workflows/5', '?item=t2')).toBeNull()
   })
 })

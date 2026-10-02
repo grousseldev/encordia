@@ -3,12 +3,15 @@
 // with what the run recorded for it, its gate and its Terminal actions. The
 // caller owns the selection (the URL's `?step=` on the Workflow page) and
 // the requests. A click on a step whose Terminal runs goes straight to the
-// Terminal (spec #109); any other click selects the step.
+// Terminal (spec #109); any other click selects the step. A repeated step
+// whose items are frozen is drawn as one node per item (spec #123): the
+// click and the selection (`?step=` and `?item=`) then name an item, whose
+// Terminal is the step's when it is the current one.
 
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { workflowToGraph } from '../lib/graph'
+import { itemNodeId, workflowToGraph } from '../lib/graph'
 import { stepClickPath } from '../lib/stepActions'
 import { useLastReply } from '../lib/useLastReply'
 import { useStepLayout } from '../lib/useStepLayout'
@@ -21,7 +24,9 @@ export interface WorkflowGraphViewProps {
   graphKey: string
   steps: WorkflowStepRow[]
   selectedStepId: string | null
-  onSelectStep: (stepId: string | null) => void
+  /** The selected item of the selected step, `null` for the step itself. */
+  selectedItemId: string | null
+  onSelectStep: (stepId: string | null, itemId: string | null) => void
   /** The gate's decisions, by step: the page sends the requests. */
   gate: {
     pending: boolean
@@ -42,6 +47,7 @@ export function WorkflowGraphView({
   graphKey,
   steps,
   selectedStepId,
+  selectedItemId,
   onSelectStep,
   gate,
   actions,
@@ -53,17 +59,26 @@ export function WorkflowGraphView({
   // A `?step=` naming no step of the Workflow shows no panel, as a
   // background click would.
   const selectedRow = steps.find((row) => row.step.id === selectedStepId) ?? null
-  // The preview of what "Step done" would take, for a step waiting for the
-  // user only. Its queries are refreshed by `live.ts`.
+  // The item of the repeated step the panel shows, if the step has it.
+  const selectedItem = selectedRow?.items?.find((item) => item.id === selectedItemId) ?? null
+  // Whether the step's gate and actions (its current item's) are on the
+  // panel: always for a step, for an item only when it is the current one.
+  const acting = selectedItem === null || selectedRow?.current_item === selectedItem.id
+  // The preview of what "Step done" would take, for a step (or its current
+  // item) waiting for the user only. Its queries are refreshed by `live.ts`.
   const preview = useLastReply(
     selectedRow?.session?.source ?? '',
-    selectedRow?.waiting_for === 'user' ? (selectedRow.session?.session_id ?? null) : null,
+    acting && selectedRow?.waiting_for === 'user' ? (selectedRow.session?.session_id ?? null) : null,
   )
 
-  function handleSelect(stepId: string | null) {
+  // A node is a step, or an item of a repeated step.
+  function handleSelect(nodeId: string | null) {
+    const node = graph.nodes.find((candidate) => candidate.id === nodeId)
+    const stepId = node === undefined ? null : (node.stepId ?? node.id)
+    const itemId = node?.itemId ?? null
     const row = steps.find((candidate) => candidate.step.id === stepId)
-    const terminal = row === undefined ? null : stepClickPath(row)
-    if (terminal === null) onSelectStep(stepId)
+    const terminal = row === undefined ? null : stepClickPath(row, itemId)
+    if (terminal === null) onSelectStep(stepId, itemId)
     else navigate(terminal)
   }
 
@@ -75,7 +90,13 @@ export function WorkflowGraphView({
             graphKey={graphKey}
             nodes={laidOut.nodes}
             edges={laidOut.edges}
-            selectedId={selectedRow?.step.id ?? null}
+            selectedId={
+              selectedRow === null
+                ? null
+                : selectedItem === null
+                  ? selectedRow.step.id
+                  : itemNodeId(selectedRow.step.id, selectedItem.id)
+            }
             onSelect={handleSelect}
           />
         )}
@@ -83,6 +104,7 @@ export function WorkflowGraphView({
       {selectedRow && (
         <WorkflowStepPanel
           row={selectedRow}
+          itemId={selectedItem?.id ?? null}
           gate={{
             pending: gate.pending,
             error: gate.error,
