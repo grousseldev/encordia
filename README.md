@@ -235,7 +235,9 @@ unquoted number is not text: write `id: "12"`, since YAML would read
 `model: 0x10` as 16), an
 unknown `source` or `effort` (the message lists the accepted values), a
 malformed or duplicate step id or template name, a duplicate entry in
-`needs` or `skills`, a `needs` or `for_each` naming no step, a `gate: true` on an `interactive` step
+`needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each` naming a
+step that itself has a `for_each` (add a step that needs it and lists the
+items), a `gate: true` on an `interactive` step
 (ending an interactive step approves it, so it has no gate), a dependency
 cycle (the steps in it are named), a skill the repository does not have, an
 unsupported `version` (reported alone) and a YAML syntax error. Nothing

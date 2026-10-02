@@ -42,3 +42,10 @@ steps:
     effort: low
     interactive: false
     prompt: Do it.
+  - id: sixth
+    for_each: fourth
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do it.

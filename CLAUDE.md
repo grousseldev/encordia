@@ -176,7 +176,11 @@ milestones and their status: `docs/roadmap.md`.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the
-  default `deliverables_from`, its ancestors) sees it.
+  default `deliverables_from`, its ancestors) sees it. A `for_each` naming a
+  step that has a `for_each` itself is an error on the `for_each` line
+  (`step "c": "for_each" names "b", which is itself repeated: add a step
+  that needs "b" and lists the items`): the items of a step are listed by a
+  step that runs once.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`
   passes no flag (the Source's own settings apply), `edits` is Claude
