@@ -681,6 +681,16 @@ fn a_stopped_step_resumes_as_the_stop_found_it() {
 }
 
 #[test]
+fn stopped_from_is_stored_under_its_status_name_and_nothing_else_parses() {
+    assert_eq!(StoppedFrom::Running.as_str(), "running");
+    assert_eq!(StoppedFrom::Waiting.as_str(), "waiting");
+    for from in [StoppedFrom::Running, StoppedFrom::Waiting] {
+        assert_eq!(StoppedFrom::parse(from.as_str()), Some(from));
+    }
+    assert_eq!(StoppedFrom::parse("pending"), None);
+    assert_eq!(StoppedFrom::parse(""), None);
+}
+#[test]
 fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
     let step = last_step("deliverable: One item per ticket.\ndeliverables_from: [spec]");
     let deliverables = [previous("spec", "The spec.")];
