@@ -9,11 +9,43 @@ fail() {
   exit 64
 }
 
+# NL: a line break, for the patterns that look for one.
+NL='
+'
+
 # json_escape <text>: the text as the inside of a JSON string (backslash,
-# double quote and line breaks).
+# double quote and line breaks). Plain shell: a fake that runs a program per
+# escape would spend most of its time starting them.
 json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' |
-    awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+  json_text=$1
+  # The last line break is not part of the text (as when it is read by awk).
+  json_text=${json_text%"$NL"}
+  json_out=""
+  json_sep=""
+  while IFS= read -r json_line; do
+    json_rest=$json_line
+    json_esc=""
+    while :; do
+      case "$json_rest" in
+        *[\\\"]*)
+          json_head=${json_rest%%[\\\"]*}
+          json_tail=${json_rest#"$json_head"}
+          json_ch=${json_tail%"${json_tail#?}"}
+          json_esc="$json_esc$json_head\\$json_ch"
+          json_rest=${json_tail#?}
+          ;;
+        *)
+          json_esc="$json_esc$json_rest"
+          break
+          ;;
+      esac
+    done
+    json_out="$json_out$json_sep$json_esc"
+    json_sep='\n'
+  done <<EOF
+$json_text
+EOF
+  printf '%s' "$json_out"
 }
 
 # split_args "$@": puts every argument before `--` in $flags (joined by
@@ -39,16 +71,50 @@ split_args() {
 # the first non-blank line after the last `## Item` heading of $prompt
 # (empty without one): the prompt of the item a repeated step runs.
 set_lines() {
-  first_line=$(printf '%s\n' "$prompt" | sed -n 1p)
-  item_line=$(printf '%s\n' "$prompt" | awk '
-    /^## Item / { found = 1; line = ""; next }
-    found && NF && line == "" { line = $0 }
-    END { print line }')
+  first_line=${prompt%%"$NL"*}
+  item_line=""
+  item_found=no
+  while IFS= read -r prompt_line; do
+    case "$prompt_line" in
+      "## Item "*)
+        item_found=yes
+        item_line=""
+        ;;
+      *)
+        if [ "$item_found" = yes ] && [ -z "$item_line" ]; then
+          case "$prompt_line" in
+            *[![:space:]]*) item_line=$prompt_line ;;
+          esac
+        fi
+        ;;
+    esac
+  done <<EOF
+$prompt
+EOF
 }
 
 # flag_value <flag>: the value following <flag> in $flags.
 flag_value() {
-  printf '%s' "$flags" | sed -n "s/.* $1 \([^ ]*\).*/\1/p"
+  case "$flags" in
+    *" $1 "*)
+      flag_rest=${flags#*" $1 "}
+      printf '%s' "${flag_rest%% *}"
+      ;;
+  esac
+}
+
+# marker_value <name>: sets $marker_val to the text after <name>= (up to the
+# next space) in the first line of the prompt or in the first line of its
+# item's prompt, empty without one.
+marker_value() {
+  marker_val=""
+  marker_text="$first_line $item_line"
+  case "$marker_text" in
+    *"$1="*)
+      marker_text=${marker_text#*"$1="}
+      marker_val=${marker_text%% *}
+      ;;
+  esac
 }
 
 # reply_text: what a fake Source's last Reply says: the flags it got (the
@@ -77,10 +143,9 @@ has_marker() {
 # it (how a test chooses the Reply, an items block for one), else
 # reply_text.
 final_reply() {
-  reply_file=$(printf '%s %s' "$first_line" "$item_line" |
-    sed -n 's/.*FAKE_REPLY_FILE=\([^ ]*\).*/\1/p')
-  if [ -n "$reply_file" ]; then
-    cat "$reply_file"
+  marker_value FAKE_REPLY_FILE
+  if [ -n "$marker_val" ]; then
+    cat "$marker_val"
   else
     reply_text
   fi
@@ -92,9 +157,8 @@ final_reply() {
 # the file in between).
 fails_late() {
   has_marker FAKE_EXIT_LATE && return 0
-  gate_file=$(printf '%s %s' "$first_line" "$item_line" |
-    sed -n 's/.*FAKE_FAIL_UNTIL=\([^ ]*\).*/\1/p')
-  [ -n "$gate_file" ] && [ ! -e "$gate_file" ]
+  marker_value FAKE_FAIL_UNTIL
+  [ -n "$marker_val" ] && [ ! -e "$marker_val" ]
 }
 
 # hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
@@ -104,10 +168,9 @@ fails_late() {
 # after it in $FAKE_PIDS, then waits for a minute: the tests kill it through
 # its step, and look the pid up to see it gone.
 hang_if_asked() {
-  wait_gate=$(printf '%s %s' "$first_line" "$item_line" |
-    sed -n 's/.*FAKE_WAIT_UNTIL=\([^ ]*\).*/\1/p')
+  marker_value FAKE_WAIT_UNTIL
   if has_marker FAKE_HANG || has_marker FAKE_STUBBORN ||
-    { [ -n "$wait_gate" ] && [ ! -e "$wait_gate" ]; }; then
+    { [ -n "$marker_val" ] && [ ! -e "$marker_val" ]; }; then
     has_marker FAKE_STUBBORN && trap '' TERM
     mkdir -p "$FAKE_PIDS"
     : >"$FAKE_PIDS/$$"

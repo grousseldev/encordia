@@ -32,7 +32,7 @@
 #                  the last Reply of a new session is the contents of that
 #                  file, not the echo (how a test writes an items block)
 FAKE_NAME=fake-claude
-. "$(dirname "$0")/common.sh"
+. "${0%/*}/common.sh"
 
 split_args "$@"
 case "$flags" in

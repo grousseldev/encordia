@@ -19,7 +19,7 @@
 # (its file holds the user turn only), FAKE_IGNORE_HUP (see read_commands).
 # It records its pid (record_pid).
 FAKE_NAME=fake-claude-tui
-. "$(dirname "$0")/common.sh"
+. "${0%/*}/common.sh"
 
 split_tui_args "$@"
 case "$flags" in

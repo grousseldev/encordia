@@ -19,7 +19,7 @@
 # (no state file at first), FAKE_IGNORE_HUP (see read_commands). It records
 # its pid (record_pid).
 FAKE_NAME=fake-omp-tui
-. "$(dirname "$0")/common.sh"
+. "${0%/*}/common.sh"
 
 split_tui_args "$@"
 resume_id=""
