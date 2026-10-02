@@ -33,7 +33,7 @@
 #                   the last Reply of a new session is the contents of that
 #                   file, not the echo (how a test writes an items block)
 FAKE_NAME=fake-omp
-. "$(dirname "$0")/common.sh"
+. "${0%/*}/common.sh"
 
 split_args "$@"
 resume_id=""
