@@ -328,7 +328,8 @@ deliverable is read, and every error is reported at once with its line
 (counted inside the block): no `items` block or several, an empty list, a
 missing or empty `prompt`, a missing or duplicate `id`, an unknown need, a
 cycle, an unknown key. An autonomous step whose block is invalid fails with
-`invalid items block:` and the errors, before its gate if it has one (a
+`invalid items block:` and the errors, before its gate if it has one (its
+deliverable is kept, so you see the block the errors are about; a
 refused gate checks the corrected deliverable again). **Step done** on a
 step you end yourself (interactive, or taken over) whose last Reply holds
 no valid block is refused (`409`) with the errors and the step keeps

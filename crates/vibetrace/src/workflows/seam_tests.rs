@@ -4572,8 +4572,13 @@ async fn an_upstream_step_whose_items_block_is_missing_or_invalid_fails_with_eve
         for part in expected {
             assert!(failure.contains(part), "{case}: {part:?} is in {failure:?}");
         }
-        // Its deliverable is not handed on; nothing after the step started.
-        assert_eq!(tickets["deliverable"], Value::Null, "{case}");
+        // Its deliverable is kept, so the user sees the block the errors
+        // are about, but not handed on: nothing after the step started.
+        assert_eq!(
+            tickets["deliverable"].as_str().map(str::trim_end),
+            Some(reply.trim_end()),
+            "{case}"
+        );
         let implement = row(&detail, "implement");
         assert_eq!(implement["status"], "pending", "{case}");
         assert_eq!(implement["items"], Value::Null, "{case}");
@@ -5075,6 +5080,11 @@ async fn a_refused_upstream_step_whose_corrected_deliverable_is_invalid_fails_wi
     let failure = tickets["failure"].as_str().unwrap();
     assert!(failure.starts_with("invalid items block: "), "{failure}");
     assert!(failure.contains("items"), "{failure}");
+    // The deliverable shown is the corrected one the errors are about, not
+    // the refused list.
+    let shown = tickets["deliverable"].as_str().unwrap();
+    assert!(shown.contains("drop the list"), "{shown}");
+    assert!(!shown.contains("id: t1"), "{shown}");
     assert_eq!(row(&detail, "implement")["status"], "pending");
     assert_eq!(row(&detail, "implement")["items"], Value::Null);
     assert_eq!(row(&detail, "review")["status"], "pending");
