@@ -39,21 +39,23 @@ export interface LaidOutGraph<T extends Node = AgentFlowNode> {
  * order within a layer, so sibling order (most recently started first,
  * from `sessionToGraph`) is also the left-to-right order on screen. */
 export function layoutGraph(graph: GraphModel): Promise<LaidOutGraph<AgentFlowNode>> {
-  return layoutNodes(graph, 'agent', AGENT_SIZE)
+  return layoutNodes(graph, 'agent', AGENT_SIZE, 'DOWN')
 }
 
-/** The same layout for a template's step graph (milestone 5): the
- * template's step order is the order within a layer. */
+/** The same layout for a template's or a Workflow's step graph (milestone
+ * 5), but left to right: a step's dependants sit to its right, and the
+ * template's step order is the top-to-bottom order within a layer. */
 export function layoutStepGraph(
   graph: GraphModel<StepGraphNode>,
 ): Promise<LaidOutGraph<StepFlowNode>> {
-  return layoutNodes(graph, 'step', STEP_SIZE)
+  return layoutNodes(graph, 'step', STEP_SIZE, 'RIGHT')
 }
 
 async function layoutNodes<N extends { id: string }, T extends string>(
   graph: GraphModel<N>,
   type: T,
   size: NodeSize,
+  direction: 'DOWN' | 'RIGHT',
 ): Promise<LaidOutGraph<Node<Omit<N, 'id'>, T>>> {
   if (graph.nodes.length === 0) {
     return { nodes: [], edges: [] }
@@ -63,7 +65,7 @@ async function layoutNodes<N extends { id: string }, T extends string>(
     id: 'root',
     layoutOptions: {
       'elk.algorithm': 'layered',
-      'elk.direction': 'DOWN',
+      'elk.direction': direction,
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.crossingMinimization.forceNodeModelOrder': 'true',
       'elk.spacing.nodeNode': '32',

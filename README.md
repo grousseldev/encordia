@@ -617,8 +617,9 @@ neither Terminals, Templates nor Workflows. `/sessions` is the flat list of ever
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
-compaction summary, in session order — links back to its project, and a
-"Resume" button. A session that ran in one of vibetrace's Terminals
+compaction summary, in session order, Prompts and Replies rendered as
+Markdown (GitHub flavour; raw HTML is shown as text) — links back to its
+project, and a "Resume" button. A session that ran in one of vibetrace's Terminals
 (launched, resumed, or begun there after `/clear`) is marked "launched" in
 every session list and on its page, next to the Session name if you gave
 one; that mark and name are kept even if the Source deletes the session
@@ -631,11 +632,12 @@ name, description and step count, or "invalid · N errors" for a template
 that does not validate; when there is none, it says templates go in
 `.vibetrace/workflows/<name>.yaml`. A row opens
 `/projects/:projectId/templates/:name`, the template's page: its steps as a
-graph laid out top-down, like the Agent graph, one node per step showing its
+graph laid out left to right (a step's dependants on its right, unlike the
+top-down Agent graph), one node per step showing its
 id, Source, model, effort, skills and badges (interactive, gate, `× <step>`
 on a `for_each` step, naming the step it repeats), one edge per `needs`
 entry (a `for_each` step has the one from the step it repeats over),
-so parallel steps sit side by side. Clicking a step opens a side panel
+so parallel steps sit one above the other. Clicking a step opens a side panel
 (`?step=<id>` in the address) with its fields, its prompt and its
 deliverable as plain text. An invalid template shows its errors, with their
 lines, instead of the graph; an unknown template shows "template not
@@ -661,7 +663,7 @@ linked from the steps the repeated step needs, items no other item needs to
 the steps after it). Clicking a step opens a panel: its status and dates, a
 link to its session page (the live Agent graph, so you can watch the step
 while it runs), its failure reason, its
-deliverable as plain text (never interpreted as HTML), "Approve" and "Refuse
+deliverable rendered as Markdown (raw HTML is shown as text), "Approve" and "Refuse
 with a comment" for a step waiting for its gate, and the step's Terminal
 actions, each shown from the step row alone: **Open terminal** (a link to
 the step's Terminal page) when the step's Terminal runs, **Reopen terminal**
@@ -748,7 +750,10 @@ like any other.
 What runs is `claude` or `omp`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
 `serve` runs is enough), as the direct child of a pseudo-terminal, with
-`serve`'s environment plus `TERM=xterm-256color`. There is no shell in
+`serve`'s environment plus `TERM=xterm-256color` and
+`PI_FORCE_IMAGE_PROTOCOL=sixel` (oh-my-pi then draws images, a WebP
+screenshot for instance, in Sixel, which the browser's terminal shows,
+whatever terminal `serve` was started in). There is no shell in
 between: the model, name and session id are passed as separate arguments
 (Claude Code gets `--session-id <uuid>` for a new session, `--model`, and
 `--name` with the Session name; oh-my-pi gets `--model` or `--resume=<id>`,
@@ -780,8 +785,8 @@ puts its step at the top of the side panel: "Workflow <name> · step <id>",
 or "Workflow <name> · step <id> · item <item>" for the Terminal of an item,
 a link back to that step on the Workflow page
 (`/workflows/<id>?step=<step id>`, plus `&item=<item>` for an item), the
-"Deliverable (last reply)" in full
-and a **Step done** button. The deliverable is, as plain text, the last
+"Deliverable (last reply)" in full, rendered as Markdown,
+and a **Step done** button. The deliverable is the last
 non-empty Reply of the session's main agent (the text Step done would hand
 on), refreshed as the session changes; "No reply yet" until the agent has
 answered. Step done ends the step: on success you land on the Workflow

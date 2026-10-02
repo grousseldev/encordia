@@ -12,6 +12,7 @@ import { Link } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import { workflowLabel, workflowStepPath } from '../lib/format'
 import type { LastReply } from '../lib/useLastReply'
+import { MarkdownText } from './MarkdownText'
 
 export interface StepTerminalPanelProps {
   workflow: SessionWorkflow
@@ -59,7 +60,8 @@ export function StepTerminalPanel({
   )
 }
 
-/** The session's last Reply as the deliverable "Step done" would take. */
+/** The session's last Reply as the deliverable "Step done" would take,
+ * rendered as Markdown. */
 export function DeliverableText({ preview }: { preview: LastReply }) {
   if (preview.status === 'loading') return <p className="mt-1 text-neutral-500">Loading…</p>
   if (preview.status === 'error') {
@@ -67,8 +69,9 @@ export function DeliverableText({ preview }: { preview: LastReply }) {
   }
   if (preview.reply === null) return <p className="mt-1 text-neutral-500">No reply yet.</p>
   return (
-    <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-neutral-200 bg-white p-2 font-sans">
-      {preview.reply}
-    </pre>
+    <MarkdownText
+      text={preview.reply}
+      className="mt-1 rounded border border-neutral-200 bg-white p-2"
+    />
   )
 }

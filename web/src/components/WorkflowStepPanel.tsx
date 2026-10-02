@@ -9,9 +9,10 @@
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
-// live while it runs, autonomous or not. The prompt, the failure, the
-// deliverable and the Timeline are text a Source or a model wrote: rendered
-// as plain text (React escapes it), never as HTML.
+// live while it runs, autonomous or not. The prompt and the failure are
+// text a Source or a model wrote: rendered as plain text (React escapes
+// it), never as HTML. The deliverable and the Timeline's Prompts and
+// Replies are rendered as Markdown, raw HTML in them shown as text.
 
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
@@ -21,6 +22,7 @@ import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
 import type { MainTimeline } from '../lib/useMainTimeline'
+import { MarkdownText } from './MarkdownText'
 import { StatusBadge } from './StatusBadge'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
@@ -113,7 +115,7 @@ export function WorkflowStepPanel({
 }: WorkflowStepPanelProps) {
   const unit = unitOf(row, itemId)
   return (
-    <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
+    <aside className="w-[40%] min-w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
       <h2 className="text-base font-semibold">{unit.title}</h2>
       <div role="tablist" className="mt-2 flex gap-1 border-b border-neutral-200">
         {STEP_PANEL_TABS.map(([value, label]) => (
@@ -208,9 +210,7 @@ function Overview({
       {unit.deliverable === null ? (
         <p className="mt-2 text-neutral-500">No deliverable yet.</p>
       ) : (
-        <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-neutral-50 p-2 font-mono text-xs">
-          {unit.deliverable}
-        </pre>
+        <MarkdownText text={unit.deliverable} className="mt-2 rounded bg-neutral-50 p-2" />
       )}
       <EarlierSessions sessions={unit.earlierSessions} />
       {unit.acting && <StepActions row={row} {...actions} />}

@@ -12,6 +12,7 @@ import type { TimelineEntry } from '../bindings/TimelineEntry'
 import type { AgentTimelineResult } from '../lib/api'
 import { agentLabel, formatTimestamp } from '../lib/format'
 import { cutForDisplay, formatArguments, spawnedSubagents } from '../lib/timeline'
+import { MarkdownText } from './MarkdownText'
 
 /** The subset of a `useQuery(fetchAgentTimeline(...))` result `DetailPanel`
  * needs to render loading, error and loaded states, kept separate from
@@ -103,7 +104,7 @@ function TextEntry({
   return (
     <div className="border-b border-neutral-100 py-2">
       <EntryHeader label={label} timestamp={timestamp} />
-      <Cuttable text={text} />
+      <Cuttable text={text} markdown />
     </div>
   )
 }
@@ -210,19 +211,25 @@ function SubagentLink({
   )
 }
 
-/** Plain text, `white-space: pre-wrap`, cut past `cutForDisplay`'s limits
+/** `white-space: pre-wrap` plain text, or rendered Markdown with
+ * `markdown` (a Prompt or a Reply), cut past `cutForDisplay`'s limits
  * with a "show all" button that reveals the rest in place (local state,
  * no refetch: the API already returned the full text). */
-function Cuttable({ text, mono }: { text: string; mono?: boolean }) {
+function Cuttable({ text, mono, markdown }: { text: string; mono?: boolean; markdown?: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const { text: cutText, cut } = cutForDisplay(text)
   const showCut = cut && !expanded
+  const shown = showCut ? cutText : text
 
   return (
     <>
-      <pre className={`mt-1 whitespace-pre-wrap break-words ${mono ? 'font-mono text-xs' : ''}`}>
-        {showCut ? cutText : text}
-      </pre>
+      {markdown ? (
+        <MarkdownText text={shown} className="mt-1" />
+      ) : (
+        <pre className={`mt-1 whitespace-pre-wrap break-words ${mono ? 'font-mono text-xs' : ''}`}>
+          {shown}
+        </pre>
+      )}
       {showCut && (
         <button
           type="button"
