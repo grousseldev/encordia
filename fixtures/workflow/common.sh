@@ -133,6 +133,8 @@ split_tui_args() {
 # their terminal, until it closes or they are killed:
 #   exit <code>   exit with that code
 #   reply <text>  add a Reply saying <text> to the session (add_reply)
+#   reply_file <path>  add a Reply saying what the file <path> holds, which
+#                 may span lines (an items block, say)
 #   session       switch to a new session (switch_session)
 #   args          add a Reply saying the flags this Source was started with
 #                 (a resume shows there which ones it got)
@@ -145,6 +147,7 @@ read_commands() {
     case "$line" in
       "exit "*) exit "${line#exit }" ;;
       "reply "*) add_reply "${line#reply }" ;;
+      "reply_file "*) add_reply "$(cat "${line#reply_file }")" ;;
       session) switch_session ;;
       args) add_reply "args:$flags" ;;
     esac

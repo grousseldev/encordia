@@ -318,7 +318,16 @@ of its prompt. A failed item fails the step and the other items stay
 `pending`; when every item is done the step is `done` and the steps after
 it receive every item's deliverable, each under a `#### <item id>` heading.
 A step row shows its `items` and `current_item`, and its status follows its
-items. Gates per item, interactive items, Retry and Resume are not there yet.
+items. A gated repeated step asks one gate per item. An interactive one
+opens one Terminal per item (the Source's own interface, with the step's
+prompt and the item's section), ended with **Step done**, which opens the
+next item's Terminal; **Reopen terminal** and **Take over** act on the
+current item, and a failed item taken over and ended with **Step done**
+lets the remaining items run on their own. **Step done** on an upstream
+step (interactive, or taken over) whose last Reply holds no valid items
+block is refused with the errors and the step keeps waiting, so you ask the
+agent to fix the block in the same session. Retry and Resume are not there
+yet.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
@@ -1078,7 +1087,9 @@ answers `403`, a missing or wrong token `401`):
   a plain-text message when the step is not waiting for the user, when
   another "Step done" of it is in progress, or when it has no deliverable
   yet (its Source has not named its session, the session is not in the
-  Archive, it has no Reply): the step stays `waiting`; `500` when the
+  Archive, it has no Reply, or, for a step another step repeats over, its
+  last Reply holds no valid items block: the message lists every error with
+  its line): the step stays `waiting`; `500` when the
   Archive cannot be indexed or read (the step stays `waiting`); `404` for
   an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: reopens the

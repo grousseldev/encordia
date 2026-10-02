@@ -214,6 +214,10 @@ pub enum DoneOutcome {
     /// The step has no deliverable to hand on yet and goes on waiting: why
     /// (no session, session not in the Archive, no Reply).
     NoDeliverable(String),
+    /// The step another repeats over holds no valid items block (the
+    /// message lists every error): it goes on waiting, the user asks its
+    /// agent to fix the block.
+    InvalidItems(String),
     /// The Archive could not be indexed or read: why. The step goes on
     /// waiting.
     Failed(String),
@@ -1363,9 +1367,10 @@ impl Manager {
 
     /// The session of the step or item the user ends was read. With a Reply
     /// it is `done` (its end is its approval), what needs it starts, then
-    /// its Terminal is closed, if it still has one. Without a Reply, or
-    /// when the Archive failed, it stays `waiting`; so it does when it was
-    /// stopped meanwhile, which `done` never undoes.
+    /// its Terminal is closed, if it still has one. Without a Reply, with
+    /// an upstream step's invalid items block, or when the Archive failed,
+    /// it stays `waiting`; so it does when it was stopped meanwhile, which
+    /// `done` never undoes.
     fn done_read(
         &mut self,
         workflow_id: i64,
@@ -1387,6 +1392,14 @@ impl Manager {
             .active
             .get_mut(&workflow_id)
             .expect("a step waiting for the user has its Workflow");
+        // A step another repeats over cannot end on a list that cannot run:
+        // it stays `waiting`, so the user asks its agent to fix the block.
+        if unit.item_id.is_none()
+            && active.is_upstream(&unit.step_id)
+            && let Err(errors) = workflow::check_items(&text)
+        {
+            return DoneOutcome::InvalidItems(items_failure(&errors));
+        }
         let project_id = active.project_id;
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
