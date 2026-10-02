@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_saphyr::{MessageFormatter, Spanned, UserMessageFormatter};
 use thiserror::Error;
 
+mod items;
+pub use items::{ITEMS_FORMAT_INSTRUCTION, Item, check_items};
+
 /// A validated template: what `.vibetrace/workflows/<name>.yaml` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
@@ -178,15 +181,7 @@ fn check_against(
 ) -> Result<Template, Vec<TemplateError>> {
     let root = match parse(text) {
         Ok(root) => root,
-        Err(err) => {
-            return Err(vec![TemplateError {
-                line: err.location().and_then(|location| line_of(&location)),
-                message: format!(
-                    "invalid YAML: {}",
-                    UserMessageFormatter.format_message(&err)
-                ),
-            }]);
-        }
+        Err(err) => return Err(vec![invalid_yaml(&err)]),
     };
 
     let mut checker = Checker::default();
@@ -221,6 +216,14 @@ pub fn description_of(text: &str) -> Option<String> {
 fn parse(text: &str) -> Result<Spanned<Node>, serde_saphyr::Error> {
     let options = serde_saphyr::options! { strict_booleans: true };
     serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options)
+}
+
+/// The error for a text serde-saphyr cannot read at all.
+fn invalid_yaml(err: &serde_saphyr::Error) -> TemplateError {
+    TemplateError {
+        line: err.location().and_then(|location| line_of(&location)),
+        message: format!("invalid YAML: {}", UserMessageFormatter.format_message(err)),
+    }
 }
 
 fn line_of(location: &serde_saphyr::Location) -> Option<u32> {
@@ -992,24 +995,35 @@ impl Checker {
     /// One error per dependency cycle among the steps that parsed, naming
     /// its steps from the first of them in template order.
     fn cycles(&mut self, steps: &[Parsed]) {
-        let nodes: Vec<&Parsed> = steps.iter().filter(|p| p.step.is_some()).collect();
+        let nodes: Vec<CycleNode> = steps
+            .iter()
+            .filter_map(|parsed| {
+                parsed.step.as_ref().map(|(step, _)| CycleNode {
+                    id: step.id.clone(),
+                    line: parsed.line,
+                    needs: step.needs.clone(),
+                })
+            })
+            .collect();
+        self.cycles_among(&nodes, "step");
+    }
+
+    /// One error per dependency cycle among `nodes` (`what`: "step" or
+    /// "item"), naming them from the first of them in order.
+    fn cycles_among(&mut self, nodes: &[CycleNode], what: &str) {
         let mut index_of: HashMap<String, usize> = HashMap::new();
-        for (index, parsed) in nodes.iter().enumerate() {
-            if let Some((step, _)) = &parsed.step {
-                index_of.entry(step.id.clone()).or_insert(index);
-            }
+        for (index, node) in nodes.iter().enumerate() {
+            index_of.entry(node.id.clone()).or_insert(index);
         }
         let edges: Vec<Vec<usize>> = nodes
             .iter()
-            .map(|parsed| {
+            .map(|node| {
                 let mut targets = Vec::new();
-                if let Some((step, _)) = &parsed.step {
-                    for need in &step.needs {
-                        if let Some(target) = index_of.get(need)
-                            && !targets.contains(target)
-                        {
-                            targets.push(*target);
-                        }
+                for need in &node.needs {
+                    if let Some(target) = index_of.get(need)
+                        && !targets.contains(target)
+                    {
+                        targets.push(*target);
                     }
                 }
                 targets
@@ -1031,20 +1045,24 @@ impl Checker {
             if let Some((position, _)) = first {
                 cycle.rotate_left(position);
             }
-            let mut names: Vec<String> = cycle
-                .iter()
-                .map(|node| nodes[*node].id.clone().unwrap_or_default())
-                .collect();
+            let mut names: Vec<String> = cycle.iter().map(|node| nodes[*node].id.clone()).collect();
             names.push(names[0].clone());
             self.error(
                 nodes[cycle[0]].line,
                 format!(
-                    "dependency cycle: {} (each step needs the next one)",
+                    "dependency cycle: {} (each {what} needs the next one)",
                     names.join(" -> ")
                 ),
             );
         }
     }
+}
+
+/// A step or an item, as the cycle search sees it.
+struct CycleNode {
+    id: String,
+    line: Option<u32>,
+    needs: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
