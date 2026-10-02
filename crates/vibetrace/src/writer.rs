@@ -95,6 +95,12 @@ pub enum WriterRequest {
         reason: vibetrace_core::execution::StopReason,
         reply: Sender<Result<()>>,
     },
+    /// Record the Resume of a stopped Workflow
+    /// ([`archive::resume_workflow`], at now).
+    ResumeWorkflow {
+        update: archive::ResumeUpdate,
+        reply: Sender<Result<()>>,
+    },
     /// Stop every Workflow a previous `serve` left in progress
     /// ([`archive::stop_workflows_in_progress`], at now); the reply is the
     /// Workflows it stopped.
@@ -234,6 +240,13 @@ pub fn spawn(
                         &mut conn,
                         workflow_id,
                         reason,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::ResumeWorkflow { update, reply } => {
+                    let _ = reply.send(archive::resume_workflow(
+                        &mut conn,
+                        &update,
                         chrono::Utc::now(),
                     ));
                 }

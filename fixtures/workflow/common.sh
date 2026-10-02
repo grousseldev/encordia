@@ -98,11 +98,16 @@ fails_late() {
 }
 
 # hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
-# which also ignores SIGTERM so only SIGKILL ends it) records its pid as a
-# file named after it in $FAKE_PIDS, then waits for a minute: the tests kill
-# it through its step, and look the pid up to see it gone.
+# which also ignores SIGTERM so only SIGKILL ends it; FAKE_WAIT_UNTIL=<path>
+# hangs only until the file <path> exists, how a test makes a run that a Stop
+# killed finish when the Resume runs it again) records its pid as a file named
+# after it in $FAKE_PIDS, then waits for a minute: the tests kill it through
+# its step, and look the pid up to see it gone.
 hang_if_asked() {
-  if has_marker FAKE_HANG || has_marker FAKE_STUBBORN; then
+  wait_gate=$(printf '%s %s' "$first_line" "$item_line" |
+    sed -n 's/.*FAKE_WAIT_UNTIL=\([^ ]*\).*/\1/p')
+  if has_marker FAKE_HANG || has_marker FAKE_STUBBORN ||
+    { [ -n "$wait_gate" ] && [ ! -e "$wait_gate" ]; }; then
     has_marker FAKE_STUBBORN && trap '' TERM
     mkdir -p "$FAKE_PIDS"
     : >"$FAKE_PIDS/$$"

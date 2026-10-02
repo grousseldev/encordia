@@ -176,8 +176,25 @@ milestones and their status: `docs/roadmap.md`.
   gone, a Source `serve` does not index (for the step or a pending one) or a
   skill that is gone (those of the step and of the pending steps are
   resolved again from the project's root); `404` as for approve; `500` when
-  the Archive cannot be read. Every refusal changes nothing. Resume comes in
-  a later ticket of spec #123.
+  the Archive cannot be read. Every refusal changes nothing.
+  `POST /api/workflows/{id}/resume` puts a `stopped` Workflow (by the user,
+  or because `serve` stopped, a stop before schema v6 included) back in
+  progress: `204`; `409` with a message when it is not stopped or its Stop
+  is still ending its processes; `422` naming a directory that is gone, a
+  Source `serve` does not index or a skill that is gone, for the steps that
+  are neither `done` nor `failed`; `404` for an unknown Workflow; `500`
+  when the Archive cannot be read or written. The checks change nothing;
+  then, in one write, the stop reason and end date are cleared and each
+  `stopped` step (for a repeated step, its current item, the done items
+  kept) follows `vibetrace_core::execution::resume_action`: a step that
+  waited for its gate waits for it again with its deliverable; a step whose
+  process the stop killed runs again in a new session from its prompt (the
+  killed session becomes an earlier session, `replaced_by: resume`); a
+  step that waited for the user (interactive, or taken over) gets its
+  Terminal reopened on its session, or opened on its prompt when it had
+  none. Then the `pending` steps whose needs are done start; `failed`
+  steps stay failed (Retry and Take over apply). A Terminal or process
+  that cannot start fails its step with the reason, as at launch.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints

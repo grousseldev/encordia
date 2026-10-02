@@ -81,8 +81,8 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, ItemDeliverable, PreviousDeliverable, RetryRefusal, StepStatus, StopReason,
-    TakeoverRefusal, WaitingFor, WorkflowStatus,
+    self, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
+    StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
@@ -90,8 +90,8 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, ItemUpdate, ItemsToFreeze, NewWorkflow, SessionReadOutcome, StepUpdate, StoredWorkflow,
-    StoredWorkflowStep,
+    self, ItemUpdate, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome,
+    StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
@@ -278,14 +278,37 @@ pub enum RetryOutcome {
     Failed(String),
 }
 
+/// What resuming a stopped Workflow did.
+#[derive(Debug)]
+pub enum ResumeOutcome {
+    /// The Workflow is in progress again: its stopped steps and items are
+    /// back where the stop left them and the steps that could start did. A
+    /// process or Terminal that could not start (a program missing from
+    /// `PATH`, as at launch) failed its step: its row says so.
+    Resumed,
+    /// The Workflow cannot be resumed: why (not stopped, its stop still
+    /// ending, unknown). Nothing changed.
+    Refused(String),
+    /// The Workflow's directory is gone, a Source of the steps that may run
+    /// is not indexed by this `serve`, or a skill is gone: the message
+    /// names it. Nothing changed.
+    CannotStart(String),
+    /// The Archive could not be read or written: why. Nothing runs.
+    Failed(String),
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
         reply: oneshot::Sender<Result<i64>>,
     },
-    /// From a stdout thread: oh-my-pi printed its session id.
+    /// From a stdout thread: oh-my-pi printed its session id. `epoch` is
+    /// that of the Workflow's run in `active` when the process started: a
+    /// process of an earlier run (killed by a Stop, a Resume may be
+    /// running the step again) is ignored.
     SessionKnown {
         workflow_id: i64,
+        epoch: u64,
         unit: Unit,
         session_id: String,
     },
@@ -294,6 +317,7 @@ enum Request {
     /// [`Request::SessionKnown`] of the same process, when there is one.
     Exited {
         workflow_id: i64,
+        epoch: u64,
         unit: Unit,
         failure: Option<String>,
     },
@@ -301,6 +325,7 @@ enum Request {
     /// item gave, its deliverable or why there is none.
     Delivered {
         workflow_id: i64,
+        epoch: u64,
         unit: Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
     },
@@ -323,6 +348,9 @@ enum Request {
         workflow_id: i64,
         reply: oneshot::Sender<StopOutcome>,
     },
+    /// From the helper thread of a user's Stop: every process and Terminal
+    /// of the Workflow is gone. Sent before the Stop is answered.
+    StopEnded { workflow_id: i64 },
     /// From `serve`'s shutdown: every Workflow is stopped with reason
     /// `serve`. Answered once their processes are gone.
     Shutdown { reply: oneshot::Sender<()> },
@@ -336,8 +364,10 @@ enum Request {
     },
     /// From a helper thread: what reading the session of a step or item the
     /// user ends gave, with the API's `reply` to answer once it is handled.
+    /// `epoch` is as for [`Request::SessionKnown`].
     DoneRead {
         workflow_id: i64,
+        epoch: u64,
         unit: Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
         reply: oneshot::Sender<DoneOutcome>,
@@ -362,6 +392,13 @@ enum Request {
         step_id: String,
         indexed: Vec<Source>,
         reply: oneshot::Sender<RetryOutcome>,
+    },
+    /// From the API: the user resumes a stopped Workflow. `indexed` is as
+    /// for [`Request::Retry`].
+    Resume {
+        workflow_id: i64,
+        indexed: Vec<Source>,
+        reply: oneshot::Sender<ResumeOutcome>,
     },
 }
 
@@ -396,6 +433,8 @@ impl Workflows {
             requests: requests.clone(),
             changes: changes.clone(),
             active: HashMap::new(),
+            stopping: HashSet::new(),
+            epochs: 0,
         };
         thread::spawn(move || manager.run(inbox));
         {
@@ -559,6 +598,24 @@ impl Workflows {
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
+
+    /// Resumes the stopped Workflow `workflow_id` (by the user, or because
+    /// `serve` stopped): each step and item the stop left `stopped` goes
+    /// back where it was ([`execution::resume_action`]), then the steps
+    /// whose needs are done start. Refused while the Workflow's Stop is
+    /// still ending its processes. `indexed` is what this `serve` indexes:
+    /// a Source of the steps that may run must be among them.
+    pub async fn resume(&self, workflow_id: i64, indexed: Vec<Source>) -> Result<ResumeOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Resume {
+                workflow_id,
+                indexed,
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
 }
 
 fn manager_gone() -> anyhow::Error {
@@ -634,6 +691,10 @@ struct ActiveWorkflow {
     /// The steps and items the user is retrying: the next write of each is
     /// the Retry's (see [`archive::StepUpdate::retried`]).
     retrying: HashSet<Unit>,
+    /// Which run of the Workflow in `active` this is (a Stop and a Resume
+    /// make two): the requests of the threads of a process carry it, so
+    /// those of a process an earlier run killed are ignored.
+    epoch: u64,
 }
 
 impl ActiveWorkflow {
@@ -662,6 +723,28 @@ impl ActiveWorkflow {
         let repeated = self.repeated.get(&unit.step_id)?;
         let position = repeated.items.iter().position(|item| &item.id == item_id)?;
         Some(repeated.statuses[position])
+    }
+
+    /// Moves a unit to `status` in memory; for an item, its repeated step
+    /// takes the status derived from its items. `false` for an unknown
+    /// unit.
+    fn put_status(&mut self, unit: &Unit, status: StepStatus) -> bool {
+        let Some(index) = self.index_of(&unit.step_id) else {
+            return false;
+        };
+        let Some(item_id) = &unit.item_id else {
+            self.statuses[index] = status;
+            return true;
+        };
+        let Some(repeated) = self.repeated.get_mut(&unit.step_id) else {
+            return false;
+        };
+        let Some(position) = repeated.items.iter().position(|item| &item.id == item_id) else {
+            return false;
+        };
+        repeated.statuses[position] = status;
+        self.statuses[index] = execution::repeated_step_status(&repeated.statuses);
+        true
     }
 
     /// The unit the actions on step `step_id` address: the step, or for a
@@ -700,6 +783,11 @@ struct Manager {
     requests: Sender<Request>,
     changes: broadcast::Sender<WorkflowChange>,
     active: HashMap<i64, ActiveWorkflow>,
+    /// The Workflows the user stopped whose processes and Terminals are
+    /// not all gone yet: they cannot be resumed meanwhile.
+    stopping: HashSet<i64>,
+    /// The last [`ActiveWorkflow::epoch`] given.
+    epochs: u64,
 }
 
 impl Manager {
@@ -714,10 +802,11 @@ impl Manager {
                 }
                 Request::SessionKnown {
                     workflow_id,
+                    epoch,
                     unit,
                     session_id,
                 } => {
-                    if self.is_running(workflow_id, &unit) {
+                    if self.is_epoch(workflow_id, epoch) && self.is_running(workflow_id, &unit) {
                         self.set_status(
                             workflow_id,
                             &unit,
@@ -728,14 +817,24 @@ impl Manager {
                 }
                 Request::Exited {
                     workflow_id,
+                    epoch,
                     unit,
                     failure,
-                } => self.exited(workflow_id, &unit, failure),
+                } => {
+                    if self.is_epoch(workflow_id, epoch) {
+                        self.exited(workflow_id, &unit, failure);
+                    }
+                }
                 Request::Delivered {
                     workflow_id,
+                    epoch,
                     unit,
                     result,
-                } => self.delivered(workflow_id, &unit, result),
+                } => {
+                    if self.is_epoch(workflow_id, epoch) {
+                        self.delivered(workflow_id, &unit, result);
+                    }
+                }
                 Request::Approve {
                     workflow_id,
                     step_id,
@@ -753,13 +852,23 @@ impl Manager {
                 }
                 Request::Stop { workflow_id, reply } => {
                     match self.stop(workflow_id, StopReason::User) {
-                        Some(stopped) => self.end_then(stopped, move || {
-                            let _ = reply.send(StopOutcome::Stopped);
-                        }),
+                        Some(stopped) => {
+                            self.stopping.insert(workflow_id);
+                            let requests = self.requests.clone();
+                            self.end_then(stopped, move || {
+                                // Sent before the answer: a Resume asked
+                                // once the Stop answered finds it ended.
+                                let _ = requests.send(Request::StopEnded { workflow_id });
+                                let _ = reply.send(StopOutcome::Stopped);
+                            });
+                        }
                         None => {
                             let _ = reply.send(StopOutcome::NotRunning);
                         }
                     }
+                }
+                Request::StopEnded { workflow_id } => {
+                    self.stopping.remove(&workflow_id);
                 }
                 Request::Shutdown { reply } => {
                     // The manager waits itself (unlike for a user's Stop):
@@ -784,11 +893,17 @@ impl Manager {
                 } => self.step_done(workflow_id, step_id, reply),
                 Request::DoneRead {
                     workflow_id,
+                    epoch,
                     unit,
                     result,
                     reply,
                 } => {
-                    let _ = reply.send(self.done_read(workflow_id, &unit, result));
+                    let outcome = if self.is_epoch(workflow_id, epoch) {
+                        self.done_read(workflow_id, &unit, result)
+                    } else {
+                        DoneOutcome::NotWaiting
+                    };
+                    let _ = reply.send(outcome);
                 }
                 Request::Reopen {
                     workflow_id,
@@ -811,6 +926,13 @@ impl Manager {
                     reply,
                 } => {
                     let _ = reply.send(self.retry(workflow_id, &step_id, &indexed));
+                }
+                Request::Resume {
+                    workflow_id,
+                    indexed,
+                    reply,
+                } => {
+                    let _ = reply.send(self.resume(workflow_id, &indexed));
                 }
             }
         }
@@ -885,7 +1007,7 @@ impl Manager {
             reply,
         })?;
         self.announce(workflow_id, project_id);
-        self.active.insert(
+        self.hold(
             workflow_id,
             ActiveWorkflow {
                 project_id,
@@ -903,10 +1025,26 @@ impl Manager {
                 ending: HashSet::new(),
                 taken_over: HashSet::new(),
                 retrying: HashSet::new(),
+                epoch: 0,
             },
         );
         self.start_ready_steps(workflow_id);
         Ok(workflow_id)
+    }
+
+    /// Starts advancing `active`, a new run of the Workflow: it gets the
+    /// next epoch ([`ActiveWorkflow::epoch`]).
+    fn hold(&mut self, workflow_id: i64, mut active: ActiveWorkflow) {
+        self.epochs += 1;
+        active.epoch = self.epochs;
+        self.active.insert(workflow_id, active);
+    }
+
+    /// Whether the manager runs the Workflow now, in the run `epoch`.
+    fn is_epoch(&self, workflow_id: i64, epoch: u64) -> bool {
+        self.active
+            .get(&workflow_id)
+            .is_some_and(|active| active.epoch == epoch)
     }
 
     fn is_running(&self, workflow_id: i64, unit: &Unit) -> bool {
@@ -969,34 +1107,9 @@ impl Manager {
     /// (with its session when it is known already), an interactive one
     /// `waiting` for the user. One that cannot start is `failed` at once.
     fn start_unit(&mut self, workflow_id: i64, unit: Unit) {
-        let Some(active) = self.active.get(&workflow_id) else {
+        let Some((step, cwd, prompt)) = self.unit_prompt(workflow_id, &unit) else {
             return;
         };
-        let Some(step) = active.step(&unit).cloned() else {
-            return;
-        };
-        let item = active.item(&unit).cloned();
-        let cwd = active.cwd.clone();
-        let skill_paths = active
-            .skill_paths
-            .get(&unit.step_id)
-            .cloned()
-            .unwrap_or_default();
-        let previous: Vec<PreviousDeliverable> = step
-            .deliverables_from
-            .iter()
-            .map(|id| PreviousDeliverable {
-                step_id: id.clone(),
-                text: active
-                    .deliverables
-                    .get(&Unit::step(id))
-                    .cloned()
-                    .unwrap_or_default(),
-            })
-            .collect();
-        let upstream = active.is_upstream(&step.id);
-        let prompt =
-            execution::build_prompt(&step, &skill_paths, &previous, upstream, item.as_ref());
         if step.interactive {
             return self.open_terminal(workflow_id, &unit, &step, prompt);
         }
@@ -1017,6 +1130,35 @@ impl Manager {
         }
     }
 
+    /// What a new session of a step or item starts with: its step, the
+    /// directory it runs in and its prompt ([`execution::build_prompt`]).
+    /// `None` for an unknown unit.
+    fn unit_prompt(&self, workflow_id: i64, unit: &Unit) -> Option<(Step, PathBuf, String)> {
+        let active = self.active.get(&workflow_id)?;
+        let step = active.step(unit)?.clone();
+        let item = active.item(unit);
+        let skill_paths = active
+            .skill_paths
+            .get(&unit.step_id)
+            .cloned()
+            .unwrap_or_default();
+        let previous: Vec<PreviousDeliverable> = step
+            .deliverables_from
+            .iter()
+            .map(|id| PreviousDeliverable {
+                step_id: id.clone(),
+                text: active
+                    .deliverables
+                    .get(&Unit::step(id))
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let upstream = active.is_upstream(&step.id);
+        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item);
+        Some((step, active.cwd.clone(), prompt))
+    }
+
     /// Opens a Terminal running the Source's own interface on `prompt` for
     /// an interactive step or item, in the Workflow's directory, then sets
     /// it `waiting` for the user. Its session comes with the Terminal's
@@ -1024,8 +1166,23 @@ impl Manager {
     /// file for oh-my-pi. A Terminal that cannot start (program not found,
     /// directory gone, PTY) `failed` it.
     fn open_terminal(&mut self, workflow_id: i64, unit: &Unit, step: &Step, prompt: String) {
+        match self.launch_terminal(workflow_id, unit, step, prompt) {
+            Ok(()) => self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default()),
+            Err(reason) => self.fail(workflow_id, unit, &reason),
+        }
+    }
+
+    /// Opens the Terminal of [`Manager::open_terminal`] and makes it the
+    /// unit's, without recording anything. `Err` is why it could not start.
+    fn launch_terminal(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+        step: &Step,
+        prompt: String,
+    ) -> std::result::Result<(), String> {
         let Some(active) = self.active.get(&workflow_id) else {
-            return;
+            return Err("the workflow is gone".to_string());
         };
         let launch = StepLaunch {
             link: StepLink {
@@ -1037,21 +1194,19 @@ impl Manager {
             step: step.clone(),
             prompt,
         };
-        let opened = self.terminals.launch_step_blocking(
-            active.project_id,
-            source_of(step.source),
-            active.cwd.clone(),
-            launch,
-        );
-        match opened {
-            Ok(terminal_id) => {
-                if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active.terminals.insert(unit.clone(), terminal_id);
-                }
-                self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default());
-            }
-            Err(err) => self.fail(workflow_id, unit, &launch_failure(err)),
+        let terminal_id = self
+            .terminals
+            .launch_step_blocking(
+                active.project_id,
+                source_of(step.source),
+                active.cwd.clone(),
+                launch,
+            )
+            .map_err(launch_failure)?;
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.terminals.insert(unit.clone(), terminal_id);
         }
+        Ok(())
     }
 
     /// What a step Terminal reported. Only the Terminal a step or item
@@ -1155,6 +1310,10 @@ impl Manager {
         let wants_session = matches!((step.source, run), (StepSource::Omp, Run::New { .. }));
         let (first_line_read, first_line) = mpsc::channel();
         let (reaped, reaped_rx) = mpsc::channel();
+        let epoch = self
+            .active
+            .get(&workflow_id)
+            .map_or(0, |active| active.epoch);
 
         {
             let requests = self.requests.clone();
@@ -1163,7 +1322,7 @@ impl Manager {
                 drain_stdout(
                     stdout,
                     wants_session,
-                    (workflow_id, &unit),
+                    (workflow_id, epoch, &unit),
                     &requests,
                     &first_line_read,
                 );
@@ -1182,6 +1341,7 @@ impl Manager {
                 }
                 let _ = requests.send(Request::Exited {
                     workflow_id,
+                    epoch,
                     unit,
                     failure: exit_failure(status),
                 });
@@ -1222,6 +1382,7 @@ impl Manager {
         let replies_before = active.replies.get(unit).copied().unwrap_or(0);
         let adapter = source_of(active.step(unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
+        let epoch = active.epoch;
         let writer = self.writer.clone();
         let db_path = self.db_path.clone();
         let delay = self.config.index_delay;
@@ -1236,6 +1397,7 @@ impl Manager {
             );
             let _ = requests.send(Request::Delivered {
                 workflow_id,
+                epoch,
                 unit,
                 result,
             });
@@ -1410,6 +1572,7 @@ impl Manager {
             return;
         };
         active.ending.insert(unit.clone());
+        let epoch = active.epoch;
         let adapter = source_of(active.step(&unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
         let writer = self.writer.clone();
@@ -1420,6 +1583,7 @@ impl Manager {
             let result = read_deliverable(&db_path, &writer, adapter, (&session_id, 0), delay);
             let _ = requests.send(Request::DoneRead {
                 workflow_id,
+                epoch,
                 unit,
                 result,
                 reply,
@@ -1567,7 +1731,7 @@ impl Manager {
         if reloaded {
             match self.reload(workflow_id) {
                 Ok(active) => {
-                    self.active.insert(workflow_id, active);
+                    self.hold(workflow_id, active);
                 }
                 Err(outcome) => return outcome,
             }
@@ -1587,7 +1751,7 @@ impl Manager {
         if !held {
             match self.load_for_retry(workflow_id) {
                 Ok(active) => {
-                    self.active.insert(workflow_id, active);
+                    self.hold(workflow_id, active);
                 }
                 Err(outcome) => return outcome,
             }
@@ -1692,6 +1856,274 @@ impl Manager {
         RetryOutcome::Started
     }
 
+    /// The user resumes a stopped Workflow: it is read back from the
+    /// Archive ([`Manager::active_from`]) and held again, as a new run, only
+    /// once the checks passed. They change nothing: the stop is over (not
+    /// still ending), the Workflow's directory exists, every Source of the
+    /// steps that may run (neither `done` nor `failed`) is among `indexed`
+    /// and their skills resolve from the project's root. Then
+    /// [`Manager::put_back`].
+    fn resume(&mut self, workflow_id: i64, indexed: &[Source]) -> ResumeOutcome {
+        if self.stopping.contains(&workflow_id) {
+            return ResumeOutcome::Refused(
+                "the workflow's stop is still ending: its processes are not all gone yet"
+                    .to_string(),
+            );
+        }
+        let failed = |err: anyhow::Error| ResumeOutcome::Failed(format!("{err:#}"));
+        let stored = match self.read_stored(workflow_id) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return ResumeOutcome::Refused("unknown workflow".to_string()),
+            Err(err) => return failed(err),
+        };
+        if stored.stop_reason.is_none() || self.active.contains_key(&workflow_id) {
+            return ResumeOutcome::Refused(
+                "the workflow is not stopped: only a stopped workflow can be resumed".to_string(),
+            );
+        }
+        let mut active = match Manager::active_from(&stored) {
+            Ok(active) => active,
+            Err(err) => return failed(err),
+        };
+        if !active.cwd.is_dir() {
+            return ResumeOutcome::CannotStart(format!(
+                "directory {} does not exist",
+                active.cwd.display()
+            ));
+        }
+        let to_run: Vec<Step> = active
+            .steps
+            .iter()
+            .zip(&active.statuses)
+            .filter(|(_, status)| !matches!(status, StepStatus::Done | StepStatus::Failed))
+            .map(|(step, _)| step.clone())
+            .collect();
+        if let Some(message) = unindexed_steps(&to_run, indexed) {
+            return ResumeOutcome::CannotStart(message);
+        }
+        let root = archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::project_root(&conn, stored.project_id));
+        let root = match root {
+            Ok(Some(root)) => root,
+            Ok(None) => return ResumeOutcome::Refused("unknown project".to_string()),
+            Err(err) => return failed(err),
+        };
+        active.skill_paths = match step_skill_paths(Path::new(&root), &to_run) {
+            Ok(paths) => paths,
+            Err(message) => return ResumeOutcome::CannotStart(message),
+        };
+        self.hold(workflow_id, active);
+        self.put_back(workflow_id, &stored)
+    }
+
+    /// Puts every `stopped` step and current item of the Workflow just held
+    /// back where its stop left it ([`Manager::put_unit_back`]), records
+    /// that, with the end of the stop, in one write, announces it, then
+    /// starts what can start: the repeated steps between two items and the
+    /// `pending` steps whose needs are done. When the write fails, what was
+    /// started is ended and the Workflow stays stopped.
+    fn put_back(&mut self, workflow_id: i64, stored: &StoredWorkflow) -> ResumeOutcome {
+        let mut stopped: Vec<(Unit, Option<StoppedFrom>)> = Vec::new();
+        for row in &stored.steps {
+            if row.items.is_empty() {
+                if row.status == StepStatus::Stopped {
+                    stopped.push((Unit::step(&row.step_id), row.stopped_from));
+                }
+                continue;
+            }
+            for item in &row.items {
+                if item.status == StepStatus::Stopped {
+                    stopped.push((Unit::item(&row.step_id, &item.item_id), item.stopped_from));
+                }
+            }
+        }
+        let units: Vec<ResumedUnit> = stopped
+            .into_iter()
+            .map(|(unit, stopped_from)| self.put_unit_back(workflow_id, unit, stopped_from))
+            .collect();
+
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("the resumed Workflow is held");
+        // A repeated step stopped between two items has no item to put
+        // back: it takes the status its items give.
+        let mut repeated = Vec::new();
+        for row in &stored.steps {
+            let (Some(index), Some(items)) = (
+                active.index_of(&row.step_id),
+                active.repeated.get(&row.step_id),
+            ) else {
+                continue;
+            };
+            if row.status == StepStatus::Stopped {
+                let derived = execution::repeated_step_status(&items.statuses);
+                active.statuses[index] = derived;
+                repeated.push((row.step_id.clone(), derived));
+            }
+        }
+        let over = matches!(
+            execution::workflow_status(&active.steps, &active.statuses, None),
+            WorkflowStatus::Done | WorkflowStatus::Failed
+        );
+        let project_id = active.project_id;
+        let update = ResumeUpdate {
+            workflow_id,
+            units,
+            repeated,
+            workflow_ends: over,
+        };
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::ResumeWorkflow {
+            update,
+            reply,
+        });
+        if let Err(err) = recorded {
+            // Nothing was recorded: the Workflow stays stopped in the
+            // Archive, so what was started for it ends.
+            if let Some(active) = self.active.remove(&workflow_id) {
+                for process in active.processes.values() {
+                    signal_group(process.pid, libc::SIGTERM);
+                }
+                for terminal_id in active.terminals.values() {
+                    self.terminals.close_blocking(terminal_id);
+                }
+            }
+            return ResumeOutcome::Failed(format!("cannot record the resume: {err:#}"));
+        }
+        self.announce(workflow_id, project_id);
+        if over {
+            self.active.remove(&workflow_id);
+            return ResumeOutcome::Resumed;
+        }
+        let active = &self.active[&workflow_id];
+        let between_items: Vec<String> = active
+            .repeated
+            .keys()
+            .filter(|step_id| {
+                active
+                    .index_of(step_id)
+                    .is_some_and(|index| active.statuses[index] == StepStatus::Running)
+            })
+            .cloned()
+            .collect();
+        for step_id in between_items {
+            self.start_next_item(workflow_id, &step_id);
+        }
+        self.start_ready_steps(workflow_id);
+        ResumeOutcome::Resumed
+    }
+
+    /// Puts one `stopped` step or item back where the stop left it
+    /// ([`execution::resume_action`]), in memory, and starts what it needs:
+    /// nothing to wait for its gate again (the deliverable is kept); a new
+    /// process in a new session to run it again; a Terminal resuming its
+    /// session, or opened on its prompt when it has none, to wait for the
+    /// user. What could not start `failed` it, with the reason as at
+    /// launch. Returns what the Archive records for it.
+    fn put_unit_back(
+        &mut self,
+        workflow_id: i64,
+        unit: Unit,
+        stopped_from: Option<StoppedFrom>,
+    ) -> ResumedUnit {
+        let active = &self.active[&workflow_id];
+        let step = active.step(&unit).expect("a known step").clone();
+        let session_id = active.sessions.get(&unit).cloned();
+        let action = execution::resume_action(
+            &step,
+            stopped_from,
+            active.taken_over.contains(&unit),
+            session_id.is_some(),
+        );
+        let mut resumed = ResumedUnit {
+            step_id: unit.step_id.clone(),
+            item_id: unit.item_id.clone(),
+            status: StepStatus::Waiting,
+            run_again: false,
+            session_id: None,
+            failure: None,
+        };
+        let started: std::result::Result<(), String> = match action {
+            ResumeAction::WaitForGate => {
+                // A refusal later must add a Reply to the ones this
+                // deliverable already had.
+                let replies = session_id
+                    .as_deref()
+                    .map_or(0, |session| self.reply_count(step.source, session));
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active.replies.insert(unit.clone(), replies);
+                }
+                Ok(())
+            }
+            ResumeAction::RunAgain => self.run_again(workflow_id, &unit).map(|new_session| {
+                resumed.status = StepStatus::Running;
+                resumed.run_again = true;
+                resumed.session_id = new_session;
+            }),
+            ResumeAction::ReopenTerminal => self
+                .resume_in_terminal(
+                    workflow_id,
+                    &unit,
+                    step,
+                    session_id.expect("the rule asks for a session"),
+                )
+                .map(|_| ())
+                .map_err(launch_failure),
+            ResumeAction::OpenTerminal => match self.unit_prompt(workflow_id, &unit) {
+                Some((step, _, prompt)) => self.launch_terminal(workflow_id, &unit, &step, prompt),
+                None => Err("the step is gone".to_string()),
+            },
+        };
+        if let Err(reason) = started {
+            resumed.status = StepStatus::Failed;
+            resumed.failure = Some(one_line(&reason));
+        }
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.put_status(&unit, resumed.status);
+        }
+        resumed
+    }
+
+    /// Runs a unit the stop killed again, from its prompt, in a new session
+    /// (never a resume of the killed one): its process is tracked, its
+    /// killed session and old deliverable are forgotten here (the Archive
+    /// keeps the session as an earlier one). Returns the new session id
+    /// when vibetrace chose it (Claude Code); `Err` is the reason the
+    /// process could not start.
+    fn run_again(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<Option<String>, String> {
+        let (step, cwd, prompt) = self
+            .unit_prompt(workflow_id, unit)
+            .ok_or_else(|| "the step is gone".to_string())?;
+        let (session_id, process) =
+            self.spawn(workflow_id, unit, &step, &cwd, &Run::New { prompt })?;
+        self.track(workflow_id, unit, process);
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.sessions.remove(unit);
+            if let Some(session_id) = &session_id {
+                active.sessions.insert(unit.clone(), session_id.clone());
+            }
+            active.deliverables.remove(unit);
+            active.replies.remove(unit);
+        }
+        Ok(session_id)
+    }
+
+    /// How many Replies the main agent of an archived session has: `0`
+    /// when it is not in the Archive.
+    fn reply_count(&self, source: StepSource, session_id: &str) -> usize {
+        let adapter = source_of(source).adapter();
+        let outcome = archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::read_session(&conn, adapter, session_id));
+        match outcome {
+            Ok(SessionReadOutcome::Found(session)) => replies(&session).len(),
+            _ => 0,
+        }
+    }
+
     /// The Workflow `workflow_id` as the Archive holds it, for a Takeover:
     /// see [`Manager::active_from`]. `Err` is why it cannot be taken over
     /// from: unknown, stopped, or unreadable.
@@ -1739,6 +2171,7 @@ impl Manager {
             taken_over: HashSet::new(),
             ending: HashSet::new(),
             retrying: HashSet::new(),
+            epoch: 0,
         };
         for (step, row) in &view.steps {
             let unit = Unit::step(&step.id);
@@ -1906,12 +2339,7 @@ impl Manager {
     }
 
     fn fail(&mut self, workflow_id: i64, unit: &Unit, reason: &str) {
-        let failure = reason
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let failure = one_line(reason);
         self.set_status(
             workflow_id,
             unit,
@@ -2196,6 +2624,17 @@ fn items_failure(errors: &[TemplateError]) -> String {
     format!("invalid items block: {}", found.join("; "))
 }
 
+/// A failure reason on one line: its lines trimmed, blank ones dropped,
+/// joined by a space.
+fn one_line(reason: &str) -> String {
+    reason
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Why a step Terminal could not start, as the step's failure reason.
 fn launch_failure(err: LaunchError) -> String {
     match err {
@@ -2302,7 +2741,7 @@ fn end_processes(processes: Vec<Process>, grace: Duration) {
 fn drain_stdout(
     stdout: ChildStdout,
     wants_session: bool,
-    (workflow_id, unit): (i64, &Unit),
+    (workflow_id, epoch, unit): (i64, u64, &Unit),
     requests: &Sender<Request>,
     first_line_read: &Sender<()>,
 ) {
@@ -2316,6 +2755,7 @@ fn drain_stdout(
         if let Some(session_id) = args::parse_session_line(&line) {
             let _ = requests.send(Request::SessionKnown {
                 workflow_id,
+                epoch,
                 unit: unit.clone(),
                 session_id,
             });
