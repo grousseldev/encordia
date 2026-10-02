@@ -249,6 +249,11 @@ impl Setup {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
         let router = api::router(state);
+        // The engine stops the Workflows left in progress before it reads its
+        // first request: a request answered means that sweep is over, so a
+        // test that seeds the Archive next is never swept as one left behind.
+        let started = workflows.stop(0).await.unwrap();
+        assert_eq!(started, crate::workflows::StopOutcome::NotRunning);
 
         let setup = Setup {
             _temp: temp,
@@ -2838,6 +2843,10 @@ async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then
             .await;
         let detail = setup.waiting_with_terminal(id, "talk").await;
         let terminal_id = terminal_id(&detail, "talk");
+        // Claude Code's session is known when its Terminal opens, before it
+        // wrote the session file: wait for the file (the user turn alone),
+        // or the 409 would be "session not found in the Archive".
+        setup.session_file_holds("FAKE_NO_REPLY talk").await;
 
         let (status, body) = setup.done(id, "talk").await;
 
