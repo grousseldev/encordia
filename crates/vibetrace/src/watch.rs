@@ -357,4 +357,45 @@ mod tests {
         expected.sort();
         assert_eq!(changes_as_strings(&changes), expected);
     }
+
+    #[test]
+    fn the_real_watcher_sends_a_batch_naming_a_file_written_under_a_watched_root() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let root = OmpAdapter.default_root(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        let (requests, batches) = std::sync::mpsc::channel();
+        let (_debouncer, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].root, root);
+
+        let session = root.join("some-bucket/some-session.jsonl");
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        std::fs::write(&session, "{}\n").unwrap();
+
+        // The debounced batch arrives; the loop only bounds a watcher that
+        // never reports.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            match batches.recv_timeout(wait) {
+                Ok(WriterRequest::Batch(paths)) if paths.contains(&session) => break,
+                Ok(_) => {}
+                Err(err) => panic!("the watcher never reported {}: {err}", session.display()),
+            }
+        }
+    }
+
+    #[test]
+    fn watching_when_no_source_has_a_session_directory_is_an_error() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (requests, _batches) = std::sync::mpsc::channel();
+
+        let err = match start_watching(&[&OmpAdapter, &ClaudeCodeAdapter], temp.path(), requests) {
+            Ok(_) => panic!("nothing to watch must be an error"),
+            Err(err) => err,
+        };
+
+        assert!(err.to_string().contains("no selected Source"), "{err:#}");
+    }
 }
