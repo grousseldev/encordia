@@ -159,7 +159,8 @@ milestones and their status: `docs/roadmap.md`.
   the prompt of every step another repeats over. The block is checked when
   that step's deliverable is read: an invalid or missing one fails an
   autonomous upstream step with `invalid items block:` and every error with
-  its line (counted inside the block), before any gate, and refuses "Step
+  its line (counted inside the block), before any gate (its deliverable is
+  kept, shown but not handed on), and refuses "Step
   done" on a step the user ends (`409`, the step stays `waiting`). The items
   are frozen in the Archive (schema v6, all `pending`) in the same write as
   the upstream step's `done`, and the repeated step then runs one session

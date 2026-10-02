@@ -1407,9 +1407,10 @@ impl Manager {
     /// The session of an exited step or item was read. Its deliverable is
     /// kept; a step another repeats over must hold a valid items block
     /// ([`workflow::check_items`]), else it `failed` with every error,
-    /// before any gate; a gated one then `waiting` for the user, any other
-    /// is `done` and what needed it may start. A session that could not be
-    /// read `failed` it.
+    /// before any gate, its deliverable kept so that the user sees the
+    /// block the errors are about; a gated one then `waiting` for the
+    /// user, any other is `done` and what needed it may start. A session
+    /// that could not be read `failed` it.
     fn delivered(
         &mut self,
         workflow_id: i64,
@@ -1427,14 +1428,25 @@ impl Manager {
             return;
         };
         let gated = active.step(unit).is_some_and(|step| step.gate);
-        if unit.item_id.is_none()
-            && active.is_upstream(&unit.step_id)
-            && let Err(errors) = workflow::check_items(&text)
-        {
-            return self.fail(workflow_id, unit, &items_failure(&errors));
-        }
+        let invalid_items = if unit.item_id.is_none() && active.is_upstream(&unit.step_id) {
+            workflow::check_items(&text).err()
+        } else {
+            None
+        };
         active.deliverables.insert(unit.clone(), text.clone());
         active.replies.insert(unit.clone(), replies);
+        if let Some(errors) = invalid_items {
+            return self.set_status(
+                workflow_id,
+                unit,
+                StepStatus::Failed,
+                Change {
+                    deliverable: Some(text),
+                    failure: Some(one_line(&items_failure(&errors))),
+                    ..Change::default()
+                },
+            );
+        }
         let status = if gated {
             StepStatus::Waiting
         } else {
