@@ -8,10 +8,12 @@
 use std::collections::HashSet;
 
 use vibetrace_core::execution::{
-    PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal, WaitingFor, WorkflowStatus,
-    build_prompt, can_take_over, startable_steps, takeover_refusal, waiting_for, workflow_status,
+    ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
+    StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
+    can_take_over, item_order, next_item, repeated_deliverable, repeated_step_status,
+    resume_action, retry_refusal, startable_steps, takeover_refusal, waiting_for, workflow_status,
 };
-use vibetrace_core::workflow::{Step, check};
+use vibetrace_core::workflow::{Item, Step, check};
 
 use StepStatus::{Done, Failed, Pending, Running, Stopped, Waiting};
 
@@ -217,7 +219,7 @@ fn paths(paths: &[&str]) -> Vec<String> {
 #[test]
 fn prompt_without_skills_nor_deliverable_description() {
     let step = last_step("deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
 }
 
 #[test]
@@ -227,13 +229,13 @@ fn prompt_with_skills() {
         ".agents/skills/grilling/SKILL.md",
         ".claude/skills/tdd/SKILL.md",
     ]);
-    insta::assert_snapshot!(build_prompt(&step, &skills, &[]));
+    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None));
 }
 
 #[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
 }
 
 #[test]
@@ -243,7 +245,7 @@ fn prompt_with_several_deliverables_in_the_given_order() {
         previous("spec", "The spec.\n\nWith two paragraphs."),
         previous("tickets", "- ticket 1\n- ticket 2"),
     ];
-    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables));
+    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, false, None));
 }
 
 #[test]
@@ -253,7 +255,7 @@ fn prompt_with_everything() {
     );
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     let deliverables = [previous("tickets", "- ticket 1")];
-    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables));
+    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables, false, None));
 }
 
 /// The last step of `step_text`, made interactive.
@@ -270,7 +272,7 @@ fn prompt_of_an_interactive_step_says_the_last_reply_is_its_deliverable() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
-    insta::assert_snapshot!(build_prompt(&step, &[], &[]));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
 }
 
 #[test]
@@ -280,7 +282,7 @@ fn prompt_of_an_interactive_step_with_everything() {
     );
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     let deliverables = [previous("tickets", "- ticket 1")];
-    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables));
+    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables, false, None));
 }
 
 /// An autonomous step and an interactive one.
@@ -435,4 +437,298 @@ fn a_failed_workflow_is_waiting_again_when_its_failed_step_is_taken_over() {
         workflow_status(&steps, &[Done, Waiting, Done, Pending], None),
         WorkflowStatus::Waiting
     );
+}
+
+// Repeated steps, Retry and Resume (milestone 6c, spec #123).
+
+fn item(id: &str, needs: &[&str]) -> Item {
+    Item {
+        id: id.to_string(),
+        needs: needs.iter().map(|need| need.to_string()).collect(),
+        prompt: format!("Do {id}."),
+    }
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+#[test]
+fn items_run_in_an_order_their_needs_allow_line_order_breaking_ties() {
+    let cases = [
+        (
+            "no needs: line order",
+            vec![item("a", &[]), item("b", &[]), item("c", &[])],
+            vec!["a", "b", "c"],
+        ),
+        (
+            "a need later in the list runs first, the others keep their line order",
+            vec![item("a", &["c"]), item("b", &[]), item("c", &[])],
+            vec!["b", "c", "a"],
+        ),
+        (
+            "an item whose need is done is ready again in its line position",
+            vec![item("a", &["b"]), item("b", &[]), item("c", &[])],
+            vec!["b", "a", "c"],
+        ),
+        (
+            "a chain against the line order",
+            vec![item("a", &["b"]), item("b", &["c"]), item("c", &[])],
+            vec!["c", "b", "a"],
+        ),
+        (
+            "several needs",
+            vec![item("a", &["c", "b"]), item("b", &[]), item("c", &["b"])],
+            vec!["b", "c", "a"],
+        ),
+        ("no item", vec![], vec![]),
+    ];
+    for (name, items, expected) in cases {
+        assert_eq!(item_order(&items), ids(&expected), "{name}");
+    }
+}
+
+#[test]
+fn item_order_never_loses_an_item_even_on_a_list_check_items_would_refuse() {
+    // A cycle and an unknown need: the engine only freezes valid lists, but
+    // the order must still hold every item once.
+    let items = [item("a", &["b"]), item("b", &["a"]), item("c", &["nope"])];
+    let mut order = item_order(&items);
+    order.sort();
+    assert_eq!(order, ids(&["a", "b", "c"]));
+}
+
+#[test]
+fn the_next_item_is_the_first_pending_one_in_run_order_unless_one_is_current() {
+    let items = [item("a", &["c"]), item("b", &[]), item("c", &[])];
+    // Statuses follow the items' order in the list: a, b, c. Run order: b, c, a.
+    let cases = [
+        ("nothing started", [Pending, Pending, Pending], Some("b")),
+        ("b done", [Pending, Done, Pending], Some("c")),
+        ("b and c done", [Pending, Done, Done], Some("a")),
+        ("all done", [Done, Done, Done], None),
+        ("one running", [Pending, Running, Pending], None),
+        ("one waiting", [Pending, Done, Waiting], None),
+        (
+            "one failed: the independent ones stay pending",
+            [Pending, Failed, Pending],
+            None,
+        ),
+        ("one stopped", [Pending, Done, Stopped], None),
+        (
+            "done out of run order is skipped",
+            [Pending, Pending, Done],
+            Some("b"),
+        ),
+    ];
+    for (name, statuses, expected) in cases {
+        assert_eq!(
+            next_item(&items, &statuses),
+            expected.map(str::to_string),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_step_follows_its_items() {
+    let cases = [
+        ("no item", vec![], Pending),
+        ("none started", vec![Pending, Pending], Pending),
+        ("all done", vec![Done, Done, Done], Done),
+        ("between two items", vec![Done, Pending, Pending], Running),
+        ("one running", vec![Done, Running, Pending], Running),
+        (
+            "one waiting for its gate or the user",
+            vec![Done, Waiting, Pending],
+            Waiting,
+        ),
+        ("one failed", vec![Done, Failed, Pending], Failed),
+        ("one stopped", vec![Done, Stopped, Pending], Stopped),
+        (
+            "the first one running",
+            vec![Running, Pending, Pending],
+            Running,
+        ),
+        ("the last one failed", vec![Done, Done, Failed], Failed),
+    ];
+    for (name, statuses, expected) in cases {
+        assert_eq!(repeated_step_status(&statuses), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_step_is_retried_only_when_failed_in_a_workflow_without_a_stop_reason() {
+    let cases = [
+        (Failed, None, None),
+        (Failed, Some(StopReason::User), Some(RetryRefusal::Stopped)),
+        (Failed, Some(StopReason::Serve), Some(RetryRefusal::Stopped)),
+        // The stop comes first, as for a takeover.
+        (Done, Some(StopReason::User), Some(RetryRefusal::Stopped)),
+        (Stopped, Some(StopReason::User), Some(RetryRefusal::Stopped)),
+        (Pending, None, Some(RetryRefusal::Status(Pending))),
+        (Running, None, Some(RetryRefusal::Status(Running))),
+        (Waiting, None, Some(RetryRefusal::Status(Waiting))),
+        (Done, None, Some(RetryRefusal::Status(Done))),
+        (Stopped, None, Some(RetryRefusal::Status(Stopped))),
+    ];
+    for (status, stop, expected) in cases {
+        assert_eq!(
+            retry_refusal(status, stop),
+            expected,
+            "{status:?}, {stop:?}"
+        );
+        assert_eq!(
+            can_retry(status, stop),
+            expected.is_none(),
+            "{status:?}, {stop:?}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_step_with_a_failed_item_can_be_retried() {
+    let derived = repeated_step_status(&[Done, Failed, Pending]);
+    assert!(can_retry(derived, None));
+    let derived = repeated_step_status(&[Done, Running, Pending]);
+    assert!(!can_retry(derived, None));
+}
+
+#[test]
+fn a_stopped_step_resumes_as_the_stop_found_it() {
+    let [(_, autonomous), (_, interactive)] = autonomous_and_interactive();
+    let cases = [
+        // (step, stopped_from, taken_over, has_session, expected)
+        (
+            &autonomous,
+            Some(StoppedFrom::Waiting),
+            false,
+            true,
+            ResumeAction::WaitForGate,
+        ),
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            false,
+            true,
+            ResumeAction::RunAgain,
+        ),
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            false,
+            false,
+            ResumeAction::RunAgain,
+        ),
+        // Stopped before schema v6: nothing recorded.
+        (&autonomous, None, false, true, ResumeAction::RunAgain),
+        (&autonomous, None, false, false, ResumeAction::RunAgain),
+        // Taken over: waits for the user on its session.
+        (
+            &autonomous,
+            Some(StoppedFrom::Waiting),
+            true,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (&autonomous, None, true, true, ResumeAction::ReopenTerminal),
+        // Interactive: the Terminal comes back on its session, or opens fresh.
+        (
+            &interactive,
+            Some(StoppedFrom::Waiting),
+            false,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (
+            &interactive,
+            Some(StoppedFrom::Running),
+            false,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (
+            &interactive,
+            None,
+            false,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (
+            &interactive,
+            Some(StoppedFrom::Waiting),
+            false,
+            false,
+            ResumeAction::OpenTerminal,
+        ),
+        (&interactive, None, false, false, ResumeAction::OpenTerminal),
+        (
+            &autonomous,
+            Some(StoppedFrom::Waiting),
+            true,
+            false,
+            ResumeAction::OpenTerminal,
+        ),
+    ];
+    for (step, stopped_from, taken_over, has_session, expected) in cases {
+        assert_eq!(
+            resume_action(step, stopped_from, taken_over, has_session),
+            expected,
+            "interactive: {}, {stopped_from:?}, taken over: {taken_over}, session: {has_session}",
+            step.interactive
+        );
+    }
+}
+
+#[test]
+fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
+    let step = last_step("deliverable: One item per ticket.\ndeliverables_from: [spec]");
+    let deliverables = [previous("spec", "The spec.")];
+    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, true, None));
+}
+
+#[test]
+fn prompt_of_an_interactive_step_repeated_over_says_the_last_reply_holds_the_block() {
+    let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None));
+}
+
+#[test]
+fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
+    let step = last_step(
+        "skills: [tdd]\ndeliverable: The list of commits made.\ndeliverables_from: [tickets]",
+    );
+    let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
+    let deliverables = [previous("tickets", "- t1\n- t2")];
+    let item = Item {
+        id: "t2".to_string(),
+        needs: ids(&["t1"]),
+        prompt: "Implement ticket #2.\n\nKeep `## Headings` as they are.\n".to_string(),
+    };
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &skills,
+        &deliverables,
+        false,
+        Some(&item)
+    ));
+}
+
+#[test]
+fn the_deliverable_of_a_repeated_step_holds_each_item_under_its_heading_in_run_order() {
+    let deliverables = [
+        ItemDeliverable {
+            item_id: "t2".to_string(),
+            text: "Done t2.\n\nTwo paragraphs.".to_string(),
+        },
+        ItemDeliverable {
+            item_id: "t1".to_string(),
+            text: "Done t1.\n".to_string(),
+        },
+        ItemDeliverable {
+            item_id: "t3".to_string(),
+            text: String::new(),
+        },
+    ];
+    insta::assert_snapshot!(repeated_deliverable(&deliverables));
 }

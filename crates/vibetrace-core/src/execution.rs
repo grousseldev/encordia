@@ -1,7 +1,8 @@
 //! The rules of a Workflow's execution (milestones 6a and 6b, specs #97 and
 //! #109, ADR 0008, ADR 0009): which steps can start, the derived Workflow
 //! status, what a waiting step waits for, which steps can be taken over and
-//! the prompt a step gets. Pure: values in, values out, no process and no
+//! the prompt a step gets, and (milestone 6c, spec #123, ADR 0010) the order
+//! and status of a repeated step's items, Retry and Resume. Pure: values in, values out, no process and no
 //! disk. The engine inside `serve` applies them.
 //!
 //! Step statuses are passed as a slice in the same order as the steps
@@ -9,7 +10,7 @@
 
 use serde::Serialize;
 
-use crate::workflow::Step;
+use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step};
 
 /// Where one step of a Workflow stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -250,12 +251,17 @@ pub struct PreviousDeliverable {
 /// repository root, in the step's order); a note that the session's final
 /// message is its deliverable (for an interactive step: that the last reply
 /// when the user ends the step is), then the step's `deliverable`
-/// description; the deliverables of previous steps, one heading per step,
-/// in the order given.
+/// description; for a step another step repeats over (`upstream`), the
+/// items format instruction (for an interactive one, also that the last
+/// reply when the user ends the step must hold the block); the deliverables
+/// of previous steps, one heading per step, in the order given; for an
+/// `item`, a last `## Item <id>` section with the item's prompt verbatim.
 pub fn build_prompt(
     step: &Step,
     skill_paths: &[String],
     deliverables: &[PreviousDeliverable],
+    upstream: bool,
+    item: Option<&Item>,
 ) -> String {
     let mut prompt = step.prompt.clone();
 
@@ -279,6 +285,17 @@ pub fn build_prompt(
         prompt.push_str(description);
     }
 
+    if upstream {
+        end_paragraph(&mut prompt);
+        prompt.push_str(ITEMS_FORMAT_INSTRUCTION);
+        if step.interactive {
+            end_paragraph(&mut prompt);
+            prompt.push_str(
+                "When the user ends this step, the last reply of this session must hold this items block.",
+            );
+        }
+    }
+
     if !deliverables.is_empty() {
         end_paragraph(&mut prompt);
         prompt.push_str("## Deliverables of previous steps");
@@ -289,7 +306,186 @@ pub fn build_prompt(
             prompt.push_str(&previous.text);
         }
     }
+
+    if let Some(item) = item {
+        end_paragraph(&mut prompt);
+        prompt.push_str("## Item ");
+        prompt.push_str(&item.id);
+        prompt.push_str("\n\n");
+        prompt.push_str(&item.prompt);
+    }
     prompt
+}
+
+/// The items of a repeated step in the order they run: an item comes after
+/// the items it needs, and among the items that are ready the earliest in
+/// the list goes first. An item that can never be ready (a cycle or an
+/// unknown need, which `check_items` refuses) comes last, in list order,
+/// so that no item is lost.
+pub fn item_order(items: &[Item]) -> Vec<String> {
+    let mut placed = vec![false; items.len()];
+    let mut order: Vec<String> = Vec::new();
+    while order.len() < items.len() {
+        let ready = items.iter().enumerate().position(|(index, item)| {
+            !placed[index]
+                && item
+                    .needs
+                    .iter()
+                    .all(|need| order.iter().any(|done| done == need))
+        });
+        // Nothing is ready: take the first left, whatever it needs.
+        let next = ready.or_else(|| placed.iter().position(|placed| !placed));
+        let Some(index) = next else { break };
+        placed[index] = true;
+        order.push(items[index].id.clone());
+    }
+    order
+}
+
+/// The item to run next: `None` while one is running, waiting, failed or
+/// stopped (one at a time, a failure stops the step), else the first
+/// `pending` item in run order. `statuses` follow `items`, in list order.
+pub fn next_item(items: &[Item], statuses: &[StepStatus]) -> Option<String> {
+    let current = statuses.iter().any(|status| {
+        matches!(
+            status,
+            StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
+        )
+    });
+    if current {
+        return None;
+    }
+    item_order(items).into_iter().find(|id| {
+        items
+            .iter()
+            .position(|item| &item.id == id)
+            .and_then(|index| statuses.get(index))
+            == Some(&StepStatus::Pending)
+    })
+}
+
+/// The status of a repeated step, from its items' statuses (any order):
+/// `pending` while none started, `done` when all are, else the status of
+/// its current item (the one running, waiting, failed or stopped), and
+/// `running` when the items are all done or pending with no current one
+/// (between two items).
+pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
+    let current = statuses.iter().find(|status| {
+        matches!(
+            status,
+            StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
+        )
+    });
+    if let Some(status) = current {
+        *status
+    } else if statuses.iter().all(|status| *status == StepStatus::Pending) {
+        StepStatus::Pending
+    } else if statuses.iter().all(|status| *status == StepStatus::Done) {
+        StepStatus::Done
+    } else {
+        StepStatus::Running
+    }
+}
+
+/// The deliverable of one item of a repeated step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemDeliverable {
+    pub item_id: String,
+    pub text: String,
+}
+
+/// The deliverable of a repeated step once every item is done: each item's
+/// deliverable, in the order given (run order), under a `#### <item id>`
+/// heading, so that it sits inside the step's `### <step id>` heading in a
+/// later step's prompt.
+pub fn repeated_deliverable(deliverables: &[ItemDeliverable]) -> String {
+    let mut text = String::new();
+    for (index, deliverable) in deliverables.iter().enumerate() {
+        if index > 0 {
+            end_paragraph(&mut text);
+        }
+        text.push_str("#### ");
+        text.push_str(&deliverable.item_id);
+        text.push_str("\n\n");
+        text.push_str(&deliverable.text);
+    }
+    text
+}
+
+/// Why a step cannot be retried, the first that applies (see
+/// [`retry_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryRefusal {
+    /// Its Workflow has a stop reason: resume the Workflow first.
+    Stopped,
+    /// The step (for a repeated step, its current item) is not `failed`:
+    /// its status.
+    Status(StepStatus),
+}
+
+/// Why a step cannot be retried, `None` when it can: its Workflow has no
+/// stop reason and the step is `failed` (for a repeated step, `status` is
+/// the derived one, `failed` when its current item is). The engine adds the
+/// checks that need the disk (directory, Sources, skills).
+pub fn retry_refusal(status: StepStatus, stop_reason: Option<StopReason>) -> Option<RetryRefusal> {
+    if stop_reason.is_some() {
+        Some(RetryRefusal::Stopped)
+    } else if status != StepStatus::Failed {
+        Some(RetryRefusal::Status(status))
+    } else {
+        None
+    }
+}
+
+/// Whether a step can be retried: no [`retry_refusal`].
+pub fn can_retry(status: StepStatus, stop_reason: Option<StopReason>) -> bool {
+    retry_refusal(status, stop_reason).is_none()
+}
+
+/// What a step or item was doing when its Workflow was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoppedFrom {
+    Running,
+    Waiting,
+}
+
+/// What Resume does with a `stopped` step (or current item).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeAction {
+    /// Wait for the gate again, the deliverable kept.
+    WaitForGate,
+    /// Run again in a new session; the killed one stays linked to the step.
+    RunAgain,
+    /// Wait for the user, a Terminal reopened on the step's session.
+    ReopenTerminal,
+    /// Wait for the user, a new Terminal with the step's prompt (the step
+    /// had no session yet).
+    OpenTerminal,
+}
+
+/// What Resume does with a stopped step. An interactive or taken-over step
+/// waits for the user: its Terminal is reopened on its session, or opened
+/// with the prompt when it has none. An autonomous step that is not taken
+/// over waits for its gate again when it was stopped while `waiting`, else
+/// (`running`, or `stopped_from` absent: a stop recorded before schema v6)
+/// runs again.
+pub fn resume_action(
+    step: &Step,
+    stopped_from: Option<StoppedFrom>,
+    taken_over: bool,
+    has_session: bool,
+) -> ResumeAction {
+    if step.interactive || taken_over {
+        if has_session {
+            ResumeAction::ReopenTerminal
+        } else {
+            ResumeAction::OpenTerminal
+        }
+    } else if stopped_from == Some(StoppedFrom::Waiting) {
+        ResumeAction::WaitForGate
+    } else {
+        ResumeAction::RunAgain
+    }
 }
 
 /// Ends the text with a blank line, without adding newlines it already

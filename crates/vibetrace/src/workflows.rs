@@ -784,7 +784,7 @@ impl Manager {
                 text: active.deliverables.get(id).cloned().unwrap_or_default(),
             })
             .collect();
-        let prompt = execution::build_prompt(&step, &skill_paths, &previous);
+        let prompt = execution::build_prompt(&step, &skill_paths, &previous, false, None);
         if step.interactive {
             return self.open_terminal(workflow_id, &step, prompt);
         }
