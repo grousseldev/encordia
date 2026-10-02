@@ -44,6 +44,27 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
     // the Source to use (`terminal.rs`).
     term.loadAddon(new ImageAddon())
     term.open(container)
+    // xterm sends a plain `\r` for Shift+Enter, which the Sources read as
+    // Enter (submit). Send the CSI u encoding of Shift+Enter instead, which
+    // Claude Code and oh-my-pi both read as "insert a new line". The
+    // keypress that follows the keydown is swallowed too, or xterm would
+    // still send its `\r`.
+    term.attachCustomKeyEventHandler((event) => {
+      if (
+        event.key !== 'Enter' ||
+        !event.shiftKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey
+      ) {
+        return true
+      }
+      if (event.type === 'keydown') {
+        event.preventDefault()
+        term.input('\x1b[13;2u', true)
+      }
+      return false
+    })
 
     const encoder = new TextEncoder()
     let socket: WebSocket | null = null
