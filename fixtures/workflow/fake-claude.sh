@@ -14,6 +14,8 @@
 # prompt of its `## Item` section, pick another behaviour:
 #   FAKE_EXIT_3    exit with code 3, writing nothing
 #   FAKE_EXIT_LATE write the session as usual, then exit with code 3
+#   FAKE_FAIL_UNTIL=<path>
+#                  like FAKE_EXIT_LATE until the file <path> exists
 #   FAKE_NO_REPLY  write a session with no Reply (on a resume, append the
 #                  user turn only)
 #   FAKE_NO_FILE   write no session file, exit 0
@@ -97,5 +99,5 @@ if has_marker FAKE_DRAFT; then
 fi
 write_session "$(final_reply)"
 echo '{"type":"result","subtype":"success"}'
-has_marker FAKE_EXIT_LATE && exit 3
+fails_late && exit 3
 exit 0

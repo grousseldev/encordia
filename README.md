@@ -326,8 +326,7 @@ current item, and a failed item taken over and ended with **Step done**
 lets the remaining items run on their own. **Step done** on an upstream
 step (interactive, or taken over) whose last Reply holds no valid items
 block is refused with the errors and the step keeps waiting, so you ask the
-agent to fix the block in the same session. Retry and Resume are not there
-yet.
+agent to fix the block in the same session. Resume is not there yet.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
@@ -460,8 +459,10 @@ its process exits non-zero (`exit code N`) or is killed (`killed by signal
 N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
 session id, when its session is not found in the Archive, or when it has no
 Reply (no new Reply after a refused gate). The steps that need a failed
-step stay `pending`; branches that do not need it keep running. There is
-no retry in this version.
+step stay `pending`; branches that do not need it keep running. A failed
+step can be run again with `POST /api/workflows/{id}/steps/{step}/retry`
+(a new session built from its prompt, the failed session kept as an earlier
+one; the page's button comes later).
 
 **Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
 to the process group of each running step (`SIGKILL` 3 seconds later if it

@@ -1427,7 +1427,13 @@ pub fn create_workflow(
 /// `taken_over_at` is set (kept if it already is), its own end date is
 /// cleared (it is waiting for the user, it has not ended) and so is the
 /// Workflow's, which a failed Workflow gets back to `waiting`, in the same
-/// transaction.
+/// transaction. `retried` is set when this change starts a `failed` step
+/// again after the user's Retry (spec #123): the step's current session
+/// becomes an earlier one (`replaced_by` `retry`, the step's failure kept
+/// with it, see [`replace_current_session`]), the step is cleared of its
+/// failure, deliverable, end date and Takeover, and the Workflow's end date
+/// is cleared, or set to `now` when the step failed again at once (a
+/// program gone), all in the same transaction.
 ///
 /// For a repeated step (spec #123), `status` is the step's derived status
 /// and `item` is the change of the item that caused it, written in the same
@@ -1435,7 +1441,8 @@ pub fn create_workflow(
 /// and `false` (they are the item's), `deliverable` is the concatenation
 /// once every item is done. `freeze` lists the items to freeze for the
 /// steps that repeat over this one, all `pending`, in the same transaction
-/// as this step's `done`.
+/// as this step's `done`. A Retry of an item (`item.retried`) does the same
+/// for the item and clears the step's end date.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepUpdate {
     pub workflow_id: i64,
@@ -1446,6 +1453,7 @@ pub struct StepUpdate {
     pub failure: Option<String>,
     pub workflow_ends: bool,
     pub taken_over: bool,
+    pub retried: bool,
     pub item: Option<ItemUpdate>,
     pub freeze: Vec<ItemsToFreeze>,
 }
@@ -1453,7 +1461,7 @@ pub struct StepUpdate {
 /// What an item of a repeated step learned when it moved to `status`, as
 /// [`StepUpdate`] says of a step: `session_id`, `deliverable` and
 /// `failure` are kept when `None`; `taken_over` is the user's Takeover of
-/// the item.
+/// the item and `retried` the user's Retry of it ([`StepUpdate::retried`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemUpdate {
     pub item_id: String,
@@ -1462,6 +1470,7 @@ pub struct ItemUpdate {
     pub deliverable: Option<String>,
     pub failure: Option<String>,
     pub taken_over: bool,
+    pub retried: bool,
 }
 
 /// The items a repeated step runs, in the order of their block, to freeze
@@ -1491,15 +1500,26 @@ pub fn update_workflow_step(
         update.status,
         StepStatus::Done | StepStatus::Failed | StepStatus::Stopped
     );
+    let item_retried = update.item.as_ref().is_some_and(|item| item.retried);
+    let clears_end = update.taken_over
+        || update.retried
+        || update
+            .item
+            .as_ref()
+            .is_some_and(|item| item.taken_over || item.retried);
+    if update.retried {
+        replace_current_session(&tx, update.workflow_id, &update.step_id, None, &now)?;
+    }
     let changed = tx
         .execute(
             "UPDATE workflow_steps SET
                  status = ?3,
-                 deliverable = COALESCE(?4, deliverable),
-                 failure = COALESCE(?5, failure),
+                 deliverable = CASE WHEN ?9 THEN ?4 ELSE COALESCE(?4, deliverable) END,
+                 failure = CASE WHEN ?9 THEN ?5 ELSE COALESCE(?5, failure) END,
                  started_at = COALESCE(started_at, ?6),
-                 ended_at = CASE WHEN ?7 THEN ?6 WHEN ?8 THEN NULL ELSE ended_at END,
-                 taken_over_at = CASE WHEN ?8 THEN COALESCE(taken_over_at, ?6)
+                 ended_at = CASE WHEN ?7 THEN ?6 WHEN ?10 THEN NULL ELSE ended_at END,
+                 taken_over_at = CASE WHEN ?9 THEN NULL
+                                      WHEN ?8 THEN COALESCE(taken_over_at, ?6)
                                       ELSE taken_over_at END
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
@@ -1510,7 +1530,9 @@ pub fn update_workflow_step(
                 update.failure,
                 now,
                 ended,
-                update.taken_over
+                update.taken_over,
+                update.retried,
+                clears_end
             ],
         )
         .context("recording the workflow step")?;
@@ -1539,7 +1561,13 @@ pub fn update_workflow_step(
     for frozen in &update.freeze {
         freeze_items(&tx, update.workflow_id, frozen)?;
     }
-    if revives {
+    if update.retried || item_retried {
+        tx.execute(
+            "UPDATE workflows SET ended_at = CASE WHEN ?2 THEN ?3 ELSE NULL END WHERE id = ?1",
+            params![update.workflow_id, update.workflow_ends, now],
+        )
+        .context("restarting the workflow")?;
+    } else if revives {
         tx.execute(
             "UPDATE workflows SET ended_at = NULL WHERE id = ?1",
             params![update.workflow_id],
@@ -1562,15 +1590,25 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
         item.status,
         StepStatus::Done | StepStatus::Failed | StepStatus::Stopped
     );
+    if item.retried {
+        replace_current_session(
+            tx,
+            update.workflow_id,
+            &update.step_id,
+            Some(&item.item_id),
+            now,
+        )?;
+    }
     let changed = tx
         .execute(
             "UPDATE workflow_items SET
                  status = ?4,
-                 deliverable = COALESCE(?5, deliverable),
-                 failure = COALESCE(?6, failure),
+                 deliverable = CASE WHEN ?10 THEN ?5 ELSE COALESCE(?5, deliverable) END,
+                 failure = CASE WHEN ?10 THEN ?6 ELSE COALESCE(?6, failure) END,
                  started_at = COALESCE(started_at, ?7),
-                 ended_at = CASE WHEN ?8 THEN ?7 WHEN ?9 THEN NULL ELSE ended_at END,
-                 taken_over_at = CASE WHEN ?9 THEN COALESCE(taken_over_at, ?7)
+                 ended_at = CASE WHEN ?8 THEN ?7 WHEN ?9 OR ?10 THEN NULL ELSE ended_at END,
+                 taken_over_at = CASE WHEN ?10 THEN NULL
+                                      WHEN ?9 THEN COALESCE(taken_over_at, ?7)
                                       ELSE taken_over_at END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
@@ -1582,7 +1620,8 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.failure,
                 now,
                 ended,
-                item.taken_over
+                item.taken_over,
+                item.retried
             ],
         )
         .context("recording the workflow item")?;
@@ -1626,6 +1665,35 @@ fn freeze_items(tx: &Transaction, workflow_id: i64, frozen: &ItemsToFreeze) -> R
         )
         .context("freezing a workflow item")?;
     }
+    Ok(())
+}
+
+/// Turns the current session of a step (`item_id` `None`) or of one of its
+/// items into an earlier one, at `now`: replaced by a Retry, with the failure
+/// the step or item holds then (read before the Retry clears it). Nothing
+/// happens when it has no session (it failed before its Source named one).
+fn replace_current_session(
+    tx: &Transaction,
+    workflow_id: i64,
+    step_id: &str,
+    item_id: Option<&str>,
+    now: &str,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE workflow_sessions SET
+             replaced_at = ?4,
+             replaced_by = 'retry',
+             failure = CASE WHEN ?3 IS NULL
+                 THEN (SELECT failure FROM workflow_steps
+                       WHERE workflow_id = ?1 AND step_id = ?2)
+                 ELSE (SELECT failure FROM workflow_items
+                       WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3)
+             END
+         WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3
+           AND replaced_at IS NULL",
+        params![workflow_id, step_id, item_id, now],
+    )
+    .context("keeping the replaced session")?;
     Ok(())
 }
 
@@ -5562,6 +5630,7 @@ mod tests {
             failure: None,
             workflow_ends: false,
             taken_over: false,
+            retried: false,
             item: None,
             freeze: Vec::new(),
         }
@@ -5789,6 +5858,7 @@ mod tests {
             deliverable: None,
             failure: None,
             taken_over: false,
+            retried: false,
         }
     }
 
