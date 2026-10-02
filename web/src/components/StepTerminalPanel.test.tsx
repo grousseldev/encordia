@@ -49,13 +49,14 @@ describe('StepTerminalPanel', () => {
     expect(markup).toContain('&lt;b&gt;x&lt;/b&gt;')
   })
 
-  it('shows the last reply in full, as plain text, never folded away', () => {
-    const markup = render({ preview: { status: 'ready', reply: 'Do <b>this</b>\nthen that' } })
+  it('shows the last reply in full, as Markdown with its raw HTML as text, never folded away', () => {
+    const markup = render({ preview: { status: 'ready', reply: 'Do <b>this</b>\n\n- **then** that' } })
 
     expect(markup).not.toContain('<details')
     expect(markup).toContain('Deliverable (last reply)')
-    expect(markup).toContain('Do &lt;b&gt;this&lt;/b&gt;\nthen that')
+    expect(markup).toContain('Do &lt;b&gt;this&lt;/b&gt;')
     expect(markup).not.toContain('<b>this</b>')
+    expect(markup).toContain('<li><strong>then</strong> that</li>')
   })
 
   it('says so when the session has no reply yet', () => {

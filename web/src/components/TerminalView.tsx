@@ -9,6 +9,7 @@
 // `lib/terminal.ts`.
 
 import { FitAddon } from '@xterm/addon-fit'
+import { ImageAddon } from '@xterm/addon-image'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { useQueryClient } from '@tanstack/react-query'
@@ -39,6 +40,9 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
+    // Inline images (an oh-my-pi screenshot) in Sixel, which `serve` asks
+    // the Source to use (`terminal.rs`).
+    term.loadAddon(new ImageAddon())
     term.open(container)
 
     const encoder = new TextEncoder()
