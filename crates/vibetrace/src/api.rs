@@ -1914,9 +1914,10 @@ async fn find_step(
 /// start, then its Terminal is closed. `204` once it is done; `409` with a
 /// message when the step is not waiting for the user, when another "Step
 /// done" of it is in progress, or when it has no deliverable yet (no
-/// session, a session the Archive lacks, no Reply: the step stays
-/// `waiting`); `500` when the Archive cannot be indexed or read (the step
-/// stays `waiting`); `404` for an unknown Workflow or step.
+/// session, a session the Archive lacks, no Reply, or, for a step another
+/// repeats over, an invalid items block: the step stays `waiting` and the
+/// message lists every error); `500` when the Archive cannot be indexed or
+/// read (the step stays `waiting`); `404` for an unknown Workflow or step.
 async fn done_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
@@ -1935,9 +1936,10 @@ async fn done_step(
             "another Step done of this step is in progress",
         )
             .into_response(),
-        Ok(workflows::DoneOutcome::NoDeliverable(reason)) => {
-            (StatusCode::CONFLICT, reason).into_response()
-        }
+        Ok(
+            workflows::DoneOutcome::NoDeliverable(reason)
+            | workflows::DoneOutcome::InvalidItems(reason),
+        ) => (StatusCode::CONFLICT, reason).into_response(),
         Ok(workflows::DoneOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
         Err(err) => internal_error(err),
     }

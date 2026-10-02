@@ -90,7 +90,9 @@ milestones and their status: `docs/roadmap.md`.
   non-empty Reply, read after `IndexNow`, is its deliverable, the step is
   `done`, its dependants start, then its Terminal is closed; `409` with a
   message when the step is not waiting for the user, another done of it is
-  in progress, or it has no session, no session in the Archive or no Reply
+  in progress, or it has no session, no session in the Archive or no Reply,
+  or, for a step another repeats over, its last Reply holds no valid items
+  block (the message lists every error and its line)
   (the step stays `waiting`); `500` when the Archive cannot be indexed or
   read (the step stays `waiting`); `404` as for approve), `POST .../reopen`
   (resumes the session the step follows with the step's flags and no
@@ -156,8 +158,12 @@ milestones and their status: `docs/roadmap.md`.
   repeated step `status` is derived from its items while `waiting_for`,
   `can_take_over`, `session`, `failure`, `taken_over_at` and `terminal` are
   those of its current item; session rows and `TerminalRow.workflow` carry
-  `item_id`. Gates per item, interactive items, Retry and Resume come in
-  later tickets of spec #123.
+  `item_id`. A gated repeated step asks one gate per item; an interactive
+  one opens one step Terminal per item (linked to the item), ended with
+  "Step done", and Reopen terminal and Take over act on the current item
+  (a failed item taken over, then ended with "Step done", lets the
+  remaining items run on their own). Retry and Resume come in later
+  tickets of spec #123.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
