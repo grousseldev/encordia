@@ -1,5 +1,5 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
-// header (with its Stop button), then the frozen template's step graph with
+// header (with its Stop button, or Resume once it is stopped, spec #123), then the frozen template's step graph with
 // each step's status and a side panel for the step `?step=<id>` selects (or
 // the item `?item=<item>` of a repeated step, spec #123), where a step
 // waiting for its gate is approved or refused and a step with a Terminal is
@@ -17,6 +17,7 @@ import {
   fetchProjectDetail,
   fetchWorkflow,
   projectKeys,
+  resumeWorkflow,
   stopWorkflow,
   workflowKeys,
 } from '../lib/api'
@@ -56,6 +57,12 @@ export function WorkflowPage() {
   // already, and the detail shows how.
   const stop = useMutation({
     mutationFn: stopWorkflow,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
+  })
+  // The same for a resume: a `409` or `422` message is shown, and the detail
+  // shows where the Workflow is.
+  const resume = useMutation({
+    mutationFn: resumeWorkflow,
     onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
   })
 
@@ -98,6 +105,9 @@ export function WorkflowPage() {
   let stopError: string | null = null
   if (stop.data?.ok === false) stopError = stop.data.message
   else if (stop.isError) stopError = 'Could not stop the workflow. Try again.'
+  let resumeError: string | null = null
+  if (resume.data?.ok === false) resumeError = resume.data.message
+  else if (resume.isError) resumeError = 'Could not resume the workflow. Try again.'
   const projectLabel =
     project.data?.found === true ? formatProject(project.data.detail.project.root) : 'Project'
 
@@ -107,6 +117,11 @@ export function WorkflowPage() {
         workflow={detail}
         projectLabel={projectLabel}
         stop={{ pending: stop.isPending, error: stopError, onStop: () => stop.mutate(detail.id) }}
+        resume={{
+          pending: resume.isPending,
+          error: resumeError,
+          onResume: () => resume.mutate(detail.id),
+        }}
       />
       <WorkflowGraphView
         graphKey={`workflow/${detail.id}`}
@@ -125,6 +140,7 @@ export function WorkflowPage() {
           onDone: stepActions.done,
           onReopen: stepActions.reopen,
           onTakeOver: stepActions.takeOver,
+          onRetry: stepActions.retry,
         }}
         onSelectStep={selectStep}
       />

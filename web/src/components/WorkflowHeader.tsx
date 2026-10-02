@@ -1,7 +1,8 @@
 // The Workflow page's header (milestone 6, spec #97): project link, name,
 // template (a link to its page), directory, status (with the stop reason
-// when stopped), dates, and a Stop button while the Workflow is running
-// or waiting.
+// when stopped), dates, a Stop button while the Workflow is running
+// or waiting, and a Resume button in its place once it is stopped (spec
+// #123).
 
 import { Link } from 'react-router'
 import type { StopReason } from '../bindings/StopReason'
@@ -22,10 +23,15 @@ export interface WorkflowHeaderProps {
   /** The Stop request: on its way, the server's message for a stop it
    * refused (the Workflow is over already), and the click. */
   stop: { pending: boolean; error: string | null; onStop: () => void }
+  /** The same for Resume, which replaces Stop on a stopped Workflow. */
+  resume: { pending: boolean; error: string | null; onResume: () => void }
 }
 
-export function WorkflowHeader({ workflow, projectLabel, stop }: WorkflowHeaderProps) {
+export function WorkflowHeader({ workflow, projectLabel, stop, resume }: WorkflowHeaderProps) {
   const stoppable = workflow.status === 'running' || workflow.status === 'waiting'
+  const stopped = workflow.status === 'stopped'
+  // A refusal of the other button's request is stale once the status moved.
+  const error = stopped ? resume.error : stop.error
   return (
     <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
       <div className="flex flex-wrap items-baseline gap-4">
@@ -47,9 +53,19 @@ export function WorkflowHeader({ workflow, projectLabel, stop }: WorkflowHeaderP
             Stop
           </button>
         )}
-        {stop.error !== null && (
+        {stopped && (
+          <button
+            type="button"
+            onClick={resume.onResume}
+            disabled={resume.pending}
+            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          >
+            Resume
+          </button>
+        )}
+        {error !== null && (
           <span role="alert" className="text-sm text-red-600">
-            {stop.error}
+            {error}
           </span>
         )}
       </div>

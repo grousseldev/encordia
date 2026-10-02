@@ -5,13 +5,16 @@
 // an item of a repeated step (`itemId`, spec #123) the panel shows the
 // item's own status, dates, prompt, session, failure and deliverable; the
 // gate and the actions are the step's, which act on its current item, so
-// only that item offers them. The prompt, the failure and the deliverable
+// only that item offers them. The sessions a step or item ran before its
+// current one (replaced by a Retry or a Resume, spec #123) are listed, each
+// linking to its page. The prompt, the failure and the deliverable
 // are text a Source or a model wrote: rendered as plain text (React escapes
 // it), never as HTML.
 
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
+import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
@@ -42,6 +45,8 @@ interface Unit {
   deliverable: string | null
   /** The item's prompt; `null` for a step. */
   prompt: string | null
+  /** The sessions it ran before its current one. */
+  earlierSessions: WorkflowEarlierSession[]
   /** The step's gate and actions apply to it. */
   acting: boolean
 }
@@ -59,6 +64,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       failure: row.failure,
       deliverable: row.deliverable,
       prompt: null,
+      earlierSessions: row.earlier_sessions,
       acting: true,
     }
   }
@@ -72,6 +78,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     failure: item.failure,
     deliverable: item.deliverable,
     prompt: item.prompt,
+    earlierSessions: item.earlier_sessions,
     acting: row.current_item === item.id,
   }
 }
@@ -136,6 +143,7 @@ export function WorkflowStepPanel({ row, itemId = null, gate, actions }: Workflo
           {unit.deliverable}
         </pre>
       )}
+      <EarlierSessions sessions={unit.earlierSessions} />
       {unit.acting && <StepActions row={row} {...actions} />}
       {unit.acting && row.waiting_for === 'gate' && (
         // A new deliverable (the refusal was taken into account) or another
@@ -143,6 +151,36 @@ export function WorkflowStepPanel({ row, itemId = null, gate, actions }: Workflo
         <StepGate key={`${row.step.id}\n${row.current_item}\n${unit.deliverable}`} {...gate} />
       )}
     </aside>
+  )
+}
+
+/** The sessions a step or item ran before its current one, oldest first as
+ * the server lists them: the session's page, when a Retry or a Resume
+ * replaced it and, for a Retry, the failure it replaced (plain text). */
+function EarlierSessions({ sessions }: { sessions: WorkflowEarlierSession[] }) {
+  if (sessions.length === 0) return null
+  return (
+    <>
+      <h3 className="mt-4 font-medium">Earlier sessions</h3>
+      <ul className="mt-2 space-y-2">
+        {sessions.map((earlier) => (
+          <li key={`${earlier.session.source}/${earlier.session.session_id}`}>
+            <Link
+              to={sessionPath(earlier.session.source, earlier.session.session_id)}
+              className="underline"
+            >
+              Open the session
+            </Link>
+            <span className="text-neutral-600">
+              {` · replaced by ${earlier.replaced_by} ${formatTimestamp(earlier.replaced_at)}`}
+            </span>
+            {earlier.failure !== null && (
+              <p className="mt-1 break-words text-neutral-600">{`Failure: ${earlier.failure}`}</p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
   )
 }
 

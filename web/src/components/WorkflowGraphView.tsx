@@ -36,10 +36,11 @@ export interface WorkflowGraphViewProps {
   }
   /** The Terminal actions, by step: the page sends the requests. The
    * deliverable preview is read here, for the selected step. */
-  actions: Omit<StepActionsProps, 'preview' | 'onDone' | 'onReopen' | 'onTakeOver'> & {
+  actions: Omit<StepActionsProps, 'preview' | 'onDone' | 'onReopen' | 'onTakeOver' | 'onRetry'> & {
     onDone: (stepId: string) => void
     onReopen: (stepId: string) => void
     onTakeOver: (stepId: string) => void
+    onRetry: (stepId: string) => void
   }
 }
 
@@ -118,6 +119,7 @@ export function WorkflowGraphView({
             onDone: () => actions.onDone(selectedRow.step.id),
             onReopen: () => actions.onReopen(selectedRow.step.id),
             onTakeOver: () => actions.onTakeOver(selectedRow.step.id),
+            onRetry: () => actions.onRetry(selectedRow.step.id),
           }}
         />
       )}

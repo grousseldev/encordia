@@ -466,6 +466,32 @@ export async function stopWorkflow(workflowId: number): Promise<StopResult> {
   return { ok: true }
 }
 
+/** A `404` (the Workflow is gone), `409` (it is not stopped, or its stop is
+ * still ending) or `422` (a directory, Source or skill the resume needs is
+ * missing) is the user's to read, not a failure: its plain-text message is
+ * shown next to the Resume button. */
+export type ResumeResult = { ok: true } | { ok: false; message: string }
+
+/** `POST /api/workflows/{id}/resume`: `204` once the stopped Workflow is
+ * back in progress. */
+export async function resumeWorkflow(workflowId: number): Promise<ResumeResult> {
+  const url = `/api/workflows/${workflowId}/resume`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409, 422].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}
+
+/** A `404` (the Workflow or step is gone), `409` (the step is not failed, or
+ * its Workflow is stopped: resume it first) or `422` (a directory, Source or
+ * skill is missing) is the user's to read, not a failure: its plain-text
+ * message is shown next to the Retry button. */
+export type RetryResult = { ok: true } | { ok: false; message: string }
+
 /** A `404` (the Workflow or step is gone) or `409` (the step is not
  * waiting for the user, or its session has no Reply yet, say) is the
  * user's to read, not a failure: its plain-text message is shown next to
@@ -521,4 +547,18 @@ export function reopenStepTerminal(step: StepRef): Promise<LaunchResult> {
 /** Takes over an autonomous step that failed or waits for its gate (`201`). */
 export function takeOverStep(step: StepRef): Promise<LaunchResult> {
   return postStepTerminal(step, 'takeover')
+}
+
+/** `POST /api/workflows/{id}/steps/{step_id}/retry`: `204` once the failed
+ * step (or its failed item) started again in a new session. */
+export async function retryStep({ workflowId, stepId }: StepRef): Promise<RetryResult> {
+  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/retry`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409, 422].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
 }
