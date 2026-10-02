@@ -297,42 +297,64 @@ runs the template).
 ## Workflows
 
 A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
-This version runs **autonomous** and **interactive** steps, and steps that
-**repeat** over a list of items (this repository's own `feature.yaml`
+This version runs **autonomous** and **interactive** steps, steps that
+**repeat** over a list of items, and can **retry** a failed step and
+**resume** a stopped Workflow (this repository's own `feature.yaml`
 launches).
 
 **Repeated steps.** A step with `for_each: <step>` needs that step (no need
-to list it in `needs`) and runs once per item listed in its deliverable,
-one session per item. The deliverable must hold exactly one fenced
-```` ```items ```` block, a YAML list of items with an `id`, optional `needs`
-on other items and a `prompt`; vibetrace adds the format, with an example,
-to the prompt of every step another step repeats over. The block is checked
-when that step's deliverable is read: an autonomous step whose block is
-missing or invalid fails with every error and its line, before its gate if
-it has one. Once the step is `done`, its items are frozen with the
-Workflow. The repeated step then runs its items one at a time, in the
-Workflow's directory and in an order their `needs` allow (list order breaks
-ties), each exactly like a step (its Source, model, effort, permissions and
-skills), with an `## Item <id>` section holding the item's prompt at the end
-of its prompt. A failed item fails the step and the other items stay
-`pending`; when every item is done the step is `done` and the steps after
-it receive every item's deliverable, each under a `#### <item id>` heading.
-A step row shows its `items` and `current_item`, and its status follows its
-items. A gated repeated step asks one gate per item. An interactive one
-opens one Terminal per item (the Source's own interface, with the step's
-prompt and the item's section), ended with **Step done**, which opens the
-next item's Terminal; **Reopen terminal** and **Take over** act on the
-current item, and a failed item taken over and ended with **Step done**
-lets the remaining items run on their own. **Step done** on an upstream
-step (interactive, or taken over) whose last Reply holds no valid items
-block is refused with the errors and the step keeps waiting, so you ask the
-agent to fix the block in the same session. A stopped Workflow (by Stop or
-by a `serve` that ended) is put back in progress with `POST
-/api/workflows/{id}/resume` (the page's button comes later): a step that
-waited for its gate waits for it again with its deliverable, a step whose
-process was killed runs again in a new session (the killed one stays as an
-earlier session), a step that waited for you gets its Terminal back, then
-the pending steps start; failed steps stay failed.
+to list it in `needs`) and runs once per **item** listed in that step's
+deliverable, one session per item. The deliverable must hold exactly one
+fenced ```` ```items ```` block, a YAML list of items. An item has an `id`
+(the step id rule), optional `needs` on other items of the block and a
+`prompt`, and no other key: a step key such as `model` or `permissions` is
+"not allowed in an item", since what a session may do comes from the
+repository, never from a model's output. vibetrace adds the format, with
+an example, to the prompt of every step another step repeats over, so the
+template only says what the items are (one per ticket, say):
+
+````text
+```items
+- id: t101
+  prompt: Implement ticket #101, "Parse the items block".
+- id: t102
+  needs: [t101]
+  prompt: Implement ticket #102, "Run one session per item".
+```
+````
+
+The block is checked strictly, like a template, when that step's
+deliverable is read, and every error is reported at once with its line
+(counted inside the block): no `items` block or several, an empty list, a
+missing or empty `prompt`, a missing or duplicate `id`, an unknown need, a
+cycle, an unknown key. An autonomous step whose block is invalid fails with
+`invalid items block:` and the errors, before its gate if it has one (a
+refused gate checks the corrected deliverable again). **Step done** on a
+step you end yourself (interactive, or taken over) whose last Reply holds
+no valid block is refused (`409`) with the errors and the step keeps
+waiting, so you ask the agent to fix the block in the same session. Once
+the step is `done`, its items are frozen with the Workflow: the repeated
+step runs the list that was approved, whatever the session writes later.
+
+The repeated step starts when its needs are done and runs its items one at
+a time (they share the Workflow's directory), in an order their `needs`
+allow (list order breaks ties), each exactly like a step (its Source,
+model, effort, permissions and skills). An item's prompt is the step's,
+with the deliverables of the step's `deliverables_from` (never the other
+items' deliverables), then a last `## Item <id>` section holding the item's
+prompt verbatim. An item has the step statuses; the step's status follows
+its items: `pending` until one starts, `done` when all are, else that of
+its current item (the one running, waiting, failed or stopped). A failed
+item fails the step and the other items stay `pending`. When every item is
+done the step is `done` and the steps after it receive every item's
+deliverable, in run order, each under a `#### <item id>` heading inside the
+step's `### <step id>` block. A gated repeated step asks one gate per item,
+and a refusal resumes that item's session. An interactive one opens one
+Terminal per item (the Source's own interface, with the step's prompt and
+the item's section), ended with **Step done**, which opens the next item's
+Terminal. **Approve**, **Refuse**, **Step done**, **Reopen terminal** and
+**Take over** act on the step's current item; a failed item taken over
+and ended with **Step done** lets the remaining items run on their own.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
@@ -378,7 +400,7 @@ was restarted since) is loaded back from the Archive, the skills of its
 `pending` steps (the ones that may still start with a prompt) looked up
 again in the project's root. Not possible (`409`) for an interactive step,
 one that is `pending`, `running`, `done` or `stopped`, a step already taken
-over or with no session, a stopped Workflow (resuming it comes later), a
+over or with no session, a stopped Workflow (resume it first), a
 session the Archive does not hold, or one a Terminal already runs. `422`
 when the program is not in the `PATH` of `serve`, the directory is gone or
 a skill of a `pending` step is gone. A launch error changes nothing.
@@ -432,10 +454,13 @@ path of its `SKILL.md`, relative to the repository root, looked up in
 `.agents/skills/` then `.claude/skills/` of the project's root once, when
 the Workflow is launched, for every step; a skill found in neither refuses
 the launch); a note that the session's final message is its deliverable,
-followed by the step's `deliverable` description; then, if the step
-receives any, `## Deliverables of previous steps` with one `### <step id>`
-heading per step of `deliverables_from`, in that order, holding that
-step's deliverable.
+followed by the step's `deliverable` description; for a step another step
+repeats over, the items format instruction (an interactive one also gets a
+note that its last reply must hold the block); then, if the step receives
+any, `## Deliverables of previous steps` with one `### <step id>` heading
+per step of `deliverables_from`, in that order, holding that step's
+deliverable; for an item of a repeated step, a last `## Item <id>` section
+with the item's prompt.
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
 vibetrace asks the writer thread to index the step's Source right away and
@@ -452,7 +477,8 @@ start) or **refuse** it with a comment: the same session is resumed
 non-interactively (same flags, see the table) with the comment as its
 prompt, the step is `running` again, and the new deliverable replaces the
 old one and is gated again. A resume that ends without adding a Reply fails
-the step ("the session has no new Reply"). An empty comment is rejected.
+the step ("the session has no new Reply"). An empty comment is rejected. A
+repeated step has one gate per item.
 
 **Status.** A step is `pending`, `running`, `waiting` (for its gate),
 `done`, `failed` or `stopped`. The Workflow's status is derived from its
@@ -464,41 +490,83 @@ steps, never stored, with this precedence: `stopped` (it has a stop reason),
 its process exits non-zero (`exit code N`) or is killed (`killed by signal
 N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
 session id, when its session is not found in the Archive, or when it has no
-Reply (no new Reply after a refused gate). The steps that need a failed
-step stay `pending`; branches that do not need it keep running. A failed
-step can be run again with `POST /api/workflows/{id}/steps/{step}/retry`
-(a new session built from its prompt, the failed session kept as an earlier
-one; the page's button comes later).
+Reply (no new Reply after a refused gate), or, for a step another step
+repeats over, when its items block is invalid. The steps that need a failed
+step stay `pending`; branches that do not need it keep running.
+
+**Retry.** A `failed` step (autonomous, or interactive whose Terminal could
+not start) has a "Retry" button next to "Take over" in its panel
+(`POST /api/workflows/{id}/steps/{step}/retry`). vibetrace runs it again in
+a **new session** built from its prompt, never a resume of the failed one
+(**Take over** stays the way to continue the failed session itself). The
+failed session stays linked to the step as an **earlier session**, listed in
+its panel with the failure it ended on. A repeated step starts again from
+its failed item, the done items kept (the item has its own button and
+earlier sessions). It works while other branches still run, and on a failed
+Workflow, which is loaded back from the Archive and runs again with no end
+date. Not possible: `409` when the step (or its current item) is not
+`failed`, or the Workflow is stopped (the message says to resume it first);
+`422` naming a directory that is gone, a Source of the step or of a
+`pending` step that this `serve` does not index, or a skill that is gone
+(the skills of the step and of the `pending` steps are looked up again in
+the project's root). A refusal changes nothing. A program missing from
+`PATH` is not a refusal: the step fails again, as at launch.
+
+**Resume.** A stopped Workflow (by Stop, or by a `serve` that ended) shows a
+"Resume" button in place of Stop (`POST /api/workflows/{id}/resume`). It
+clears the stop reason and the end date, and puts every `stopped` step back
+where the stop left it: a step that waited for its gate waits for it again,
+its deliverable intact; a step whose process the stop killed runs again in a
+new session, the killed one staying linked as an earlier session; a step
+that waited for you (interactive, or taken over) gets its Terminal back,
+resuming its session, or opened with its prompt when it had none yet. Then
+the `pending` steps whose needs are done start; `done` steps stay done and
+`failed` steps stay failed (Retry and Take over apply). A repeated step
+keeps its done items and puts its current item back the same way. A
+Workflow stopped by an earlier version, which did not record what its steps
+were doing, resumes too: its autonomous steps run again in a new session.
+`409` when the Workflow is not stopped, or while its Stop is still ending
+its processes; `422` as for Retry, for the steps that are neither `done`
+nor `failed`. A refusal changes nothing; a Terminal or process that cannot
+start fails its step with the reason, as at launch.
 
 **Stop.** The "Stop" button of a running or waiting Workflow sends `SIGTERM`
 to the process group of each running step (`SIGKILL` 3 seconds later if it
 is still there), closes the Terminal of each interactive step (`SIGHUP`,
 then `SIGKILL` 3 seconds later, like closing a Terminal by hand), marks the
-running and waiting steps `stopped` (pending ones stay pending) and records
+running and waiting steps (and items) `stopped`, noting what each was doing
+(pending ones stay pending) and records
 the stop reason `user`. Stopping `serve` (Ctrl-C) does the same to every
 Workflow, with the reason `serve`, so no step runs unattended once
 vibetrace is gone. A Workflow still in progress when `serve` starts (a
 crash, a `kill -9`), one with a step waiting for you in its Terminal
 included, is marked stopped with the reason `serve` before any request is
-served: a stopped Workflow is not resumed and no step Terminal survives a
-restart.
+served: no step Terminal survives a restart, and **Resume** puts the
+Workflow back in progress.
 
-**Storage.** Workflows live in the Archive (schema version 5, migrated in
-place from version 4 without losing a row): `workflows` (id, project,
+**Storage.** Workflows live in the Archive (schema version 6, migrated in
+place from version 5 without losing a row): `workflows` (id, project,
 template name and frozen text, name, directory, start and end dates, stop
-reason) and `workflow_steps` (one row per step: Source, session id, status,
-deliverable, failure reason, dates, and the date the step was taken over,
-empty until a step is). Like projects and launched sessions
-they are user data: `index` and the live indexing never read, rebuild or
-delete them. The session of a step is an ordinary archived session, not a
-launched one (no Terminal ran it); its rows carry a `workflow` field (see
-Endpoints).
+reason), `workflow_steps` (one row per step: Source, status, deliverable,
+failure reason, dates, the date the step was taken over, empty until a step
+is, and what it was doing when its Workflow was stopped, `running` or
+`waiting`, empty before a stop), `workflow_items` (one row per frozen item
+of a repeated step: its position in the block, needs, prompt, and the same
+status, deliverable, failure, dates and stop note as a step) and
+`workflow_sessions` (one row per session a step or item ran; the current
+one is the row not replaced yet, an earlier one carries the date it was
+replaced, `retry` or `resume`, and the failure a Retry replaced). Like
+projects and launched sessions they are user data: `index` and the live
+indexing never read, rebuild or delete them. The session of a step is an
+ordinary archived session, not a launched one (no Terminal ran it); its
+rows carry a `workflow` field (see Endpoints), earlier sessions included.
 
 **Known limits.** Parallel steps share one directory, so they can collide
-on the same files. A `serve` started with `--source <one>` only indexes
-that Source, so it refuses to launch a template with a step on the other
-one (`422`, naming that Source and its steps): run Workflows with the
-default (both Sources).
+on the same files, and the items of a repeated step run one at a time
+(items in parallel, each in its own worktree, are milestone 6d). A `serve`
+started with `--source <one>` only indexes that Source, so it refuses to
+launch a template with a step on the other one (`422`, naming that Source
+and its steps): run Workflows with the default (both Sources).
 
 ## Serve
 
@@ -563,8 +631,9 @@ that does not validate; when there is none, it says templates go in
 `.vibetrace/workflows/<name>.yaml`. A row opens
 `/projects/:projectId/templates/:name`, the template's page: its steps as a
 graph laid out top-down, like the Agent graph, one node per step showing its
-id, Source, model, effort, skills and badges (interactive, gate, "× N" on a
-`for_each` step, naming the step it repeats), one edge per `needs` entry,
+id, Source, model, effort, skills and badges (interactive, gate, `× <step>`
+on a `for_each` step, naming the step it repeats), one edge per `needs`
+entry (a `for_each` step has the one from the step it repeats over),
 so parallel steps sit side by side. Clicking a step opens a side panel
 (`?step=<id>` in the address) with its fields, its prompt and its
 deliverable as plain text. An invalid template shows its errors, with their
@@ -577,13 +646,20 @@ a file).
 "Run" button (name and directory form, see Workflows above), and so does its
 row in the project page's "Templates" section, where the same form opens in
 a modal; on success you land on `/workflows/:workflowId`, and a refusal
-shows the server's message (the template's errors, or the steps that cannot
-run yet). That page shows the frozen template's graph with a status badge on
-each step node, and a header with the name, the template (link to its page),
-the project, the directory, the status (with the stop reason when stopped),
-the dates and a "Stop" button while it runs or waits. Clicking a step opens
-a panel: its status and dates, a link to its session page (the live Agent
-graph, so you can watch the step while it runs), its failure reason, its
+shows the server's message (the template's errors, a Source this `serve`
+does not index, a skill or a directory that is gone). That page shows the
+frozen template's graph with a status badge on each step node, and a
+header with the name, the template (link to its page), the project, the
+directory, the status (with the stop reason when stopped), the dates, a
+"Stop" button while it runs or waits and a "Resume" button in its place
+once it is stopped (the server's `409` or `422` message shows next to it).
+A repeated step is one node, with its `× <step>` badge, until its items are
+frozen; it is then replaced by one node per item (`implement · t42`) with
+the item's status, linked by the items' `needs` (items without `needs` are
+linked from the steps the repeated step needs, items no other item needs to
+the steps after it). Clicking a step opens a panel: its status and dates, a
+link to its session page (the live Agent graph, so you can watch the step
+while it runs), its failure reason, its
 deliverable as plain text (never interpreted as HTML), "Approve" and "Refuse
 with a comment" for a step waiting for its gate, and the step's Terminal
 actions, each shown from the step row alone: **Open terminal** (a link to
@@ -597,13 +673,21 @@ the panel shows its reason as history ("Failed before takeover: ..."), not
 as an error. The server's message for a refusal (the step moved on, a
 Terminal already runs the session, a program or skill that is gone...) shows
 next to the buttons. Reopen terminal and Take over land on the Terminal
-page; Step done keeps you on the Workflow page. Clicking a step whose
+page; Step done keeps you on the Workflow page. **Retry** appears next to
+Take over when the step can be retried, and the panel lists the step's
+**earlier sessions** (replaced by a Retry or a Resume), each a link to its
+session page with the failure a Retry replaced. Clicking an item opens its
+own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
+full (plain text), its session, failure, deliverable and earlier sessions;
+the gate and the actions above only appear on the panel of the step's
+current item, since they act on it. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
 opens the panel. The project page's "Workflows" section lists the project's
 Workflows, newest first (name, template, status, launch date); when there is
 none it invites you to run a template. A session that ran a step shows
-"Workflow <name> · step <id>", a link to its Workflow, in the session lists
-and on its page. Every view updates live, from the `workflow-change` event.
+"Workflow <name> · step <id>" (and " · item <item>" for an item), a link to
+its Workflow, in the session lists and on its page, earlier sessions
+included. Every view updates live, from the `workflow-change` event.
 
 **Access token.** Every `/api` route, read routes included, requires a
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
@@ -648,9 +732,10 @@ name keeps the name the session already had). It is offered for sessions
 that have a project; when the session is already the current session of a
 running Terminal, the page shows "Open terminal" instead, and resuming it
 through the API starts no second process. A session that a Workflow step
-is running, or that an interactive step waits on, cannot be resumed from
-its page: the API answers `409` and the page shows a message naming the
-Workflow, where "Reopen terminal" resumes it. The sessions of the steps
+(or item) is running, or that an interactive step or item waits on, cannot
+be resumed from its page: the API answers `409` and the page shows a
+message naming the Workflow (and the item), where "Reopen terminal"
+resumes it. The sessions of the steps
 that are pending, done, failed, stopped or waiting for their gate resume
 like any other.
 
@@ -681,13 +766,15 @@ output and cache tokens, LLM calls and agents, summed over the main agent
 and its subagents and refreshed as the session changes. A stale link shows
 "Terminal not found" with a link back. A project page lists its Terminals
 (Source, working directory, current session and, for a Terminal that runs a
-Workflow step, a "Workflow <name> · step <id>" link to the Workflow page,
+Workflow step or item, a "Workflow <name> · step <id>[ · item <item>]" link to the Workflow page,
 state, link to the control screen, Close), live.
 
 The control screen of a **step Terminal** (one that runs a Workflow step)
 puts its step at the top of the side panel: "Workflow <name> · step <id>",
+or "Workflow <name> · step <id> · item <item>" for the Terminal of an item,
 a link back to that step on the Workflow page
-(`/workflows/<id>?step=<step id>`), the "Deliverable (last reply)" in full
+(`/workflows/<id>?step=<step id>`, plus `&item=<item>` for an item), the
+"Deliverable (last reply)" in full
 and a **Step done** button. The deliverable is, as plain text, the last
 non-empty Reply of the session's main agent (the text Step done would hand
 on), refreshed as the session changes; "No reply yet" until the agent has
@@ -723,10 +810,10 @@ requested model and the Session name go to the Terminal's first session
 only; the requested model is stored but not shown.
 
 **Step Terminals.** A Terminal can also run a step of a Workflow (milestone
-6b): the Workflow engine opens one for an interactive step, for **Reopen
+6b, 6c): the Workflow engine opens one for an interactive step or item, for **Reopen
 terminal**, and for a Takeover. It is an ordinary Terminal (same
 views, replay, session following and Close) with three differences. It is
-linked to its step (the `workflow` field of the Terminal row). Its sessions
+linked to its step, and to its item for a repeated step (the `workflow` field of the Terminal row). Its sessions
 are not **Launched sessions**, because a step's session belongs to its
 Workflow: no `launched_sessions` row is written, at launch or after a
 `/clear`. And it tells `serve` (not the browser) when its current session
@@ -775,7 +862,9 @@ answers `403`, a missing or wrong token `401`):
   ```
 
   `workflow` is `{"id": 7, "name": "feature 2026-09-30 09:12", "step_id":
-  "spec"}` when the session was run by a step of a Workflow (the latest
+  "spec", "item_id": null}` when the session was run by a step of a Workflow
+  (`item_id` names the item for a session run by an item of a repeated step; an earlier session of a step or item,
+  replaced by a Retry or a Resume, carries it too; the latest
   Workflow when several name it), `null` for every other session. It is
   read when the list is served, from the Workflow tables, and is also on
   the session detail below and on a project's session rows.
@@ -865,8 +954,8 @@ answers `403`, a missing or wrong token `401`):
   ```
 
   and one `workflow-change` event whenever a Workflow is launched, or one
-  of its steps changes (starts, gets its session, is read, waits, is
-  decided, fails) or it is stopped:
+  of its steps or items changes (starts, gets its session, is read, waits,
+  is decided, fails, is retried), it is stopped or it is resumed:
 
   ```text
   event: workflow-change
@@ -959,7 +1048,8 @@ answers `403`, a missing or wrong token `401`):
   "description", "steps": [...] | null, "errors": [...]}`. A valid
   template has `steps` (in template order, defaults applied: `gate` is
   `false`, `skills` and `needs` are `[]`, `for_each` and `deliverable` are
-  `null` when absent) and `errors` is `[]`; an invalid one has `steps`
+  `null` when absent; `needs` also lists the step `for_each` names, after
+  the listed ones, once) and `errors` is `[]`; an invalid one has `steps`
   `null` and its `errors`, and still answers `200`: an invalid template is
   a normal state, not a failure of the request. `404` for an unknown id,
   for `none` and for a name that is not in the listing (the name is only
@@ -1006,9 +1096,7 @@ answers `403`, a missing or wrong token `401`):
   outside the project; `404` unknown project, `none`, or a template not in
   the project's listing; `422` the directory is gone, the template is
   invalid (the body lists its errors, one per line with its line number),
-  it has a `for_each` step (the body names them: `this template cannot
-  run yet: it has for_each steps (implement)`; interactive steps are
-  accepted), a step runs on a Source this `serve` does
+  a step runs on a Source this `serve` does
   not index (`--source`; the body names the Source and its steps) or one
   of its skills is gone (the body names the step and the skill). A Source
   program missing from `PATH` is not a launch error: the step fails.
@@ -1045,7 +1133,26 @@ answers `403`, a missing or wrong token `401`):
   is the date of that Takeover, `null` for a step not taken over; `terminal`
   is `{id, state: "running" | "exited"}` while the step has an open
   Terminal (an interactive step, from the moment it starts until the
-  Terminal is closed), `null` otherwise:
+  Terminal is closed), `null` otherwise; `can_retry` tells whether the step
+  can be retried (it is `failed` and its Workflow is not stopped).
+
+  A step that repeats over another (`for_each`) also carries `items`:
+  `null` until the items are frozen (and for a step that does not repeat),
+  then one row per item in run order, `{id, needs, prompt, status, session,
+  deliverable, failure, started_at, ended_at, taken_over_at,
+  earlier_sessions}`. Its `status` is derived from its items (`pending`
+  until one starts, `done` when all are, else its current item's), its
+  `deliverable` the items' deliverables in run order, each under a `####
+  <item id>` heading, once it is `done` (`null` before), and `current_item`
+  the id of the item running, waiting, failed or stopped (`null` otherwise
+  and for a step that does not repeat); `waiting_for`, `can_take_over`,
+  `session`, `failure`, `taken_over_at` and `terminal` are those of the
+  current item (`null`, `false` when there is none), the one the actions
+  below act on. `earlier_sessions` (on a step, and on each item) lists the
+  sessions it ran before its current one, oldest first: `{session: {source,
+  session_id}, started_at, replaced_at, replaced_by: "retry" | "resume",
+  failure}` (`failure` is the reason the Retry replaced, `null` for a
+  Resume):
 
   ```json
   {
@@ -1069,23 +1176,60 @@ answers `403`, a missing or wrong token `401`):
         "ended_at": null,
         "waiting_for": "gate",
         "can_take_over": true,
+        "can_retry": false,
+        "current_item": null,
+        "items": null,
+        "earlier_sessions": [],
         "taken_over_at": null,
         "terminal": null
+      },
+      {
+        "step": { "id": "implement", "for_each": "tickets", "gate": true, "...": "as above" },
+        "status": "waiting",
+        "session": { "source": "omp", "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f" },
+        "deliverable": null,
+        "failure": null,
+        "started_at": "2026-09-30T09:40:10Z",
+        "ended_at": null,
+        "waiting_for": "gate",
+        "can_take_over": true,
+        "can_retry": false,
+        "taken_over_at": null,
+        "terminal": null,
+        "current_item": "t102",
+        "earlier_sessions": [],
+        "items": [
+          {
+            "id": "t101", "needs": [], "prompt": "Implement ticket #101.",
+            "status": "done", "deliverable": "Done t101.", "failure": null,
+            "session": { "source": "omp", "session_id": "01a0d8f2-0000-7000-8000-0a0b0c0d0e0f" },
+            "started_at": "2026-09-30T09:40:10Z", "ended_at": "2026-09-30T09:52:31Z",
+            "taken_over_at": null, "earlier_sessions": []
+          },
+          {
+            "id": "t102", "needs": ["t101"], "prompt": "Implement ticket #102.",
+            "status": "waiting", "deliverable": "Done t102.", "failure": null,
+            "session": { "source": "omp", "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f" },
+            "started_at": "2026-09-30T09:52:31Z", "ended_at": null,
+            "taken_over_at": null, "earlier_sessions": []
+          }
+        ]
       }
     ]
   }
   ```
 
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/approve`: approves the
-  deliverable of a `waiting` step and starts the steps that need it. `204`;
-  `409` when the step is not `waiting`, or waits for the user rather than
-  for its gate (`waiting_for` is `"user"`); `404` for an unknown Workflow or
-  step.
+  deliverable of a `waiting` step (for a repeated step, of its current
+  item) and starts what comes next. `204`; `409` when the step is not
+  `waiting`, or waits for the user rather than for its gate (`waiting_for`
+  is `"user"`); `404` for an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
   trimming); `409` as for approve; `404` for an unknown
-  Workflow or step.
+  Workflow or step. For a repeated step, the comment goes to the session of
+  its current item.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: ends a step
   waiting for the user ("Step done"): the last non-empty Reply of its
   session, read from the Archive after indexing its Source now, is its
@@ -1096,7 +1240,8 @@ answers `403`, a missing or wrong token `401`):
   yet (its Source has not named its session, the session is not in the
   Archive, it has no Reply, or, for a step another step repeats over, its
   last Reply holds no valid items block: the message lists every error with
-  its line): the step stays `waiting`; `500` when the
+  its line, as `invalid items block: line 3: …`): the step stays `waiting`;
+  `500` when the
   Archive cannot be indexed or read (the step stays `waiting`); `404` for
   an unknown Workflow or step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: reopens the
@@ -1118,6 +1263,24 @@ answers `403`, a missing or wrong token `401`):
   `422` when the program is not on `serve`'s `PATH`, the directory is gone
   or a skill of a `pending` step is gone (named in the message); `404` for
   an unknown Workflow or step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/retry`: runs a
+  `failed` step again (see Workflows above; for a repeated step, its failed
+  item) in a new session built from its prompt; the failed session becomes
+  an earlier session of the step or item. `204` once it runs again (or
+  waits in its Terminal, for an interactive step); `409` with a plain-text
+  message when the step is not `failed` or its Workflow is stopped ("resume
+  the workflow first"); `422` when the directory is gone, a Source of the
+  step or of a `pending` step is not indexed by this `serve`, or a skill of
+  one of them is gone (named in the message); `500` when the Archive cannot
+  be read; `404` for an unknown Workflow or step. A refusal changes
+  nothing; a failed Workflow comes back to life (its status `running`, no
+  end date).
+- `POST /api/workflows/{workflow_id}/resume`: puts a `stopped` Workflow
+  back in progress (see Workflows above). `204`; `409` with a plain-text
+  message when it is not stopped, or its Stop is still ending its
+  processes; `422` as for retry, for the steps that are neither `done` nor
+  `failed`; `500` when the Archive cannot be read or written; `404` for an
+  unknown id. A refusal changes nothing.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes and
   Terminals are gone. `204`; `409` when it is already `done`, `failed` or
@@ -1160,8 +1323,9 @@ answers `403`, a missing or wrong token `401`):
   and when a signal killed the Source. `current_session` is `null` until
   the Source's state file names one (at once for Claude Code, which is
   given its session id); `previous_sessions` lists the earlier ones, most
-  recent first. `workflow` is `{id, name, step_id}` for a Terminal that runs
-  a Workflow step (see "Step Terminals"), `null` for any other.
+  recent first. `workflow` is `{id, name, step_id, item_id}` for a Terminal
+  that runs a Workflow step (`item_id` names the item of a repeated step,
+  `null` otherwise; see "Step Terminals"), `null` for any other.
 - `DELETE /api/terminals/{terminal_id}`: closes the Terminal (kills the
   Source if it still runs, then forgets the Terminal): `204`, `404` if
   unknown.
@@ -1198,11 +1362,12 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows, in three features: 6a autonomous steps, deliverables
-   handed from step to step, approval gates, launch, stop and follow-up from
-   the UI (this version); 6b interactive steps and taking over a running
-   step; 6c `for_each`, retry of a failed step and resume of a stopped
-   workflow.
+6. Running workflows, in three features, all in this version: 6a autonomous
+   steps, deliverables handed from step to step, approval gates, launch,
+   stop and follow-up from the UI; 6b interactive steps and taking over a
+   running step; 6c `for_each` (one session per item), retry of a failed
+   step and resume of a stopped workflow. Items in parallel, each in its own
+   worktree, are next (6d).
 
 Later: the cost of each step, re-run a subagent with an edited prompt,
 control a running agent.
