@@ -130,7 +130,7 @@ describe('the session page', () => {
 
   it("links a step's session to its Workflow in the header", () => {
     const markup = renderSession(null, {
-      workflow: { id: 7, name: 'Release run', step_id: 'implement' },
+      workflow: { id: 7, name: 'Release run', step_id: 'implement', item_id: null },
     })
 
     expect(markup).toContain('Workflow Release run · step implement')

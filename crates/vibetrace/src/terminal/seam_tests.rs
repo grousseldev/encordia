@@ -1188,6 +1188,7 @@ fn link() -> StepLink {
         workflow_id: 7,
         workflow_name: "Add login".to_string(),
         step_id: "implement".to_string(),
+        item_id: None,
     }
 }
 
@@ -1270,7 +1271,7 @@ async fn a_step_terminal_row_carries_the_step_link_and_any_other_terminal_carrie
     let step_row = server.terminal_row(&for_step).await;
     assert_eq!(
         step_row["workflow"],
-        json!({ "id": 7, "name": "Add login", "step_id": "implement" })
+        json!({ "id": 7, "name": "Add login", "step_id": "implement", "item_id": null })
     );
     assert_eq!(
         server.terminal_row(&ordinary).await["workflow"],
@@ -1286,7 +1287,7 @@ async fn a_step_terminal_row_carries_the_step_link_and_any_other_terminal_carrie
     assert_eq!(
         workflows,
         [
-            &json!({ "id": 7, "name": "Add login", "step_id": "implement" }),
+            &json!({ "id": 7, "name": "Add login", "step_id": "implement", "item_id": null }),
             &Value::Null
         ]
     );

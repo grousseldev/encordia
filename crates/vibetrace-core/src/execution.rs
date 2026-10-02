@@ -342,17 +342,20 @@ pub fn item_order(items: &[Item]) -> Vec<String> {
     order
 }
 
+/// Whether an item with this status is the current item of its step: the
+/// one running, waiting, failed or stopped.
+pub fn is_current(status: StepStatus) -> bool {
+    matches!(
+        status,
+        StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
+    )
+}
+
 /// The item to run next: `None` while one is running, waiting, failed or
 /// stopped (one at a time, a failure stops the step), else the first
 /// `pending` item in run order. `statuses` follow `items`, in list order.
 pub fn next_item(items: &[Item], statuses: &[StepStatus]) -> Option<String> {
-    let current = statuses.iter().any(|status| {
-        matches!(
-            status,
-            StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
-        )
-    });
-    if current {
+    if statuses.iter().any(|status| is_current(*status)) {
         return None;
     }
     item_order(items).into_iter().find(|id| {
@@ -370,12 +373,7 @@ pub fn next_item(items: &[Item], statuses: &[StepStatus]) -> Option<String> {
 /// `running` when the items are all done or pending with no current one
 /// (between two items).
 pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
-    let current = statuses.iter().find(|status| {
-        matches!(
-            status,
-            StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
-        )
-    });
+    let current = statuses.iter().find(|status| is_current(**status));
     if let Some(status) = current {
         *status
     } else if statuses.iter().all(|status| *status == StepStatus::Pending) {

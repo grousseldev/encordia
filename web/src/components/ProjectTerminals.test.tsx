@@ -59,7 +59,10 @@ describe('ProjectTerminals', () => {
 describe('ProjectTerminals, a step Terminal', () => {
   it("links to the step's Workflow, and only for a Terminal that runs a step", () => {
     const markup = render([
-      terminalRow({ id: 't1', workflow: { id: 7, name: 'Release run', step_id: 'implement' } }),
+      terminalRow({
+        id: 't1',
+        workflow: { id: 7, name: 'Release run', step_id: 'implement', item_id: null },
+      }),
       terminalRow({ id: 't2', workflow: null }),
     ])
 

@@ -7,7 +7,7 @@ function render(props: Partial<StepTerminalPanelProps> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <StepTerminalPanel
-        workflow={{ id: 7, name: 'Release run', step_id: 'implement' }}
+        workflow={{ id: 7, name: 'Release run', step_id: 'implement', item_id: null }}
         preview={{ status: 'ready', reply: 'The plan.' }}
         pending={false}
         error={null}
@@ -34,7 +34,7 @@ describe('StepTerminalPanel', () => {
   })
 
   it('escapes a Workflow name that looks like markup', () => {
-    const markup = render({ workflow: { id: 7, name: '<b>x</b>', step_id: 's' } })
+    const markup = render({ workflow: { id: 7, name: '<b>x</b>', step_id: 's', item_id: null } })
 
     expect(markup).not.toContain('<b>x</b>')
     expect(markup).toContain('&lt;b&gt;x&lt;/b&gt;')

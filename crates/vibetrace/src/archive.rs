@@ -14,6 +14,7 @@ use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom};
 use vibetrace_core::model::{Session, Usage};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
+use vibetrace_core::workflow::Item;
 
 use crate::project;
 
@@ -1427,6 +1428,14 @@ pub fn create_workflow(
 /// cleared (it is waiting for the user, it has not ended) and so is the
 /// Workflow's, which a failed Workflow gets back to `waiting`, in the same
 /// transaction.
+///
+/// For a repeated step (spec #123), `status` is the step's derived status
+/// and `item` is the change of the item that caused it, written in the same
+/// transaction; `session_id`, `failure` and `taken_over` then stay `None`
+/// and `false` (they are the item's), `deliverable` is the concatenation
+/// once every item is done. `freeze` lists the items to freeze for the
+/// steps that repeat over this one, all `pending`, in the same transaction
+/// as this step's `done`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepUpdate {
     pub workflow_id: i64,
@@ -1437,6 +1446,31 @@ pub struct StepUpdate {
     pub failure: Option<String>,
     pub workflow_ends: bool,
     pub taken_over: bool,
+    pub item: Option<ItemUpdate>,
+    pub freeze: Vec<ItemsToFreeze>,
+}
+
+/// What an item of a repeated step learned when it moved to `status`, as
+/// [`StepUpdate`] says of a step: `session_id`, `deliverable` and
+/// `failure` are kept when `None`; `taken_over` is the user's Takeover of
+/// the item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemUpdate {
+    pub item_id: String,
+    pub status: StepStatus,
+    pub session_id: Option<String>,
+    pub deliverable: Option<String>,
+    pub failure: Option<String>,
+    pub taken_over: bool,
+}
+
+/// The items a repeated step runs, in the order of their block, to freeze
+/// with the Workflow when the step they come from is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemsToFreeze {
+    /// The repeated step.
+    pub step_id: String,
+    pub items: Vec<Item>,
 }
 
 /// Records a change of a step of a Workflow at `now`, in one transaction.
@@ -1488,9 +1522,24 @@ pub fn update_workflow_step(
         );
     }
     if let Some(session_id) = &update.session_id {
-        set_current_step_session(&tx, update, session_id, &now)?;
+        set_current_session(
+            &tx,
+            update.workflow_id,
+            &update.step_id,
+            None,
+            session_id,
+            &now,
+        )?;
     }
-    if update.taken_over {
+    let mut revives = update.taken_over;
+    if let Some(item) = &update.item {
+        update_item(&tx, update, item, &now)?;
+        revives |= item.taken_over;
+    }
+    for frozen in &update.freeze {
+        freeze_items(&tx, update.workflow_id, frozen)?;
+    }
+    if revives {
         tx.execute(
             "UPDATE workflows SET ended_at = NULL WHERE id = ?1",
             params![update.workflow_id],
@@ -1507,38 +1556,113 @@ pub fn update_workflow_step(
     Ok(())
 }
 
-/// Makes `session_id` the current session of the step of `update`
-/// (`workflow_sessions`, a row with no `replaced_at`): inserted when the
-/// step has none, replaced in place when it has another (a `/clear`: the
-/// Terminal now runs a new session, the old one is not kept), left as it
-/// is when it already is that one.
-fn set_current_step_session(
+/// The write of an item's change inside the transaction of its step's.
+fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &str) -> Result<()> {
+    let ended = matches!(
+        item.status,
+        StepStatus::Done | StepStatus::Failed | StepStatus::Stopped
+    );
+    let changed = tx
+        .execute(
+            "UPDATE workflow_items SET
+                 status = ?4,
+                 deliverable = COALESCE(?5, deliverable),
+                 failure = COALESCE(?6, failure),
+                 started_at = COALESCE(started_at, ?7),
+                 ended_at = CASE WHEN ?8 THEN ?7 WHEN ?9 THEN NULL ELSE ended_at END,
+                 taken_over_at = CASE WHEN ?9 THEN COALESCE(taken_over_at, ?7)
+                                      ELSE taken_over_at END
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
+            params![
+                update.workflow_id,
+                update.step_id,
+                item.item_id,
+                item.status.as_str(),
+                item.deliverable,
+                item.failure,
+                now,
+                ended,
+                item.taken_over
+            ],
+        )
+        .context("recording the workflow item")?;
+    if changed == 0 {
+        anyhow::bail!(
+            "step {} of workflow {} has no item {}",
+            update.step_id,
+            update.workflow_id,
+            item.item_id
+        );
+    }
+    if let Some(session_id) = &item.session_id {
+        set_current_session(
+            tx,
+            update.workflow_id,
+            &update.step_id,
+            Some(&item.item_id),
+            session_id,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// Records the items of a repeated step, `pending`, in their block order.
+fn freeze_items(tx: &Transaction, workflow_id: i64, frozen: &ItemsToFreeze) -> Result<()> {
+    for (position, item) in frozen.items.iter().enumerate() {
+        let needs = serde_json::to_string(&item.needs).context("encoding the item's needs")?;
+        tx.execute(
+            "INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                workflow_id,
+                frozen.step_id,
+                item.id,
+                position as i64,
+                needs,
+                item.prompt,
+                StepStatus::Pending.as_str()
+            ],
+        )
+        .context("freezing a workflow item")?;
+    }
+    Ok(())
+}
+
+/// Makes `session_id` the current session of a step (`item_id` `None`) or
+/// of one of its items (`workflow_sessions`, a row with no `replaced_at`):
+/// inserted when there is none, replaced in place when it has another (a
+/// `/clear`: the Terminal now runs a new session, the old one is not
+/// kept), left as it is when it already is that one.
+fn set_current_session(
     tx: &Transaction,
-    update: &StepUpdate,
+    workflow_id: i64,
+    step_id: &str,
+    item_id: Option<&str>,
     session_id: &str,
     now: &str,
 ) -> Result<()> {
     let replaced = tx
         .execute(
-            "UPDATE workflow_sessions SET session_id = ?3, started_at = ?4
-             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS NULL
-               AND replaced_at IS NULL AND session_id <> ?3",
-            params![update.workflow_id, update.step_id, session_id, now],
+            "UPDATE workflow_sessions SET session_id = ?4, started_at = ?5
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3
+               AND replaced_at IS NULL AND session_id <> ?4",
+            params![workflow_id, step_id, item_id, session_id, now],
         )
-        .context("replacing the step's current session")?;
+        .context("replacing the current session")?;
     if replaced == 0 {
         tx.execute(
             "INSERT INTO workflow_sessions (workflow_id, step_id, item_id, source, session_id, started_at)
-             SELECT workflow_id, step_id, NULL, source, ?3, ?4 FROM workflow_steps
+             SELECT workflow_id, step_id, ?3, source, ?4, ?5 FROM workflow_steps
              WHERE workflow_id = ?1 AND step_id = ?2
                AND NOT EXISTS (
                    SELECT 1 FROM workflow_sessions
-                   WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS NULL
+                   WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3
                      AND replaced_at IS NULL
                )",
-            params![update.workflow_id, update.step_id, session_id, now],
+            params![workflow_id, step_id, item_id, session_id, now],
         )
-        .context("recording the step's session")?;
+        .context("recording the session")?;
     }
     Ok(())
 }
@@ -1731,34 +1855,39 @@ mod reads {
         pub worktree: Option<String>,
     }
 
-    /// The Workflow step a session served: what its badge shows.
+    /// The Workflow step (and, for a repeated step, the item) a session
+    /// served: what its badge shows.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct SessionWorkflow {
         pub id: i64,
         pub name: String,
         pub step_id: String,
+        /// The item of the repeated step that ran the session; `None` for
+        /// a step that does not repeat.
+        pub item_id: Option<String>,
     }
 
-    /// The Workflow step that ran `(source, session_id)`, through the
-    /// `workflow_sessions_by_session` index; `None` for a session no step
-    /// ran. Whether or not the session is archived. Should several steps
-    /// name the same session, the latest Workflow wins.
+    /// The Workflow step (or item) that ran `(source, session_id)`, through
+    /// the `workflow_sessions_by_session` index; `None` for a session no
+    /// step ran. Whether or not the session is archived. Should several
+    /// steps name the same session, the latest Workflow wins.
     pub fn session_workflow(
         conn: &Connection,
         source: &str,
         session_id: &str,
     ) -> Result<Option<SessionWorkflow>> {
         conn.query_row(
-            "SELECT w.id, w.name, wse.step_id FROM workflow_sessions wse
+            "SELECT w.id, w.name, wse.step_id, wse.item_id FROM workflow_sessions wse
              JOIN workflows w ON w.id = wse.workflow_id
              WHERE wse.source = ?1 AND wse.session_id = ?2
-             ORDER BY w.id DESC, wse.step_id LIMIT 1",
+             ORDER BY w.id DESC, wse.step_id, wse.id DESC LIMIT 1",
             params![source, session_id],
             |row| {
                 Ok(SessionWorkflow {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     step_id: row.get(2)?,
+                    item_id: row.get(3)?,
                 })
             },
         )
@@ -2293,7 +2422,10 @@ mod reads {
         pub steps: Vec<StoredWorkflowStep>,
     }
 
-    /// One row of `workflow_steps`.
+    /// One row of `workflow_steps`. For a step that repeats over another
+    /// (`items` not empty), `status` is the derived status of its items and
+    /// `deliverable` the concatenation of theirs once all are done; the
+    /// session, failure and takeover of the step are its current item's.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct StoredWorkflowStep {
         pub step_id: String,
@@ -2309,6 +2441,43 @@ mod reads {
         /// When the user took the step over; `None` for a step not taken
         /// over.
         pub taken_over_at: Option<DateTime<Utc>>,
+        /// The sessions the step ran before its current one, oldest first.
+        pub earlier_sessions: Vec<StoredEarlierSession>,
+        /// The frozen items of a repeated step, in the order of their
+        /// block; empty for a step that does not repeat and until its items
+        /// are frozen.
+        pub items: Vec<StoredWorkflowItem>,
+    }
+
+    /// One row of `workflow_items`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredWorkflowItem {
+        pub item_id: String,
+        /// Ids of the items of the same step that run before this one.
+        pub needs: Vec<String>,
+        pub prompt: String,
+        /// The item's current session (`workflow_sessions`, not replaced).
+        pub session_id: Option<String>,
+        pub status: StepStatus,
+        pub deliverable: Option<String>,
+        pub failure: Option<String>,
+        pub started_at: Option<DateTime<Utc>>,
+        pub ended_at: Option<DateTime<Utc>>,
+        pub taken_over_at: Option<DateTime<Utc>>,
+        pub earlier_sessions: Vec<StoredEarlierSession>,
+    }
+
+    /// A session a step or item ran before its current one: a row of
+    /// `workflow_sessions` with a `replaced_at`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredEarlierSession {
+        pub session_id: String,
+        pub started_at: DateTime<Utc>,
+        pub replaced_at: DateTime<Utc>,
+        /// `retry` | `resume`.
+        pub replaced_by: String,
+        /// The failure a Retry replaced; `None` for a Resume.
+        pub failure: Option<String>,
     }
 
     /// The Workflow `id`; `None` when there is none.
@@ -2439,18 +2608,151 @@ mod reads {
                 started_at: parse_timestamp(started.as_deref())?,
                 ended_at: parse_timestamp(ended.as_deref())?,
                 taken_over_at: parse_timestamp(taken.as_deref())?,
+                earlier_sessions: Vec::new(),
+                items: Vec::new(),
             });
         }
+        for step in &mut steps {
+            step.items = read_workflow_items(conn, workflow_id, &step.step_id)?;
+            step.earlier_sessions = read_earlier_sessions(conn, workflow_id, &step.step_id, None)?;
+        }
         Ok(steps)
+    }
+
+    /// The frozen items of step `step_id`, in the order of their block;
+    /// empty for a step that does not repeat or whose items are not frozen
+    /// yet (a frozen list is never empty).
+    fn read_workflow_items(
+        conn: &Connection,
+        workflow_id: i64,
+        step_id: &str,
+    ) -> Result<Vec<StoredWorkflowItem>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT wi.item_id, wi.needs, wi.prompt,
+                        (SELECT wse.session_id FROM workflow_sessions wse
+                         WHERE wse.workflow_id = wi.workflow_id AND wse.step_id = wi.step_id
+                           AND wse.item_id = wi.item_id AND wse.replaced_at IS NULL),
+                        wi.status, wi.deliverable, wi.failure,
+                        wi.started_at, wi.ended_at, wi.taken_over_at
+                 FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
+                 ORDER BY wi.position",
+            )
+            .context("preparing the workflow items read")?;
+        let rows = stmt
+            .query_map(params![workflow_id, step_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                ))
+            })
+            .context("reading the workflow items")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading a workflow item row")?;
+
+        let mut items = Vec::new();
+        for (
+            item_id,
+            needs,
+            prompt,
+            session_id,
+            status,
+            deliverable,
+            failure,
+            started,
+            ended,
+            taken,
+        ) in rows
+        {
+            items.push(StoredWorkflowItem {
+                status: StepStatus::parse(&status).with_context(|| {
+                    format!(
+                        "item {item_id} of step {step_id} of workflow {workflow_id} has the status {status:?}"
+                    )
+                })?,
+                needs: serde_json::from_str(&needs).with_context(|| {
+                    format!("item {item_id} of step {step_id} of workflow {workflow_id} has the needs {needs:?}")
+                })?,
+                earlier_sessions: read_earlier_sessions(
+                    conn,
+                    workflow_id,
+                    step_id,
+                    Some(&item_id),
+                )?,
+                item_id,
+                prompt,
+                session_id,
+                deliverable,
+                failure,
+                started_at: parse_timestamp(started.as_deref())?,
+                ended_at: parse_timestamp(ended.as_deref())?,
+                taken_over_at: parse_timestamp(taken.as_deref())?,
+            });
+        }
+        Ok(items)
+    }
+
+    /// The sessions a step (`item_id` `None`) or an item ran before its
+    /// current one, the oldest first.
+    fn read_earlier_sessions(
+        conn: &Connection,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<Vec<StoredEarlierSession>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, started_at, replaced_at, replaced_by, failure
+                 FROM workflow_sessions
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3
+                   AND replaced_at IS NOT NULL
+                 ORDER BY id",
+            )
+            .context("preparing the earlier sessions read")?;
+        let rows = stmt
+            .query_map(params![workflow_id, step_id, item_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .context("reading the earlier sessions")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading an earlier session row")?;
+
+        let mut sessions = Vec::new();
+        for (session_id, started, replaced, replaced_by, failure) in rows {
+            sessions.push(StoredEarlierSession {
+                started_at: parse_timestamp(Some(&started))?.expect("a start date was given"),
+                replaced_at: parse_timestamp(Some(&replaced))?.expect("a date was given"),
+                replaced_by: replaced_by.with_context(|| {
+                    format!("session {session_id} of step {step_id} was replaced by nothing")
+                })?,
+                session_id,
+                failure,
+            });
+        }
+        Ok(sessions)
     }
 }
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredWorkflow, StoredWorkflowStep,
-    list_projects, list_sessions, list_workflows, open_read_only, project_root, read_project,
-    read_session, read_workflow, session_launch, session_project, session_resume_target,
-    session_workflow,
+    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
+    StoredWorkflowStep, list_projects, list_sessions, list_workflows, open_read_only, project_root,
+    read_project, read_session, read_workflow, session_launch, session_project,
+    session_resume_target, session_workflow,
 };
 
 #[cfg(test)]
@@ -5247,6 +5549,8 @@ mod tests {
             failure: None,
             workflow_ends: false,
             taken_over: false,
+            item: None,
+            freeze: Vec::new(),
         }
     }
 
@@ -5446,6 +5750,215 @@ mod tests {
                 ),
                 ("t3".to_string(), "pending".to_string(), None),
             ]
+        );
+    }
+
+    fn frozen_items() -> Vec<Item> {
+        vec![
+            Item {
+                id: "t1".to_string(),
+                needs: Vec::new(),
+                prompt: "Do the first.".to_string(),
+            },
+            Item {
+                id: "t2".to_string(),
+                needs: vec!["t1".to_string()],
+                prompt: "Do the second.\nCarefully.".to_string(),
+            },
+        ]
+    }
+
+    fn item_update(item_id: &str, status: StepStatus, session_id: Option<&str>) -> ItemUpdate {
+        ItemUpdate {
+            item_id: item_id.to_string(),
+            status,
+            session_id: session_id.map(str::to_string),
+            deliverable: None,
+            failure: None,
+            taken_over: false,
+        }
+    }
+
+    #[test]
+    fn a_step_becoming_done_freezes_its_items_in_the_same_write_and_item_changes_move_the_repeated_step()
+     {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+
+        let mut done = step_update(id, "tickets", StepStatus::Done, Some("s0"));
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
+
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(workflow.steps[0].items, Vec::new());
+        let items = &workflow.steps[1].items;
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (item.item_id.as_str(), item.needs.clone(), item.status))
+                .collect::<Vec<_>>(),
+            vec![
+                ("t1", Vec::new(), StepStatus::Pending),
+                ("t2", vec!["t1".to_string()], StepStatus::Pending),
+            ]
+        );
+        assert_eq!(items[1].prompt, "Do the second.\nCarefully.");
+
+        // t1 runs: the step's row says so in the same write.
+        let mut running = step_update(id, "implement", StepStatus::Running, None);
+        running.item = Some(item_update("t1", StepStatus::Running, Some("i1")));
+        update_workflow_step(&mut conn, &running, at("2026-09-20T09:02:00Z")).unwrap();
+        // t1 fails with a reason; the step is failed.
+        let mut failed = step_update(id, "implement", StepStatus::Failed, None);
+        failed.item = Some(ItemUpdate {
+            failure: Some("exit code 3".to_string()),
+            ..item_update("t1", StepStatus::Failed, None)
+        });
+        update_workflow_step(&mut conn, &failed, at("2026-09-20T09:03:00Z")).unwrap();
+
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        let step = &workflow.steps[1];
+        assert_eq!(step.status, StepStatus::Failed);
+        assert_eq!(step.session_id, None);
+        assert_eq!(step.failure, None);
+        assert_eq!(step.started_at, Some(at("2026-09-20T09:02:00Z")));
+        assert_eq!(step.ended_at, Some(at("2026-09-20T09:03:00Z")));
+        let first = &step.items[0];
+        assert_eq!(first.status, StepStatus::Failed);
+        assert_eq!(first.session_id.as_deref(), Some("i1"));
+        assert_eq!(first.failure.as_deref(), Some("exit code 3"));
+        assert_eq!(first.started_at, Some(at("2026-09-20T09:02:00Z")));
+        assert_eq!(first.ended_at, Some(at("2026-09-20T09:03:00Z")));
+        assert_eq!(step.items[1].started_at, None);
+        // The item's session names the step and the item; the step's own
+        // has no item.
+        let linked = session_workflow(&conn, "claude-code", "i1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (linked.step_id.as_str(), linked.item_id.as_deref()),
+            ("implement", Some("t1"))
+        );
+        let linked = session_workflow(&conn, "claude-code", "s0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (linked.step_id.as_str(), linked.item_id.as_deref()),
+            ("tickets", None)
+        );
+    }
+
+    #[test]
+    fn an_item_that_does_not_exist_rolls_the_whole_update_back() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let mut update = step_update(id, "implement", StepStatus::Running, None);
+        update.item = Some(item_update("ghost", StepStatus::Running, Some("i1")));
+
+        let error =
+            update_workflow_step(&mut conn, &update, "2026-09-20T09:01:00Z".parse().unwrap())
+                .unwrap_err();
+
+        assert!(format!("{error:#}").contains("ghost"), "{error:#}");
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(workflow.steps[0].status, StepStatus::Pending);
+        assert!(workflow_session_rows(&conn).is_empty());
+    }
+
+    #[test]
+    fn earlier_sessions_of_a_step_and_of_an_item_are_read_oldest_first_with_what_replaced_them() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, "2026-09-20T09:01:00Z".parse().unwrap()).unwrap();
+        for (step, item, session, replaced_by, failure) in [
+            ("tickets", None, "old-1", "retry", Some("exit code 3")),
+            ("tickets", None, "old-2", "resume", None),
+            ("tickets", None, "current", "", None),
+            ("implement", Some("t1"), "item-old", "retry", Some("killed")),
+            ("implement", Some("t2"), "other-item", "resume", None),
+        ] {
+            let replaced = !replaced_by.is_empty();
+            conn.execute(
+                "INSERT INTO workflow_sessions
+                     (workflow_id, step_id, item_id, source, session_id, started_at,
+                      replaced_at, replaced_by, failure)
+                 VALUES (?1, ?2, ?3, 'omp', ?4, '2026-09-20T09:02:00Z', ?5, ?6, ?7)",
+                params![
+                    id,
+                    step,
+                    item,
+                    session,
+                    replaced.then_some("2026-09-20T09:03:00Z"),
+                    replaced.then_some(replaced_by),
+                    failure
+                ],
+            )
+            .unwrap();
+        }
+
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+
+        let tickets = &workflow.steps[0];
+        assert_eq!(tickets.session_id.as_deref(), Some("current"));
+        assert_eq!(
+            tickets
+                .earlier_sessions
+                .iter()
+                .map(|earlier| {
+                    (
+                        earlier.session_id.as_str(),
+                        earlier.replaced_by.as_str(),
+                        earlier.failure.as_deref(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            vec![
+                ("old-1", "retry", Some("exit code 3")),
+                ("old-2", "resume", None)
+            ]
+        );
+        assert_eq!(
+            tickets.earlier_sessions[0].replaced_at,
+            "2026-09-20T09:03:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        let implement = &workflow.steps[1];
+        assert_eq!(implement.earlier_sessions, Vec::new());
+        assert_eq!(implement.items[0].session_id, None);
+        assert_eq!(implement.items[0].earlier_sessions.len(), 1);
+        assert_eq!(
+            implement.items[0].earlier_sessions[0].session_id,
+            "item-old"
+        );
+        assert_eq!(
+            implement.items[1].earlier_sessions[0].session_id,
+            "other-item"
         );
     }
 }

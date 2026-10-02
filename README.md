@@ -295,9 +295,28 @@ runs the template).
 ## Workflows
 
 A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
-This version runs **autonomous** and **interactive** steps; a template with a
-`for_each` step is refused at launch, and so is this repository's own
-`feature.yaml` (it has one).
+This version runs **autonomous** and **interactive** steps, and steps that
+**repeat** over a list of items (this repository's own `feature.yaml`
+launches).
+
+**Repeated steps.** A step with `for_each: <step>` needs that step (no need
+to list it in `needs`) and runs once per item listed in its deliverable,
+one session per item. The deliverable must hold exactly one fenced
+```` ```items ```` block, a YAML list of items with an `id`, optional `needs`
+on other items and a `prompt`; vibetrace adds the format, with an example,
+to the prompt of every step another step repeats over. The block is checked
+when that step's deliverable is read: an autonomous step whose block is
+missing or invalid fails with every error and its line, before its gate if
+it has one. Once the step is `done`, its items are frozen with the
+Workflow. The repeated step then runs its items one at a time, in the
+Workflow's directory and in an order their `needs` allow (list order breaks
+ties), each exactly like a step (its Source, model, effort, permissions and
+skills), with an `## Item <id>` section holding the item's prompt at the end
+of its prompt. A failed item fails the step and the other items stay
+`pending`; when every item is done the step is `done` and the steps after
+it receive every item's deliverable, each under a `#### <item id>` heading.
+A step row shows its `items` and `current_item`, and its status follows its
+items. Gates per item, interactive items, Retry and Resume are not there yet.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the

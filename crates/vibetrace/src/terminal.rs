@@ -272,6 +272,9 @@ pub struct StepLink {
     pub workflow_id: i64,
     pub workflow_name: String,
     pub step_id: String,
+    /// The item of the repeated step the Terminal runs; `None` for a step
+    /// that does not repeat.
+    pub item_id: Option<String>,
 }
 
 /// A new session for a Workflow step: the step (its model, effort and

@@ -10,7 +10,8 @@
 # comment: it prints the session line of that session and appends a user
 # message and a Reply, echoing the same way, to its file.
 #
-# Markers in the prompt pick another behaviour:
+# Markers in the first line of the prompt, or in the first line of the
+# prompt of its `## Item` section, pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
 #   FAKE_EXIT_LATE  write the session as usual, then exit with code 3
 #   FAKE_NO_SESSION exit 0 before printing the session line
@@ -24,6 +25,9 @@
 #   FAKE_HANG       after the session line, record the pid in $FAKE_PIDS and
 #                   wait a minute (hang_if_asked in common.sh)
 #   FAKE_STUBBORN   like FAKE_HANG, ignoring SIGTERM
+#   FAKE_REPLY_FILE=<path>
+#                   the last Reply of a new session is the contents of that
+#                   file, not the echo (how a test writes an items block)
 FAKE_NAME=fake-omp
 . "$(dirname "$0")/common.sh"
 
@@ -99,7 +103,7 @@ if has_marker FAKE_DRAFT; then
   write_session "early draft"
   sleep 2
 fi
-write_session "$(reply_text)"
+write_session "$(final_reply)"
 echo '{"type":"agent_end"}'
 has_marker FAKE_EXIT_LATE && exit 3
 exit 0

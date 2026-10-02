@@ -227,6 +227,7 @@ function stepRow(
     status,
     waiting_for: null,
     can_take_over: false,
+    can_retry: false,
     session: null,
     deliverable: null,
     failure: null,
@@ -234,6 +235,9 @@ function stepRow(
     ended_at: null,
     taken_over_at: null,
     terminal: null,
+    items: null,
+    current_item: null,
+    earlier_sessions: [],
   }
 }
 
