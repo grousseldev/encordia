@@ -2008,6 +2008,7 @@ fn seed_workflow(
                 failure: None,
                 workflow_ends: ended && index == last_recorded,
                 taken_over: false,
+                retried: false,
                 item: None,
                 freeze: Vec::new(),
             },
@@ -2283,6 +2284,7 @@ impl Setup {
                 failure: None,
                 workflow_ends: false,
                 taken_over: false,
+                retried: false,
                 item: None,
                 freeze: Vec::new(),
             },
@@ -5649,4 +5651,571 @@ async fn an_interactive_item_whose_terminal_cannot_start_fails_the_step_and_leav
     assert_eq!(item_row(&detail, "implement", "t2")["session"], Value::Null);
     assert_eq!(row(&detail, "review")["status"], "pending");
     assert_eq!(setup.terminal_count().await, 0);
+}
+
+// --- Retry (ticket #131, spec #123): a failed step or item runs again in a new session.
+
+impl Setup {
+    /// `POST /api/workflows/{id}/steps/{step}/retry`.
+    async fn retry(&self, id: i64, step: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/retry"),
+            None,
+        )
+        .await
+    }
+
+    /// A marker that makes a fake fail, once its session is written, until
+    /// the returned file exists, and that file: a test creates it before
+    /// the Retry that must succeed where the first run failed.
+    fn fail_until(&self, name: &str) -> (String, PathBuf) {
+        let dir = self.repo.parent().unwrap().join("gates");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        (format!("FAKE_FAIL_UNTIL={}", path.display()), path)
+    }
+
+    /// Puts the interactive oh-my-pi fake back where a test removed it.
+    fn restore_omp_tui(&self) {
+        let root = std::fs::canonicalize(self.db_path.parent().unwrap()).unwrap();
+        let home = root.join("home");
+        write_fake(
+            &root.join("bin"),
+            "omp-tui",
+            "fake-omp-tui.sh",
+            (
+                &home.join(".omp/agent/sessions"),
+                &home.join(".omp/agent/terminal-sessions"),
+                &root.join("pids"),
+            ),
+        );
+    }
+}
+
+/// The earlier sessions of a row, as `(session id, replaced_by, failure)`.
+fn earlier_of(row: &Value) -> Vec<(String, String, Option<String>)> {
+    row["earlier_sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no earlier sessions in {row:#}"))
+        .iter()
+        .map(|earlier| {
+            (
+                earlier["session"]["session_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                earlier["replaced_by"].as_str().unwrap().to_string(),
+                earlier["failure"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_one_and_revives_the_workflow()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let (marker, release) = setup.fail_until("draft");
+        // `draft` writes its session then exits non-zero until released; its
+        // Workflow is over (`last` can never start), so the engine no longer
+        // holds it.
+        let id = setup
+            .run(&[
+                step_with(
+                    "draft",
+                    source,
+                    &format!("{marker} FAKE_SLEEP Write."),
+                    "permissions: edits",
+                ),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let failed = setup.finished(id).await;
+        assert_eq!(failed["status"], "failed", "{source}: {failed:#}");
+        assert!(failed["ended_at"].is_string(), "{source}");
+        let draft = row(&failed, "draft");
+        assert_eq!(draft["failure"], "exit code 3", "{source}");
+        assert_eq!(draft["can_retry"], true, "{source}");
+        assert_eq!(row(&failed, "last")["can_retry"], false, "{source}");
+        let first = session_id(&failed, "draft");
+        std::fs::write(&release, "").unwrap();
+        let mut events = setup.events().await;
+
+        let (status, body) = setup.retry(id, "draft").await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        assert_eq!(
+            next_workflow_change(&mut events).await,
+            json!({ "workflow_id": id, "project_id": setup.project_id }),
+            "{source}"
+        );
+        // One write: the Workflow is running again with no end date, the step
+        // is cleared of its failure and end date, the failed session is an
+        // earlier one (with its failure).
+        let running = setup
+            .wait_for(id, "draft to run again", |detail| {
+                row(detail, "draft")["status"] == "running"
+            })
+            .await;
+        assert_eq!(running["status"], "running", "{source}: {running:#}");
+        assert_eq!(running["ended_at"], Value::Null, "{source}");
+        let draft = row(&running, "draft");
+        assert_eq!(draft["failure"], Value::Null, "{source}");
+        assert_eq!(draft["ended_at"], Value::Null, "{source}");
+        assert_eq!(draft["can_retry"], false, "{source}");
+        assert_eq!(
+            earlier_of(draft),
+            [(
+                first.clone(),
+                "retry".to_string(),
+                Some("exit code 3".to_string())
+            )],
+            "{source}"
+        );
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert!(detail["ended_at"].is_string(), "{source}");
+        let draft = row(&detail, "draft");
+        let second = session_id(&detail, "draft");
+        assert_ne!(second, first, "{source}");
+        assert_eq!(draft["status"], "done", "{source}");
+        assert_eq!(draft["failure"], Value::Null, "{source}");
+        let earlier = &draft["earlier_sessions"][0];
+        assert_eq!(
+            earlier["session"],
+            json!({ "source": source, "session_id": first }),
+            "{source}"
+        );
+        assert!(
+            at(&earlier["replaced_at"]) >= at(&earlier["started_at"]),
+            "{source}"
+        );
+        // A new session built from the step's prompt, never a resume.
+        let text = deliverable(&detail, "draft");
+        assert!(
+            text.contains("prompt:\nFAKE_FAIL_UNTIL="),
+            "{source}: {text}"
+        );
+        assert!(text.contains("Write."), "{source}: {text}");
+        assert!(!text.contains("--resume"), "{source}: {text}");
+        if source == "claude-code" {
+            assert!(
+                text.contains(&format!("--session-id {second}")),
+                "{source}: {text}"
+            );
+        }
+        assert!(
+            deliverable(&detail, "last").contains("### draft"),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn retry_whose_program_has_gone_fails_the_step_again_with_the_reason_and_ends_the_workflow_again()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", "FAKE_EXIT_LATE Write.", ""),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    let first = session_id(&failed, "draft");
+    std::fs::remove_file(setup.db_path.parent().unwrap().join("bin/omp")).unwrap();
+
+    let (status, body) = setup.retry(id, "draft").await;
+
+    // As at launch: the step fails again with the reason, it does not 422.
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "draft to fail again", |detail| {
+            row(detail, "draft")["failure"]
+                .as_str()
+                .is_some_and(|failure| failure.contains("not found"))
+        })
+        .await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert!(detail["ended_at"].is_string(), "{detail:#}");
+    assert!(at(&detail["ended_at"]) >= at(&failed["ended_at"]));
+    let draft = row(&detail, "draft");
+    assert_eq!(draft["status"], "failed");
+    assert_eq!(draft["session"], Value::Null);
+    assert!(draft["ended_at"].is_string());
+    assert_eq!(draft["can_retry"], true);
+    assert_eq!(
+        earlier_of(draft),
+        [(first, "retry".to_string(), Some("exit code 3".to_string()))]
+    );
+    assert_eq!(row(&detail, "last")["status"], "pending");
+}
+
+#[tokio::test]
+async fn retry_of_an_interactive_step_whose_terminal_could_not_start_opens_it_and_the_workflow_waits()
+ {
+    let setup = Setup::faked().await;
+    std::fs::remove_file(setup.db_path.parent().unwrap().join("bin/omp-tui")).unwrap();
+    let id = setup
+        .run(&[
+            tui_step("talk", "omp", "Talk it over.", ""),
+            step_with("after", "omp", "do after", "needs: [talk]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    let talk = row(&failed, "talk");
+    assert_eq!(talk["status"], "failed", "{failed:#}");
+    assert!(talk["failure"].as_str().unwrap().contains("not found"));
+    assert_eq!(talk["can_retry"], true);
+    setup.restore_omp_tui();
+
+    let (status, body) = setup.retry(id, "talk").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    assert_eq!(detail["ended_at"], Value::Null);
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["waiting_for"], "user");
+    assert_eq!(talk["failure"], Value::Null);
+    assert_eq!(talk["ended_at"], Value::Null);
+    assert_eq!(talk["terminal"]["state"], "running");
+    // The failed run had no session: nothing became an earlier session.
+    assert_eq!(earlier_of(talk), []);
+    // The Terminal runs the step's prompt, and ending it starts `after`.
+    let terminal = terminal_id(&detail, "talk");
+    setup.type_line(&terminal, "reply the talk is over");
+    setup.session_file_holds("the talk is over").await;
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn retry_of_a_failed_item_runs_it_again_in_a_new_session_keeps_the_done_items_and_goes_on_with_the_next()
+ {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.fail_until("t2");
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], &format!("do t2 {marker}")),
+        ("t3", &[], "do t3"),
+    ]);
+    let id = setup.run_items(&block, "").await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    assert_eq!(
+        item_statuses(&failed, "implement"),
+        ["done", "failed", "pending"]
+    );
+    assert_eq!(row(&failed, "implement")["can_retry"], true);
+    let done_before = item_row(&failed, "implement", "t1").clone();
+    let first = item_row(&failed, "implement", "t2")["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry(id, "implement").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
+    // The done item is untouched: same session, deliverable and dates.
+    assert_eq!(item_row(&detail, "implement", "t1"), &done_before);
+    let retried = item_row(&detail, "implement", "t2");
+    let second = retried["session"]["session_id"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(retried["failure"], Value::Null);
+    assert_eq!(
+        earlier_of(retried),
+        [(first, "retry".to_string(), Some("exit code 3".to_string()))]
+    );
+    assert!(retried["deliverable"].as_str().unwrap().contains("do t2"));
+    assert_eq!(earlier_of(item_row(&detail, "implement", "t3")), []);
+    // The step itself holds no earlier session: its items do.
+    assert_eq!(earlier_of(row(&detail, "implement")), []);
+    assert_eq!(row(&detail, "implement")["failure"], Value::Null);
+    let review = deliverable(&detail, "review");
+    for item in ["t1", "t2", "t3"] {
+        assert!(review.contains(&format!("#### {item}")), "{review}");
+    }
+}
+
+#[tokio::test]
+async fn retry_works_while_another_branch_still_runs_and_the_workflow_never_ends_meanwhile() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.fail_until("draft");
+    // `hang` keeps the Workflow in progress, so the engine holds it.
+    let id = setup
+        .run(&[
+            step_with("draft", "omp", &format!("{marker} Write."), ""),
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ])
+        .await;
+    let detail = setup
+        .wait_for(id, "draft to fail and hang to run", |detail| {
+            row(detail, "draft")["status"] == "failed" && row(detail, "hang")["status"] == "running"
+        })
+        .await;
+    assert_eq!(detail["ended_at"], Value::Null);
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry(id, "draft").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "draft and last to finish", |detail| {
+            row(detail, "last")["status"] == "done"
+        })
+        .await;
+    assert_eq!(row(&detail, "draft")["status"], "done", "{detail:#}");
+    assert_eq!(row(&detail, "hang")["status"], "running");
+    assert_eq!(detail["status"], "running");
+    assert_eq!(detail["ended_at"], Value::Null);
+    assert_eq!(earlier_of(row(&detail, "draft")).len(), 1);
+    // The other branch was not touched: Stop still kills it.
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.stopped(id).await;
+    assert_eq!(row(&detail, "hang")["status"], "stopped");
+}
+
+#[tokio::test]
+async fn retry_answers_409_when_the_step_is_not_failed_or_the_workflow_is_stopped_and_changes_nothing()
+ {
+    let setup = Setup::faked().await;
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    let pending = setup
+        .run(&[
+            step_with("first", "omp", "FAKE_EXIT_3 do it", ""),
+            step_with("second", "omp", "do it", "needs: [first]"),
+        ])
+        .await;
+    let gate = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    let interactive = setup.run(&[tui_step("talk", "omp", "Talk.", "")]).await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let gated_items = setup.run_items_with(&block, "", "gate: true").await;
+    let running_and_failed = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("late", "omp", "FAKE_EXIT_LATE do it", ""),
+        ])
+        .await;
+    let stopped = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("late", "omp", "FAKE_EXIT_LATE do it", ""),
+        ])
+        .await;
+    for id in [done, pending] {
+        setup.finished(id).await;
+    }
+    setup.waiting(gate, "draft").await;
+    setup.waiting_with_terminal(interactive, "talk").await;
+    setup.waiting(gated_items, "implement").await;
+    for id in [running_and_failed, stopped] {
+        setup
+            .wait_for(id, "hang to run and late to fail", |detail| {
+                row(detail, "hang")["status"] == "running"
+                    && row(detail, "late")["status"] == "failed"
+            })
+            .await;
+    }
+    let (status, body) = setup.stop(stopped).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped_detail = setup.stopped(stopped).await;
+    // The pure rule: only a failed step of a Workflow with no stop reason.
+    assert_eq!(row(&stopped_detail, "late")["can_retry"], false);
+    let running_detail = setup.detail(running_and_failed).await;
+    assert_eq!(row(&running_detail, "late")["can_retry"], true);
+    assert_eq!(row(&running_detail, "hang")["can_retry"], false);
+
+    let cases = [
+        (done, "only", "done"),
+        (pending, "second", "pending"),
+        (gate, "draft", "waiting"),
+        (interactive, "talk", "waiting"),
+        (gated_items, "implement", "waiting"),
+        (running_and_failed, "hang", "running"),
+        (stopped, "late", "resume the workflow first"),
+    ];
+    let terminals_before = setup.terminal_count().await;
+    for (id, step, reason) in cases {
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.retry(id, step).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{step} of {id}: {body}");
+        assert!(body.contains(reason), "{step} of {id}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{step} of {id}");
+        assert_eq!(setup.terminal_count().await, terminals_before, "{step}");
+    }
+}
+
+#[tokio::test]
+async fn retry_answers_422_for_a_directory_or_a_skill_that_is_gone_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    setup.write_skill("grilling");
+    setup.write_skill("review");
+    let (marker, release) = setup.fail_until("draft");
+    // `spec` is done, `draft` fails, `last` is pending.
+    let id = setup
+        .run(&[
+            step_with("spec", "omp", "Write.", "skills: [grilling]"),
+            step_with(
+                "draft",
+                "omp",
+                &format!("{marker} Write."),
+                "needs: [spec]\nskills: [tdd]",
+            ),
+            step_with("last", "omp", "Finish.", "needs: [draft]\nskills: [review]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    std::fs::write(&release, "").unwrap();
+    let skills = setup.repo.join(".agents/skills");
+
+    // The directory first.
+    let hidden = setup.repo.with_file_name("repo-away");
+    std::fs::rename(&setup.repo, &hidden).unwrap();
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("does not exist"), "{body}");
+    std::fs::rename(&hidden, &setup.repo).unwrap();
+    assert_eq!(setup.detail(id).await, failed);
+
+    // A skill of a pending step is gone: `last` could not start.
+    std::fs::remove_dir_all(skills.join("review")).unwrap();
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("review"), "{body}");
+    assert_eq!(setup.detail(id).await, failed);
+
+    // A skill of the retried step is gone: its new session needs it.
+    setup.write_skill("review");
+    std::fs::remove_dir_all(skills.join("tdd")).unwrap();
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("draft") && body.contains("tdd"), "{body}");
+    assert_eq!(setup.detail(id).await, failed);
+
+    // The skill of a done step is never needed again.
+    setup.write_skill("tdd");
+    std::fs::remove_dir_all(skills.join("grilling")).unwrap();
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    // The pending step started with the skill resolved at the Retry.
+    let last = deliverable(&detail, "last");
+    assert!(last.contains("`.agents/skills/review/SKILL.md`"), "{last}");
+}
+
+#[tokio::test]
+async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_nothing() {
+    // A Workflow an earlier `serve` ran on both Sources, failed; this one
+    // indexes oh-my-pi only.
+    let seed = |conn: &mut rusqlite::Connection, project_id: i64, failed_source: &str| {
+        use vibetrace_core::execution::StepStatus;
+        let steps = [
+            step_with("draft", failed_source, "do draft", ""),
+            step_with("last", "claude-code", "do last", "needs: [draft]"),
+        ];
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        let id = archive::create_workflow(
+            conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "flow".to_string(),
+                template_text: template_of(&steps),
+                name: failed_source.to_string(),
+                cwd: "/tmp".to_string(),
+                steps: [(failed_source, "draft"), ("claude-code", "last")]
+                    .iter()
+                    .map(|(source, step_id)| archive::NewWorkflowStep {
+                        step_id: step_id.to_string(),
+                        source: source.to_string(),
+                    })
+                    .collect(),
+            },
+            now,
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: "draft".to_string(),
+                status: StepStatus::Failed,
+                session_id: None,
+                deliverable: None,
+                failure: Some("exit code 3".to_string()),
+                workflow_ends: true,
+                taken_over: false,
+                retried: false,
+                item: None,
+                freeze: Vec::new(),
+            },
+            now,
+        )
+        .unwrap();
+        id
+    };
+    let mut ids = Vec::new();
+    let setup = Setup::start(true, true, &[Source::Omp], |conn, project_id| {
+        ids.push(seed(conn, project_id, "omp"));
+        ids.push(seed(conn, project_id, "claude-code"));
+    })
+    .await;
+    let [pending_source, retried_source] = ids[..] else {
+        panic!("two Workflows were seeded");
+    };
+
+    for (id, named) in [
+        (pending_source, "claude-code (steps last)"),
+        (retried_source, "claude-code (steps draft, last)"),
+    ] {
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.retry(id, "draft").await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains(named), "{body}");
+        assert_eq!(setup.detail(id).await, before);
+    }
+}
+
+#[tokio::test]
+async fn retry_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")])
+        .await;
+    setup.finished(id).await;
+
+    for (workflow, step) in [("9999", "only"), ("abc", "only"), ("-1", "only")] {
+        let (status, body) = setup
+            .send(
+                "POST",
+                &format!("/api/workflows/{workflow}/steps/{step}/retry"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{workflow}: {body}");
+    }
+    let (status, body) = setup.retry(id, "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

@@ -162,8 +162,22 @@ milestones and their status: `docs/roadmap.md`.
   one opens one step Terminal per item (linked to the item), ended with
   "Step done", and Reopen terminal and Take over act on the current item
   (a failed item taken over, then ended with "Step done", lets the
-  remaining items run on their own). Retry and Resume come in later
-  tickets of spec #123.
+  remaining items run on their own). `POST /api/workflows/{id}/steps/{step_id}/retry`
+  runs a `failed` step again (for a repeated step, its failed item, the done
+  items kept) in a new session built from its prompt, never a resume: the
+  failed session becomes an earlier session of the step or item
+  (`replaced_by: "retry"`, its failure kept with it), the step is cleared of
+  its failure and end date, and a failed Workflow, which a reload from the
+  Archive brings back like Takeover's, is running again with no end date;
+  other branches may still be running. `204` once it runs again or waits in
+  its Terminal (a program missing from `PATH` fails it again, as at launch);
+  `409` with a message when the step (item) is not `failed` or the Workflow
+  is stopped ("resume the workflow first"); `422` naming a directory that is
+  gone, a Source `serve` does not index (for the step or a pending one) or a
+  skill that is gone (those of the step and of the pending steps are
+  resolved again from the project's root); `404` as for approve; `500` when
+  the Archive cannot be read. Every refusal changes nothing. Resume comes in
+  a later ticket of spec #123.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints

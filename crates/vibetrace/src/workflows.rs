@@ -81,8 +81,8 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, ItemDeliverable, PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal,
-    WaitingFor, WorkflowStatus,
+    self, ItemDeliverable, PreviousDeliverable, RetryRefusal, StepStatus, StopReason,
+    TakeoverRefusal, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
@@ -260,6 +260,24 @@ pub enum TakeoverOutcome {
     Failed(LaunchError),
 }
 
+/// What retrying a failed step (or item) did.
+#[derive(Debug)]
+pub enum RetryOutcome {
+    /// The step (for a repeated step, its failed item) was started again in
+    /// a new session, or opened in its Terminal. It may have failed at once
+    /// (a program missing from `PATH`, as at launch): its row says so.
+    Started,
+    /// The step cannot be retried: why (not failed, Workflow stopped).
+    /// Nothing changed.
+    Refused(String),
+    /// The Workflow's directory is gone, a Source of the steps that may
+    /// start is not indexed by this `serve`, or a skill is gone: the
+    /// message names it. Nothing changed.
+    CannotStart(String),
+    /// The Archive could not be read: why. Nothing changed.
+    Failed(String),
+}
+
 enum Request {
     Launch {
         launch: LaunchWorkflow,
@@ -336,6 +354,14 @@ enum Request {
         workflow_id: i64,
         step_id: String,
         reply: oneshot::Sender<TakeoverOutcome>,
+    },
+    /// From the API: the user retries a failed step or item. `indexed` is
+    /// what this `serve` indexes (its `--source`).
+    Retry {
+        workflow_id: i64,
+        step_id: String,
+        indexed: Vec<Source>,
+        reply: oneshot::Sender<RetryOutcome>,
     },
 }
 
@@ -509,6 +535,30 @@ impl Workflows {
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
+
+    /// Retries the `failed` step `step_id` (for a repeated step, its failed
+    /// item): its current session becomes an earlier one and it runs again
+    /// in a new session built from its prompt, never a resume. A Workflow
+    /// the engine no longer holds (failed) is loaded back from the Archive
+    /// first. `indexed` is what this `serve` indexes: a Source of the steps
+    /// that may start must be among them.
+    pub async fn retry(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        indexed: Vec<Source>,
+    ) -> Result<RetryOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Retry {
+                workflow_id,
+                step_id: step_id.to_string(),
+                indexed,
+                reply,
+            })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
 }
 
 fn manager_gone() -> anyhow::Error {
@@ -581,6 +631,9 @@ struct ActiveWorkflow {
     ending: HashSet<Unit>,
     /// The steps and items the user took over.
     taken_over: HashSet<Unit>,
+    /// The steps and items the user is retrying: the next write of each is
+    /// the Retry's (see [`archive::StepUpdate::retried`]).
+    retrying: HashSet<Unit>,
 }
 
 impl ActiveWorkflow {
@@ -751,6 +804,14 @@ impl Manager {
                 } => {
                     let _ = reply.send(self.takeover(workflow_id, &step_id));
                 }
+                Request::Retry {
+                    workflow_id,
+                    step_id,
+                    indexed,
+                    reply,
+                } => {
+                    let _ = reply.send(self.retry(workflow_id, &step_id, &indexed));
+                }
             }
         }
     }
@@ -841,6 +902,7 @@ impl Manager {
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
                 taken_over: HashSet::new(),
+                retrying: HashSet::new(),
             },
         );
         self.start_ready_steps(workflow_id);
@@ -1517,16 +1579,126 @@ impl Manager {
         outcome
     }
 
-    /// The Workflow `workflow_id` as the Archive holds it, through its
-    /// frozen template: its steps' statuses, their items, sessions and
-    /// deliverables, its directory and which steps and items were taken
-    /// over. Its skill paths are not known yet (see
-    /// [`Manager::take_over`]). `Err` is why it cannot be taken over from:
-    /// unknown, stopped, or unreadable.
+    /// The user retries a step. A Workflow the manager does not hold (a
+    /// failed one) is loaded back from the Archive and held while the
+    /// Retry starts; one that is refused leaves nothing behind.
+    fn retry(&mut self, workflow_id: i64, step_id: &str, indexed: &[Source]) -> RetryOutcome {
+        let held = self.active.contains_key(&workflow_id);
+        if !held {
+            match self.load_for_retry(workflow_id) {
+                Ok(active) => {
+                    self.active.insert(workflow_id, active);
+                }
+                Err(outcome) => return outcome,
+            }
+        }
+        let outcome = self.retry_held(workflow_id, step_id, indexed);
+        if !held && !matches!(outcome, RetryOutcome::Started) {
+            self.active.remove(&workflow_id);
+        }
+        outcome
+    }
+
+    /// The Workflow `workflow_id` as the Archive holds it, for a Retry.
+    /// `Err` is why it cannot be retried from: unknown, stopped, or
+    /// unreadable.
+    fn load_for_retry(
+        &self,
+        workflow_id: i64,
+    ) -> std::result::Result<ActiveWorkflow, RetryOutcome> {
+        let unreadable = |err: anyhow::Error| RetryOutcome::Failed(format!("{err:#}"));
+        let stored = self
+            .read_stored(workflow_id)
+            .map_err(unreadable)?
+            .ok_or_else(|| RetryOutcome::Refused("unknown workflow".to_string()))?;
+        if stored.stop_reason.is_some() {
+            return Err(RetryOutcome::Refused(retry_refusal_message(
+                RetryRefusal::Stopped,
+            )));
+        }
+        Manager::active_from(&stored).map_err(unreadable)
+    }
+
+    /// Retries step `step_id` of the Workflow the manager holds (for a
+    /// repeated step, its failed item). The checks come first and change
+    /// nothing: the pure rule ([`execution::retry_refusal`]; a Workflow the
+    /// manager holds has no stop reason), the Workflow's directory, every
+    /// Source of the steps that may start (this one and the `pending`
+    /// ones, or with items left to run) among `indexed`, and their skills,
+    /// resolved again from the project's root. Then the step or item is
+    /// started as at launch: its next write is the Retry's (the failed
+    /// session becomes an earlier one, the failure and end date are
+    /// cleared), whether it runs, waits in its Terminal or fails again at
+    /// once.
+    fn retry_held(&mut self, workflow_id: i64, step_id: &str, indexed: &[Source]) -> RetryOutcome {
+        let active = &self.active[&workflow_id];
+        let Some(index) = active.index_of(step_id) else {
+            return RetryOutcome::Refused("unknown step".to_string());
+        };
+        let status = active.statuses[index];
+        if let Some(refusal) = execution::retry_refusal(status, None) {
+            return RetryOutcome::Refused(retry_refusal_message(refusal));
+        }
+        let Some(unit) = active.current_unit(step_id) else {
+            return RetryOutcome::Refused(retry_refusal_message(RetryRefusal::Status(status)));
+        };
+        if !active.cwd.is_dir() {
+            return RetryOutcome::CannotStart(format!(
+                "directory {} does not exist",
+                active.cwd.display()
+            ));
+        }
+        let to_start: Vec<Step> = active
+            .steps
+            .iter()
+            .zip(&active.statuses)
+            .filter(|(step, status)| {
+                step.id == step_id
+                    || **status == StepStatus::Pending
+                    || active
+                        .repeated
+                        .get(&step.id)
+                        .is_some_and(|repeated| repeated.statuses.contains(&StepStatus::Pending))
+            })
+            .map(|(step, _)| step.clone())
+            .collect();
+        if let Some(message) = unindexed_steps(&to_start, indexed) {
+            return RetryOutcome::CannotStart(message);
+        }
+        let project_id = active.project_id;
+        let root = archive::open_read_only(&self.db_path)
+            .and_then(|conn| archive::project_root(&conn, project_id));
+        let root = match root {
+            Ok(Some(root)) => root,
+            Ok(None) => return RetryOutcome::Refused("unknown project".to_string()),
+            Err(err) => return RetryOutcome::Failed(format!("{err:#}")),
+        };
+        let paths = match step_skill_paths(Path::new(&root), &to_start) {
+            Ok(paths) => paths,
+            Err(message) => return RetryOutcome::CannotStart(message),
+        };
+
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("the Workflow is held");
+        active.skill_paths.extend(paths);
+        active.sessions.remove(&unit);
+        active.deliverables.remove(&unit);
+        active.replies.remove(&unit);
+        active.taken_over.remove(&unit);
+        active.retrying.insert(unit.clone());
+        self.start_unit(workflow_id, unit);
+        RetryOutcome::Started
+    }
+
+    /// The Workflow `workflow_id` as the Archive holds it, for a Takeover:
+    /// see [`Manager::active_from`]. `Err` is why it cannot be taken over
+    /// from: unknown, stopped, or unreadable.
     fn reload(&self, workflow_id: i64) -> std::result::Result<ActiveWorkflow, TakeoverOutcome> {
         let unreadable = |err: anyhow::Error| TakeoverOutcome::Failed(LaunchError::Failed(err));
-        let stored = archive::open_read_only(&self.db_path)
-            .and_then(|conn| archive::read_workflow(&conn, workflow_id))
+        let stored = self
+            .read_stored(workflow_id)
             .map_err(unreadable)?
             .ok_or_else(|| TakeoverOutcome::Refused("unknown workflow".to_string()))?;
         if stored.stop_reason.is_some() {
@@ -1534,7 +1706,23 @@ impl Manager {
                 TakeoverRefusal::Stopped,
             )));
         }
-        let view = view(&stored).map_err(unreadable)?;
+        Manager::active_from(&stored).map_err(unreadable)
+    }
+
+    /// The Workflow `workflow_id` as the Archive holds it; `None` when it
+    /// is unknown.
+    fn read_stored(&self, workflow_id: i64) -> Result<Option<StoredWorkflow>> {
+        let conn = archive::open_read_only(&self.db_path)?;
+        archive::read_workflow(&conn, workflow_id)
+    }
+
+    /// A stored Workflow as the manager holds one, through its frozen
+    /// template: its steps' statuses, their items, sessions and
+    /// deliverables, its directory and which steps and items were taken
+    /// over. Its skill paths are not known yet (see
+    /// [`Manager::take_over`], [`Manager::retry_held`]).
+    fn active_from(stored: &StoredWorkflow) -> Result<ActiveWorkflow> {
+        let view = view(stored)?;
         let mut active = ActiveWorkflow {
             project_id: stored.project_id,
             name: stored.name.clone(),
@@ -1550,6 +1738,7 @@ impl Manager {
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
             ending: HashSet::new(),
+            retrying: HashSet::new(),
         };
         for (step, row) in &view.steps {
             let unit = Unit::step(&step.id);
@@ -1798,6 +1987,7 @@ impl Manager {
         if change.taken_over {
             active.taken_over.insert(unit.clone());
         }
+        let retried = active.retrying.remove(unit);
         let mut item_update = None;
         let mut step_deliverable = None;
         match &unit.item_id {
@@ -1839,6 +2029,7 @@ impl Manager {
                     deliverable: change.deliverable.clone(),
                     failure: change.failure.clone(),
                     taken_over: change.taken_over,
+                    retried,
                 });
             }
         }
@@ -1870,6 +2061,7 @@ impl Manager {
             failure: if on_item { None } else { change.failure },
             workflow_ends: over,
             taken_over: !on_item && change.taken_over,
+            retried: retried && !on_item,
             item: item_update,
             freeze: frozen,
         };
@@ -2028,6 +2220,17 @@ fn refusal_message(refusal: TakeoverRefusal) -> String {
             status.as_str()
         ),
         TakeoverRefusal::NoSession => "the step has no session to resume".to_string(),
+    }
+}
+
+/// The message of a Retry refused by the pure rule.
+fn retry_refusal_message(refusal: RetryRefusal) -> String {
+    match refusal {
+        RetryRefusal::Stopped => "the workflow is stopped: resume the workflow first".to_string(),
+        RetryRefusal::Status(status) => format!(
+            "the step is {}: only a failed step can be retried",
+            status.as_str()
+        ),
     }
 }
 

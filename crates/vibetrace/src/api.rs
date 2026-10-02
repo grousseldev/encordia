@@ -143,6 +143,10 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/takeover",
             post(takeover_step),
         )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/retry",
+            post(retry_step),
+        )
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -2022,6 +2026,44 @@ async fn takeover_step(
     }
 }
 
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/retry`: the user runs
+/// a `failed` step again (for a repeated step, its failed item, the done
+/// items kept) in a new session built from its prompt, never a resume of
+/// the failed one; the failed session becomes an earlier session of the
+/// step, with its failure. A failed Workflow the engine no longer holds is
+/// loaded back from the Archive and runs again. `204` once the step runs
+/// again, or waits in its Terminal (a program missing from `serve`'s `PATH`
+/// fails it again, as at launch); `409` with a message when the step is
+/// not failed or the Workflow is stopped ("resume the workflow first");
+/// `422` naming a directory that is gone, a Source this `serve` does not
+/// index (for the step or a pending one) or a skill that is gone; `500`
+/// when the Archive cannot be read; `404` for an unknown Workflow or step.
+/// Every refusal changes nothing.
+async fn retry_step(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    let id = match find_step(&state, &workflow_segment, &step_id).await {
+        Ok((id, _)) => id,
+        Err(response) => return *response,
+    };
+    match state
+        .workflows
+        .retry(id, &step_id, state.sources.to_vec())
+        .await
+    {
+        Ok(workflows::RetryOutcome::Started) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::RetryOutcome::Refused(message)) => {
+            (StatusCode::CONFLICT, message).into_response()
+        }
+        Ok(workflows::RetryOutcome::CannotStart(message)) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+        }
+        Ok(workflows::RetryOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
+        Err(err) => internal_error(err),
+    }
+}
+
 /// What both gate routes share: `404` for a Workflow or step the Archive
 /// does not know, `400` for a blank refusal comment (`refusal` is
 /// `Some(comment)`), `409` for a step that waits for the user (Approve and
@@ -3630,6 +3672,7 @@ mod tests {
                     failure: None,
                     workflow_ends: false,
                     taken_over: false,
+                    retried: false,
                     item: None,
                     freeze: Vec::new(),
                 },
@@ -4747,7 +4790,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 25] = [
+    const API_ROUTES: [(&str, &str); 26] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4772,6 +4815,7 @@ mod tests {
         ("POST", "/api/workflows/1/steps/some-step/done"),
         ("POST", "/api/workflows/1/steps/some-step/reopen"),
         ("POST", "/api/workflows/1/steps/some-step/takeover"),
+        ("POST", "/api/workflows/1/steps/some-step/retry"),
         ("POST", "/api/workflows/1/stop"),
     ];
 

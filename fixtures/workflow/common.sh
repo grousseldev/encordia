@@ -86,6 +86,17 @@ final_reply() {
   fi
 }
 
+# fails_late: whether a fake that wrote its session exits with code 3: marker
+# FAKE_EXIT_LATE always, FAKE_FAIL_UNTIL=<path> until the file <path> exists
+# (how a test makes a Retry succeed where the first run failed: it creates
+# the file in between).
+fails_late() {
+  has_marker FAKE_EXIT_LATE && return 0
+  gate_file=$(printf '%s %s' "$first_line" "$item_line" |
+    sed -n 's/.*FAKE_FAIL_UNTIL=\([^ ]*\).*/\1/p')
+  [ -n "$gate_file" ] && [ ! -e "$gate_file" ]
+}
+
 # hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
 # which also ignores SIGTERM so only SIGKILL ends it) records its pid as a
 # file named after it in $FAKE_PIDS, then waits for a minute: the tests kill
