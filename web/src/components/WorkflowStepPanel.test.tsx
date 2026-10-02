@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
+import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
@@ -14,6 +15,7 @@ const actions: StepActionsProps = {
   onDone: () => {},
   onReopen: () => {},
   onTakeOver: () => {},
+  onRetry: () => {},
 }
 
 function render(row: WorkflowStepRow, overrides: Partial<StepActionsProps> = {}) {
@@ -27,7 +29,7 @@ function render(row: WorkflowStepRow, overrides: Partial<StepActionsProps> = {})
 /** The labels of the panel's action buttons and links, among the five the
  * ticket names, in the order they appear. */
 function offered(markup: string): string[] {
-  const labels = ['Open terminal', 'Reopen terminal', 'Take over', 'Step done', 'Approve']
+  const labels = ['Open terminal', 'Reopen terminal', 'Retry', 'Take over', 'Step done', 'Approve']
   return labels
     .filter((label) => markup.includes(`>${label}<`))
     .sort((a, b) => markup.indexOf(`>${a}<`) - markup.indexOf(`>${b}<`))
@@ -148,6 +150,13 @@ describe('WorkflowStepPanel', () => {
         { ...waitingUser, taken_over_at: '2026-01-01T10:00:00Z', terminal: running },
         ['Open terminal', 'Step done'],
       ],
+      [
+        'a failed step that can be retried and taken over',
+        { status: 'failed', can_retry: true, can_take_over: true },
+        ['Retry', 'Take over'],
+      ],
+      ['a failed step that can only be retried', { status: 'failed', can_retry: true }, ['Retry']],
+      ['a failed step that cannot be retried', { status: 'failed', can_retry: false }, []],
       ['a running step', { status: 'running' }, []],
       ['a done step', { status: 'done' }, []],
       ['a done step whose Terminal exited but is still there', { status: 'done', terminal: exited }, []],
@@ -155,6 +164,22 @@ describe('WorkflowStepPanel', () => {
 
     it.each(cases)('offers, for %s, the right buttons', (_name, overrides, expected) => {
       expect(offered(render(workflowStepRow(overrides)))).toEqual(expected)
+    })
+
+    it('disables Retry while a request is on its way', () => {
+      const row = workflowStepRow({ status: 'failed', can_retry: true })
+
+      expect(render(row)).not.toMatch(/<button[^>]*disabled=""[^>]*>Retry<\/button>/)
+      expect(render(row, { pending: true })).toMatch(/<button[^>]*disabled=""[^>]*>Retry<\/button>/)
+    })
+
+    it("shows the server's message when a Retry was refused", () => {
+      const markup = render(workflowStepRow({ status: 'failed', can_retry: true }), {
+        error: 'resume the workflow first',
+      })
+
+      expect(markup).toContain('role="alert"')
+      expect(markup).toContain('resume the workflow first')
     })
 
     it('links Open terminal to the step Terminal page', () => {
@@ -211,6 +236,100 @@ describe('WorkflowStepPanel', () => {
       expect(markup).not.toContain('text-red-700')
       expect(markup).not.toContain('>Failure<')
     })
+  })
+})
+
+describe('WorkflowStepPanel, earlier sessions', () => {
+  const earlier = (overrides: Partial<WorkflowEarlierSession> = {}): WorkflowEarlierSession => ({
+    session: { source: 'omp', session_id: 'old-1' },
+    started_at: '2026-01-01T10:00:00Z',
+    replaced_at: '2026-01-01T10:30:00Z',
+    replaced_by: 'retry',
+    failure: null,
+    ...overrides,
+  })
+
+  function renderRow(row: WorkflowStepRow, itemId: string | null = null) {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
+      </MemoryRouter>,
+    )
+  }
+
+  it('lists no earlier sessions of a step that has none', () => {
+    expect(renderRow(workflowStepRow())).not.toContain('Earlier sessions')
+  })
+
+  it('lists the earlier sessions of a step, each linking to its session page, with what replaced it', () => {
+    const markup = renderRow(
+      workflowStepRow({
+        earlier_sessions: [
+          earlier({ session: { source: 'claude-code', session_id: 'old 1' }, replaced_by: 'retry' }),
+          earlier({ session: { source: 'omp', session_id: 'old-2' }, replaced_by: 'resume' }),
+        ],
+      }),
+    )
+
+    expect(markup).toContain('Earlier sessions')
+    expect(markup).toContain('href="/sessions/claude-code/old%201"')
+    expect(markup).toContain('href="/sessions/omp/old-2"')
+    expect(markup).toContain('retry')
+    expect(markup).toContain('resume')
+    expect(markup).toContain(new Date('2026-01-01T10:30:00Z').toLocaleString())
+  })
+
+  it('shows the failure a Retry replaced as plain text, and none for a session without one', () => {
+    const markup = renderRow(
+      workflowStepRow({
+        earlier_sessions: [
+          earlier({ failure: 'exit code 1 <b>x</b>' }),
+          earlier({ session: { source: 'omp', session_id: 'old-2' }, replaced_by: 'resume' }),
+        ],
+      }),
+    )
+
+    expect(markup).toContain('exit code 1 &lt;b&gt;x&lt;/b&gt;')
+    expect(markup).not.toContain('<b>')
+    expect(markup.match(/Failure:/g)).toHaveLength(1)
+  })
+
+  it("lists an item's own earlier sessions, not the step's", () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      current_item: 't2',
+      earlier_sessions: [earlier({ session: { source: 'omp', session_id: 'of-step' } })],
+      items: [
+        workflowItemRow({
+          id: 't1',
+          earlier_sessions: [earlier({ session: { source: 'omp', session_id: 'of-t1' } })],
+        }),
+        workflowItemRow({ id: 't2' }),
+      ],
+    })
+
+    const first = renderRow(row, 't1')
+    expect(first).toContain('href="/sessions/omp/of-t1"')
+    expect(first).not.toContain('of-step')
+    expect(renderRow(row, 't2')).not.toContain('Earlier sessions')
+  })
+
+  it('offers Retry on the failed current item only', () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      status: 'failed',
+      can_retry: true,
+      current_item: 't2',
+      items: [
+        workflowItemRow({ id: 't1', status: 'done' }),
+        workflowItemRow({ id: 't2', status: 'failed', failure: 'exit code 1' }),
+        workflowItemRow({ id: 't3' }),
+      ],
+    })
+
+    expect(renderRow(row, 't2')).toContain('>Retry<')
+    expect(renderRow(row, 't1')).not.toContain('>Retry<')
+    expect(renderRow(row, 't3')).not.toContain('>Retry<')
   })
 })
 

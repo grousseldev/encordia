@@ -1,11 +1,11 @@
 // The actions on a step's Terminal in the Workflow page's panel (milestone
 // 6b, spec #109): which ones the step offers comes from its row alone ("Open
 // terminal" when its Terminal runs, "Reopen terminal" and "Step done" when it
-// waits for the user, "Take over" when the server says it can be). "Step
-// done" comes with the collapsible preview of the session's last Reply, what
-// it would take as the deliverable. The requests and the preview's query
-// belong to the page around it; the server's message for a refusal is shown
-// next to the buttons.
+// waits for the user, "Take over" and "Retry" when the server says they can
+// be, spec #123). "Step done" comes with the collapsible preview of the
+// session's last Reply, what it would take as the deliverable. The requests
+// and the preview's query belong to the page around it; the server's message
+// for a refusal is shown next to the buttons.
 
 import { Link } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
@@ -23,6 +23,7 @@ export interface StepActionsProps {
   onDone: () => void
   onReopen: () => void
   onTakeOver: () => void
+  onRetry: () => void
 }
 
 const BUTTON =
@@ -36,12 +37,13 @@ export function StepActions({
   onDone,
   onReopen,
   onTakeOver,
+  onRetry,
 }: StepActionsProps & { row: WorkflowStepRow }) {
   const waitingForUser = row.waiting_for === 'user'
   // An exited Terminal shows a dead screen: "Reopen terminal" replaces it.
   const running = row.terminal?.state === 'running' ? row.terminal : null
   const reopenable = waitingForUser && running === null
-  if (running === null && !row.can_take_over && !waitingForUser) return null
+  if (running === null && !row.can_take_over && !row.can_retry && !waitingForUser) return null
 
   return (
     <section className="mt-4 border-t border-neutral-200 pt-3">
@@ -61,6 +63,11 @@ export function StepActions({
         {reopenable && (
           <button type="button" disabled={pending} onClick={onReopen} className={BUTTON}>
             Reopen terminal
+          </button>
+        )}
+        {row.can_retry && (
+          <button type="button" disabled={pending} onClick={onRetry} className={BUTTON}>
+            Retry
           </button>
         )}
         {row.can_take_over && (

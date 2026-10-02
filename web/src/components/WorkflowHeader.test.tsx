@@ -5,13 +5,18 @@ import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import { workflowDetail } from '../test-data'
 import { WorkflowHeader, type WorkflowHeaderProps } from './WorkflowHeader'
 
-function render(workflow: WorkflowDetail, stop: Partial<WorkflowHeaderProps['stop']> = {}) {
+function render(
+  workflow: WorkflowDetail,
+  stop: Partial<WorkflowHeaderProps['stop']> = {},
+  resume: Partial<WorkflowHeaderProps['resume']> = {},
+) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <WorkflowHeader
         workflow={workflow}
         projectLabel="my-app"
         stop={{ pending: false, error: null, onStop: () => {}, ...stop }}
+        resume={{ pending: false, error: null, onResume: () => {}, ...resume }}
       />
     </MemoryRouter>,
   )
@@ -94,5 +99,44 @@ describe('WorkflowHeader', () => {
 
     expect(markup).toContain('role="alert"')
     expect(markup).toContain('the workflow is not running')
+  })
+
+  it('offers Resume in place of Stop on a stopped Workflow only', () => {
+    const stopped = render(workflowDetail({ status: 'stopped', stop_reason: 'user' }))
+    expect(stopped).toContain('>Resume<')
+    expect(stopped).not.toContain('>Stop<')
+
+    for (const status of ['running', 'waiting', 'done', 'failed'] as const) {
+      expect(render(workflowDetail({ status })), status).not.toContain('>Resume<')
+    }
+  })
+
+  it('disables Resume while the request is on its way', () => {
+    const stopped = workflowDetail({ status: 'stopped' })
+
+    expect(render(stopped)).not.toContain('disabled=""')
+    expect(render(stopped, {}, { pending: true })).toMatch(
+      /<button[^>]*disabled=""[^>]*>Resume<\/button>/,
+    )
+  })
+
+  it("shows the server's message when the resume was refused, next to Resume", () => {
+    const markup = render(
+      workflowDetail({ status: 'stopped' }),
+      {},
+      { error: 'the stop is still ending its processes' },
+    )
+
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain('the stop is still ending its processes')
+    expect(markup.indexOf('>Resume<')).toBeLessThan(markup.indexOf('the stop is still ending'))
+  })
+
+  it("does not show a resume refusal on a Workflow that is not stopped, nor a stop refusal on a stopped one", () => {
+    const running = render(workflowDetail({ status: 'running' }), {}, { error: 'not stopped' })
+    expect(running).not.toContain('not stopped')
+
+    const stopped = render(workflowDetail({ status: 'stopped' }), { error: 'already over' })
+    expect(stopped).not.toContain('already over')
   })
 })

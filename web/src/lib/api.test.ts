@@ -15,6 +15,8 @@ import {
   markStepDone,
   reopenStepTerminal,
   resumeTerminal,
+  resumeWorkflow,
+  retryStep,
   setProjectHidden,
   stopWorkflow,
   takeOverStep,
@@ -60,6 +62,8 @@ describe('a 401 from any API call', () => {
     ['fetchWorkflow', () => fetchWorkflow(7)],
     ['launchWorkflow', () => launchWorkflow({ projectId: 12, template: 'feature', cwd: '/x' })],
     ['stopWorkflow', () => stopWorkflow(7)],
+    ['resumeWorkflow', () => resumeWorkflow(7)],
+    ['retryStep', () => retryStep({ workflowId: 7, stepId: 'spec' })],
   ]
 
   it.each(calls)(
@@ -312,6 +316,59 @@ describe('stopWorkflow', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(stopWorkflow(7)).rejects.toThrow('500')
+  })
+})
+
+describe('resumeWorkflow', () => {
+  it('posts the resume and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await resumeWorkflow(7)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/workflows/7/resume')
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([404, 409, 422])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('the directory is gone', { status }))
+
+    expect(await resumeWorkflow(7)).toEqual({ ok: false, message: 'the directory is gone' })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(resumeWorkflow(7)).rejects.toThrow('500')
+  })
+})
+
+describe('retryStep', () => {
+  it('posts the retry of the step and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await retryStep({ workflowId: 7, stepId: 'spec/1' })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/workflows/7/steps/spec%2F1/retry')
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([404, 409, 422])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('resume the workflow first', { status }))
+
+    expect(await retryStep({ workflowId: 7, stepId: 'spec' })).toEqual({
+      ok: false,
+      message: 'resume the workflow first',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(retryStep({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
   })
 })
 
