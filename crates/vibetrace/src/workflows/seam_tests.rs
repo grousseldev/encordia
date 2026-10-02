@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use tower::ServiceExt;
+use vibetrace_core::source::SourceAdapter;
 
 use crate::api::{self, AppState};
 use crate::terminal::{TerminalConfig, Terminals};
@@ -96,6 +97,84 @@ fn write_fake(
     path.to_str().unwrap().to_string()
 }
 
+/// What indexes the fakes' session files into the Archive. The real
+/// file-system watcher takes a second or so to start on macOS (and its
+/// debounce adds one more per batch), which, over hundreds of tests,
+/// dominates the run: by default a thread asks the writer to re-index the
+/// roots every [`POLL`], the same [`WriterRequest::Batch`] the watcher
+/// sends, without the file-system part. A few tests use the real watcher.
+struct Watch {
+    _debouncer: Option<source_watch::FsDebouncer>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// How often the polling stand-in of the watcher asks for an index.
+const POLL: Duration = Duration::from_millis(100);
+
+impl Watch {
+    /// Watches `adapters`' roots under `home`: the real watcher when
+    /// `real` is set, else the polling stand-in. Returns it with the
+    /// Sources watched, for the writer thread.
+    fn start(
+        real: bool,
+        adapters: &[&'static (dyn SourceAdapter + Sync)],
+        home: &Path,
+        requests: &std::sync::mpsc::Sender<writer::WriterRequest>,
+    ) -> (Watch, Vec<source_watch::WatchedSource>) {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if real {
+            let (debouncer, watched) =
+                source_watch::start_watching(adapters, home, requests.clone()).unwrap();
+            return (
+                Watch {
+                    _debouncer: Some(debouncer),
+                    stop,
+                },
+                watched,
+            );
+        }
+        let watched: Vec<source_watch::WatchedSource> = adapters
+            .iter()
+            .map(|adapter| {
+                let root = adapter.default_root(home);
+                let canonical_root = std::fs::canonicalize(&root).unwrap();
+                source_watch::WatchedSource {
+                    adapter: *adapter,
+                    root,
+                    canonical_root,
+                }
+            })
+            .collect();
+        let roots: Vec<PathBuf> = watched.iter().map(|source| source.root.clone()).collect();
+        let requests = requests.clone();
+        let flag = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                if requests
+                    .send(writer::WriterRequest::Batch(roots.clone()))
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+        (
+            Watch {
+                _debouncer: None,
+                stop,
+            },
+            watched,
+        )
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// A declared project on a fresh repository, its Archive and its router.
 struct Setup {
     _temp: tempfile::TempDir,
@@ -110,7 +189,7 @@ struct Setup {
     /// handled and every Workflow stopped.
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     /// Kept alive: the watch indexes the fakes' session files.
-    _watcher: source_watch::FsDebouncer,
+    _watcher: Watch,
     /// Where hanging fakes record their pids.
     pids: PathBuf,
     /// The handle the router's state holds: tests type into a step
@@ -156,18 +235,54 @@ impl Setup {
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
     ) -> Setup {
-        Setup::start_graced(claude, omp, indexed, seed, Duration::from_millis(300)).await
+        Setup::start_with(
+            claude,
+            omp,
+            indexed,
+            seed,
+            Duration::from_millis(300),
+            false,
+        )
+        .await
+    }
+
+    /// Both Sources are fake programs and the Sources are watched by the
+    /// real file-system watcher ([`source_watch::start_watching`]), as
+    /// `serve` does: what a test of the watch itself needs.
+    async fn faked_watched() -> Setup {
+        Setup::start_with(
+            true,
+            true,
+            Source::value_variants(),
+            |_, _| {},
+            Duration::from_millis(300),
+            true,
+        )
+        .await
     }
 
     /// Like [`Setup::start`], with the grace a Stop gives a process to end
     /// on `SIGTERM` before `SIGKILL`: a test that must hold a Stop open
     /// gives it a grace it never reaches and ends the process itself.
-    async fn start_graced(
+    async fn start_graced(kill_grace: Duration) -> Setup {
+        Setup::start_with(
+            true,
+            true,
+            Source::value_variants(),
+            |_, _| {},
+            kill_grace,
+            false,
+        )
+        .await
+    }
+
+    async fn start_with(
         claude: bool,
         omp: bool,
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
         kill_grace: Duration,
+        real_watch: bool,
     ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
@@ -234,8 +349,7 @@ impl Setup {
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         let (events_tx, _events_rx) = std::sync::mpsc::channel();
         let adapters: Vec<_> = indexed.iter().map(|source| source.adapter()).collect();
-        let (watcher, watched) =
-            source_watch::start_watching(&adapters, &home, request_tx.clone()).unwrap();
+        let (watcher, watched) = Watch::start(real_watch, &adapters, &home, &request_tx);
         writer::spawn(conn, Vec::new(), watched, request_rx, events_tx);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
@@ -1312,7 +1426,7 @@ async fn every_change_of_a_run_sends_a_workflow_change_event() {
 
 #[tokio::test]
 async fn the_deliverable_is_the_final_reply_even_when_the_watch_indexed_an_earlier_one_mid_run() {
-    let setup = Setup::faked().await;
+    let setup = Setup::faked_watched().await;
     let id = setup
         .run(&[
             step_with("omp", "omp", "do it FAKE_DRAFT", ""),
@@ -6321,7 +6435,7 @@ async fn resume_of_a_step_the_stop_killed_runs_it_again_in_a_new_session_and_kee
                 step_with(
                     "work",
                     source,
-                    &format!("{marker} FAKE_SLEEP Do it."),
+                    &format!("{marker} Do it."),
                     "permissions: edits",
                 ),
                 step_with("after", "omp", "Finish.", "needs: [work]"),
@@ -6561,7 +6675,7 @@ async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_current_one
     let (marker, release) = setup.wait_until("t2");
     let block = items_block(&[
         ("t1", &[], "do t1"),
-        ("t2", &[], &format!("do t2 {marker} FAKE_SLEEP")),
+        ("t2", &[], &format!("do t2 {marker}")),
         ("t3", &[], "do t3"),
     ]);
     let id = setup.run_items(&block, "").await;
@@ -7117,14 +7231,7 @@ async fn resume_answers_409_unless_the_workflow_is_stopped_and_changes_nothing()
 async fn resume_answers_409_while_the_stop_is_still_ending_its_processes() {
     // The process ignores SIGTERM and the grace before SIGKILL is out of
     // reach: the Stop ends only when the test kills the process itself.
-    let setup = Setup::start_graced(
-        true,
-        true,
-        Source::value_variants(),
-        |_, _| {},
-        Duration::from_secs(3600),
-    )
-    .await;
+    let setup = Setup::start_graced(Duration::from_secs(3600)).await;
     let id = setup
         .run(&[step_with("stubborn", "omp", "do it FAKE_STUBBORN", "")])
         .await;
