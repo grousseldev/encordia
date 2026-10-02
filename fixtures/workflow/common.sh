@@ -162,20 +162,34 @@ fails_late() {
 }
 
 # hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
-# which also ignores SIGTERM so only SIGKILL ends it; FAKE_WAIT_UNTIL=<path>
-# hangs only until the file <path> exists, how a test makes a run that a Stop
-# killed finish when the Resume runs it again) records its pid as a file named
-# after it in $FAKE_PIDS, then waits for a minute: the tests kill it through
-# its step, and look the pid up to see it gone.
+# which also ignores SIGTERM so only SIGKILL ends it) records its pid as a
+# file named after it in $FAKE_PIDS, then waits for a minute: the tests kill
+# it through its step, and look the pid up to see it gone.
+# FAKE_WAIT_UNTIL=<path> hangs the same way, but only until the file <path>
+# exists, whenever that happens (it is polled, so a test that creates the
+# file after the fake started, or before, releases it either way): how a test
+# makes a run that a Stop killed finish when the Resume runs it again, or
+# looks at a step while it runs and then lets it finish.
 hang_if_asked() {
   marker_value FAKE_WAIT_UNTIL
-  if has_marker FAKE_HANG || has_marker FAKE_STUBBORN ||
-    { [ -n "$marker_val" ] && [ ! -e "$marker_val" ]; }; then
-    has_marker FAKE_STUBBORN && trap '' TERM
-    mkdir -p "$FAKE_PIDS"
-    : >"$FAKE_PIDS/$$"
-    sleep 60
+  wait_path=$marker_val
+  if has_marker FAKE_HANG || has_marker FAKE_STUBBORN; then
+    wait_path=""
+  elif [ -z "$wait_path" ] || [ -e "$wait_path" ]; then
+    return 0
   fi
+  has_marker FAKE_STUBBORN && trap '' TERM
+  mkdir -p "$FAKE_PIDS"
+  : >"$FAKE_PIDS/$$"
+  if [ -z "$wait_path" ]; then
+    sleep 60
+    return 0
+  fi
+  polls=0
+  while [ ! -e "$wait_path" ] && [ "$polls" -lt 1200 ]; do
+    sleep 0.05
+    polls=$((polls + 1))
+  done
 }
 
 # record_pid: an interactive fake records its pid as a file named after it
