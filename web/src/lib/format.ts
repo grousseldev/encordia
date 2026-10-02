@@ -3,6 +3,7 @@
 
 import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
+import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 
 /** `$` + 4 decimals for a recorded cost, `~$` + 4 decimals for an estimate,
  * `$?` when unknown. An agent missing from `agent_costs` counts as unknown. */
@@ -106,9 +107,23 @@ export function workflowPath(workflowId: number): string {
 }
 
 /** The front route of a Workflow's page with the step `stepId` selected
- * (`?step=`). */
-export function workflowStepPath(workflowId: number, stepId: string): string {
-  return `${workflowPath(workflowId)}?step=${encodeURIComponent(stepId)}`
+ * (`?step=`), and its item `itemId` when it is one of a repeated step
+ * (`&item=`, spec #123). */
+export function workflowStepPath(
+  workflowId: number,
+  stepId: string,
+  itemId: string | null = null,
+): string {
+  const path = `${workflowPath(workflowId)}?step=${encodeURIComponent(stepId)}`
+  return itemId === null ? path : `${path}&item=${encodeURIComponent(itemId)}`
+}
+
+/** What names the Workflow, its step and, for an item of a repeated step,
+ * the item, on a session badge, the Terminals list and a Terminal's banner:
+ * "Workflow <name> · step <id>[ · item <item>]". */
+export function workflowLabel(workflow: SessionWorkflow): string {
+  const label = `Workflow ${workflow.name} · step ${workflow.step_id}`
+  return workflow.item_id === null ? label : `${label} · item ${workflow.item_id}`
 }
 
 /** The name the server gives a Workflow launched without one:

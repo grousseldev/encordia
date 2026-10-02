@@ -33,6 +33,15 @@ describe('StepTerminalPanel', () => {
     expect(markup).toContain('href="/workflows/7?step=implement"')
   })
 
+  it('names the item and links to its panel when the Terminal runs an item', () => {
+    const markup = render({
+      workflow: { id: 7, name: 'Release run', step_id: 'implement', item_id: 't42' },
+    })
+
+    expect(markup).toContain('Workflow Release run · step implement · item t42')
+    expect(markup).toContain('href="/workflows/7?step=implement&amp;item=t42"')
+  })
+
   it('escapes a Workflow name that looks like markup', () => {
     const markup = render({ workflow: { id: 7, name: '<b>x</b>', step_id: 's', item_id: null } })
 

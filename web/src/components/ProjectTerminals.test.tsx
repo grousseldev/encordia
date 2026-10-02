@@ -70,4 +70,15 @@ describe('ProjectTerminals, a step Terminal', () => {
     expect(markup).toContain('href="/workflows/7"')
     expect(markup.match(/href="\/workflows\//g)).toHaveLength(1)
   })
+
+  it('names the item of a Terminal that runs one', () => {
+    const markup = render([
+      terminalRow({
+        id: 't1',
+        workflow: { id: 7, name: 'Release run', step_id: 'implement', item_id: 't42' },
+      }),
+    ])
+
+    expect(markup).toContain('Workflow Release run · step implement · item t42')
+  })
 })

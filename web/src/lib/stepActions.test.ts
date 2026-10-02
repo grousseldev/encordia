@@ -16,3 +16,27 @@ describe('stepClickPath', () => {
     expect(stepClickPath(workflowStepRow(overrides))).toBeNull()
   })
 })
+
+describe('stepClickPath, an item of a repeated step', () => {
+  const running = { id: 't1', state: 'running' } as const
+
+  it("goes to the Terminal page of the current item's running Terminal", () => {
+    const row = workflowStepRow({ terminal: running, current_item: 't2' })
+
+    expect(stepClickPath(row, 't2')).toBe('/terminals/t1')
+  })
+
+  it("opens the panel of any other item, whose own Terminal is not the step's running one", () => {
+    const row = workflowStepRow({ terminal: running, current_item: 't2' })
+
+    expect(stepClickPath(row, 't1')).toBeNull()
+    expect(stepClickPath(row, 't3')).toBeNull()
+  })
+
+  it('opens the panel of the current item when its Terminal is not running', () => {
+    expect(
+      stepClickPath(workflowStepRow({ terminal: { id: 't1', state: 'exited' }, current_item: 't2' }), 't2'),
+    ).toBeNull()
+    expect(stepClickPath(workflowStepRow({ terminal: null, current_item: 't2' }), 't2')).toBeNull()
+  })
+})

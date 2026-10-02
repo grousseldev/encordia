@@ -174,10 +174,12 @@ export function openWorkflowFromPath(pathname: string): number | null {
   return match ? Number(match[1]) : null
 }
 
-/** The step selected (`?step=`) on the open Workflow page. */
+/** The step selected (`?step=`) on the open Workflow page, and its item
+ * (`?item=`) when it is one of a repeated step. */
 export interface OpenStep {
   workflowId: number
   stepId: string
+  itemId?: string | null
 }
 
 /** The selected step of the open Workflow page, from a route pathname and
@@ -185,7 +187,8 @@ export interface OpenStep {
 export function openStepFromPath(pathname: string, search: string): OpenStep | null {
   const workflowId = openWorkflowFromPath(pathname)
   const stepId = new URLSearchParams(search).get('step')
-  return workflowId === null || stepId === null ? null : { workflowId, stepId }
+  const itemId = new URLSearchParams(search).get('item')
+  return workflowId === null || stepId === null ? null : { workflowId, stepId, itemId }
 }
 
 /**
@@ -214,7 +217,11 @@ export function openSessionOnScreen(
 function stepSession(queryClient: QueryClient, openStep: OpenStep): OpenSession | null {
   const cached = queryClient.getQueryData<WorkflowResult>(workflowKeys.detail(openStep.workflowId))
   if (!cached?.found) return null
-  const session = cached.workflow.steps.find((row) => row.step.id === openStep.stepId)?.session
+  const row = cached.workflow.steps.find((candidate) => candidate.step.id === openStep.stepId)
+  const session =
+    openStep.itemId == null
+      ? row?.session
+      : row?.items?.find((item) => item.id === openStep.itemId)?.session
   return session ? { source: session.source, sessionId: session.session_id } : null
 }
 

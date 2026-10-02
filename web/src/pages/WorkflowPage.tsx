@@ -1,8 +1,9 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
 // header (with its Stop button), then the frozen template's step graph with
-// each step's status and a side panel for the step `?step=<id>` selects,
-// where a step waiting for its gate is approved or refused and a step with a
-// Terminal is opened, reopened, taken over or ended (spec #109). An unknown or malformed
+// each step's status and a side panel for the step `?step=<id>` selects (or
+// the item `?item=<item>` of a repeated step, spec #123), where a step
+// waiting for its gate is approved or refused and a step with a Terminal is
+// opened, reopened, taken over or ended (spec #109). An unknown or malformed
 // id shows "workflow not found". Live: `workflow-change` refetches it
 // (`live.ts`).
 
@@ -27,6 +28,7 @@ export function WorkflowPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
+  const selectedItemId = searchParams.get('item')
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
   const workflow = useQuery({
@@ -58,7 +60,7 @@ export function WorkflowPage() {
   })
 
   const selectStep = useCallback(
-    (stepId: string | null) => {
+    (stepId: string | null, itemId: string | null) => {
       resetDecision()
       resetStepActions()
       setSearchParams(
@@ -66,6 +68,8 @@ export function WorkflowPage() {
           const next = new URLSearchParams(current)
           if (stepId === null) next.delete('step')
           else next.set('step', stepId)
+          if (itemId === null) next.delete('item')
+          else next.set('item', itemId)
           return next
         },
         { replace: true },
@@ -108,6 +112,7 @@ export function WorkflowPage() {
         graphKey={`workflow/${detail.id}`}
         steps={detail.steps}
         selectedStepId={selectedStepId}
+        selectedItemId={selectedItemId}
         gate={{
           pending: decide.isPending,
           error: decisionError,

@@ -103,7 +103,11 @@ function StepSection({ terminal, workflow }: { terminal: TerminalRow; workflow: 
   const preview = useLastReply(terminal.source, terminal.current_session)
   const done = useMutation({
     mutationFn: () =>
-      completeStep({ workflowId: workflow.id, stepId: workflow.step_id }, (path) => navigate(path)),
+      completeStep(
+        { workflowId: workflow.id, stepId: workflow.step_id },
+        (path) => navigate(path),
+        workflow.item_id,
+      ),
   })
 
   let error: string | null = null

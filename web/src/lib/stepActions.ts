@@ -7,7 +7,9 @@ import { terminalPath } from './format'
 
 /** The Terminal page to open straight away when the step's Terminal runs
  * (an interactive step's or a Takeover's), else `null`: the click opens the
- * step's panel. */
-export function stepClickPath(row: WorkflowStepRow): string | null {
+ * step's panel. For a click on an item of a repeated step, the step's
+ * Terminal is the current item's: any other item opens its panel. */
+export function stepClickPath(row: WorkflowStepRow, itemId: string | null = null): string | null {
+  if (itemId !== null && row.current_item !== itemId) return null
   return row.terminal?.state === 'running' ? terminalPath(row.terminal.id) : null
 }

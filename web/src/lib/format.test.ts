@@ -9,6 +9,7 @@ import {
   terminalPath,
   formatTokens,
   defaultWorkflowName,
+  workflowLabel,
   workflowPath,
   workflowStepPath,
 } from './format'
@@ -164,6 +165,23 @@ describe('workflowStepPath', () => {
   it('routes to the Workflow page with the step selected, the id percent-encoded', () => {
     expect(workflowStepPath(42, 'implement')).toBe('/workflows/42?step=implement')
     expect(workflowStepPath(42, 'a b&c')).toBe('/workflows/42?step=a%20b%26c')
+  })
+
+  it('selects an item of a repeated step with &item=', () => {
+    expect(workflowStepPath(42, 'implement', 't42')).toBe('/workflows/42?step=implement&item=t42')
+    expect(workflowStepPath(42, 'implement', null)).toBe('/workflows/42?step=implement')
+    expect(workflowStepPath(42, 'a', 'b c&d')).toBe('/workflows/42?step=a&item=b%20c%26d')
+  })
+})
+
+describe('workflowLabel', () => {
+  it('names the Workflow and the step, and the item when the link has one', () => {
+    const link = { id: 7, name: 'Release run', step_id: 'implement', item_id: null }
+
+    expect(workflowLabel(link)).toBe('Workflow Release run · step implement')
+    expect(workflowLabel({ ...link, item_id: 't42' })).toBe(
+      'Workflow Release run · step implement · item t42',
+    )
   })
 })
 

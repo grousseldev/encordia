@@ -55,8 +55,8 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
     <div className={nodeClassName(selected)}>
       <Handle type="target" position={Position.Top} style={{ visibility: 'hidden' }} />
       <div className="flex items-baseline justify-between gap-2">
-        <div className="truncate font-medium" title={id}>
-          {id}
+        <div className="truncate font-medium" title={data.label ?? id}>
+          {data.label ?? id}
         </div>
         {data.status !== undefined && <StatusBadge status={data.status} />}
       </div>
