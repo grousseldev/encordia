@@ -6179,6 +6179,50 @@ async fn the_earlier_session_of_a_retried_step_resumes_while_the_new_one_runs() 
 }
 
 #[tokio::test]
+async fn retry_of_a_step_whose_refusal_failed_drops_its_refused_deliverable_while_it_runs_again() {
+    let setup = Setup::faked().await;
+    // The first run does not hang (its file exists); the Retry hangs until
+    // the test looks at it.
+    let (hang_marker, release) = setup.wait_until("draft");
+    std::fs::write(&release, "").unwrap();
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "omp",
+            &format!("{hang_marker} Write."),
+            "gate: true",
+        )])
+        .await;
+    setup.waiting(id, "draft").await;
+    let (status, body) = setup.refuse(id, "draft", "FAKE_EXIT_3 redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let failed = setup.finished(id).await;
+    assert_eq!(row(&failed, "draft")["status"], "failed", "{failed:#}");
+    // The refused deliverable is still the step's.
+    assert!(row(&failed, "draft")["deliverable"].is_string());
+    std::fs::remove_file(&release).unwrap();
+
+    let (status, body) = setup.retry(id, "draft").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let running = setup
+        .wait_for(id, "draft to run again", |detail| {
+            row(detail, "draft")["status"] == "running"
+        })
+        .await;
+    assert_eq!(row(&running, "draft")["deliverable"], Value::Null);
+    std::fs::write(&release, "").unwrap();
+    let detail = setup
+        .wait_for(id, "the gate of the new run", |detail| {
+            row(detail, "draft")["waiting_for"] == "gate"
+        })
+        .await;
+    assert!(deliverable(&detail, "draft").contains("Write."));
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
 async fn retry_answers_409_when_the_step_is_not_failed_or_the_workflow_is_stopped_and_changes_nothing()
  {
     let setup = Setup::faked().await;
@@ -7117,8 +7161,17 @@ async fn resume_of_a_workflow_stopped_before_schema_v6_runs_its_autonomous_steps
 #[tokio::test]
 async fn resume_of_a_step_a_gate_refusal_was_resuming_runs_it_from_its_prompt() {
     let setup = Setup::faked().await;
+    // The first run does not hang (its file exists); the run again after
+    // the Resume hangs until the test looks at it.
+    let (hang_marker, release) = setup.wait_until("draft");
+    std::fs::write(&release, "").unwrap();
     let id = setup
-        .run(&[step_with("draft", "claude-code", "Write.", "gate: true")])
+        .run(&[step_with(
+            "draft",
+            "claude-code",
+            &format!("{hang_marker} Write."),
+            "gate: true",
+        )])
         .await;
     let first = setup.waiting(id, "draft").await;
     let session = session_id(&first, "draft");
@@ -7128,10 +7181,19 @@ async fn resume_of_a_step_a_gate_refusal_was_resuming_runs_it_from_its_prompt() 
     setup.hanging(1).await;
     let (status, body) = setup.stop(id).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    std::fs::remove_file(&release).unwrap();
 
     let (status, body) = setup.resume(id).await;
 
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // While it runs again, the deliverable of the killed run is gone.
+    let running = setup
+        .wait_for(id, "draft to run again", |detail| {
+            row(detail, "draft")["status"] == "running"
+        })
+        .await;
+    assert_eq!(row(&running, "draft")["deliverable"], Value::Null);
+    std::fs::write(&release, "").unwrap();
     let detail = setup
         .wait_for(id, "the gate of the new run", |detail| {
             row(detail, "draft")["waiting_for"] == "gate"
