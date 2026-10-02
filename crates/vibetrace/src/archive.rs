@@ -1508,7 +1508,14 @@ pub fn update_workflow_step(
             .as_ref()
             .is_some_and(|item| item.taken_over || item.retried);
     if update.retried {
-        replace_current_session(&tx, update.workflow_id, &update.step_id, None, &now)?;
+        replace_current_session(
+            &tx,
+            update.workflow_id,
+            &update.step_id,
+            None,
+            REPLACED_BY_RETRY,
+            &now,
+        )?;
     }
     let changed = tx
         .execute(
@@ -1596,6 +1603,7 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
             update.workflow_id,
             &update.step_id,
             Some(&item.item_id),
+            REPLACED_BY_RETRY,
             now,
         )?;
     }
@@ -1668,22 +1676,33 @@ fn freeze_items(tx: &Transaction, workflow_id: i64, frozen: &ItemsToFreeze) -> R
     Ok(())
 }
 
+/// Why a session was replaced by the user's Retry, as `replaced_by` stores it.
+const REPLACED_BY_RETRY: &str = "retry";
+
+/// Why a session was replaced by the user's Resume, as `replaced_by` stores it.
+const REPLACED_BY_RESUME: &str = "resume";
+
 /// Turns the current session of a step (`item_id` `None`) or of one of its
-/// items into an earlier one, at `now`: replaced by a Retry, with the failure
-/// the step or item holds then (read before the Retry clears it). Nothing
-/// happens when it has no session (it failed before its Source named one).
+/// items into an earlier one, at `now`, replaced by `replaced_by`. A Retry
+/// keeps the failure the step or item holds then (read before the Retry
+/// clears it); a Resume replaces a session that was killed, with no
+/// failure. Nothing happens when it has no session (it failed before its
+/// Source named one).
 fn replace_current_session(
     tx: &Transaction,
     workflow_id: i64,
     step_id: &str,
     item_id: Option<&str>,
+    replaced_by: &str,
     now: &str,
 ) -> Result<()> {
     tx.execute(
         "UPDATE workflow_sessions SET
              replaced_at = ?4,
-             replaced_by = 'retry',
-             failure = CASE WHEN ?3 IS NULL
+             replaced_by = ?5,
+             failure = CASE
+                 WHEN ?5 <> 'retry' THEN NULL
+                 WHEN ?3 IS NULL
                  THEN (SELECT failure FROM workflow_steps
                        WHERE workflow_id = ?1 AND step_id = ?2)
                  ELSE (SELECT failure FROM workflow_items
@@ -1691,7 +1710,7 @@ fn replace_current_session(
              END
          WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3
            AND replaced_at IS NULL",
-        params![workflow_id, step_id, item_id, now],
+        params![workflow_id, step_id, item_id, now, replaced_by],
     )
     .context("keeping the replaced session")?;
     Ok(())
@@ -1835,6 +1854,153 @@ fn stop_in(tx: &Transaction, workflow_id: i64, reason: StopReason, now: &str) ->
         )
         .context("stopping the workflow")?;
     Ok(changed > 0)
+}
+
+/// What the user's Resume of a stopped Workflow writes (spec #123), in one
+/// transaction ([`resume_workflow`]): the stop reason and end date are
+/// cleared, each `stopped` step or current item takes the state its
+/// [`ResumedUnit`] says, each repeated step that was `stopped` takes its
+/// derived status. `workflow_ends` is set when nothing is left that can go
+/// on (every unit failed again at once, nothing else can start): the
+/// Workflow then keeps an end date, `now`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeUpdate {
+    pub workflow_id: i64,
+    pub units: Vec<ResumedUnit>,
+    /// `(step id, status)` of every repeated step whose row was `stopped`.
+    pub repeated: Vec<(String, StepStatus)>,
+    pub workflow_ends: bool,
+}
+
+/// A `stopped` step (`item_id` `None`) or item put back by a Resume. Its
+/// `status` is `waiting` (for its gate, or for the user in a Terminal that
+/// was opened), `running` (it runs again) or `failed` (its process or
+/// Terminal could not start: `failure` says why). `run_again` is set for a
+/// step or item that runs again in a new session: its deliverable is
+/// cleared and its current session becomes an earlier one (`replaced_by`
+/// `resume`); `session_id` is the new session when vibetrace chose it
+/// (Claude Code), else its Source names it later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumedUnit {
+    pub step_id: String,
+    pub item_id: Option<String>,
+    pub status: StepStatus,
+    pub run_again: bool,
+    pub session_id: Option<String>,
+    pub failure: Option<String>,
+}
+
+/// Puts the stopped Workflow `update.workflow_id` back in progress at
+/// `now`, in one transaction. An error when it is not stopped, or when a
+/// unit is not `stopped`. Written by the writer thread only; user data,
+/// like [`create_workflow`].
+pub fn resume_workflow(
+    conn: &mut Connection,
+    update: &ResumeUpdate,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let now = now.to_rfc3339();
+    let tx = conn
+        .transaction()
+        .context("starting the workflow resume transaction")?;
+    let revived = tx
+        .execute(
+            "UPDATE workflows
+             SET stop_reason = NULL, ended_at = CASE WHEN ?2 THEN ?3 ELSE NULL END
+             WHERE id = ?1 AND stop_reason IS NOT NULL",
+            params![update.workflow_id, update.workflow_ends, now],
+        )
+        .context("resuming the workflow")?;
+    if revived == 0 {
+        anyhow::bail!("workflow {} is not stopped", update.workflow_id);
+    }
+    for unit in &update.units {
+        resume_unit(&tx, update.workflow_id, unit, &now)?;
+    }
+    for (step_id, status) in &update.repeated {
+        tx.execute(
+            "UPDATE workflow_steps SET
+                 status = ?3,
+                 stopped_from = NULL,
+                 ended_at = CASE WHEN ?3 = 'failed' THEN ?4 ELSE NULL END
+             WHERE workflow_id = ?1 AND step_id = ?2 AND status = 'stopped'",
+            params![update.workflow_id, step_id, status.as_str(), now],
+        )
+        .context("resuming a repeated step")?;
+    }
+    tx.commit().context("committing the workflow resume")
+}
+
+/// The write of one [`ResumedUnit`] inside the transaction of its Resume.
+fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str) -> Result<()> {
+    if unit.run_again {
+        replace_current_session(
+            tx,
+            workflow_id,
+            &unit.step_id,
+            unit.item_id.as_deref(),
+            REPLACED_BY_RESUME,
+            now,
+        )?;
+    }
+    let failed = unit.status == StepStatus::Failed;
+    let changed = match &unit.item_id {
+        None => tx.execute(
+            "UPDATE workflow_steps SET
+                 status = ?3,
+                 stopped_from = NULL,
+                 ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
+                 deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
+                 failure = COALESCE(?7, failure)
+             WHERE workflow_id = ?1 AND step_id = ?2 AND status = 'stopped'",
+            params![
+                workflow_id,
+                unit.step_id,
+                unit.status.as_str(),
+                failed,
+                now,
+                unit.run_again,
+                unit.failure
+            ],
+        ),
+        Some(item_id) => tx.execute(
+            "UPDATE workflow_items SET
+                 status = ?3,
+                 stopped_from = NULL,
+                 ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
+                 deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
+                 failure = COALESCE(?7, failure)
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?8 AND status = 'stopped'",
+            params![
+                workflow_id,
+                unit.step_id,
+                unit.status.as_str(),
+                failed,
+                now,
+                unit.run_again,
+                unit.failure,
+                item_id
+            ],
+        ),
+    }
+    .context("resuming a workflow step")?;
+    if changed == 0 {
+        anyhow::bail!(
+            "step {} of workflow {workflow_id} is not stopped",
+            unit.step_id
+        );
+    }
+    if let Some(session_id) = &unit.session_id {
+        set_current_session(
+            tx,
+            workflow_id,
+            &unit.step_id,
+            unit.item_id.as_deref(),
+            session_id,
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 /// Test helper: [`record_launched_session`] at a fixed `launched_at`.
@@ -2509,6 +2675,10 @@ mod reads {
         /// When the user took the step over; `None` for a step not taken
         /// over.
         pub taken_over_at: Option<DateTime<Utc>>,
+        /// What the step was doing when its Workflow was stopped; `None`
+        /// for a step that was not stopped, and for one stopped before
+        /// schema v6, which did not say.
+        pub stopped_from: Option<StoppedFrom>,
         /// The sessions the step ran before its current one, oldest first.
         pub earlier_sessions: Vec<StoredEarlierSession>,
         /// The frozen items of a repeated step, in the order of their
@@ -2532,6 +2702,8 @@ mod reads {
         pub started_at: Option<DateTime<Utc>>,
         pub ended_at: Option<DateTime<Utc>>,
         pub taken_over_at: Option<DateTime<Utc>>,
+        /// As [`StoredWorkflowStep::stopped_from`].
+        pub stopped_from: Option<StoppedFrom>,
         pub earlier_sessions: Vec<StoredEarlierSession>,
     }
 
@@ -2651,7 +2823,7 @@ mod reads {
                          WHERE wse.workflow_id = ws.workflow_id AND wse.step_id = ws.step_id
                            AND wse.item_id IS NULL AND wse.replaced_at IS NULL),
                         ws.status, ws.deliverable, ws.failure,
-                        ws.started_at, ws.ended_at, ws.taken_over_at
+                        ws.started_at, ws.ended_at, ws.taken_over_at, ws.stopped_from
                  FROM workflow_steps ws WHERE ws.workflow_id = ?1 ORDER BY ws.rowid",
             )
             .context("preparing the workflow steps read")?;
@@ -2667,6 +2839,7 @@ mod reads {
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             })
             .context("reading the workflow steps")?
@@ -2674,8 +2847,18 @@ mod reads {
             .context("reading a workflow step row")?;
 
         let mut steps = Vec::new();
-        for (step_id, source, session_id, status, deliverable, failure, started, ended, taken) in
-            rows
+        for (
+            step_id,
+            source,
+            session_id,
+            status,
+            deliverable,
+            failure,
+            started,
+            ended,
+            taken,
+            stopped_from,
+        ) in rows
         {
             steps.push(StoredWorkflowStep {
                 status: StepStatus::parse(&status).with_context(|| {
@@ -2689,6 +2872,7 @@ mod reads {
                 started_at: parse_timestamp(started.as_deref())?,
                 ended_at: parse_timestamp(ended.as_deref())?,
                 taken_over_at: parse_timestamp(taken.as_deref())?,
+                stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 earlier_sessions: Vec::new(),
                 items: Vec::new(),
             });
@@ -2715,7 +2899,7 @@ mod reads {
                          WHERE wse.workflow_id = wi.workflow_id AND wse.step_id = wi.step_id
                            AND wse.item_id = wi.item_id AND wse.replaced_at IS NULL),
                         wi.status, wi.deliverable, wi.failure,
-                        wi.started_at, wi.ended_at, wi.taken_over_at
+                        wi.started_at, wi.ended_at, wi.taken_over_at, wi.stopped_from
                  FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
                  ORDER BY wi.position",
             )
@@ -2733,6 +2917,7 @@ mod reads {
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })
             .context("reading the workflow items")?
@@ -2751,6 +2936,7 @@ mod reads {
             started,
             ended,
             taken,
+            stopped_from,
         ) in rows
         {
             items.push(StoredWorkflowItem {
@@ -2776,9 +2962,19 @@ mod reads {
                 started_at: parse_timestamp(started.as_deref())?,
                 ended_at: parse_timestamp(ended.as_deref())?,
                 taken_over_at: parse_timestamp(taken.as_deref())?,
+                stopped_from: parse_stopped_from(stopped_from.as_deref())?,
             });
         }
         Ok(items)
+    }
+
+    /// What a step or item was doing when its Workflow was stopped, as
+    /// the Archive stores it.
+    fn parse_stopped_from(text: Option<&str>) -> Result<Option<StoppedFrom>> {
+        text.map(|text| {
+            StoppedFrom::parse(text).with_context(|| format!("unknown stopped_from {text:?}"))
+        })
+        .transpose()
     }
 
     /// The sessions a step (`item_id` `None`) or an item ran before its
@@ -5833,6 +6029,165 @@ mod tests {
                 ("t3".to_string(), "pending".to_string(), None),
             ]
         );
+    }
+
+    #[test]
+    fn a_stopped_workflow_reads_back_what_each_step_and_item_was_doing() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["spec", "implement", "review"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        for (item, position, status) in [("t1", 0, "running"), ("t2", 1, "pending")] {
+            conn.execute(
+                "INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (?1, 'implement', ?2, ?3, '[]', 'do it', ?4)",
+                params![id, item, position, status],
+            )
+            .unwrap();
+        }
+        update_workflow_step(
+            &mut conn,
+            &step_update(id, "spec", StepStatus::Waiting, Some("s1")),
+            "2026-09-20T09:01:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        stop_workflow(
+            &mut conn,
+            id,
+            StopReason::User,
+            "2026-09-20T09:05:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+
+        let steps = &stored.steps;
+        assert_eq!(steps[0].stopped_from, Some(StoppedFrom::Waiting));
+        assert_eq!(steps[1].stopped_from, None);
+        assert_eq!(steps[2].stopped_from, None);
+        assert_eq!(steps[1].items[0].stopped_from, Some(StoppedFrom::Running));
+        assert_eq!(steps[1].items[1].stopped_from, None);
+    }
+
+    fn stopped_for_resume(conn: &mut Connection) -> i64 {
+        let project = add_project(conn, "/work/app");
+        let id = create_workflow(
+            conn,
+            &new_workflow(project, "run", &["spec", "tickets"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        for (step, status, session) in [
+            ("spec", StepStatus::Running, "killed"),
+            ("tickets", StepStatus::Waiting, "gated"),
+        ] {
+            update_workflow_step(
+                conn,
+                &step_update(id, step, status, Some(session)),
+                "2026-09-20T09:01:00Z".parse().unwrap(),
+            )
+            .unwrap();
+        }
+        stop_workflow(
+            conn,
+            id,
+            StopReason::User,
+            "2026-09-20T09:05:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        id
+    }
+
+    fn resumed(
+        step: &str,
+        status: StepStatus,
+        run_again: bool,
+        session: Option<&str>,
+    ) -> ResumedUnit {
+        ResumedUnit {
+            step_id: step.to_string(),
+            item_id: None,
+            status,
+            run_again,
+            session_id: session.map(str::to_string),
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn a_resume_clears_the_stop_and_puts_each_step_back_in_one_write() {
+        let mut conn = in_memory_archive();
+        let id = stopped_for_resume(&mut conn);
+
+        resume_workflow(
+            &mut conn,
+            &ResumeUpdate {
+                workflow_id: id,
+                units: vec![
+                    resumed("spec", StepStatus::Running, true, Some("fresh")),
+                    resumed("tickets", StepStatus::Waiting, false, None),
+                ],
+                repeated: Vec::new(),
+                workflow_ends: false,
+            },
+            "2026-09-20T09:10:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.stop_reason, None);
+        assert_eq!(stored.ended_at, None);
+        let [spec, tickets] = &stored.steps[..] else {
+            panic!("two steps");
+        };
+        assert_eq!(spec.status, StepStatus::Running);
+        assert_eq!(spec.session_id.as_deref(), Some("fresh"));
+        assert_eq!(spec.ended_at, None);
+        assert_eq!(spec.stopped_from, None);
+        let [earlier] = &spec.earlier_sessions[..] else {
+            panic!("the killed session is kept");
+        };
+        assert_eq!(
+            (earlier.session_id.as_str(), earlier.replaced_by.as_str()),
+            ("killed", "resume")
+        );
+        assert_eq!(earlier.failure, None);
+        assert_eq!(tickets.status, StepStatus::Waiting);
+        assert_eq!(tickets.session_id.as_deref(), Some("gated"));
+        assert!(tickets.earlier_sessions.is_empty());
+        assert_eq!(tickets.ended_at, None);
+    }
+
+    #[test]
+    fn a_resume_that_fails_halfway_or_of_a_workflow_not_stopped_writes_nothing() {
+        let mut conn = in_memory_archive();
+        let id = stopped_for_resume(&mut conn);
+        let before = read_workflow(&conn, id).unwrap().unwrap();
+        let at = "2026-09-20T09:10:00Z".parse().unwrap();
+
+        // The second unit is not `stopped`: the first one's write is undone.
+        let mut update = ResumeUpdate {
+            workflow_id: id,
+            units: vec![
+                resumed("spec", StepStatus::Running, true, Some("fresh")),
+                resumed("unknown", StepStatus::Waiting, false, None),
+            ],
+            repeated: Vec::new(),
+            workflow_ends: false,
+        };
+        assert!(resume_workflow(&mut conn, &update, at).is_err());
+        assert_eq!(read_workflow(&conn, id).unwrap().unwrap(), before);
+
+        // Resumed once, a second Resume finds it not stopped.
+        update.units.truncate(1);
+        resume_workflow(&mut conn, &update, at).unwrap();
+        let after = read_workflow(&conn, id).unwrap().unwrap();
+        assert!(resume_workflow(&mut conn, &update, at).is_err());
+        assert_eq!(read_workflow(&conn, id).unwrap().unwrap(), after);
     }
 
     fn frozen_items() -> Vec<Item> {

@@ -27,6 +27,8 @@
 #   FAKE_HANG       after the session line, record the pid in $FAKE_PIDS and
 #                   wait a minute (hang_if_asked in common.sh)
 #   FAKE_STUBBORN   like FAKE_HANG, ignoring SIGTERM
+#   FAKE_WAIT_UNTIL=<path>
+#                   like FAKE_HANG until the file <path> exists
 #   FAKE_REPLY_FILE=<path>
 #                   the last Reply of a new session is the contents of that
 #                   file, not the echo (how a test writes an items block)

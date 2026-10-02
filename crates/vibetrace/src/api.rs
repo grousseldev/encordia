@@ -147,6 +147,7 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/retry",
             post(retry_step),
         )
+        .route("/api/workflows/{workflow_id}/resume", post(resume_workflow))
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
@@ -2104,6 +2105,22 @@ async fn decide_gate(
     }
 }
 
+/// The id of the Workflow `segment` names, when the Archive has it: `Err`
+/// is the `404` (a malformed id, an unknown Workflow) or the `500`.
+async fn find_workflow(state: &AppState, segment: &str) -> Result<i64, Box<Response>> {
+    let not_found = || Box::new((StatusCode::NOT_FOUND, "unknown workflow").into_response());
+    let Some(id) = parse_workflow_id(segment) else {
+        return Err(not_found());
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let known = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        Ok(archive::read_workflow(&conn, id)?.is_some())
+    })
+    .await?;
+    if known { Ok(id) } else { Err(not_found()) }
+}
+
 /// `POST /api/workflows/{workflow_id}/stop`: the user stops a running or
 /// waiting Workflow: its running steps' processes are killed, its running
 /// and waiting steps are `stopped`, it records reason `user`. `204`;
@@ -2113,25 +2130,49 @@ async fn stop_workflow(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,
 ) -> Response {
-    let Some(id) = parse_workflow_id(&workflow_segment) else {
-        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
-    };
-    let db_path = Arc::clone(&state.db_path);
-    let known = run_blocking(move || {
-        let conn = archive::open_read_only(&db_path)?;
-        Ok(archive::read_workflow(&conn, id)?.is_some())
-    })
-    .await;
-    match known {
-        Ok(true) => {}
-        Ok(false) => return (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+    let id = match find_workflow(&state, &workflow_segment).await {
+        Ok(id) => id,
         Err(response) => return *response,
-    }
+    };
     match state.workflows.stop(id).await {
         Ok(workflows::StopOutcome::Stopped) => StatusCode::NO_CONTENT.into_response(),
         Ok(workflows::StopOutcome::NotRunning) => {
             (StatusCode::CONFLICT, "the workflow is not running").into_response()
         }
+        Err(err) => internal_error(err),
+    }
+}
+
+/// `POST /api/workflows/{workflow_id}/resume`: the user puts a stopped
+/// Workflow (stopped by the user, or because `serve` stopped) back in
+/// progress: each step or item the stop left `stopped` goes back where it
+/// was (waiting for its gate again with its deliverable; run again in a
+/// new session, the killed one kept as an earlier session; waiting for the
+/// user in a Terminal), then the steps whose needs are done start. `204`
+/// once that is recorded (a program missing from `serve`'s `PATH` or a
+/// directory gone then fails its step, as at launch); `409` with a message
+/// when the Workflow is not stopped or its stop is still ending its
+/// processes; `422` naming a directory that is gone, a Source this `serve`
+/// does not index or a skill that is gone, for the steps that may run;
+/// `500` when the Archive cannot be read or written; `404` for an unknown
+/// Workflow. Every refusal changes nothing.
+async fn resume_workflow(
+    State(state): State<AppState>,
+    Path(workflow_segment): Path<String>,
+) -> Response {
+    let id = match find_workflow(&state, &workflow_segment).await {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+    match state.workflows.resume(id, state.sources.to_vec()).await {
+        Ok(workflows::ResumeOutcome::Resumed) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::ResumeOutcome::Refused(message)) => {
+            (StatusCode::CONFLICT, message).into_response()
+        }
+        Ok(workflows::ResumeOutcome::CannotStart(message)) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+        }
+        Ok(workflows::ResumeOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
         Err(err) => internal_error(err),
     }
 }
@@ -4790,7 +4831,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 26] = [
+    const API_ROUTES: [(&str, &str); 27] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -4817,6 +4858,7 @@ mod tests {
         ("POST", "/api/workflows/1/steps/some-step/takeover"),
         ("POST", "/api/workflows/1/steps/some-step/retry"),
         ("POST", "/api/workflows/1/stop"),
+        ("POST", "/api/workflows/1/resume"),
     ];
 
     fn host() -> (&'static str, String) {

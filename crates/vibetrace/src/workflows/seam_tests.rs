@@ -6228,3 +6228,1107 @@ async fn retry_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
     let (status, body) = setup.retry(id, "nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+// --- Resume (ticket #132, spec #123): a stopped Workflow goes back in progress.
+
+impl Setup {
+    /// `POST /api/workflows/{id}/resume`.
+    async fn resume(&self, id: i64) -> (StatusCode, String) {
+        self.send("POST", &format!("/api/workflows/{id}/resume"), None)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn resume_of_a_step_stopped_while_waiting_for_its_gate_waits_for_it_again_with_its_deliverable()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("draft", source, "Write.", "gate: true"),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let waiting = setup.waiting(id, "draft").await;
+        let session = session_id(&waiting, "draft");
+        let text = deliverable(&waiting, "draft");
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let stopped = setup.detail(id).await;
+        assert_eq!(stopped["status"], "stopped", "{source}");
+        assert_eq!(row(&stopped, "draft")["status"], "stopped", "{source}");
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let resumed = setup.detail(id).await;
+        assert_eq!(resumed["status"], "waiting", "{source}: {resumed:#}");
+        assert_eq!(resumed["stop_reason"], Value::Null, "{source}");
+        assert_eq!(resumed["ended_at"], Value::Null, "{source}");
+        let draft = row(&resumed, "draft");
+        assert_eq!(draft["status"], "waiting", "{source}");
+        assert_eq!(draft["waiting_for"], "gate", "{source}");
+        assert_eq!(draft["ended_at"], Value::Null, "{source}");
+        // Nothing ran again: the same session, the same deliverable.
+        assert_eq!(session_id(&resumed, "draft"), session, "{source}");
+        assert_eq!(deliverable(&resumed, "draft"), text, "{source}");
+        assert!(earlier_of(draft).is_empty(), "{source}");
+        assert_eq!(row(&resumed, "last")["status"], "pending", "{source}");
+
+        // The gate works as before the stop.
+        let (status, body) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+        assert!(deliverable(&done, "last").contains(&text), "{source}");
+    }
+}
+
+impl Setup {
+    /// A marker that makes a fake hang, once its session is named, until
+    /// the returned file exists, and that file: a test creates it before
+    /// the Resume that must finish a run the Stop killed.
+    fn wait_until(&self, name: &str) -> (String, PathBuf) {
+        let dir = self.repo.parent().unwrap().join("gates");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        (format!("FAKE_WAIT_UNTIL={}", path.display()), path)
+    }
+}
+
+#[tokio::test]
+async fn resume_of_a_step_the_stop_killed_runs_it_again_in_a_new_session_and_keeps_the_killed_one_as_an_earlier_session()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let (marker, release) = setup.wait_until("work");
+        let id = setup
+            .run(&[
+                step_with(
+                    "work",
+                    source,
+                    &format!("{marker} FAKE_SLEEP Do it."),
+                    "permissions: edits",
+                ),
+                step_with("after", "omp", "Finish.", "needs: [work]"),
+            ])
+            .await;
+        let pids = setup.hanging(1).await;
+        let running = setup
+            .wait_for(id, "work to run with its session", |detail| {
+                row(detail, "work")["status"] == "running"
+                    && row(detail, "work")["session"].is_object()
+            })
+            .await;
+        let killed = session_id(&running, "work");
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        assert!(pids.iter().all(|pid| !is_alive(*pid)), "{source}");
+        // The run the Resume starts is released.
+        std::fs::write(&release, "").unwrap();
+        let mut events = setup.events().await;
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        assert_eq!(
+            next_workflow_change(&mut events).await,
+            json!({ "workflow_id": id, "project_id": setup.project_id }),
+            "{source}"
+        );
+        // One write: the Workflow runs again, the step too, with no end date
+        // and no failure; the killed session is an earlier one.
+        let resumed = setup.detail(id).await;
+        assert_eq!(resumed["status"], "running", "{source}: {resumed:#}");
+        assert_eq!(resumed["stop_reason"], Value::Null, "{source}");
+        assert_eq!(resumed["ended_at"], Value::Null, "{source}");
+        let work = row(&resumed, "work");
+        assert_eq!(work["status"], "running", "{source}");
+        assert_eq!(work["ended_at"], Value::Null, "{source}");
+        assert_eq!(work["failure"], Value::Null, "{source}");
+        assert_eq!(
+            earlier_of(work),
+            [(killed.clone(), "resume".to_string(), None)],
+            "{source}"
+        );
+        assert_eq!(row(&resumed, "after")["status"], "pending", "{source}");
+
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+        let second = session_id(&done, "work");
+        assert_ne!(second, killed, "{source}");
+        // A new session built from the step's prompt, never a resume.
+        let text = deliverable(&done, "work");
+        assert!(text.contains("Do it."), "{source}: {text}");
+        assert!(!text.contains("--resume"), "{source}: {text}");
+        if source == "claude-code" {
+            assert!(
+                text.contains(&format!("--session-id {second}")),
+                "{source}: {text}"
+            );
+        }
+        assert_eq!(
+            earlier_of(row(&done, "work")),
+            [(killed, "resume".to_string(), None)],
+            "{source}"
+        );
+        assert!(deliverable(&done, "after").contains("### work"), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn resume_of_an_interactive_step_reopens_its_terminal_on_its_session_and_step_done_ends_it() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step("talk", source, "Talk it over.", "permissions: edits"),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let session = session_id(&detail, "talk");
+        let first = terminal_id(&detail, "talk");
+        // The Source wrote its session, as a resume needs it.
+        setup.replies(source, &session, 1).await;
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let stopped = setup.detail(id).await;
+        assert_eq!(row(&stopped, "talk")["status"], "stopped", "{source}");
+        assert_eq!(row(&stopped, "talk")["terminal"], Value::Null, "{source}");
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let resumed = setup
+            .wait_for(id, "the Terminal to be reopened", |detail| {
+                row(detail, "talk")["terminal"]["state"] == "running"
+            })
+            .await;
+        assert_eq!(resumed["status"], "waiting", "{source}: {resumed:#}");
+        assert_eq!(resumed["stop_reason"], Value::Null, "{source}");
+        assert_eq!(resumed["ended_at"], Value::Null, "{source}");
+        let talk = row(&resumed, "talk");
+        assert_eq!(talk["status"], "waiting", "{source}");
+        assert_eq!(talk["waiting_for"], "user", "{source}");
+        assert_eq!(talk["ended_at"], Value::Null, "{source}");
+        assert_eq!(session_id(&resumed, "talk"), session, "{source}");
+        assert!(earlier_of(talk).is_empty(), "{source}");
+        let reopened = terminal_id(&resumed, "talk");
+        assert_ne!(reopened, first, "{source}");
+        assert_eq!(setup.terminal_count().await, 1, "{source}");
+        // The session resumed with the step's flags and no prompt (the fake
+        // refuses a resume that has one).
+        setup.type_line(&reopened, "args");
+        let replies = setup.replies(source, &session, 2).await;
+        assert_eq!(
+            replies.last().unwrap(),
+            &resume_flags(source, &session),
+            "{source}"
+        );
+
+        setup.type_line(&reopened, "reply the talk is over");
+        setup.session_file_holds("the talk is over").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+        assert_eq!(deliverable(&done, "talk"), "the talk is over", "{source}");
+    }
+}
+
+#[tokio::test]
+async fn resume_of_a_taken_over_step_reopens_its_terminal_and_keeps_its_takeover_and_failure() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with(
+                    "draft",
+                    source,
+                    "FAKE_EXIT_LATE Write.",
+                    "permissions: edits",
+                ),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let failed = setup.finished(id).await;
+        let session = session_id(&failed, "draft");
+        let (status, body) = setup.takeover(id, "draft").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let first = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.running_in(id, "draft", &first).await;
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let resumed = setup
+            .wait_for(id, "the Terminal to be reopened", |detail| {
+                let terminal = &row(detail, "draft")["terminal"];
+                terminal["state"] == "running" && terminal["id"] != first.as_str()
+            })
+            .await;
+        assert_eq!(resumed["status"], "waiting", "{source}: {resumed:#}");
+        assert_eq!(resumed["ended_at"], Value::Null, "{source}");
+        let draft = row(&resumed, "draft");
+        assert_eq!(draft["status"], "waiting", "{source}");
+        assert_eq!(draft["waiting_for"], "user", "{source}");
+        assert_eq!(draft["can_take_over"], false, "{source}");
+        assert_eq!(draft["failure"], "exit code 3", "{source}");
+        assert!(draft["taken_over_at"].is_string(), "{source}");
+        assert_eq!(session_id(&resumed, "draft"), session, "{source}");
+        assert!(earlier_of(draft).is_empty(), "{source}");
+        // Approve and Refuse still answer 409; Step done ends it.
+        let (status, _) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+        let terminal = terminal_id(&resumed, "draft");
+        setup.type_line(&terminal, "reply the finished draft");
+        setup.session_file_holds("the finished draft").await;
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+    }
+}
+
+#[tokio::test]
+async fn resume_of_an_interactive_step_that_had_no_session_yet_opens_a_terminal_on_its_prompt() {
+    let setup = Setup::faked().await;
+    // oh-my-pi has not named its session (no state file yet).
+    let id = setup
+        .run(&[tui_step("talk", "omp", "FAKE_NO_STATE talk", "")])
+        .await;
+    let detail = setup
+        .wait_for(id, "the step to wait with a Terminal", |detail| {
+            row(detail, "talk")["terminal"].is_object()
+        })
+        .await;
+    let first = terminal_id(&detail, "talk");
+    assert_eq!(row(&detail, "talk")["session"], Value::Null);
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup
+        .wait_for(id, "a new Terminal to run", |detail| {
+            let terminal = &row(detail, "talk")["terminal"];
+            terminal["state"] == "running" && terminal["id"] != first.as_str()
+        })
+        .await;
+    assert_eq!(resumed["status"], "waiting", "{resumed:#}");
+    assert_eq!(row(&resumed, "talk")["waiting_for"], "user");
+    assert_eq!(row(&resumed, "talk")["session"], Value::Null);
+    assert!(earlier_of(row(&resumed, "talk")).is_empty());
+    // It runs the step's prompt as a new session (a resume of a session
+    // there is none of would have been refused), which the Source names.
+    let terminal = terminal_id(&resumed, "talk");
+    setup.type_line(&terminal, "session");
+    setup
+        .wait_for(id, "the session to be known", |detail| {
+            row(detail, "talk")["session"].is_object()
+        })
+        .await;
+    let (status, body) = setup.done(id, "talk").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert!(
+        deliverable(&done, "talk").starts_with("new session "),
+        "{done:#}"
+    );
+}
+
+#[tokio::test]
+async fn resume_of_a_repeated_step_keeps_its_done_items_and_runs_the_current_one_again() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("t2");
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], &format!("do t2 {marker} FAKE_SLEEP")),
+        ("t3", &[], "do t3"),
+    ]);
+    let id = setup.run_items(&block, "").await;
+    let running = setup
+        .wait_for(id, "t2 to run with its session", |detail| {
+            row(detail, "implement")["items"]
+                .as_array()
+                .is_some_and(|items| {
+                    items.len() == 3
+                        && items[1]["status"] == "running"
+                        && items[1]["session"].is_object()
+                })
+        })
+        .await;
+    let killed = item_row(&running, "implement", "t2")["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = item_row(&running, "implement", "t1").clone();
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.detail(id).await;
+    assert_eq!(
+        item_statuses(&stopped, "implement"),
+        ["done", "stopped", "pending"]
+    );
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup.detail(id).await;
+    assert_eq!(resumed["status"], "running", "{resumed:#}");
+    assert_eq!(resumed["ended_at"], Value::Null);
+    assert_eq!(
+        item_statuses(&resumed, "implement"),
+        ["done", "running", "pending"]
+    );
+    let step = row(&resumed, "implement");
+    assert_eq!(step["status"], "running");
+    assert_eq!(step["current_item"], "t2");
+    assert_eq!(step["ended_at"], Value::Null);
+    // The done item is as it was; the current one has its killed session
+    // as an earlier one.
+    assert_eq!(item_row(&resumed, "implement", "t1"), &first);
+    assert_eq!(
+        earlier_of(item_row(&resumed, "implement", "t2")),
+        [(killed.clone(), "resume".to_string(), None)]
+    );
+
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert_eq!(item_statuses(&done, "implement"), ["done", "done", "done"]);
+    let second = item_row(&done, "implement", "t2");
+    assert_ne!(second["session"]["session_id"], killed.as_str());
+    assert_eq!(item_row(&done, "implement", "t1"), &first);
+    assert!(earlier_of(item_row(&done, "implement", "t3")).is_empty());
+    let text = deliverable(&done, "implement");
+    let (one, two, three) = (
+        text.find("#### t1").unwrap(),
+        text.find("#### t2").unwrap(),
+        text.find("#### t3").unwrap(),
+    );
+    assert!(one < two && two < three, "{text}");
+}
+
+#[tokio::test]
+async fn resume_of_a_gated_repeated_step_waits_for_the_items_gate_again_and_the_next_item_follows_its_approval()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_items_with(&block, "", "gate: true").await;
+    let waiting = setup
+        .wait_for(id, "the gate of t1", |detail| {
+            row(detail, "implement")["waiting_for"] == "gate"
+        })
+        .await;
+    let first = item_row(&waiting, "implement", "t1").clone();
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.detail(id).await;
+    assert_eq!(item_statuses(&stopped, "implement"), ["stopped", "pending"]);
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup.detail(id).await;
+    assert_eq!(resumed["status"], "waiting", "{resumed:#}");
+    assert_eq!(resumed["ended_at"], Value::Null);
+    assert_eq!(item_statuses(&resumed, "implement"), ["waiting", "pending"]);
+    let step = row(&resumed, "implement");
+    assert_eq!(step["waiting_for"], "gate");
+    assert_eq!(step["current_item"], "t1");
+    // Nothing ran again: the item keeps its session and deliverable.
+    let item = item_row(&resumed, "implement", "t1");
+    assert_eq!(item["session"], first["session"]);
+    assert_eq!(item["deliverable"], first["deliverable"]);
+    assert!(earlier_of(item).is_empty());
+    assert_eq!(item["ended_at"], Value::Null);
+
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "the gate of t2", |detail| {
+            let step = row(detail, "implement");
+            step["current_item"] == "t2" && step["waiting_for"] == "gate"
+        })
+        .await;
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+}
+
+#[tokio::test]
+async fn resume_of_an_interactive_item_reopens_its_terminal_linked_to_the_item() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+        let id = setup
+            .run_interactive_items(source, &block, "permissions: edits")
+            .await;
+        let detail = setup.waiting_on_item(id, "t1").await;
+        let session = session_id(&detail, "implement");
+        setup.replies(source, &session, 1).await;
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        assert_eq!(setup.terminal_count().await, 0, "{source}");
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let resumed = setup
+            .wait_for(id, "the Terminal of t1 to run", |detail| {
+                row(detail, "implement")["terminal"]["state"] == "running"
+            })
+            .await;
+        assert_eq!(
+            item_statuses(&resumed, "implement"),
+            ["waiting", "pending"],
+            "{source}"
+        );
+        assert_eq!(session_id(&resumed, "implement"), session, "{source}");
+        let terminal = terminal_id(&resumed, "implement");
+        assert_eq!(
+            setup.terminal(&terminal).await["workflow"],
+            item_link(id, &resumed, "t1"),
+            "{source}"
+        );
+        // Ended like any item, it lets the next one open.
+        setup.say_and_end(id, &terminal, "the work of t1").await;
+        let next = setup.waiting_on_item(id, "t2").await;
+        assert_eq!(
+            item_statuses(&next, "implement"),
+            ["done", "waiting"],
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resume_of_a_repeated_step_stopped_between_two_items_starts_the_next_one() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("t1");
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {marker}")),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_items(&block, "").await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // A stop that landed after t1 was done and before t2 started: t1 done,
+    // the step `stopped` with no item to put back.
+    {
+        let conn = archive::open(&setup.db_path).unwrap();
+        conn.execute(
+            "UPDATE workflow_items SET status = 'done', deliverable = 'the work of t1',
+                    stopped_from = NULL
+             WHERE workflow_id = ?1 AND item_id = 't1'",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert_eq!(item_statuses(&done, "implement"), ["done", "done"]);
+    assert_eq!(
+        item_row(&done, "implement", "t1")["deliverable"],
+        "the work of t1"
+    );
+    assert!(item_row(&done, "implement", "t2")["session"].is_object());
+}
+
+#[tokio::test]
+async fn resume_keeps_failed_steps_failed_and_starts_the_pending_steps_whose_needs_are_done() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("slow");
+    let id = setup
+        .run(&[
+            step_with("bad", "omp", "FAKE_EXIT_3 break", ""),
+            step_with("slow", "omp", &format!("{marker} Work."), ""),
+            step_with("after", "omp", "After.", "needs: [slow]"),
+            step_with("never", "omp", "Never.", "needs: [bad]"),
+        ])
+        .await;
+    setup.hanging(1).await;
+    setup
+        .wait_for(id, "bad to fail", |detail| {
+            row(detail, "bad")["status"] == "failed"
+        })
+        .await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // Retry applies again once the Workflow is not stopped: only that
+    // changes in the failed step.
+    let mut bad = row(&setup.detail(id).await, "bad").clone();
+    assert_eq!(bad["can_retry"], false);
+    bad["can_retry"] = json!(true);
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "after to finish", |detail| {
+            row(detail, "after")["status"] == "done"
+        })
+        .await;
+    assert_eq!(row(&detail, "bad"), &bad);
+    assert_eq!(row(&detail, "slow")["status"], "done");
+    assert_eq!(row(&detail, "never")["status"], "pending");
+    // Nothing is left that can run: the Workflow failed, with an end date.
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert!(detail["ended_at"].is_string(), "{detail:#}");
+    assert_eq!(detail["stop_reason"], Value::Null);
+}
+
+#[tokio::test]
+async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_with_its_deliverable()
+ {
+    use vibetrace_core::execution::StepStatus;
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project_id| {
+        let steps = [
+            step_with("draft", "omp", "Write.", "gate: true"),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ];
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        id = archive::create_workflow(
+            conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "flow".to_string(),
+                template_text: template_of(&steps),
+                name: "left behind".to_string(),
+                cwd: "/tmp".to_string(),
+                steps: ["draft", "last"]
+                    .iter()
+                    .map(|step_id| archive::NewWorkflowStep {
+                        step_id: step_id.to_string(),
+                        source: "omp".to_string(),
+                    })
+                    .collect(),
+            },
+            now,
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: "draft".to_string(),
+                status: StepStatus::Waiting,
+                session_id: Some("a-session".to_string()),
+                deliverable: Some("the deliverable".to_string()),
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: None,
+                freeze: Vec::new(),
+            },
+            now,
+        )
+        .unwrap();
+    })
+    .await;
+    // The engine stopped it when it started, as `serve`'s restart does.
+    let stopped = setup.stopped(id).await;
+    assert_eq!(stopped["stop_reason"], "serve");
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup.detail(id).await;
+    assert_eq!(resumed["status"], "waiting", "{resumed:#}");
+    assert_eq!(resumed["stop_reason"], Value::Null);
+    assert_eq!(resumed["ended_at"], Value::Null);
+    let draft = row(&resumed, "draft");
+    assert_eq!(draft["waiting_for"], "gate");
+    assert_eq!(draft["deliverable"], "the deliverable");
+    assert_eq!(session_id(&resumed, "draft"), "a-session");
+    let (status, body) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert!(deliverable(&done, "last").contains("the deliverable"));
+}
+
+#[tokio::test]
+async fn resume_of_a_workflow_the_engines_shutdown_stopped_runs_the_killed_step_again() {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("work");
+    let id = setup
+        .run(&[step_with("work", "omp", &format!("{marker} Do it."), "")])
+        .await;
+    setup.hanging(1).await;
+    setup.workflows.shutdown().await;
+    let stopped = setup.detail(id).await;
+    assert_eq!(stopped["stop_reason"], "serve", "{stopped:#}");
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert_eq!(done["stop_reason"], Value::Null);
+    assert_eq!(earlier_of(row(&done, "work")).len(), 1);
+}
+
+#[tokio::test]
+async fn resume_of_a_workflow_stopped_before_schema_v6_runs_its_autonomous_steps_again() {
+    let setup = Setup::faked().await;
+    // A step waiting for its gate, which a `serve` before v6 stopped
+    // without saying what it was doing.
+    let id = setup.seed_waiting(
+        &[
+            step_with("draft", "omp", "Write.", "gate: true"),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ],
+        "draft",
+        false,
+    );
+    {
+        let conn = archive::open(&setup.db_path).unwrap();
+        conn.execute(
+            "UPDATE workflow_steps SET status = 'stopped', ended_at = '2026-09-20T09:10:00Z',
+                    stopped_from = NULL
+             WHERE workflow_id = ?1 AND step_id = 'draft'",
+            rusqlite::params![id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE workflows SET stop_reason = 'serve', ended_at = '2026-09-20T09:10:00Z'
+             WHERE id = ?1",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "the gate of the new run", |detail| {
+            row(detail, "draft")["waiting_for"] == "gate"
+        })
+        .await;
+    let draft = row(&detail, "draft");
+    // A new run, not the old deliverable: the old session is an earlier one.
+    assert_ne!(session_id(&detail, "draft"), "a-session");
+    assert_eq!(
+        earlier_of(draft),
+        [("a-session".to_string(), "resume".to_string(), None)]
+    );
+    assert_ne!(draft["deliverable"], "the deliverable");
+    assert!(deliverable(&detail, "draft").contains("Write."));
+}
+
+#[tokio::test]
+async fn resume_of_a_step_a_gate_refusal_was_resuming_runs_it_from_its_prompt() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "claude-code", "Write.", "gate: true")])
+        .await;
+    let first = setup.waiting(id, "draft").await;
+    let session = session_id(&first, "draft");
+    // The refusal's resume hangs: it is running when the Stop kills it.
+    let (status, body) = setup.refuse(id, "draft", "FAKE_HANG redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "the gate of the new run", |detail| {
+            row(detail, "draft")["waiting_for"] == "gate"
+        })
+        .await;
+    // The comment is not replayed: a new session from the prompt, the
+    // interrupted one kept as an earlier session.
+    let draft = row(&detail, "draft");
+    assert_ne!(session_id(&detail, "draft"), session);
+    assert_eq!(earlier_of(draft), [(session, "resume".to_string(), None)]);
+    let text = deliverable(&detail, "draft");
+    assert!(text.contains("Write."), "{text}");
+    assert!(!text.contains("redo"), "{text}");
+    assert!(!text.contains("--resume"), "{text}");
+}
+
+#[tokio::test]
+async fn a_gate_refused_after_a_resume_resumes_the_session_and_asks_again_and_a_refusal_that_adds_no_reply_fails()
+ {
+    for (comment, fails) in [("redo it", false), ("FAKE_NO_REPLY redo it", true)] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+            .await;
+        let waiting = setup.waiting(id, "draft").await;
+        let session = session_id(&waiting, "draft");
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let (status, body) = setup.resume(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+        let (status, body) = setup.refuse(id, "draft", comment).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{comment}: {body}");
+        if fails {
+            // The resume added no Reply: the old one is not handed back.
+            let detail = setup.finished(id).await;
+            assert_eq!(row(&detail, "draft")["status"], "failed", "{detail:#}");
+            assert_eq!(
+                row(&detail, "draft")["failure"],
+                "the session has no new Reply"
+            );
+        } else {
+            let detail = setup
+                .wait_for(id, "the gate to be asked again", |detail| {
+                    deliverable_contains(detail, "draft", "redo it")
+                })
+                .await;
+            assert_eq!(session_id(&detail, "draft"), session);
+            assert_eq!(row(&detail, "draft")["waiting_for"], "gate");
+        }
+    }
+}
+
+#[tokio::test]
+async fn resume_whose_program_or_terminal_cannot_start_fails_that_step_with_the_reason_as_at_launch()
+ {
+    let setup = Setup::faked().await;
+    let (marker, _release) = setup.wait_until("never");
+    let autonomous = setup
+        .run(&[
+            step_with("work", "omp", &format!("{marker} Work."), ""),
+            step_with("after", "omp", "After.", "needs: [work]"),
+        ])
+        .await;
+    setup.hanging(1).await;
+    let interactive = setup
+        .run(&[
+            tui_step("talk", "omp", "Talk.", ""),
+            step_with("later", "omp", "Later.", "needs: [talk]"),
+        ])
+        .await;
+    setup.waiting_with_terminal(interactive, "talk").await;
+    for id in [autonomous, interactive] {
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let killed = session_id(&setup.detail(autonomous).await, "work");
+    let bin = setup.db_path.parent().unwrap().join("bin");
+    std::fs::remove_file(bin.join("omp")).unwrap();
+    std::fs::remove_file(bin.join("omp-tui")).unwrap();
+
+    for id in [autonomous, interactive] {
+        let (status, body) = setup.resume(id).await;
+        // As at launch: the step fails, the resume itself is not refused.
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    let detail = setup.detail(autonomous).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert!(detail["ended_at"].is_string());
+    assert_eq!(detail["stop_reason"], Value::Null);
+    let work = row(&detail, "work");
+    assert_eq!(work["status"], "failed");
+    assert!(work["failure"].as_str().unwrap().contains("not found"));
+    assert!(work["ended_at"].is_string());
+    // It never ran again: the killed session is still the step's own.
+    assert_eq!(session_id(&detail, "work"), killed);
+    assert!(earlier_of(work).is_empty());
+    assert_eq!(row(&detail, "after")["status"], "pending");
+    let detail = setup.detail(interactive).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["status"], "failed");
+    assert!(talk["failure"].as_str().unwrap().contains("not found"));
+    assert_eq!(talk["terminal"], Value::Null);
+    assert_eq!(row(&detail, "later")["status"], "pending");
+}
+
+#[tokio::test]
+async fn resume_answers_409_unless_the_workflow_is_stopped_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    let running = setup
+        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
+        .await;
+    setup.hanging(1).await;
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    setup.finished(done).await;
+    let failed = setup
+        .run(&[step_with("only", "omp", "FAKE_EXIT_3 do it", "")])
+        .await;
+    setup.finished(failed).await;
+    let stopped = setup
+        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
+        .await;
+    setup.hanging(2).await;
+    let (status, body) = setup.stop(stopped).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    for (id, what) in [(running, "running"), (done, "done"), (failed, "failed")] {
+        let before = setup.detail(id).await;
+        let (status, body) = setup.resume(id).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
+        assert!(body.contains("not stopped"), "{what}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{what}");
+    }
+
+    // Once resumed, it is not stopped any more.
+    let (status, body) = setup.resume(stopped).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.resume(stopped).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // Only one new process ran for it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(setup.hung_pids().len(), 3);
+}
+
+#[tokio::test]
+async fn resume_answers_409_while_the_stop_is_still_ending_its_processes() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("stubborn", "omp", "do it FAKE_STUBBORN", "")])
+        .await;
+    setup.hanging(1).await;
+
+    // The process ignores SIGTERM: the Stop answers after the grace.
+    let stopping = setup.stop(id);
+    let resuming = async {
+        setup.stopped(id).await;
+        setup.resume(id).await
+    };
+    let ((stop_status, _), (resume_status, resume_body)) = tokio::join!(stopping, resuming);
+
+    assert_eq!(stop_status, StatusCode::NO_CONTENT);
+    assert_eq!(resume_status, StatusCode::CONFLICT, "{resume_body}");
+    assert!(resume_body.contains("still ending"), "{resume_body}");
+    // Once the Stop answered, nothing holds the Resume back.
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn resume_answers_422_for_a_directory_or_a_skill_that_is_gone_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    setup.write_skill("grilling");
+    setup.write_skill("review");
+    let (marker, release) = setup.wait_until("work");
+    // `spec` is done, `work` runs, `last` is pending.
+    let id = setup
+        .run(&[
+            step_with("spec", "omp", "Write.", "skills: [grilling]"),
+            step_with(
+                "work",
+                "omp",
+                &format!("{marker} Work."),
+                "needs: [spec]\nskills: [tdd]",
+            ),
+            step_with("last", "omp", "Finish.", "needs: [work]\nskills: [review]"),
+        ])
+        .await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.detail(id).await;
+    std::fs::write(&release, "").unwrap();
+    let skills = setup.repo.join(".agents/skills");
+
+    // The directory first.
+    let hidden = setup.repo.with_file_name("repo-away");
+    std::fs::rename(&setup.repo, &hidden).unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("does not exist"), "{body}");
+    std::fs::rename(&hidden, &setup.repo).unwrap();
+    assert_eq!(setup.detail(id).await, stopped);
+
+    // A skill of a pending step is gone: `last` could not start.
+    std::fs::remove_dir_all(skills.join("review")).unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("review"), "{body}");
+    assert_eq!(setup.detail(id).await, stopped);
+
+    // A skill of the step to run again is gone: its new session needs it.
+    setup.write_skill("review");
+    std::fs::remove_dir_all(skills.join("tdd")).unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("work") && body.contains("tdd"), "{body}");
+    assert_eq!(setup.detail(id).await, stopped);
+    assert_eq!(setup.hung_pids().len(), 1);
+
+    // The skill of a done step is never needed again.
+    setup.write_skill("tdd");
+    std::fs::remove_dir_all(skills.join("grilling")).unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    let last = deliverable(&done, "last");
+    assert!(last.contains("`.agents/skills/review/SKILL.md`"), "{last}");
+}
+
+#[tokio::test]
+async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_nothing() {
+    // Workflows an earlier `serve` ran on both Sources and stopped; this
+    // one indexes oh-my-pi only.
+    let seed = |conn: &mut rusqlite::Connection, project_id: i64, stopped_source: &str| {
+        use vibetrace_core::execution::{StepStatus, StopReason};
+        let steps = [
+            step_with("draft", stopped_source, "do draft", ""),
+            step_with("last", "claude-code", "do last", "needs: [draft]"),
+        ];
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        let id = archive::create_workflow(
+            conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "flow".to_string(),
+                template_text: template_of(&steps),
+                name: stopped_source.to_string(),
+                cwd: "/tmp".to_string(),
+                steps: [(stopped_source, "draft"), ("claude-code", "last")]
+                    .iter()
+                    .map(|(source, step_id)| archive::NewWorkflowStep {
+                        step_id: step_id.to_string(),
+                        source: source.to_string(),
+                    })
+                    .collect(),
+            },
+            now,
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: "draft".to_string(),
+                status: StepStatus::Running,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: None,
+                freeze: Vec::new(),
+            },
+            now,
+        )
+        .unwrap();
+        archive::stop_workflow(conn, id, StopReason::Serve, now).unwrap();
+        id
+    };
+    let mut ids = Vec::new();
+    let setup = Setup::start(true, true, &[Source::Omp], |conn, project_id| {
+        ids.push(seed(conn, project_id, "omp"));
+        ids.push(seed(conn, project_id, "claude-code"));
+    })
+    .await;
+    let [pending_source, resumed_source] = ids[..] else {
+        panic!("two Workflows were seeded");
+    };
+
+    for (id, named) in [
+        (pending_source, "claude-code (steps last)"),
+        (resumed_source, "claude-code (steps draft, last)"),
+    ] {
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains(named), "{body}");
+        assert_eq!(setup.detail(id).await, before);
+    }
+}
+
+#[tokio::test]
+async fn resume_answers_404_for_an_unknown_workflow_or_malformed_id() {
+    let setup = Setup::faked().await;
+    for workflow in ["9999", "abc", "-1"] {
+        let (status, body) = setup
+            .send("POST", &format!("/api/workflows/{workflow}/resume"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{workflow}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_started() {
+    use crate::workflows::{Request, Unit};
+    let setup = Setup::faked().await;
+    let (marker, _release) = setup.wait_until("never");
+    let id = setup
+        .run(&[step_with("work", "omp", &format!("{marker} Work."), "")])
+        .await;
+    setup.hanging(1).await;
+    let first = setup
+        .wait_for(id, "work to run with its session", |detail| {
+            row(detail, "work")["session"].is_object()
+        })
+        .await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.hanging(2).await;
+    let second = setup
+        .wait_for(id, "the new run to name its session", |detail| {
+            row(detail, "work")["session"].is_object()
+                && session_id(detail, "work") != session_id(&first, "work")
+        })
+        .await;
+
+    // What the threads of the killed process may still say once the Resume
+    // runs the step again: its exit, and the session it printed.
+    let requests = &setup.workflows.requests;
+    let unit = Unit::step("work");
+    requests
+        .send(Request::SessionKnown {
+            workflow_id: id,
+            epoch: 1,
+            unit: unit.clone(),
+            session_id: session_id(&first, "work"),
+        })
+        .unwrap();
+    requests
+        .send(Request::Exited {
+            workflow_id: id,
+            epoch: 1,
+            unit,
+            failure: Some("killed by signal 15".to_string()),
+        })
+        .unwrap();
+    // The manager handles requests in order: this answer comes after both.
+    let (status, body) = setup.approve(id, "work").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let detail = setup.detail(id).await;
+    let work = row(&detail, "work");
+    assert_eq!(work["status"], "running", "{detail:#}");
+    assert_eq!(work["failure"], Value::Null);
+    assert_eq!(session_id(&detail, "work"), session_id(&second, "work"));
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}

@@ -326,7 +326,13 @@ current item, and a failed item taken over and ended with **Step done**
 lets the remaining items run on their own. **Step done** on an upstream
 step (interactive, or taken over) whose last Reply holds no valid items
 block is refused with the errors and the step keeps waiting, so you ask the
-agent to fix the block in the same session. Resume is not there yet.
+agent to fix the block in the same session. A stopped Workflow (by Stop or
+by a `serve` that ended) is put back in progress with `POST
+/api/workflows/{id}/resume` (the page's button comes later): a step that
+waited for its gate waits for it again with its deliverable, a step whose
+process was killed runs again in a new session (the killed one stays as an
+earlier session), a step that waited for you gets its Terminal back, then
+the pending steps start; failed steps stay failed.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
