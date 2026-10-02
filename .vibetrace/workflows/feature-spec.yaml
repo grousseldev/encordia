@@ -1,0 +1,56 @@
+version: 1
+description: Turn a feature idea into a spec issue (the first steps of /feature)
+steps:
+  - id: preflight
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    permissions: all
+    prompt: |
+      Run the preflight of the /feature workflow, up to the spec, and report
+      it in one short list. Check that docs/agents/issue-tracker.md exists;
+      that .agents/skills/ holds grilling, domain-modeling and to-spec; that
+      gh is authenticated (gh auth status); and that the working tree is
+      clean, on main and up to date with origin/main. If a check fails, stop
+      and say what is missing and how to fix it.
+    deliverable: |
+      The preflight report: one line per check with its result, and the
+      failing checks with their fix, if any.
+
+  - id: grill
+    needs: [preflight]
+    source: omp
+    model: claude-opus-5-5
+    effort: high
+    skills: [grilling, domain-modeling]
+    interactive: true
+    prompt: |
+      Grill the maintainer on the feature idea, then record what you learn.
+      Read docs/besoin-fonctionnel.md, docs/architecture.md and
+      docs/roadmap.md first: the feature must fit a milestone or explicitly
+      say it changes the plan. Settle which milestone it belongs to and what
+      is out of scope, which SourceAdapter and model types it touches, the
+      test seams (prefer the existing ones: the inspect CLI output and insta
+      snapshots on fixtures/), and whether a new crate is needed. Record new
+      terms in CONTEXT.md and decisions in docs/adr/.
+    deliverable: |
+      Every decision taken: the milestone, the scope and what is out of it,
+      the touched types, the test seams, whether a new crate is needed, and
+      the terms and ADRs recorded.
+
+  - id: spec
+    needs: [grill]
+    source: omp
+    model: claude-opus-5-5
+    effort: high
+    skills: [to-spec]
+    interactive: false
+    permissions: all
+    gate: true
+    prompt: |
+      Write the spec of the feature as a GitHub issue, following the to-spec
+      skill. There is no conversation to synthesise: work from the grill
+      deliverable, CONTEXT.md and docs/adr/. Label the issue enhancement and
+      ready-for-agent.
+    deliverable: The spec issue number and its link.

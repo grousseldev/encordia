@@ -256,7 +256,8 @@ milestones and their status: `docs/roadmap.md`.
   invalid, when `<file>` does not exist or when no template is found.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
-  `cargo test` checks this repository's `.vibetrace/workflows/feature.yaml`.
+  `cargo test` checks every template of this repository's
+  `.vibetrace/workflows/` (`feature.yaml`, `feature-spec.yaml`).
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the

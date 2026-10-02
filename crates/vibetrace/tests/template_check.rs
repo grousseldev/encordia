@@ -251,26 +251,19 @@ fn a_single_file_outside_any_repository_needs_a_project_for_its_skills() {
     assert!(stderr(&output).contains("--project"), "{}", stderr(&output));
 }
 
-/// Seam 2 of spec #87: this repository's own `/feature` template, against
-/// this repository's own skills. Fails with the error list when either
-/// drifts.
+/// Seam 2 of spec #87: this repository's own templates (`/feature` and
+/// the others), against this repository's own skills. Fails with the
+/// error list when either drifts.
 #[test]
-fn this_repository_s_feature_template_is_valid_against_its_own_skills() {
+fn this_repository_s_templates_are_valid_against_its_own_skills() {
     let repo = fixtures_dir().join("..");
     let repo = repo.to_str().unwrap();
 
-    let output = check(
-        &fixtures_dir(),
-        &[
-            "--project",
-            repo,
-            &format!("{repo}/.vibetrace/workflows/feature.yaml"),
-        ],
-    );
+    let output = check(&fixtures_dir(), &["--project", repo]);
 
     assert!(
         output.status.success(),
-        "feature.yaml is invalid:\n{}{}",
+        "a template of this repository is invalid:\n{}{}",
         stdout(&output),
         stderr(&output)
     );
