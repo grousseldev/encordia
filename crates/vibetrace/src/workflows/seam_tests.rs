@@ -4253,6 +4253,12 @@ impl Setup {
     /// deliverable (oh-my-pi), then `review` (Claude Code), which needs
     /// `implement`.
     async fn run_items(&self, reply: &str, upstream_extra: &str) -> i64 {
+        self.run_items_with(reply, upstream_extra, "").await
+    }
+
+    /// Like [`Setup::run_items`], with `repeated_extra` lines after the
+    /// prompt of `implement` (`gate: true`, say).
+    async fn run_items_with(&self, reply: &str, upstream_extra: &str, repeated_extra: &str) -> i64 {
         let marker = self.reply_marker("items", reply);
         self.run(&[
             step_with(
@@ -4261,7 +4267,12 @@ impl Setup {
                 &format!("do tickets {marker}"),
                 upstream_extra,
             ),
-            step_with("implement", "omp", "do implement", "for_each: tickets"),
+            step_with(
+                "implement",
+                "omp",
+                "do implement",
+                &format!("for_each: tickets\n{repeated_extra}"),
+            ),
             step_with("review", "claude-code", "do review", "needs: [implement]"),
         ])
         .await
@@ -4689,4 +4700,273 @@ async fn the_rows_of_a_step_and_of_its_items_list_the_earlier_sessions_with_what
     assert_eq!(row(&detail, "implement")["earlier_sessions"], json!([]));
     // The current session is still the one that ran, not an earlier one.
     assert!(item_row(&detail, "implement", "t1")["session"]["session_id"].is_string());
+}
+
+// --- Repeated steps (ticket #129, spec #123): one gate per item.
+
+#[tokio::test]
+async fn a_gated_repeated_step_asks_one_gate_per_item_and_the_next_item_waits_for_the_approval() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_items_with(&block, "", "gate: true").await;
+
+    // t1 ended: it waits for its gate and holds the step.
+    let first = setup
+        .wait_for(id, "the gate of t1", |detail| {
+            row(detail, "implement")["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(first["status"], "waiting");
+    let step = row(&first, "implement");
+    assert_eq!(step["status"], "waiting");
+    assert_eq!(step["current_item"], "t1");
+    assert_eq!(step["deliverable"], Value::Null);
+    assert_eq!(item_statuses(&first, "implement"), ["waiting", "pending"]);
+    assert!(item_row(&first, "implement", "t1")["deliverable"].is_string());
+    assert_eq!(row(&first, "review")["status"], "pending");
+    // The next item does not start while t1 is not approved.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let still = setup.detail(id).await;
+    assert_eq!(item_statuses(&still, "implement"), ["waiting", "pending"]);
+    assert_eq!(item_row(&still, "implement", "t2")["session"], Value::Null);
+
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // t1 is done, t2 ran and now waits for its own gate.
+    let second = setup
+        .wait_for(id, "the gate of t2", |detail| {
+            let step = row(detail, "implement");
+            step["current_item"] == "t2" && step["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(item_statuses(&second, "implement"), ["done", "waiting"]);
+    assert_eq!(row(&second, "implement")["status"], "waiting");
+    assert_eq!(row(&second, "review")["status"], "pending");
+    assert!(
+        at(&item_row(&second, "implement", "t2")["started_at"])
+            >= at(&item_row(&second, "implement", "t1")["ended_at"])
+    );
+
+    // Approving the last item completes the step and starts what needs it.
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "done"]);
+    let implement = row(&detail, "implement");
+    assert_eq!(implement["status"], "done");
+    assert_eq!(implement["waiting_for"], Value::Null);
+    let expected = ["t1", "t2"]
+        .iter()
+        .map(|item| {
+            let text = item_row(&detail, "implement", item)["deliverable"]
+                .as_str()
+                .unwrap();
+            format!("#### {item}\n\n{text}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert_eq!(deliverable(&detail, "implement"), expected);
+    assert!(
+        deliverable(&detail, "review").contains(&format!("### implement\n\n{expected}")),
+        "{}",
+        deliverable(&detail, "review")
+    );
+    assert!(
+        at(&row(&detail, "review")["started_at"])
+            >= at(&item_row(&detail, "implement", "t2")["ended_at"])
+    );
+}
+
+#[tokio::test]
+async fn refusing_an_items_gate_resumes_its_session_with_the_comment_and_asks_again_before_the_next_item()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_items_with(&block, "", "gate: true").await;
+    let first = setup
+        .wait_for(id, "the gate of t1", |detail| {
+            row(detail, "implement")["waiting_for"] == "gate"
+        })
+        .await;
+    let old = item_row(&first, "implement", "t1")["deliverable"].clone();
+    let session = item_row(&first, "implement", "t1")["session"].clone();
+    let session_id = session["session_id"].as_str().unwrap().to_string();
+
+    let (status, body) = setup.refuse(id, "implement", "make it shorter").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let second = setup
+        .wait_for(id, "the reworked deliverable of t1", |detail| {
+            let step = row(detail, "implement");
+            step["waiting_for"] == "gate"
+                && item_row(detail, "implement", "t1")["deliverable"] != old
+        })
+        .await;
+    // The same item, the same session, resumed with the item's own flags
+    // and the comment; the gate is asked again and t2 has not started.
+    assert_eq!(row(&second, "implement")["current_item"], "t1");
+    assert_eq!(item_statuses(&second, "implement"), ["waiting", "pending"]);
+    let t1 = item_row(&second, "implement", "t1");
+    assert_eq!(t1["session"], session);
+    assert_eq!(t1["failure"], Value::Null);
+    assert_eq!(t1["earlier_sessions"], json!([]));
+    let text = t1["deliverable"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "args: -p --mode json --resume={session_id} --model m-implement --thinking low\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\ncwd:{}\n", setup.repo.display())),
+        "{text}"
+    );
+    assert!(text.ends_with("\nprompt:\nmake it shorter\nend"), "{text}");
+    assert_eq!(item_row(&second, "implement", "t2")["session"], Value::Null);
+
+    // Approving takes the reworked deliverable, not the refused one.
+    let (status, _) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    setup
+        .wait_for(id, "the gate of t2", |detail| {
+            let step = row(detail, "implement");
+            step["current_item"] == "t2" && step["waiting_for"] == "gate"
+        })
+        .await;
+    let (status, _) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let implement = deliverable(&detail, "implement");
+    assert!(
+        implement.contains("prompt:\nmake it shorter\nend"),
+        "{implement}"
+    );
+    assert!(!implement.contains(old.as_str().unwrap()), "{implement}");
+}
+
+#[tokio::test]
+async fn a_refused_item_whose_resume_fails_fails_the_step_and_leaves_the_next_item_pending() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_items_with(&block, "", "gate: true").await;
+    setup
+        .wait_for(id, "the gate of t1", |detail| {
+            row(detail, "implement")["waiting_for"] == "gate"
+        })
+        .await;
+
+    let (status, body) = setup.refuse(id, "implement", "FAKE_EXIT_3 redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let implement = row(&detail, "implement");
+    assert_eq!(implement["status"], "failed");
+    assert_eq!(implement["current_item"], "t1");
+    assert_eq!(implement["failure"], "exit code 3");
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "pending"]);
+    assert_eq!(row(&detail, "review")["status"], "pending");
+    let (status, _) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn deciding_a_repeated_step_answers_409_unless_its_current_item_waits_for_a_gate_and_404_for_an_unknown_step()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1 FAKE_SLEEP")]);
+    let id = setup.run_items_with(&block, "", "gate: true").await;
+
+    // Before the items are frozen the repeated step has no current item.
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::CONFLICT, "approve, no items: {body}");
+    // While the item runs.
+    setup
+        .wait_for(id, "t1 to run", |detail| {
+            row(detail, "implement")["current_item"] == "t1"
+                && row(detail, "implement")["status"] == "running"
+        })
+        .await;
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::CONFLICT, "approve, running: {body}");
+    let (status, body) = setup.refuse(id, "implement", "comment").await;
+    assert_eq!(status, StatusCode::CONFLICT, "refuse, running: {body}");
+    // An item is not a step: only the step is addressed.
+    let (status, body) = setup.approve(id, "t1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = setup.approve(id + 100, "implement").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    setup
+        .wait_for(id, "the gate of t1", |detail| {
+            row(detail, "implement")["waiting_for"] == "gate"
+        })
+        .await;
+    let (status, _) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    // Done: decided once.
+    let (status, body) = setup.approve(id, "implement").await;
+    assert_eq!(status, StatusCode::CONFLICT, "approve, done: {body}");
+    let (status, body) = setup.refuse(id, "implement", "comment").await;
+    assert_eq!(status, StatusCode::CONFLICT, "refuse, done: {body}");
+}
+
+#[tokio::test]
+async fn a_refused_upstream_step_whose_corrected_deliverable_is_invalid_fails_with_the_errors_before_its_gate_is_asked_again()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1")]);
+    let id = setup.run_items(&block, "gate: true").await;
+    setup.waiting(id, "tickets").await;
+
+    // The resume replies with an echo of the comment: no items block.
+    let (status, body) = setup.refuse(id, "tickets", "drop the list").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let tickets = row(&detail, "tickets");
+    assert_eq!(tickets["status"], "failed");
+    assert_eq!(tickets["waiting_for"], Value::Null);
+    let failure = tickets["failure"].as_str().unwrap();
+    assert!(failure.starts_with("invalid items block: "), "{failure}");
+    assert!(failure.contains("items"), "{failure}");
+    assert_eq!(row(&detail, "implement")["status"], "pending");
+    assert_eq!(row(&detail, "implement")["items"], Value::Null);
+    assert_eq!(row(&detail, "review")["status"], "pending");
+    // It is no longer waiting: the gate cannot be decided.
+    let (status, _) = setup.approve(id, "tickets").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_refused_upstream_step_whose_corrected_items_block_is_valid_freezes_the_corrected_items()
+{
+    let setup = Setup::faked().await;
+    let block = items_block(&[("old", &[], "do old")]);
+    let id = setup.run_items(&block, "gate: true").await;
+    setup.waiting(id, "tickets").await;
+
+    let corrected = items_block(&[("new1", &[], "do new1"), ("new2", &["new1"], "do new2")]);
+    let (status, body) = setup.refuse(id, "tickets", &corrected).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "the corrected deliverable", |detail| {
+            deliverable_contains(detail, "tickets", "new1")
+        })
+        .await;
+    assert_eq!(row(&setup.detail(id).await, "tickets")["status"], "waiting");
+
+    let (status, body) = setup.approve(id, "tickets").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_ids(&detail, "implement"), ["new1", "new2"]);
 }
