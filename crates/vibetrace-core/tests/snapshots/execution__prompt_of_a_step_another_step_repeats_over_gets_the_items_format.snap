@@ -1,0 +1,34 @@
+---
+source: crates/vibetrace-core/tests/execution.rs
+expression: "build_prompt(&step, &[], &deliverables, true, None)"
+---
+Implement the tickets.
+Keep the commits small.
+
+The final message of this session is its deliverable, handed to the steps that come next.
+One item per ticket.
+
+The deliverable must list the items that the steps repeating over this step will run, one session per item. Put the list in exactly one fenced code block whose info string is `items`, written as a YAML list. Each item has these keys, and no other:
+
+- `id` (required): the item's name; use a-z, 0-9 and "-", not starting with "-". Each id is used once in the block.
+- `needs` (optional): the ids of the other items of the block that must run before this one.
+- `prompt` (required, not empty): what the session of this item is asked to do.
+
+Items run one at a time, in an order their `needs` allow; the order of the list breaks ties.
+
+Example with two items, the second one needing the first:
+
+```items
+- id: t101
+  prompt: Implement ticket #101, "Parse the items block".
+- id: t102
+  needs: [t101]
+  prompt: |
+    Implement ticket #102, "Run one session per item".
+```
+
+## Deliverables of previous steps
+
+### spec
+
+The spec.
