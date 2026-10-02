@@ -6127,6 +6127,48 @@ async fn retry_works_while_another_branch_still_runs_and_the_workflow_never_ends
 }
 
 #[tokio::test]
+async fn the_earlier_session_of_a_retried_step_resumes_while_the_new_one_runs() {
+    let setup = Setup::faked().await;
+    let (fail_marker, release_fail) = setup.fail_until("draft-fails");
+    let (hang_marker, release_hang) = setup.wait_until("draft-hangs");
+    // The first run does not hang (its file exists) and fails; the Retry
+    // hangs (the file is gone) and does not fail.
+    std::fs::write(&release_hang, "").unwrap();
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "omp",
+            &format!("{fail_marker} {hang_marker} Write."),
+            "",
+        )])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(row(&failed, "draft")["status"], "failed", "{failed:#}");
+    let earlier = session_id(&failed, "draft");
+    std::fs::remove_file(&release_hang).unwrap();
+    std::fs::write(&release_fail, "").unwrap();
+    let (status, body) = setup.retry(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "the retried draft to run in a new session", |detail| {
+            row(detail, "draft")["status"] == "running"
+                && session_id_of(detail, "draft").is_some_and(|session| session != earlier)
+        })
+        .await;
+    let current = session_id(&detail, "draft");
+
+    // The current session is written by the running process: refused.
+    let (status, body) = setup.resume_session("omp", &current).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // The earlier one is no step's any more: it resumes.
+    let (status, body) = setup.resume_session("omp", &earlier).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
 async fn retry_answers_409_when_the_step_is_not_failed_or_the_workflow_is_stopped_and_changes_nothing()
  {
     let setup = Setup::faked().await;
