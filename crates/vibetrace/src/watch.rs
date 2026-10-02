@@ -363,14 +363,20 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
         let root = OmpAdapter.default_root(&home);
-        std::fs::create_dir_all(&root).unwrap();
+        // The bucket exists before watching starts: inotify (Linux) arms the
+        // watch of a directory created later only after reporting it, so a
+        // file written right after its `mkdir` is never reported. That is
+        // harmless for `serve` (the batch naming the new directory
+        // re-indexes the whole Source), but this test wants the file's own
+        // path.
+        let bucket = root.join("some-bucket");
+        std::fs::create_dir_all(&bucket).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
         let (_debouncer, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
         assert_eq!(watched.len(), 1);
         assert_eq!(watched[0].root, root);
 
-        let session = root.join("some-bucket/some-session.jsonl");
-        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        let session = bucket.join("some-session.jsonl");
         std::fs::write(&session, "{}\n").unwrap();
 
         // The debounced batch arrives; the loop only bounds a watcher that
