@@ -2504,8 +2504,21 @@ mod reads {
     }
 
     /// The Workflows matching `condition` (one `?1` parameter), newest
-    /// first, with their steps.
+    /// first, with their steps. Read in one transaction: the steps, items
+    /// and sessions of a Workflow come from one snapshot, never a mix of
+    /// before and after a write of the engine.
     fn read_workflows_where(
+        conn: &Connection,
+        condition: &str,
+        parameter: i64,
+    ) -> Result<Vec<StoredWorkflow>> {
+        let snapshot = conn
+            .unchecked_transaction()
+            .context("starting the workflows read")?;
+        read_workflows_in(&snapshot, condition, parameter)
+    }
+
+    fn read_workflows_in(
         conn: &Connection,
         condition: &str,
         parameter: i64,
@@ -5777,6 +5790,54 @@ mod tests {
             failure: None,
             taken_over: false,
         }
+    }
+
+    #[test]
+    fn a_workflow_read_while_the_engine_writes_never_mixes_a_step_with_the_items_of_another_write()
+    {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        let mut conn = open(&path).unwrap();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let now: DateTime<Utc> = "2026-09-20T09:01:00Z".parse().unwrap();
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, now).unwrap();
+
+        // The engine moves the item and the repeated step together, in one
+        // write each time, as `Manager::set_status` does.
+        let writer = std::thread::spawn(move || {
+            for turn in 0..2000 {
+                let status = if turn % 2 == 0 {
+                    StepStatus::Running
+                } else {
+                    StepStatus::Waiting
+                };
+                let mut update = step_update(id, "implement", status, None);
+                update.item = Some(item_update("t1", status, None));
+                update_workflow_step(&mut conn, &update, now).unwrap();
+            }
+        });
+        let reader = open_read_only(&path).unwrap();
+        while !writer.is_finished() {
+            let workflow = read_workflow(&reader, id).unwrap().unwrap();
+            let step = &workflow.steps[1];
+            if let Some(item) = step.items.iter().find(|item| item.item_id == "t1")
+                && item.status != StepStatus::Pending
+            {
+                assert_eq!(step.status, item.status, "a torn read of the Workflow");
+            }
+        }
+        writer.join().unwrap();
     }
 
     #[test]
