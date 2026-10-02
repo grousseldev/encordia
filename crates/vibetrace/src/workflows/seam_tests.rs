@@ -156,6 +156,19 @@ impl Setup {
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
     ) -> Setup {
+        Setup::start_graced(claude, omp, indexed, seed, Duration::from_millis(300)).await
+    }
+
+    /// Like [`Setup::start`], with the grace a Stop gives a process to end
+    /// on `SIGTERM` before `SIGKILL`: a test that must hold a Stop open
+    /// gives it a grace it never reaches and ends the process itself.
+    async fn start_graced(
+        claude: bool,
+        omp: bool,
+        indexed: &[Source],
+        seed: impl FnOnce(&mut rusqlite::Connection, i64),
+        kill_grace: Duration,
+    ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         // Physical, as declaring resolves symlinks (macOS's temp dir has one).
@@ -204,7 +217,7 @@ impl Setup {
             claude_program,
             omp_program,
             index_delay: Duration::from_millis(500),
-            kill_grace: Duration::from_millis(300),
+            kill_grace,
         };
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
@@ -7102,17 +7115,33 @@ async fn resume_answers_409_unless_the_workflow_is_stopped_and_changes_nothing()
 
 #[tokio::test]
 async fn resume_answers_409_while_the_stop_is_still_ending_its_processes() {
-    let setup = Setup::faked().await;
+    // The process ignores SIGTERM and the grace before SIGKILL is out of
+    // reach: the Stop ends only when the test kills the process itself.
+    let setup = Setup::start_graced(
+        true,
+        true,
+        Source::value_variants(),
+        |_, _| {},
+        Duration::from_secs(3600),
+    )
+    .await;
     let id = setup
         .run(&[step_with("stubborn", "omp", "do it FAKE_STUBBORN", "")])
         .await;
-    setup.hanging(1).await;
+    let pids = setup.hanging(1).await;
 
-    // The process ignores SIGTERM: the Stop answers after the grace.
     let stopping = setup.stop(id);
     let resuming = async {
+        // The stop is recorded first, its processes are still there.
         setup.stopped(id).await;
-        setup.resume(id).await
+        assert!(pids.iter().all(|pid| is_alive(*pid)));
+        let refused = setup.resume(id).await;
+        // Ending the process is what lets the Stop answer.
+        for pid in &pids {
+            // SAFETY: only sends SIGKILL to the fake's process group.
+            unsafe { libc::killpg(*pid, libc::SIGKILL) };
+        }
+        refused
     };
     let ((stop_status, _), (resume_status, resume_body)) = tokio::join!(stopping, resuming);
 
@@ -7122,8 +7151,11 @@ async fn resume_answers_409_while_the_stop_is_still_ending_its_processes() {
     // Once the Stop answered, nothing holds the Resume back.
     let (status, body) = setup.resume(id).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let (status, body) = setup.stop(id).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The new run ignores SIGTERM too: end it as the first one.
+    for pid in setup.hanging(2).await {
+        // SAFETY: as above; the first one is gone already.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
 }
 
 #[tokio::test]
