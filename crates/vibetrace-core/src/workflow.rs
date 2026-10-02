@@ -904,6 +904,15 @@ impl Checker {
             .map(|(step, _)| (step.id.clone(), step.needs.clone()))
             .collect();
 
+        // The steps that repeat over another one: the items of a step are
+        // listed by a step that runs once.
+        let repeated: HashSet<String> = steps
+            .iter()
+            .filter_map(|parsed| parsed.step.as_ref())
+            .filter(|(_, refs)| refs.for_each.is_some())
+            .map(|(step, _)| step.id.clone())
+            .collect();
+
         for parsed in steps {
             let Some((step, refs)) = &parsed.step else {
                 continue;
@@ -928,16 +937,24 @@ impl Checker {
                 }
             }
 
-            if let Some(for_each) = &refs.for_each
-                && !ids.contains_key(&for_each.name)
-            {
-                self.error(
-                    for_each.line,
-                    format!(
-                        "{label}: \"for_each\" names {:?}, which is not a step",
-                        for_each.name
-                    ),
-                );
+            if let Some(for_each) = &refs.for_each {
+                if !ids.contains_key(&for_each.name) {
+                    self.error(
+                        for_each.line,
+                        format!(
+                            "{label}: \"for_each\" names {:?}, which is not a step",
+                            for_each.name
+                        ),
+                    );
+                } else if repeated.contains(&for_each.name) {
+                    self.error(
+                        for_each.line,
+                        format!(
+                            "{label}: \"for_each\" names {:?}, which is itself repeated: add a step that needs {:?} and lists the items",
+                            for_each.name, for_each.name
+                        ),
+                    );
+                }
             }
 
             if let Some(deliverables) = &refs.deliverables_from {
@@ -1604,6 +1621,37 @@ steps:
             found,
             vec!["11: step \"b\": \"for_each\" names \"ghost\", which is not a step"]
         );
+    }
+
+    #[test]
+    fn a_for_each_naming_a_repeated_step_is_an_error_at_its_line() {
+        // `b` repeats over `a`, so `c` cannot repeat over `b`: an
+        // intermediate step that needs `b` has to list the items.
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "for_each: a"),
+            step("c", "for_each: b"),
+        ]);
+        let found = messages(&errors_of(&text));
+
+        assert_eq!(
+            found,
+            vec![
+                "17: step \"c\": \"for_each\" names \"b\", which is itself repeated: add a step that needs \"b\" and lists the items"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_for_each_naming_a_step_that_runs_once_is_valid_even_when_it_needs_a_repeated_step() {
+        let text = template_of(&[
+            step("a", ""),
+            step("b", "for_each: a"),
+            step("list", "needs: [b]"),
+            step("c", "for_each: list"),
+        ]);
+
+        assert!(check(&text, &HashSet::new()).is_ok());
     }
 
     #[test]
