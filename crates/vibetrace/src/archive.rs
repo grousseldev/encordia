@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use vibetrace_core::execution::{StepStatus, StopReason};
+use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom};
 use vibetrace_core::model::{Session, Usage};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
@@ -66,12 +66,13 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
     MIGRATION_V4_SQL,
     MIGRATION_V5_SQL,
+    MIGRATION_V6_SQL,
 ];
 
 /// The Archive's schema version this build of vibetrace understands
@@ -323,6 +324,77 @@ CREATE INDEX workflow_steps_by_session ON workflow_steps (source, session_id);
 /// `workflow_steps`: indexing never reads, rebuilds or deletes it.
 const MIGRATION_V5_SQL: &str = "
 ALTER TABLE workflow_steps ADD COLUMN taken_over_at TEXT;
+";
+
+/// The v5 -> v6 step (spec #123, ADR 0010): repeated steps, Retry and
+/// Resume. User data like the rest of the Workflow tables: indexing never
+/// reads, rebuilds or deletes it (ADR 0003, 0004).
+///
+/// `workflow_items` holds one row per frozen item of a repeated step, in
+/// its `position` in the items block; `needs` is a JSON array of item ids;
+/// `status` is a step status and `stopped_from` what the item was doing
+/// when its Workflow was stopped (`running` | `waiting`).
+///
+/// `workflow_sessions` holds one row per session a step (`item_id` NULL) or
+/// an item ran. A step's or item's current session is its row with no
+/// `replaced_at`; an earlier one has `replaced_at`, `replaced_by`
+/// (`retry` | `resume`) and, for a Retry, the `failure` it replaced. The
+/// `(source, session_id)` index serves the session -> Workflow lookup.
+///
+/// `workflow_steps.session_id` and its index move into `workflow_sessions`
+/// (a step's session starts when its step did, else when its Workflow
+/// did); `workflow_steps` gains `stopped_from`, NULL for every migrated
+/// step (a stop recorded before v6 did not say what the step was doing).
+const MIGRATION_V6_SQL: &str = "
+CREATE TABLE workflow_items (
+    workflow_id INTEGER NOT NULL,
+    step_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    needs TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    status TEXT NOT NULL,
+    deliverable TEXT,
+    failure TEXT,
+    started_at TEXT,
+    ended_at TEXT,
+    taken_over_at TEXT,
+    stopped_from TEXT,
+    PRIMARY KEY (workflow_id, step_id, item_id),
+    FOREIGN KEY (workflow_id, step_id) REFERENCES workflow_steps (workflow_id, step_id)
+);
+
+CREATE TABLE workflow_sessions (
+    id INTEGER PRIMARY KEY,
+    workflow_id INTEGER NOT NULL,
+    step_id TEXT NOT NULL,
+    item_id TEXT,
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    replaced_at TEXT,
+    replaced_by TEXT,
+    failure TEXT,
+    FOREIGN KEY (workflow_id, step_id) REFERENCES workflow_steps (workflow_id, step_id)
+);
+
+CREATE INDEX workflow_sessions_by_session ON workflow_sessions (source, session_id);
+
+CREATE UNIQUE INDEX workflow_sessions_current
+    ON workflow_sessions (workflow_id, step_id, COALESCE(item_id, ''))
+    WHERE replaced_at IS NULL;
+
+INSERT INTO workflow_sessions (workflow_id, step_id, item_id, source, session_id, started_at)
+SELECT ws.workflow_id, ws.step_id, NULL, ws.source, ws.session_id,
+       COALESCE(ws.started_at, w.started_at)
+FROM workflow_steps ws
+JOIN workflows w ON w.id = ws.workflow_id
+WHERE ws.session_id IS NOT NULL
+ORDER BY ws.rowid;
+
+DROP INDEX workflow_steps_by_session;
+ALTER TABLE workflow_steps DROP COLUMN session_id;
+ALTER TABLE workflow_steps ADD COLUMN stopped_from TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1389,19 +1461,17 @@ pub fn update_workflow_step(
         .execute(
             "UPDATE workflow_steps SET
                  status = ?3,
-                 session_id = COALESCE(?4, session_id),
-                 deliverable = COALESCE(?5, deliverable),
-                 failure = COALESCE(?6, failure),
-                 started_at = COALESCE(started_at, ?7),
-                 ended_at = CASE WHEN ?8 THEN ?7 WHEN ?9 THEN NULL ELSE ended_at END,
-                 taken_over_at = CASE WHEN ?9 THEN COALESCE(taken_over_at, ?7)
+                 deliverable = COALESCE(?4, deliverable),
+                 failure = COALESCE(?5, failure),
+                 started_at = COALESCE(started_at, ?6),
+                 ended_at = CASE WHEN ?7 THEN ?6 WHEN ?8 THEN NULL ELSE ended_at END,
+                 taken_over_at = CASE WHEN ?8 THEN COALESCE(taken_over_at, ?6)
                                       ELSE taken_over_at END
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
                 update.workflow_id,
                 update.step_id,
                 update.status.as_str(),
-                update.session_id,
                 update.deliverable,
                 update.failure,
                 now,
@@ -1417,6 +1487,9 @@ pub fn update_workflow_step(
             update.step_id
         );
     }
+    if let Some(session_id) = &update.session_id {
+        set_current_step_session(&tx, update, session_id, &now)?;
+    }
     if update.taken_over {
         tx.execute(
             "UPDATE workflows SET ended_at = NULL WHERE id = ?1",
@@ -1431,6 +1504,42 @@ pub fn update_workflow_step(
         .context("ending the workflow")?;
     }
     tx.commit().context("committing the workflow step")?;
+    Ok(())
+}
+
+/// Makes `session_id` the current session of the step of `update`
+/// (`workflow_sessions`, a row with no `replaced_at`): inserted when the
+/// step has none, replaced in place when it has another (a `/clear`: the
+/// Terminal now runs a new session, the old one is not kept), left as it
+/// is when it already is that one.
+fn set_current_step_session(
+    tx: &Transaction,
+    update: &StepUpdate,
+    session_id: &str,
+    now: &str,
+) -> Result<()> {
+    let replaced = tx
+        .execute(
+            "UPDATE workflow_sessions SET session_id = ?3, started_at = ?4
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS NULL
+               AND replaced_at IS NULL AND session_id <> ?3",
+            params![update.workflow_id, update.step_id, session_id, now],
+        )
+        .context("replacing the step's current session")?;
+    if replaced == 0 {
+        tx.execute(
+            "INSERT INTO workflow_sessions (workflow_id, step_id, item_id, source, session_id, started_at)
+             SELECT workflow_id, step_id, NULL, source, ?3, ?4 FROM workflow_steps
+             WHERE workflow_id = ?1 AND step_id = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM workflow_sessions
+                   WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS NULL
+                     AND replaced_at IS NULL
+               )",
+            params![update.workflow_id, update.step_id, session_id, now],
+        )
+        .context("recording the step's session")?;
+    }
     Ok(())
 }
 
@@ -1501,19 +1610,30 @@ pub fn stop_workflows_in_progress(
 }
 
 /// The writes of a stop inside `tx`; `false` when the Workflow is unknown.
+/// Each `running` or `waiting` step and item becomes `stopped`, and
+/// records which of the two it was in `stopped_from`.
 fn stop_in(tx: &Transaction, workflow_id: i64, reason: StopReason, now: &str) -> Result<bool> {
-    tx.execute(
-        "UPDATE workflow_steps SET status = ?2, ended_at = ?3
-         WHERE workflow_id = ?1 AND status IN (?4, ?5)",
-        params![
-            workflow_id,
-            StepStatus::Stopped.as_str(),
-            now,
-            StepStatus::Running.as_str(),
-            StepStatus::Waiting.as_str()
-        ],
-    )
-    .context("stopping the steps of the workflow")?;
+    for (status, stopped_from) in [
+        (StepStatus::Running, StoppedFrom::Running),
+        (StepStatus::Waiting, StoppedFrom::Waiting),
+    ] {
+        for table in ["workflow_steps", "workflow_items"] {
+            tx.execute(
+                &format!(
+                    "UPDATE {table} SET status = ?2, ended_at = ?3, stopped_from = ?4
+                     WHERE workflow_id = ?1 AND status = ?5"
+                ),
+                params![
+                    workflow_id,
+                    StepStatus::Stopped.as_str(),
+                    now,
+                    stopped_from.as_str(),
+                    status.as_str()
+                ],
+            )
+            .with_context(|| format!("stopping the {table} of the workflow"))?;
+        }
+    }
     let changed = tx
         .execute(
             "UPDATE workflows
@@ -1620,7 +1740,7 @@ mod reads {
     }
 
     /// The Workflow step that ran `(source, session_id)`, through the
-    /// `workflow_steps_by_session` index; `None` for a session no step
+    /// `workflow_sessions_by_session` index; `None` for a session no step
     /// ran. Whether or not the session is archived. Should several steps
     /// name the same session, the latest Workflow wins.
     pub fn session_workflow(
@@ -1629,10 +1749,10 @@ mod reads {
         session_id: &str,
     ) -> Result<Option<SessionWorkflow>> {
         conn.query_row(
-            "SELECT w.id, w.name, ws.step_id FROM workflow_steps ws
-             JOIN workflows w ON w.id = ws.workflow_id
-             WHERE ws.source = ?1 AND ws.session_id = ?2
-             ORDER BY w.id DESC, ws.step_id LIMIT 1",
+            "SELECT w.id, w.name, wse.step_id FROM workflow_sessions wse
+             JOIN workflows w ON w.id = wse.workflow_id
+             WHERE wse.source = ?1 AND wse.session_id = ?2
+             ORDER BY w.id DESC, wse.step_id LIMIT 1",
             params![source, session_id],
             |row| {
                 Ok(SessionWorkflow {
@@ -2179,6 +2299,7 @@ mod reads {
         pub step_id: String,
         /// `claude-code` | `omp`.
         pub source: String,
+        /// The step's current session (`workflow_sessions`, not replaced).
         pub session_id: Option<String>,
         pub status: StepStatus,
         pub deliverable: Option<String>,
@@ -2275,9 +2396,13 @@ mod reads {
     fn read_workflow_steps(conn: &Connection, workflow_id: i64) -> Result<Vec<StoredWorkflowStep>> {
         let mut stmt = conn
             .prepare(
-                "SELECT step_id, source, session_id, status, deliverable, failure,
-                        started_at, ended_at, taken_over_at
-                 FROM workflow_steps WHERE workflow_id = ?1 ORDER BY rowid",
+                "SELECT ws.step_id, ws.source,
+                        (SELECT wse.session_id FROM workflow_sessions wse
+                         WHERE wse.workflow_id = ws.workflow_id AND wse.step_id = ws.step_id
+                           AND wse.item_id IS NULL AND wse.replaced_at IS NULL),
+                        ws.status, ws.deliverable, ws.failure,
+                        ws.started_at, ws.ended_at, ws.taken_over_at
+                 FROM workflow_steps ws WHERE ws.workflow_id = ?1 ORDER BY ws.rowid",
             )
             .context("preparing the workflow steps read")?;
         let rows = stmt
@@ -2417,7 +2542,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -2431,6 +2556,8 @@ mod tests {
                 "session_projects",
                 "sessions",
                 "tool_calls",
+                "workflow_items",
+                "workflow_sessions",
                 "workflow_steps",
                 "workflows",
             ]
@@ -2463,7 +2590,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -2520,7 +2647,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -2566,7 +2693,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -2621,7 +2748,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -2672,12 +2799,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 6).unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('6'), "{error}");
+        assert!(error.contains('7'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -4710,7 +4837,8 @@ mod tests {
             // Turn it into what a v1 Archive holds: no project, launched
             // session or workflow tables.
             conn.execute_batch(
-                "DROP TABLE workflow_steps; DROP TABLE workflows; \
+                "DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
+                 DROP TABLE workflow_steps; DROP TABLE workflows; \
                  DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
             )
             .unwrap();
@@ -4880,7 +5008,20 @@ mod tests {
             [],
         )
         .unwrap();
+        update_workflow_step(
+            &mut conn,
+            &step_update(id, "spec", StepStatus::Running, Some("s1")),
+            "2026-09-20T09:06:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+             VALUES (?1, 'tickets', 't1', 0, '[]', 'do it', 'pending')",
+            params![id],
+        )
+        .unwrap();
         let before = read_workflow(&conn, id).unwrap();
+        let sessions_before = workflow_session_rows(&conn);
         assert_eq!(
             before.as_ref().unwrap().steps[0].taken_over_at,
             Some("2026-09-20T09:05:00Z".parse().unwrap())
@@ -4889,6 +5030,422 @@ mod tests {
         index_fixtures(&mut conn);
 
         assert_eq!(read_workflow(&conn, id).unwrap(), before);
+        assert_eq!(workflow_session_rows(&conn), sessions_before);
+        let items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workflow_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 1);
         assert_eq!(list_workflows(&conn, project).unwrap().len(), 1);
+    }
+
+    // --- Schema v6 (ticket #127, spec #123): `workflow_sessions`,
+    // `workflow_items`, `workflow_steps.stopped_from`.
+
+    /// The rows of `workflow_sessions` as `(workflow, step, item, source,
+    /// session, started_at, replaced_at)`, in insertion order.
+    type SessionRow = (
+        i64,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+
+    fn workflow_session_rows(conn: &Connection) -> Vec<SessionRow> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT workflow_id, step_id, item_id, source, session_id, started_at, replaced_at
+                 FROM workflow_sessions ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    /// `stopped_from` of every step of `workflow_id`, by step id.
+    fn stopped_from_of_steps(conn: &Connection, workflow_id: i64) -> Vec<(String, Option<String>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT step_id, stopped_from FROM workflow_steps
+                 WHERE workflow_id = ?1 ORDER BY rowid",
+            )
+            .unwrap();
+        stmt.query_map(params![workflow_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn opening_a_v5_archive_moves_the_step_sessions_to_workflow_sessions_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in [
+                SCHEMA_V1_SQL,
+                MIGRATION_V2_SQL,
+                MIGRATION_V3_SQL,
+                MIGRATION_V4_SQL,
+                MIGRATION_V5_SQL,
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at, ended_at, stop_reason)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'stopped run', '/work/app',
+                         '2026-09-20T09:00:00Z', '2026-09-20T09:10:00Z', 'user')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (2, 1, 'feature', 'version: 1\nsteps: []\n', 'live run', '/work/app', '2026-09-21T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            for (workflow, step, source, session, status, started, taken) in [
+                (
+                    1,
+                    "spec",
+                    "omp",
+                    Some("abc"),
+                    "stopped",
+                    Some("2026-09-20T09:00:01Z"),
+                    None,
+                ),
+                (1, "tickets", "claude-code", None, "pending", None, None),
+                (
+                    2,
+                    "spec",
+                    "claude-code",
+                    Some("def"),
+                    "waiting",
+                    Some("2026-09-21T09:00:05Z"),
+                    Some("2026-09-21T09:05:00Z"),
+                ),
+                // No start date although a session: falls back to the Workflow's.
+                (2, "tickets", "omp", Some("ghi"), "failed", None, None),
+            ] {
+                conn.execute(
+                    "INSERT INTO workflow_steps
+                         (workflow_id, step_id, source, session_id, status, deliverable, started_at, taken_over_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'text', ?6, ?7)",
+                    params![workflow, step, source, session, status, started, taken],
+                )
+                .unwrap();
+            }
+            conn.pragma_update(None, "user_version", 5).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 6);
+        assert_eq!(
+            workflow_session_rows(&conn),
+            vec![
+                (
+                    1,
+                    "spec".to_string(),
+                    None,
+                    "omp".to_string(),
+                    "abc".to_string(),
+                    "2026-09-20T09:00:01Z".to_string(),
+                    None
+                ),
+                (
+                    2,
+                    "spec".to_string(),
+                    None,
+                    "claude-code".to_string(),
+                    "def".to_string(),
+                    "2026-09-21T09:00:05Z".to_string(),
+                    None
+                ),
+                (
+                    2,
+                    "tickets".to_string(),
+                    None,
+                    "omp".to_string(),
+                    "ghi".to_string(),
+                    "2026-09-21T09:00:00Z".to_string(),
+                    None
+                ),
+            ]
+        );
+        let stopped = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(stopped.name, "stopped run");
+        assert_eq!(stopped.stop_reason, Some(StopReason::User));
+        assert_eq!(stopped.steps.len(), 2);
+        assert_eq!(stopped.steps[0].status, StepStatus::Stopped);
+        assert_eq!(stopped.steps[0].session_id.as_deref(), Some("abc"));
+        assert_eq!(stopped.steps[1].session_id, None);
+        let live = read_workflow(&conn, 2).unwrap().unwrap();
+        assert_eq!(live.steps[0].session_id.as_deref(), Some("def"));
+        assert_eq!(live.steps[0].status, StepStatus::Waiting);
+        assert_eq!(live.steps[0].deliverable.as_deref(), Some("text"));
+        assert_eq!(
+            live.steps[0].taken_over_at,
+            Some("2026-09-21T09:05:00Z".parse().unwrap())
+        );
+        assert_eq!(live.steps[1].session_id.as_deref(), Some("ghi"));
+        for workflow in [1, 2] {
+            for (step, stopped_from) in stopped_from_of_steps(&conn, workflow) {
+                assert_eq!(stopped_from, None, "{workflow}/{step}");
+            }
+        }
+        let items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workflow_items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 0);
+        let step_columns: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('workflow_steps')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(!step_columns.contains(&"session_id".to_string()));
+        let linked = session_workflow(&conn, "omp", "abc").unwrap().unwrap();
+        assert_eq!((linked.id, linked.step_id.as_str()), (1, "spec"));
+    }
+
+    fn step_update(
+        workflow_id: i64,
+        step_id: &str,
+        status: StepStatus,
+        session_id: Option<&str>,
+    ) -> StepUpdate {
+        StepUpdate {
+            workflow_id,
+            step_id: step_id.to_string(),
+            status,
+            session_id: session_id.map(str::to_string),
+            deliverable: None,
+            failure: None,
+            workflow_ends: false,
+            taken_over: false,
+        }
+    }
+
+    #[test]
+    fn a_step_keeps_one_current_session_that_a_clear_replaces_in_place() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["spec", "tickets"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let update = |conn: &mut Connection, update: StepUpdate, now: &str| {
+            update_workflow_step(conn, &update, at(now)).unwrap();
+        };
+
+        update(
+            &mut conn,
+            step_update(id, "spec", StepStatus::Running, Some("s1")),
+            "2026-09-20T09:01:00Z",
+        );
+        // The same session named again (a status change) changes nothing.
+        update(
+            &mut conn,
+            step_update(id, "spec", StepStatus::Waiting, Some("s1")),
+            "2026-09-20T09:02:00Z",
+        );
+        // No session in the update: the current one is kept.
+        update(
+            &mut conn,
+            step_update(id, "spec", StepStatus::Done, None),
+            "2026-09-20T09:03:00Z",
+        );
+        let rows = workflow_session_rows(&conn);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].1.as_str(), rows[0].3.as_str(), rows[0].4.as_str()),
+            ("spec", "omp", "s1")
+        );
+        assert_eq!(rows[0].5, "2026-09-20T09:01:00+00:00");
+        assert_eq!(
+            read_workflow(&conn, id).unwrap().unwrap().steps[0]
+                .session_id
+                .as_deref(),
+            Some("s1")
+        );
+
+        // A `/clear`: another session replaces the current one, in place.
+        update(
+            &mut conn,
+            step_update(id, "spec", StepStatus::Waiting, Some("s2")),
+            "2026-09-20T09:04:00Z",
+        );
+
+        let rows = workflow_session_rows(&conn);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].4, "s2");
+        assert_eq!(rows[0].6, None);
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(workflow.steps[0].session_id.as_deref(), Some("s2"));
+        assert_eq!(workflow.steps[1].session_id, None);
+        assert_eq!(session_workflow(&conn, "omp", "s1").unwrap(), None);
+        assert_eq!(
+            session_workflow(&conn, "omp", "s2")
+                .unwrap()
+                .unwrap()
+                .step_id,
+            "spec"
+        );
+    }
+
+    #[test]
+    fn stopping_a_workflow_records_what_its_running_and_waiting_steps_were_doing() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["spec", "tickets", "implement", "review"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let now: DateTime<Utc> = "2026-09-20T09:05:00Z".parse().unwrap();
+        for (step, status) in [
+            ("spec", StepStatus::Done),
+            ("tickets", StepStatus::Waiting),
+            ("implement", StepStatus::Running),
+        ] {
+            update_workflow_step(&mut conn, &step_update(id, step, status, None), now).unwrap();
+        }
+
+        stop_workflow(&mut conn, id, StopReason::User, now).unwrap();
+
+        assert_eq!(
+            stopped_from_of_steps(&conn, id),
+            vec![
+                ("spec".to_string(), None),
+                ("tickets".to_string(), Some("waiting".to_string())),
+                ("implement".to_string(), Some("running".to_string())),
+                ("review".to_string(), None),
+            ]
+        );
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        let statuses: Vec<StepStatus> = workflow.steps.iter().map(|step| step.status).collect();
+        assert_eq!(
+            statuses,
+            vec![
+                StepStatus::Done,
+                StepStatus::Stopped,
+                StepStatus::Stopped,
+                StepStatus::Pending
+            ]
+        );
+    }
+
+    #[test]
+    fn the_startup_stop_of_workflows_in_progress_records_stopped_from_too() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["spec", "tickets"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let now: DateTime<Utc> = "2026-09-20T09:05:00Z".parse().unwrap();
+        update_workflow_step(
+            &mut conn,
+            &step_update(id, "spec", StepStatus::Running, None),
+            now,
+        )
+        .unwrap();
+
+        stop_workflows_in_progress(&mut conn, now).unwrap();
+
+        assert_eq!(
+            stopped_from_of_steps(&conn, id),
+            vec![
+                ("spec".to_string(), Some("running".to_string())),
+                ("tickets".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn stopping_a_workflow_records_stopped_from_on_its_running_and_waiting_items() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        for (item, position, status) in [
+            ("t1", 0, "done"),
+            ("t2", 1, "waiting"),
+            ("t3", 2, "pending"),
+        ] {
+            conn.execute(
+                "INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (?1, 'implement', ?2, ?3, '[]', 'do it', ?4)",
+                params![id, item, position, status],
+            )
+            .unwrap();
+        }
+
+        stop_workflow(
+            &mut conn,
+            id,
+            StopReason::Serve,
+            "2026-09-20T09:05:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let rows: Vec<(String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT item_id, status, stopped_from FROM workflow_items
+                 WHERE workflow_id = ?1 ORDER BY position",
+            )
+            .unwrap()
+            .query_map(params![id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("t1".to_string(), "done".to_string(), None),
+                (
+                    "t2".to_string(),
+                    "stopped".to_string(),
+                    Some("waiting".to_string())
+                ),
+                ("t3".to_string(), "pending".to_string(), None),
+            ]
+        );
     }
 }

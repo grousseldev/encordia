@@ -449,6 +449,30 @@ pub enum StoppedFrom {
     Waiting,
 }
 
+const STOPPED_FROMS: [(&str, StoppedFrom); 2] = [
+    ("running", StoppedFrom::Running),
+    ("waiting", StoppedFrom::Waiting),
+];
+
+impl StoppedFrom {
+    /// The name the Archive stores.
+    pub fn as_str(self) -> &'static str {
+        STOPPED_FROMS
+            .iter()
+            .find(|(_, from)| *from == self)
+            .map(|(name, _)| *name)
+            .expect("every value is in the table")
+    }
+
+    /// The value an Archive name stands for; `None` for any other text.
+    pub fn parse(name: &str) -> Option<StoppedFrom> {
+        STOPPED_FROMS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, from)| *from)
+    }
+}
+
 /// What Resume does with a `stopped` step (or current item).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeAction {
