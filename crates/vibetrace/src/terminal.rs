@@ -1138,6 +1138,13 @@ impl Manager {
         command.args(args);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
+        // The browser's xterm.js (`@xterm/addon-image`) draws Sixel, and
+        // iTerm2's inline images in PNG, JPEG or GIF only, never Kitty's
+        // protocol. oh-my-pi would otherwise pick a protocol from the
+        // terminal `serve` was started in, and sends its WebP screenshots
+        // as-is over iTerm2's: Sixel, which it encodes itself from any
+        // format, is the one that always shows.
+        command.env("PI_FORCE_IMAGE_PROTOCOL", "sixel");
         // Taken before the child exists: any state file it writes is at
         // least this recent.
         let started_at = Utc::now();

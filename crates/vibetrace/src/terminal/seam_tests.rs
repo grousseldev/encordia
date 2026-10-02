@@ -386,7 +386,7 @@ async fn bytes_sent_in_come_back_out_of_the_program() {
 }
 
 #[tokio::test]
-async fn the_program_runs_in_the_launch_directory_with_a_terminal_type() {
+async fn the_program_runs_in_the_launch_directory_with_a_terminal_type_and_image_protocol() {
     let server = Server::start(&fixture_script("env-and-cat.sh"), "/bin/cat").await;
     let id = server.launch("omp", json!({})).await;
     let mut ws = server.connect(&id).await;
@@ -394,6 +394,11 @@ async fn the_program_runs_in_the_launch_directory_with_a_terminal_type() {
     let output = read_until(&mut ws, &format!("PWD={}", server.project_root)).await;
 
     assert!(output.contains("TERM=xterm-256color"), "{output:?}");
+    // The image protocol the browser's xterm.js draws whatever the format.
+    assert!(
+        output.contains("PI_FORCE_IMAGE_PROTOCOL=sixel"),
+        "{output:?}"
+    );
 }
 
 #[tokio::test]
