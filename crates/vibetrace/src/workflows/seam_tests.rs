@@ -3674,6 +3674,26 @@ impl Setup {
         assert_eq!(status, StatusCode::OK, "{archived}");
         archived["launched"] == true
     }
+
+    /// Waits until the Archive holds the session: the Source wrote its
+    /// file, and the index (the seam's ticker, or the watch) has read it.
+    /// A step that failed was not indexed by the engine (it reads the
+    /// Archive only for a deliverable), so a test that resumes its session
+    /// right away waits for this first.
+    async fn session_archived(&self, source: &str, session: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (status, archived) = self.get(&format!("/api/sessions/{source}/{session}")).await;
+            if status == StatusCode::OK {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {source}/{session} in the Archive: {status} {archived}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -6171,6 +6191,7 @@ async fn the_earlier_session_of_a_retried_step_resumes_while_the_new_one_runs() 
     let (status, body) = setup.resume_session("omp", &current).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     // The earlier one is no step's any more: it resumes.
+    setup.session_archived("omp", &earlier).await;
     let (status, body) = setup.resume_session("omp", &earlier).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 
