@@ -374,7 +374,8 @@ export interface LaunchWorkflowRequest {
 }
 
 /** A `400` (name or directory), `404` (project or template) or `422`
- * (invalid template, a step that cannot run yet, a directory that is gone)
+ * (invalid template, a Source `serve` does not index, a skill or a directory
+ * that is gone)
  * is the user's to fix, not a failure: its plain-text message, several
  * lines for an invalid template's errors, is shown under the Run form. */
 export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: false; message: string }

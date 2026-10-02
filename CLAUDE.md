@@ -68,8 +68,7 @@ milestones and their status: `docs/roadmap.md`.
   `POST /api/projects/{id}/workflows` (`{template, name?, cwd}`: `201
   {id}`; `400` for a bad name or a `cwd` that is neither the project's
   root nor one of its worktrees; `404` for an unknown project, `none` or
-  an unlisted template; `422` for an invalid template, a template with a
-  `for_each` step (refused until 6c; `interactive` steps are accepted), a
+  an unlisted template; `422` for an invalid template, a
   step on a Source this `serve` does not index (`--source`), a skill that
   is gone (skill paths are resolved once, at launch) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
@@ -141,8 +140,25 @@ milestones and their status: `docs/roadmap.md`.
   then `SIGKILL` after 3 s, as `DELETE /api/terminals/{id}`), answer only
   once no Source is left, and mark the `waiting` steps `stopped`; a
   Workflow left in progress by a previous `serve` (a `waiting` step
-  included) is marked stopped (reason `serve`) at startup. Every
-  `/api` route needs the access token (`vibetrace_token` cookie or
+  included) is marked stopped (reason `serve`) at startup.
+  A step with `for_each: <step>` (ADR 0010; it needs that step without
+  listing it) runs once per item of the items block (a fenced
+  ```` ```items ```` YAML list of `id`, `needs`, `prompt`) that step's
+  deliverable must hold: the block is checked when the deliverable is read
+  (an invalid or missing one fails an autonomous upstream step with every
+  error and its line, before any gate), the items are frozen in the Archive
+  (schema v6) when that step is `done`, and the repeated step then runs one
+  session per item, one at a time, in an order their `needs` allow, each
+  like a step, with an `## Item <id>` section in its prompt; a failed item
+  fails the step and leaves the others `pending`; the steps after it get
+  every item's deliverable. `WorkflowStepRow` carries `items` (`null` until
+  frozen), `current_item`, `can_retry` and `earlier_sessions`, and for a
+  repeated step `status` is derived from its items while `waiting_for`,
+  `can_take_over`, `session`, `failure`, `taken_over_at` and `terminal` are
+  those of its current item; session rows and `TerminalRow.workflow` carry
+  `item_id`. Gates per item, interactive items, Retry and Resume come in
+  later tickets of spec #123.
+  Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
   `listening on http://127.0.0.1:<port>/?token=<token>`: open that link once.

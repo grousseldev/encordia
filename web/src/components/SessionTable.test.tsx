@@ -98,7 +98,11 @@ describe('SessionTable', () => {
     "links a step's session to its Workflow (Project column %s)",
     (showProject) => {
       const markup = render(
-        [sessionRow({ workflow: { id: 7, name: 'Release run', step_id: 'implement' } })],
+        [
+          sessionRow({
+            workflow: { id: 7, name: 'Release run', step_id: 'implement', item_id: null },
+          }),
+        ],
         showProject,
       )
 

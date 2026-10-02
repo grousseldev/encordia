@@ -38,7 +38,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::workflow::{Step, TemplateError};
+use vibetrace_core::workflow::{Item, Step, TemplateError};
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
@@ -311,15 +311,17 @@ impl From<archive::SessionProject> for SessionProject {
     }
 }
 
-/// The Workflow step a session ran or a Terminal runs, as the API
-/// serializes it: what the "Workflow <name> · step <id>" badge shows and
-/// links to.
+/// The Workflow step (and item) a session ran or a Terminal runs, as the
+/// API serializes it: what the "Workflow <name> · step <id>" badge shows
+/// and links to. `item_id` is the item of a repeated step, `null` for a
+/// step that does not repeat.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct SessionWorkflow {
     id: i64,
     name: String,
     step_id: String,
+    item_id: Option<String>,
 }
 
 impl From<archive::SessionWorkflow> for SessionWorkflow {
@@ -328,6 +330,7 @@ impl From<archive::SessionWorkflow> for SessionWorkflow {
             id: workflow.id,
             name: workflow.name,
             step_id: workflow.step_id,
+            item_id: workflow.item_id,
         }
     }
 }
@@ -514,6 +517,7 @@ impl From<terminal::TerminalInfo> for TerminalRow {
                 id: step.workflow_id,
                 name: step.workflow_name,
                 step_id: step.step_id,
+                item_id: step.item_id,
             }),
         }
     }
@@ -1065,12 +1069,12 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
 }
 
 /// Why the session `(source, session_id)` must not be resumed from the
-/// Terminal routes: it is the session of a step that is `running` or
-/// waiting for the user, whose process or Terminal writes it. The message
-/// names the step and its Workflow and says where to go instead; `None`
-/// for a session no step ran, or a step in any other state (`pending`,
-/// `done`, `failed`, `stopped`, or waiting for its gate). The step is the
-/// one the session's badge shows (the latest Workflow's).
+/// Terminal routes: it is the session of a step (or item) that is
+/// `running` or waiting for the user, whose process or Terminal writes it.
+/// The message names the step and its Workflow and says where to go
+/// instead; `None` for a session no step ran, or a step in any other state
+/// (`pending`, `done`, `failed`, `stopped`, or waiting for its gate). The
+/// step is the one the session's badge shows (the latest Workflow's).
 fn step_writing_session(
     conn: &rusqlite::Connection,
     source: &str,
@@ -1090,18 +1094,27 @@ fn step_writing_session(
     else {
         return Ok(None);
     };
-    let advice = if row.status == StepStatus::Running {
+    let (status, taken_over) = match &linked.item_id {
+        None => (row.status, row.taken_over_at.is_some()),
+        Some(item_id) => match row.items.iter().find(|item| &item.item_id == item_id) {
+            Some(item) => (item.status, item.taken_over_at.is_some()),
+            None => return Ok(None),
+        },
+    };
+    let advice = if status == StepStatus::Running {
         "which is running: follow it from the Workflow"
-    } else if execution::waiting_for(step, row.status, row.taken_over_at.is_some())
-        == Some(WaitingFor::User)
-    {
+    } else if execution::waiting_for(step, status, taken_over) == Some(WaitingFor::User) {
         "which is waiting for you: open its Terminal from the Workflow (\"Reopen terminal\")"
     } else {
         return Ok(None);
     };
+    let what = match &linked.item_id {
+        None => format!("step \"{}\"", linked.step_id),
+        Some(item_id) => format!("item \"{item_id}\" of step \"{}\"", linked.step_id),
+    };
     Ok(Some(format!(
-        "this session belongs to step \"{}\" of Workflow \"{}\" (#{}), {advice}, not from here",
-        linked.step_id, linked.name, linked.id
+        "this session belongs to {what} of Workflow \"{}\" (#{}), {advice}, not from here",
+        linked.name, linked.id
     )))
 }
 
@@ -1305,7 +1318,17 @@ struct WorkflowDetail {
 /// `waiting`; `can_take_over` is the pure rule of
 /// [`execution::can_take_over`]; `taken_over_at` is the date of the
 /// step's Takeover; `terminal` is the step's Terminal, `null` until the
-/// engine opens one.
+/// engine opens one; `can_retry` is the pure rule of
+/// [`execution::can_retry`].
+///
+/// For a step that repeats over another (spec #123), `status` is derived
+/// from its items and `deliverable` is their concatenation once all are
+/// done; `items` is `null` until they are frozen, then every item in run
+/// order; `current_item` is the one running, waiting, failed or stopped;
+/// and `waiting_for`, `can_take_over`, `session`, `failure`,
+/// `taken_over_at` and `terminal` are those of the current item (`null` or
+/// `false` without one). `earlier_sessions` are the sessions the step ran
+/// before its current one.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowStepRow {
@@ -1313,6 +1336,7 @@ struct WorkflowStepRow {
     status: StepStatus,
     waiting_for: Option<WaitingFor>,
     can_take_over: bool,
+    can_retry: bool,
     session: Option<WorkflowSession>,
     deliverable: Option<String>,
     failure: Option<String>,
@@ -1320,6 +1344,39 @@ struct WorkflowStepRow {
     ended_at: Option<DateTime<Utc>>,
     taken_over_at: Option<DateTime<Utc>>,
     terminal: Option<WorkflowStepTerminal>,
+    items: Option<Vec<WorkflowItemRow>>,
+    current_item: Option<String>,
+    earlier_sessions: Vec<WorkflowEarlierSession>,
+}
+
+/// One item of a repeated step, in a [`WorkflowStepRow`].
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowItemRow {
+    id: String,
+    needs: Vec<String>,
+    prompt: String,
+    status: StepStatus,
+    session: Option<WorkflowSession>,
+    deliverable: Option<String>,
+    failure: Option<String>,
+    started_at: Option<DateTime<Utc>>,
+    ended_at: Option<DateTime<Utc>>,
+    taken_over_at: Option<DateTime<Utc>>,
+    earlier_sessions: Vec<WorkflowEarlierSession>,
+}
+
+/// A session a step or item ran before its current one: replaced by a
+/// Retry (with the failure it replaced) or by a Resume.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowEarlierSession {
+    session: WorkflowSession,
+    started_at: DateTime<Utc>,
+    replaced_at: DateTime<Utc>,
+    #[ts(type = "\"retry\" | \"resume\"")]
+    replaced_by: String,
+    failure: Option<String>,
 }
 
 /// The Terminal of a step, as the step row shows it.
@@ -1371,7 +1428,7 @@ fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow>
     })
 }
 
-/// The Terminal a step has open, if any: the most recently started
+/// The Terminal a step or item has open, if any: the most recently started
 /// Terminal of the engine that runs this step (`terminals` lists the most
 /// recent first). A closed Terminal is forgotten by the Terminals, so a
 /// step has none once it was closed.
@@ -1379,13 +1436,16 @@ fn step_terminal(
     terminals: &[terminal::TerminalInfo],
     workflow_id: i64,
     step_id: &str,
+    item_id: Option<&str>,
 ) -> Option<WorkflowStepTerminal> {
     terminals
         .iter()
         .find(|info| {
-            info.step
-                .as_ref()
-                .is_some_and(|link| link.workflow_id == workflow_id && link.step_id == step_id)
+            info.step.as_ref().is_some_and(|link| {
+                link.workflow_id == workflow_id
+                    && link.step_id == step_id
+                    && link.item_id.as_deref() == item_id
+            })
         })
         .map(|info| WorkflowStepTerminal {
             id: info.id.clone(),
@@ -1394,6 +1454,101 @@ fn step_terminal(
                 Some(_) => TerminalState::Exited,
             },
         })
+}
+
+/// What the actions on a step address: the step itself, or for a repeated
+/// step with frozen items its current item.
+struct ActingUnit {
+    item_id: Option<String>,
+    status: StepStatus,
+    session_id: Option<String>,
+    failure: Option<String>,
+    taken_over_at: Option<DateTime<Utc>>,
+}
+
+/// The unit the actions on `row` address; `None` for a repeated step with
+/// no current item.
+fn acting_unit(row: &archive::StoredWorkflowStep) -> Option<ActingUnit> {
+    if row.items.is_empty() {
+        return Some(ActingUnit {
+            item_id: None,
+            status: row.status,
+            session_id: row.session_id.clone(),
+            failure: row.failure.clone(),
+            taken_over_at: row.taken_over_at,
+        });
+    }
+    row.items
+        .iter()
+        .find(|item| execution::is_current(item.status))
+        .map(|item| ActingUnit {
+            item_id: Some(item.item_id.clone()),
+            status: item.status,
+            session_id: item.session_id.clone(),
+            failure: item.failure.clone(),
+            taken_over_at: item.taken_over_at,
+        })
+}
+
+fn workflow_session(source: &str, session_id: String) -> WorkflowSession {
+    WorkflowSession {
+        source: source.to_string(),
+        session_id,
+    }
+}
+
+fn earlier_sessions_json(
+    source: &str,
+    sessions: &[archive::StoredEarlierSession],
+) -> Vec<WorkflowEarlierSession> {
+    sessions
+        .iter()
+        .map(|earlier| WorkflowEarlierSession {
+            session: workflow_session(source, earlier.session_id.clone()),
+            started_at: earlier.started_at,
+            replaced_at: earlier.replaced_at,
+            replaced_by: earlier.replaced_by.clone(),
+            failure: earlier.failure.clone(),
+        })
+        .collect()
+}
+
+/// The items of a repeated step in run order ([`execution::item_order`]);
+/// `None` until they are frozen.
+fn items_json(row: &archive::StoredWorkflowStep) -> Option<Vec<WorkflowItemRow>> {
+    if row.items.is_empty() {
+        return None;
+    }
+    let items: Vec<Item> = row
+        .items
+        .iter()
+        .map(|item| Item {
+            id: item.item_id.clone(),
+            needs: item.needs.clone(),
+            prompt: item.prompt.clone(),
+        })
+        .collect();
+    let rows = execution::item_order(&items)
+        .iter()
+        .filter_map(|id| row.items.iter().find(|item| &item.item_id == id))
+        .map(|item| WorkflowItemRow {
+            id: item.item_id.clone(),
+            needs: item.needs.clone(),
+            prompt: item.prompt.clone(),
+            status: item.status,
+            session: item
+                .session_id
+                .clone()
+                .map(|session_id| workflow_session(&row.source, session_id)),
+            deliverable: item.deliverable.clone(),
+            failure: item.failure.clone(),
+            started_at: item.started_at,
+            ended_at: item.ended_at,
+            taken_over_at: item.taken_over_at,
+            earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
+        })
+        .collect();
+    Some(rows)
 }
 
 /// A Workflow read through its frozen template, with the step Terminals
@@ -1417,28 +1572,38 @@ fn workflow_detail_json(
             .steps
             .into_iter()
             .map(|(step, row)| {
-                let taken_over = row.taken_over_at.is_some();
-                let terminal = step_terminal(terminals, stored.id, &step.id);
+                let acting = acting_unit(&row);
+                let terminal = acting.as_ref().and_then(|unit| {
+                    step_terminal(terminals, stored.id, &step.id, unit.item_id.as_deref())
+                });
                 WorkflowStepRow {
-                    waiting_for: execution::waiting_for(&step, row.status, taken_over),
-                    can_take_over: execution::can_take_over(
-                        &step,
-                        row.status,
-                        taken_over,
-                        row.session_id.is_some(),
-                        stored.stop_reason,
-                    ),
+                    waiting_for: acting.as_ref().and_then(|unit| {
+                        execution::waiting_for(&step, unit.status, unit.taken_over_at.is_some())
+                    }),
+                    can_take_over: acting.as_ref().is_some_and(|unit| {
+                        execution::can_take_over(
+                            &step,
+                            unit.status,
+                            unit.taken_over_at.is_some(),
+                            unit.session_id.is_some(),
+                            stored.stop_reason,
+                        )
+                    }),
+                    can_retry: execution::can_retry(row.status, stored.stop_reason),
+                    session: acting
+                        .as_ref()
+                        .and_then(|unit| unit.session_id.clone())
+                        .map(|session_id| workflow_session(&row.source, session_id)),
+                    failure: acting.as_ref().and_then(|unit| unit.failure.clone()),
+                    taken_over_at: acting.as_ref().and_then(|unit| unit.taken_over_at),
+                    current_item: acting.and_then(|unit| unit.item_id),
+                    items: items_json(&row),
+                    earlier_sessions: earlier_sessions_json(&row.source, &row.earlier_sessions),
                     step,
                     status: row.status,
-                    session: row.session_id.map(|session_id| WorkflowSession {
-                        source: row.source,
-                        session_id,
-                    }),
                     deliverable: row.deliverable,
-                    failure: row.failure,
                     started_at: row.started_at,
                     ended_at: row.ended_at,
-                    taken_over_at: row.taken_over_at,
                     terminal,
                 }
             })
@@ -1490,8 +1655,7 @@ struct LaunchedWorkflow {
 /// neither the project's root nor one of its worktrees; `404` for an
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
-/// errors in the body), a template with a `for_each` step (named in the
-/// body; interactive steps are accepted), a step on a Source this `serve` does not
+/// errors in the body), a step on a Source this `serve` does not
 /// index (Source and steps named) or a skill that is gone (step and skill
 /// named). The skills' paths are resolved here, once, from the project's
 /// root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
@@ -1556,9 +1720,6 @@ async fn launch_workflow(
                 .into_response();
         }
     };
-    if let Some(message) = workflows::unsupported_steps(&steps) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
-    }
     if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
         return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
     }
@@ -1732,11 +1893,9 @@ async fn find_step(
         Ok(
             match view.steps.iter().find(|(step, _)| step.id == wanted) {
                 None => StepTarget::UnknownStep,
-                Some((step, row)) => StepTarget::Step(execution::waiting_for(
-                    step,
-                    row.status,
-                    row.taken_over_at.is_some(),
-                )),
+                Some((step, row)) => StepTarget::Step(acting_unit(row).and_then(|unit| {
+                    execution::waiting_for(step, unit.status, unit.taken_over_at.is_some())
+                })),
             },
         )
     })
@@ -3469,6 +3628,8 @@ mod tests {
                     failure: None,
                     workflow_ends: false,
                     taken_over: false,
+                    item: None,
+                    freeze: Vec::new(),
                 },
                 "2026-09-20T09:01:00Z".parse().unwrap(),
             )
@@ -3481,7 +3642,7 @@ mod tests {
         assert_eq!(rows.len(), 4);
         for row in rows {
             let expected = if row["session_id"] == ran {
-                serde_json::json!({ "id": 1, "name": "Nightly", "step_id": "plan" })
+                serde_json::json!({ "id": 1, "name": "Nightly", "step_id": "plan", "item_id": null })
             } else {
                 Value::Null
             };

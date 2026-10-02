@@ -18,7 +18,8 @@ json_escape() {
 
 # split_args "$@": puts every argument before `--` in $flags (joined by
 # single spaces, a space first) and the one argument after it in $prompt
-# ($first_line holds its first line).
+# ($first_line holds its first line, $item_line the first line of the
+# prompt of its `## Item` section, see set_lines).
 split_args() {
   flags=""
   while [ $# -gt 0 ]; do
@@ -31,7 +32,18 @@ split_args() {
   done
   [ $# -eq 1 ] || fail "expected exactly one argument after --, got $#"
   prompt=$1
+  set_lines
+}
+
+# set_lines: sets $first_line, the first line of $prompt, and $item_line,
+# the first non-blank line after the last `## Item` heading of $prompt
+# (empty without one): the prompt of the item a repeated step runs.
+set_lines() {
   first_line=$(printf '%s\n' "$prompt" | sed -n 1p)
+  item_line=$(printf '%s\n' "$prompt" | awk '
+    /^## Item / { found = 1; line = ""; next }
+    found && NF && line == "" { line = $0 }
+    END { print line }')
 }
 
 # flag_value <flag>: the value following <flag> in $flags.
@@ -45,15 +57,33 @@ reply_text() {
   printf 'args:%s\ncwd:%s\nprompt:\n%s\nend' "$flags" "$PWD" "$prompt"
 }
 
-# has_marker <marker>: whether the first line of the prompt holds <marker>.
-# The tests put markers in a step's own prompt to pick the fake's
-# behaviour; the deliverables of earlier steps, which come later in the
-# prompt, never carry one over.
+# has_marker <marker>: whether the first line of the prompt, or the first
+# line of its item's prompt, holds <marker>. The tests put markers in a
+# step's own prompt, or in an item's, to pick the fake's behaviour; the
+# deliverables of earlier steps, which come later in the prompt, never
+# carry one over. (A repeated step's deliverable echoes its items' prompts
+# and so their `## Item` headings, which a later step would take for its
+# own: only markers that keep a session from replying, which leave no
+# deliverable to echo, are safe in an item.)
 has_marker() {
-  case "$first_line" in
+  case "$first_line $item_line" in
     *"$1"*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# final_reply: what the last Reply of a new session says: the contents of
+# the file named by the marker FAKE_REPLY_FILE=<path> when the prompt has
+# it (how a test chooses the Reply, an items block for one), else
+# reply_text.
+final_reply() {
+  reply_file=$(printf '%s %s' "$first_line" "$item_line" |
+    sed -n 's/.*FAKE_REPLY_FILE=\([^ ]*\).*/\1/p')
+  if [ -n "$reply_file" ]; then
+    cat "$reply_file"
+  else
+    reply_text
+  fi
 }
 
 # hang_if_asked: a fake that was asked to hang (FAKE_HANG, or FAKE_STUBBORN,
@@ -96,7 +126,7 @@ split_tui_args() {
     flags="$flags $1"
     shift
   done
-  first_line=$(printf '%s\n' "$prompt" | sed -n 1p)
+  set_lines
 }
 
 # read_commands: what the interactive fakes do with the lines typed into

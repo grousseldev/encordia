@@ -532,7 +532,7 @@ describe('invalidateForEvent, a step Terminal', () => {
         id: 't1',
         source: 'omp',
         current_session: 's1',
-        workflow: { id: 5, name: 'run', step_id: 'spec' },
+        workflow: { id: 5, name: 'run', step_id: 'spec', item_id: null },
       }),
     })
     queryClient.setQueryData(sessionKeys.agent('omp', 's1', 'main'), { agent_id: 'main', timeline: [] })

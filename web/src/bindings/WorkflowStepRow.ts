@@ -2,6 +2,8 @@
 import type { Step } from "./Step";
 import type { StepStatus } from "./StepStatus";
 import type { WaitingFor } from "./WaitingFor";
+import type { WorkflowEarlierSession } from "./WorkflowEarlierSession";
+import type { WorkflowItemRow } from "./WorkflowItemRow";
 import type { WorkflowSession } from "./WorkflowSession";
 import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
 
@@ -12,6 +14,16 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * `waiting`; `can_take_over` is the pure rule of
  * [`execution::can_take_over`]; `taken_over_at` is the date of the
  * step's Takeover; `terminal` is the step's Terminal, `null` until the
- * engine opens one.
+ * engine opens one; `can_retry` is the pure rule of
+ * [`execution::can_retry`].
+ *
+ * For a step that repeats over another (spec #123), `status` is derived
+ * from its items and `deliverable` is their concatenation once all are
+ * done; `items` is `null` until they are frozen, then every item in run
+ * order; `current_item` is the one running, waiting, failed or stopped;
+ * and `waiting_for`, `can_take_over`, `session`, `failure`,
+ * `taken_over_at` and `terminal` are those of the current item (`null` or
+ * `false` without one). `earlier_sessions` are the sessions the step ran
+ * before its current one.
  */
-export type WorkflowStepRow = { step: Step, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, };
+export type WorkflowStepRow = { step: Step, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, current_item: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };

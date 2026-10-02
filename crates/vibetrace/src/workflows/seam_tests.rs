@@ -585,28 +585,24 @@ async fn an_invalid_template_answers_422_with_its_errors_and_launches_nothing() 
 }
 
 #[tokio::test]
-async fn a_template_with_a_for_each_step_answers_422_naming_it_but_not_its_interactive_steps() {
+async fn a_template_with_for_each_steps_launches_with_the_items_of_each_still_unknown() {
     let setup = Setup::new().await;
     setup.write_template(
         "flow",
         &template_of(&[
             step("spec", ""),
-            step("grill", "needs: [spec]").replace("interactive: false", "interactive: true"),
-            step("each", "needs: [spec]\nfor_each: spec"),
+            step("each", "for_each: spec"),
             step("plain", "needs: [spec]"),
         ]),
     );
 
-    let (status, text) = setup.launch(json!({})).await;
+    let id = setup.launch_ok(json!({})).await;
 
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-    assert!(text.contains("for_each"), "{text}");
-    assert!(text.contains("each"), "{text}");
-    assert!(!text.contains("interactive"), "{text}");
-    assert!(!text.contains("grill"), "{text}");
-    assert!(!text.contains("plain"), "{text}");
-    assert!(!text.contains("spec"), "{text}");
-    assert_eq!(setup.workflows().await, json!([]));
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "each")["step"]["for_each"], "spec");
+    assert_eq!(row(&detail, "each")["items"], Value::Null);
+    assert_eq!(row(&detail, "each")["current_item"], Value::Null);
+    assert_eq!(row(&detail, "plain")["items"], Value::Null);
 }
 
 #[tokio::test]
@@ -964,7 +960,8 @@ async fn a_steps_session_carries_its_workflow_in_the_session_lists_and_detail() 
         for step in ["first", "second"] {
             let session = &row(&detail, step)["session"];
             let session_id = session["session_id"].as_str().unwrap();
-            let expected = json!({ "id": id, "name": "Release run", "step_id": step });
+            let expected =
+                json!({ "id": id, "name": "Release run", "step_id": step, "item_id": null });
 
             for (what, list) in lists {
                 let listed = list
@@ -2011,6 +2008,8 @@ fn seed_workflow(
                 failure: None,
                 workflow_ends: ended && index == last_recorded,
                 taken_over: false,
+                item: None,
+                freeze: Vec::new(),
             },
             now,
         )
@@ -2284,6 +2283,8 @@ impl Setup {
                 failure: None,
                 workflow_ends: false,
                 taken_over: false,
+                item: None,
+                freeze: Vec::new(),
             },
             now,
         )
@@ -2476,7 +2477,7 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         let terminal = setup.terminal(&terminal_id).await;
         assert_eq!(
             terminal["workflow"],
-            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            json!({ "id": id, "name": detail["name"], "step_id": "talk", "item_id": null }),
             "{source}"
         );
         assert_eq!(terminal["source"], source);
@@ -2508,7 +2509,7 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         assert_eq!(archived["name"], Value::Null, "{source}");
         assert_eq!(
             archived["workflow"],
-            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            json!({ "id": id, "name": detail["name"], "step_id": "talk", "item_id": null }),
             "{source}"
         );
     }
@@ -3211,7 +3212,7 @@ async fn reopen_resumes_the_same_session_with_the_steps_flags_and_no_prompt_and_
         assert_eq!(terminal["current_session"], session.as_str(), "{source}");
         assert_eq!(
             terminal["workflow"],
-            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            json!({ "id": id, "name": detail["name"], "step_id": "talk", "item_id": null }),
             "{source}"
         );
 
@@ -3463,7 +3464,7 @@ async fn after_a_clear_the_step_follows_the_new_session_announces_it_and_step_do
         let (_, new) = setup.get(&format!("/api/sessions/{source}/{second}")).await;
         assert_eq!(
             new["workflow"],
-            json!({ "id": id, "name": detail["name"], "step_id": "talk" }),
+            json!({ "id": id, "name": detail["name"], "step_id": "talk", "item_id": null }),
             "{source}"
         );
     }
@@ -4188,4 +4189,504 @@ async fn takeover_answers_404_for_an_unknown_workflow_step_or_malformed_id() {
     let (status, body) = setup.takeover(id, "nope").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(setup.terminal_count().await, 0);
+}
+
+// --- Repeated steps (ticket #128, spec #123): one session per item.
+
+/// A deliverable holding an items block: `(id, needs, prompt)` per item.
+fn items_block(items: &[(&str, &[&str], &str)]) -> String {
+    let mut text = String::from("The items:\n\n```items\n");
+    for (id, needs, prompt) in items {
+        text.push_str(&format!("- id: {id}\n"));
+        if !needs.is_empty() {
+            text.push_str(&format!("  needs: [{}]\n", needs.join(", ")));
+        }
+        text.push_str(&format!("  prompt: {prompt}\n"));
+    }
+    text.push_str("```\n");
+    text
+}
+
+/// The row of item `item` of step `step`.
+fn item_row<'a>(detail: &'a Value, step: &str, item: &str) -> &'a Value {
+    row(detail, step)["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("step {step} has no items: {detail:#}"))
+        .iter()
+        .find(|row| row["id"] == item)
+        .unwrap_or_else(|| panic!("no item {item} in {detail:#}"))
+}
+
+/// The ids of the items of step `step`, in the order the row lists them.
+fn item_ids(detail: &Value, step: &str) -> Vec<String> {
+    row(detail, step)["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("step {step} has no items: {detail:#}"))
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The statuses of the items of step `step`, in the order the row lists them.
+fn item_statuses(detail: &Value, step: &str) -> Vec<String> {
+    row(detail, step)["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("step {step} has no items: {detail:#}"))
+        .iter()
+        .map(|item| item["status"].as_str().unwrap().to_string())
+        .collect()
+}
+
+impl Setup {
+    /// Writes `text` where the fakes read the Reply a test chooses and
+    /// returns the marker that makes a step reply with it.
+    fn reply_marker(&self, name: &str, text: &str) -> String {
+        let dir = self.repo.parent().unwrap().join("replies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        format!("FAKE_REPLY_FILE={}", path.display())
+    }
+
+    /// Runs `tickets` (oh-my-pi, replying with `reply`, `upstream_extra`
+    /// lines after its prompt), then `implement` once per item of its
+    /// deliverable (oh-my-pi), then `review` (Claude Code), which needs
+    /// `implement`.
+    async fn run_items(&self, reply: &str, upstream_extra: &str) -> i64 {
+        let marker = self.reply_marker("items", reply);
+        self.run(&[
+            step_with(
+                "tickets",
+                "omp",
+                &format!("do tickets {marker}"),
+                upstream_extra,
+            ),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+            step_with("review", "claude-code", "do review", "needs: [implement]"),
+        ])
+        .await
+    }
+
+    /// The path of the file of the oh-my-pi session `session_id`.
+    fn omp_session_file(&self, session_id: &str) -> PathBuf {
+        self.repo
+            .parent()
+            .unwrap()
+            .join("home/.omp/agent/sessions/-fake-project")
+            .join(format!("2026-09-20T10-00-00-000Z_{session_id}.jsonl"))
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_step_runs_one_session_per_item_in_the_order_their_needs_allow_and_hands_every_deliverable_on()
+ {
+    let setup = Setup::faked().await;
+    // t1 needs t2, so the run order is t2, t1, t3 (line order breaks ties).
+    let block = items_block(&[
+        ("t1", &["t2"], "do t1"),
+        ("t2", &[], "do t2 FAKE_SLEEP"),
+        ("t3", &[], "do t3"),
+    ]);
+    let id = setup.run_items(&block, "").await;
+
+    // While t2 runs: the step is running on it, the others wait, the
+    // Workflow runs, what needs the step has not started.
+    let running = setup
+        .wait_for(id, "t2 to run", |detail| {
+            row(detail, "implement")["current_item"] == "t2"
+        })
+        .await;
+    assert_eq!(running["status"], "running");
+    let step = row(&running, "implement");
+    assert_eq!(step["status"], "running");
+    assert_eq!(step["waiting_for"], Value::Null);
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(item_ids(&running, "implement"), ["t2", "t1", "t3"]);
+    assert_eq!(
+        item_statuses(&running, "implement"),
+        ["running", "pending", "pending"]
+    );
+    assert_eq!(step["items"][1]["needs"], json!(["t2"]));
+    assert_eq!(step["items"][1]["prompt"], "do t1");
+    assert_eq!(step["session"], step["items"][0]["session"]);
+    assert_eq!(row(&running, "review")["status"], "pending");
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert!(detail["ended_at"].is_string());
+    let tickets = deliverable(&detail, "tickets");
+    assert_eq!(tickets, block.trim_end());
+    let implement = row(&detail, "implement");
+    assert_eq!(implement["status"], "done");
+    assert_eq!(implement["current_item"], Value::Null);
+    assert_eq!(implement["session"], Value::Null);
+    assert_eq!(implement["earlier_sessions"], json!([]));
+    assert_eq!(item_ids(&detail, "implement"), ["t2", "t1", "t3"]);
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
+    let repo = setup.repo.to_str().unwrap();
+    let mut sessions = Vec::new();
+    let mut previous_end = None;
+    for (item, prompt) in [("t2", "do t2 FAKE_SLEEP"), ("t1", "do t1"), ("t3", "do t3")] {
+        let row = item_row(&detail, "implement", item);
+        // Items run one at a time, in that order.
+        if let Some(end) = previous_end {
+            assert!(at(&row["started_at"]) >= end, "{item}: {detail:#}");
+        }
+        previous_end = Some(at(&row["ended_at"]));
+        sessions.push(row["session"]["session_id"].as_str().unwrap().to_string());
+        assert_eq!(row["session"]["source"], "omp");
+        assert_eq!(row["earlier_sessions"], json!([]));
+        assert_eq!(row["failure"], Value::Null);
+
+        // Exactly like a step: its Source's flags, the Workflow's
+        // directory, the step's prompt, the upstream deliverable, and last
+        // the item's own section, no other item's.
+        let text = row["deliverable"].as_str().unwrap();
+        assert!(
+            text.starts_with("args: -p --mode json --model m-implement --thinking low\n"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("\ncwd:{repo}\n")), "{text}");
+        assert!(text.contains("\nprompt:\ndo implement\n"), "{text}");
+        assert!(
+            text.contains(&format!("### tickets\n\n{tickets}\n\n## Item {item}")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!("\n\n## Item {item}\n\n{prompt}\nend")),
+            "{text}"
+        );
+        assert_eq!(text.matches("## Item ").count(), 1, "{text}");
+    }
+    sessions.sort();
+    sessions.dedup();
+    assert_eq!(sessions.len(), 3, "one session per item");
+
+    // The step's deliverable holds every item's, in run order, and is what
+    // the step after it receives.
+    let expected = ["t2", "t1", "t3"]
+        .iter()
+        .map(|item| {
+            let text = item_row(&detail, "implement", item)["deliverable"]
+                .as_str()
+                .unwrap();
+            format!("#### {item}\n\n{text}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert_eq!(deliverable(&detail, "implement"), expected);
+    let review = deliverable(&detail, "review");
+    assert!(
+        review.contains(&format!("### implement\n\n{expected}")),
+        "{review}"
+    );
+    assert_eq!(row(&detail, "review")["status"], "done");
+}
+
+#[tokio::test]
+async fn an_upstream_step_whose_items_block_is_missing_or_invalid_fails_with_every_error_before_its_gate()
+ {
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("no block", "Just prose.", &["items"]),
+        (
+            "two errors",
+            "```items\n- id: t1\n- id: t2\n```\n",
+            &["line 1:", "line 2:", "prompt"],
+        ),
+        (
+            "unknown need",
+            "```items\n- id: t1\n  needs: [ghost]\n  prompt: ok\n```\n",
+            &["line 2:", "ghost"],
+        ),
+        ("empty", "```items\n```\n", &["empty"]),
+    ];
+    for (case, reply, expected) in cases {
+        let setup = Setup::faked().await;
+        // The gate would ask for approval of a list that cannot run.
+        let id = setup.run_items(reply, "gate: true").await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "failed", "{case}: {detail:#}");
+        let tickets = row(&detail, "tickets");
+        assert_eq!(tickets["status"], "failed", "{case}");
+        assert_eq!(tickets["waiting_for"], Value::Null, "{case}");
+        let failure = tickets["failure"].as_str().unwrap();
+        assert!(
+            failure.starts_with("invalid items block: "),
+            "{case}: {failure}"
+        );
+        for part in expected {
+            assert!(failure.contains(part), "{case}: {part:?} is in {failure:?}");
+        }
+        // Its deliverable is not handed on; nothing after the step started.
+        assert_eq!(tickets["deliverable"], Value::Null, "{case}");
+        let implement = row(&detail, "implement");
+        assert_eq!(implement["status"], "pending", "{case}");
+        assert_eq!(implement["items"], Value::Null, "{case}");
+        assert_eq!(row(&detail, "review")["status"], "pending", "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_item_fails_the_step_and_leaves_the_other_items_pending() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], "do t2 FAKE_EXIT_3"),
+        ("t3", &[], "do t3"),
+    ]);
+    let id = setup.run_items(&block, "").await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert!(detail["ended_at"].is_string());
+    let implement = row(&detail, "implement");
+    assert_eq!(implement["status"], "failed");
+    assert_eq!(implement["current_item"], "t2");
+    assert_eq!(implement["failure"], "exit code 3");
+    assert_eq!(implement["deliverable"], Value::Null);
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "failed", "pending"]
+    );
+    let failed = item_row(&detail, "implement", "t2");
+    assert_eq!(failed["failure"], "exit code 3");
+    assert!(at(&failed["ended_at"]) >= at(&failed["started_at"]));
+    assert!(item_row(&detail, "implement", "t1")["deliverable"].is_string());
+    let pending = item_row(&detail, "implement", "t3");
+    for key in [
+        "session",
+        "deliverable",
+        "failure",
+        "started_at",
+        "ended_at",
+    ] {
+        assert_eq!(pending[key], Value::Null, "{key}");
+    }
+    assert_eq!(row(&detail, "review")["status"], "pending");
+    assert_eq!(setup.workflows().await[0]["status"], "failed");
+}
+
+#[tokio::test]
+async fn an_item_without_a_reply_fails_the_step_like_a_step_without_one() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1 FAKE_NO_REPLY"), ("t2", &[], "do t2")]);
+    let id = setup.run_items(&block, "").await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "pending"]);
+    assert_eq!(
+        item_row(&detail, "implement", "t1")["failure"],
+        "the session has no Reply"
+    );
+}
+
+#[tokio::test]
+async fn the_items_are_frozen_when_the_upstream_step_is_done_whatever_its_session_writes_later() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1 FAKE_SLEEP"), ("t2", &[], "do t2")]);
+    let id = setup.run_items(&block, "").await;
+    let detail = setup
+        .wait_for(id, "t1 to run", |detail| {
+            row(detail, "implement")["current_item"] == "t1"
+        })
+        .await;
+
+    // The upstream session writes another list, which the Archive indexes.
+    let session = session_id(&detail, "tickets");
+    let rewritten = items_block(&[("other", &[], "REWRITTEN")]);
+    let line = json!({
+        "type": "message", "id": "a9", "parentId": "a1",
+        "timestamp": "2026-09-20T10:20:00.000Z",
+        "message": {
+            "role": "assistant",
+            "content": [{ "type": "text", "text": rewritten }],
+            "api": "anthropic-messages", "provider": "fake", "model": "fake-model",
+            "usage": { "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2,
+                       "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+            "stopReason": "stop"
+        }
+    });
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(setup.omp_session_file(&session))
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+    drop(file);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let conn = archive::open_read_only(&setup.db_path).unwrap();
+        let outcome = archive::read_session(&conn, Source::Omp.adapter(), &session).unwrap();
+        let indexed = matches!(
+            &outcome,
+            archive::SessionReadOutcome::Found(found)
+                if super::replies(found).last().is_some_and(|reply| reply.contains("REWRITTEN"))
+        );
+        if indexed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the new reply was never indexed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_ids(&detail, "implement"), ["t1", "t2"]);
+    assert_eq!(deliverable(&detail, "tickets"), block.trim_end());
+}
+
+#[tokio::test]
+async fn the_session_rows_and_detail_of_an_item_carry_its_step_and_item() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1")]);
+    let id = setup.run_items(&block, "").await;
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+
+    let (_, all) = setup.get("/api/sessions").await;
+    let (_, project) = setup
+        .get(&format!("/api/projects/{}", setup.project_id))
+        .await;
+    let item_session = item_row(&detail, "implement", "t1")["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let step_session = session_id(&detail, "tickets");
+    for (session, source, item_id) in [
+        (&item_session, "omp", json!("t1")),
+        (&step_session, "omp", Value::Null),
+    ] {
+        let step = if item_id.is_null() {
+            "tickets"
+        } else {
+            "implement"
+        };
+        let expected =
+            json!({ "id": id, "name": detail["name"], "step_id": step, "item_id": item_id });
+        for (what, list) in [
+            ("GET /api/sessions", &all),
+            ("project page", &project["sessions"]),
+        ] {
+            let listed = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["session_id"] == session.as_str())
+                .unwrap_or_else(|| panic!("{what} lacks {session}"));
+            assert_eq!(listed["workflow"], expected, "{what}");
+        }
+        let (status, archived) = setup
+            .get(&format!("/api/sessions/{source}/{session}"))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(archived["workflow"], expected);
+    }
+}
+
+#[tokio::test]
+async fn resuming_the_session_of_a_running_item_answers_409_naming_the_item() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1 FAKE_HANG")]);
+    let id = setup.run_items(&block, "").await;
+    let detail = setup
+        .wait_for(id, "t1 to have a session", |detail| {
+            row(detail, "implement")["session"].is_object()
+        })
+        .await;
+    let session = row(&detail, "implement")["session"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = setup.resume_session("omp", &session).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("item \"t1\" of step \"implement\""), "{body}");
+    assert_eq!(setup.terminal_count().await, 0);
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn this_repositorys_feature_template_launches_with_its_repeated_step() {
+    let setup = Setup::new().await;
+    let template =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.vibetrace/workflows/feature.yaml");
+    setup.write_template("feature", &std::fs::read_to_string(template).unwrap());
+    for skill in [
+        "grilling",
+        "domain-modeling",
+        "to-spec",
+        "to-tickets",
+        "implement",
+        "code-review",
+    ] {
+        setup.write_skill(skill);
+    }
+
+    let (status, body) = setup.launch(json!({ "template": "feature" })).await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let detail = setup.detail(json_of(&body)["id"].as_i64().unwrap()).await;
+    assert_eq!(row(&detail, "implement")["step"]["for_each"], "tickets");
+    assert_eq!(row(&detail, "implement")["items"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_rows_of_a_step_and_of_its_items_list_the_earlier_sessions_with_what_replaced_them() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1")]);
+    let id = setup.run_items(&block, "").await;
+    setup.finished(id).await;
+    let conn = rusqlite::Connection::open(&setup.db_path).unwrap();
+    for (step, item, session, replaced_by, failure) in [
+        ("tickets", None, "old-step", "retry", Some("exit code 3")),
+        ("implement", Some("t1"), "old-item", "resume", None),
+    ] {
+        conn.execute(
+            "INSERT INTO workflow_sessions
+                 (workflow_id, step_id, item_id, source, session_id, started_at,
+                  replaced_at, replaced_by, failure)
+             VALUES (?1, ?2, ?3, 'omp', ?4, '2026-09-20T09:00:00Z',
+                     '2026-09-20T09:05:00Z', ?5, ?6)",
+            rusqlite::params![id, step, item, session, replaced_by, failure],
+        )
+        .unwrap();
+    }
+
+    let detail = setup.detail(id).await;
+
+    assert_eq!(
+        row(&detail, "tickets")["earlier_sessions"],
+        json!([{
+            "session": { "source": "omp", "session_id": "old-step" },
+            "started_at": "2026-09-20T09:00:00Z",
+            "replaced_at": "2026-09-20T09:05:00Z",
+            "replaced_by": "retry",
+            "failure": "exit code 3",
+        }])
+    );
+    assert_eq!(
+        item_row(&detail, "implement", "t1")["earlier_sessions"],
+        json!([{
+            "session": { "source": "omp", "session_id": "old-item" },
+            "started_at": "2026-09-20T09:00:00Z",
+            "replaced_at": "2026-09-20T09:05:00Z",
+            "replaced_by": "resume",
+            "failure": null,
+        }])
+    );
+    assert_eq!(row(&detail, "implement")["earlier_sessions"], json!([]));
+    // The current session is still the one that ran, not an earlier one.
+    assert!(item_row(&detail, "implement", "t1")["session"]["session_id"].is_string());
 }

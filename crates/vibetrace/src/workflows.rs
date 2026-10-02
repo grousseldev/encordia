@@ -50,6 +50,18 @@
 //! recorded through the writer thread (the Archive's only writer) and
 //! announced on a broadcast channel.
 //!
+//! A step with `for_each` (spec #123, ADR 0010) runs once per item listed
+//! in the deliverable of the step it repeats over. When that upstream
+//! step's deliverable is read, its items block is checked
+//! ([`workflow::check_items`]): an invalid one fails the step with every
+//! error, before any gate; once the step is `done`, its items are frozen in
+//! the Archive, all `pending`, in the same write. The repeated step starts
+//! when its needed steps are done and runs its items one at a time, in
+//! [`execution::item_order`], each exactly like a step (a [`Unit`] is a
+//! step or an item): its row is written with its derived status in the same
+//! write as each item, a failed item fails the step, and when every item is
+//! done the step is `done` with the concatenation of their deliverables.
+//!
 //! The status of a Workflow is never stored: [`view`] derives it with the
 //! pure rules of `vibetrace_core::execution`, which the manager also uses
 //! to know what to start and when a Workflow is over.
@@ -69,15 +81,17 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal, WaitingFor, WorkflowStatus,
+    self, ItemDeliverable, PreviousDeliverable, StepStatus, StopReason, TakeoverRefusal,
+    WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::workflow::{self, Step, StepSource};
+use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, NewWorkflow, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
+    self, ItemUpdate, ItemsToFreeze, NewWorkflow, SessionReadOutcome, StepUpdate, StoredWorkflow,
+    StoredWorkflowStep,
 };
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
@@ -250,22 +264,22 @@ enum Request {
     /// From a stdout thread: oh-my-pi printed its session id.
     SessionKnown {
         workflow_id: i64,
-        step_id: String,
+        unit: Unit,
         session_id: String,
     },
-    /// From a waiter thread: the step's process ended; `failure` is why it
-    /// did not end cleanly. Always after the [`Request::SessionKnown`] of
-    /// the same process, when there is one.
+    /// From a waiter thread: the process of a step or item ended; `failure`
+    /// is why it did not end cleanly. Always after the
+    /// [`Request::SessionKnown`] of the same process, when there is one.
     Exited {
         workflow_id: i64,
-        step_id: String,
+        unit: Unit,
         failure: Option<String>,
     },
-    /// From a helper thread: what reading the session of an exited step
-    /// gave, its deliverable or why there is none.
+    /// From a helper thread: what reading the session of an exited step or
+    /// item gave, its deliverable or why there is none.
     Delivered {
         workflow_id: i64,
-        step_id: String,
+        unit: Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
     },
     /// From the API: the user approves the deliverable of a waiting step.
@@ -298,11 +312,11 @@ enum Request {
         step_id: String,
         reply: oneshot::Sender<DoneOutcome>,
     },
-    /// From a helper thread: what reading the session of a step the user
-    /// ends gave, with the API's `reply` to answer once it is handled.
+    /// From a helper thread: what reading the session of a step or item the
+    /// user ends gave, with the API's `reply` to answer once it is handled.
     DoneRead {
         workflow_id: i64,
-        step_id: String,
+        unit: Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
         reply: oneshot::Sender<DoneOutcome>,
     },
@@ -497,6 +511,38 @@ fn manager_gone() -> anyhow::Error {
     anyhow!("the workflow manager thread is gone")
 }
 
+/// What runs one session: a step that does not repeat (`item_id` `None`),
+/// or one item of a repeated step (spec #123, ADR 0010). The actions on a
+/// repeated step address its current item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Unit {
+    step_id: String,
+    item_id: Option<String>,
+}
+
+impl Unit {
+    fn step(step_id: &str) -> Unit {
+        Unit {
+            step_id: step_id.to_string(),
+            item_id: None,
+        }
+    }
+
+    fn item(step_id: &str, item_id: &str) -> Unit {
+        Unit {
+            step_id: step_id.to_string(),
+            item_id: Some(item_id.to_string()),
+        }
+    }
+}
+
+/// The frozen items of a repeated step, in the order of their block, and
+/// the status of each.
+struct RepeatedItems {
+    items: Vec<Item>,
+    statuses: Vec<StepStatus>,
+}
+
 /// A Workflow the manager still advances: its frozen steps, what it knows
 /// of each, until every step is done, failed or can never start.
 struct ActiveWorkflow {
@@ -506,31 +552,83 @@ struct ActiveWorkflow {
     skill_paths: HashMap<String, Vec<String>>,
     cwd: PathBuf,
     steps: Vec<Step>,
-    /// One per step, in the same order.
+    /// One per step, in the same order. The status of a repeated step is
+    /// the one derived from its items once they are frozen.
     statuses: Vec<StepStatus>,
-    /// The session of each step that has one, by step id.
-    sessions: HashMap<String, String>,
-    /// The deliverable of each step that has one, by step id.
-    deliverables: HashMap<String, String>,
-    /// How many Replies the main agent of each step's session had when
-    /// its deliverable was read, by step id: a resume must add one.
-    replies: HashMap<String, usize>,
-    /// The process of each running step (its pid, also its process group's
-    /// id), by step id.
-    processes: HashMap<String, Process>,
-    /// The id of the open Terminal of each interactive step, by step id.
-    /// Kept in memory only: a Terminal does not survive a restart either.
-    terminals: HashMap<String, String>,
-    /// The steps the user is ending, whose session is being read, by step
-    /// id: a second "Step done" waits for the first.
-    ending: HashSet<String>,
-    /// The steps the user took over, by step id.
-    taken_over: HashSet<String>,
+    /// The items of each repeated step whose upstream step is done, by
+    /// step id.
+    repeated: HashMap<String, RepeatedItems>,
+    /// The session of each step or item that has one.
+    sessions: HashMap<Unit, String>,
+    /// The deliverable of each step or item that has one; a repeated step's
+    /// is the concatenation of its items', once they are all done.
+    deliverables: HashMap<Unit, String>,
+    /// How many Replies the main agent of each session had when its
+    /// deliverable was read: a resume must add one.
+    replies: HashMap<Unit, usize>,
+    /// The process of each running step or item (its pid, also its process
+    /// group's id).
+    processes: HashMap<Unit, Process>,
+    /// The id of the open Terminal of each interactive step or item. Kept
+    /// in memory only: a Terminal does not survive a restart either.
+    terminals: HashMap<Unit, String>,
+    /// The steps and items the user is ending, whose session is being read:
+    /// a second "Step done" waits for the first.
+    ending: HashSet<Unit>,
+    /// The steps and items the user took over.
+    taken_over: HashSet<Unit>,
 }
 
 impl ActiveWorkflow {
     fn index_of(&self, step_id: &str) -> Option<usize> {
         self.steps.iter().position(|step| step.id == step_id)
+    }
+
+    /// The step a unit runs.
+    fn step(&self, unit: &Unit) -> Option<&Step> {
+        self.index_of(&unit.step_id).map(|index| &self.steps[index])
+    }
+
+    /// The item a unit runs, if it is an item.
+    fn item(&self, unit: &Unit) -> Option<&Item> {
+        let item_id = unit.item_id.as_ref()?;
+        let repeated = self.repeated.get(&unit.step_id)?;
+        repeated.items.iter().find(|item| &item.id == item_id)
+    }
+
+    /// The status of a unit: its step's, or its item's.
+    fn status_of(&self, unit: &Unit) -> Option<StepStatus> {
+        let index = self.index_of(&unit.step_id)?;
+        let Some(item_id) = &unit.item_id else {
+            return Some(self.statuses[index]);
+        };
+        let repeated = self.repeated.get(&unit.step_id)?;
+        let position = repeated.items.iter().position(|item| &item.id == item_id)?;
+        Some(repeated.statuses[position])
+    }
+
+    /// The unit the actions on step `step_id` address: the step, or for a
+    /// repeated step its current item ([`execution::is_current`]); `None`
+    /// for an unknown step, or a repeated step with no current item.
+    fn current_unit(&self, step_id: &str) -> Option<Unit> {
+        let index = self.index_of(step_id)?;
+        if self.steps[index].for_each.is_none() {
+            return Some(Unit::step(step_id));
+        }
+        let repeated = self.repeated.get(step_id)?;
+        let position = repeated
+            .statuses
+            .iter()
+            .position(|status| execution::is_current(*status))?;
+        Some(Unit::item(step_id, &repeated.items[position].id))
+    }
+
+    /// Whether another step repeats over step `step_id`: its deliverable
+    /// must hold the items block.
+    fn is_upstream(&self, step_id: &str) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.for_each.as_deref() == Some(step_id))
     }
 }
 
@@ -559,13 +657,13 @@ impl Manager {
                 }
                 Request::SessionKnown {
                     workflow_id,
-                    step_id,
+                    unit,
                     session_id,
                 } => {
-                    if self.is_running(workflow_id, &step_id) {
+                    if self.is_running(workflow_id, &unit) {
                         self.set_status(
                             workflow_id,
-                            &step_id,
+                            &unit,
                             StepStatus::Running,
                             Change::session(session_id),
                         );
@@ -573,14 +671,14 @@ impl Manager {
                 }
                 Request::Exited {
                     workflow_id,
-                    step_id,
+                    unit,
                     failure,
-                } => self.exited(workflow_id, &step_id, failure),
+                } => self.exited(workflow_id, &unit, failure),
                 Request::Delivered {
                     workflow_id,
-                    step_id,
+                    unit,
                     result,
-                } => self.delivered(workflow_id, &step_id, result),
+                } => self.delivered(workflow_id, &unit, result),
                 Request::Approve {
                     workflow_id,
                     step_id,
@@ -629,11 +727,11 @@ impl Manager {
                 } => self.step_done(workflow_id, step_id, reply),
                 Request::DoneRead {
                     workflow_id,
-                    step_id,
+                    unit,
                     result,
                     reply,
                 } => {
-                    let _ = reply.send(self.done_read(workflow_id, &step_id, result));
+                    let _ = reply.send(self.done_read(workflow_id, &unit, result));
                 }
                 Request::Reopen {
                     workflow_id,
@@ -731,6 +829,7 @@ impl Manager {
                 cwd,
                 statuses: vec![StepStatus::Pending; template.steps.len()],
                 steps: template.steps,
+                repeated: HashMap::new(),
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
                 replies: HashMap::new(),
@@ -744,12 +843,16 @@ impl Manager {
         Ok(workflow_id)
     }
 
-    fn is_running(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.active.get(&workflow_id).is_some_and(|active| {
-            active
-                .index_of(step_id)
-                .is_some_and(|index| active.statuses[index] == StepStatus::Running)
-        })
+    fn is_running(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.active
+            .get(&workflow_id)
+            .is_some_and(|active| active.status_of(unit) == Some(StepStatus::Running))
+    }
+
+    /// The step or item the actions on step `step_id` address: see
+    /// [`ActiveWorkflow::current_unit`].
+    fn current_unit(&self, workflow_id: i64, step_id: &str) -> Option<Unit> {
+        self.active.get(&workflow_id)?.current_unit(step_id)
     }
 
     /// Starts every step of the Workflow that can start now.
@@ -763,37 +866,80 @@ impl Manager {
         }
     }
 
-    /// Runs one step: its prompt, then its process (autonomous) or its
-    /// Terminal (interactive). An autonomous step is then `running` (with
-    /// its session when it is known already), an interactive one `waiting`
-    /// for the user. A step that cannot start is `failed` at once.
+    /// Starts a step whose needed steps are done: a step that does not
+    /// repeat runs; a repeated step starts its first item.
     fn start_step(&mut self, workflow_id: i64, step_id: &str) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
         };
-        let Some(step) = active.index_of(step_id).map(|i| active.steps[i].clone()) else {
+        let Some(step) = active.index_of(step_id).map(|i| &active.steps[i]) else {
             return;
         };
+        if step.for_each.is_some() {
+            self.start_next_item(workflow_id, step_id);
+        } else {
+            self.start_unit(workflow_id, Unit::step(step_id));
+        }
+    }
+
+    /// Starts the item of the repeated step `step_id` that runs next
+    /// ([`execution::next_item`]); nothing when one is current already or
+    /// none is left. A step whose items were never frozen `failed`.
+    fn start_next_item(&mut self, workflow_id: i64, step_id: &str) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let Some(repeated) = active.repeated.get(step_id) else {
+            let reason = format!("the items of step {step_id} are not frozen");
+            return self.fail(workflow_id, &Unit::step(step_id), &reason);
+        };
+        if let Some(item_id) = execution::next_item(&repeated.items, &repeated.statuses) {
+            self.start_unit(workflow_id, Unit::item(step_id, &item_id));
+        }
+    }
+
+    /// Runs one step or item: its prompt, then its process (autonomous) or
+    /// its Terminal (interactive). An autonomous one is then `running`
+    /// (with its session when it is known already), an interactive one
+    /// `waiting` for the user. One that cannot start is `failed` at once.
+    fn start_unit(&mut self, workflow_id: i64, unit: Unit) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let Some(step) = active.step(&unit).cloned() else {
+            return;
+        };
+        let item = active.item(&unit).cloned();
         let cwd = active.cwd.clone();
-        let skill_paths = active.skill_paths.get(step_id).cloned().unwrap_or_default();
+        let skill_paths = active
+            .skill_paths
+            .get(&unit.step_id)
+            .cloned()
+            .unwrap_or_default();
         let previous: Vec<PreviousDeliverable> = step
             .deliverables_from
             .iter()
             .map(|id| PreviousDeliverable {
                 step_id: id.clone(),
-                text: active.deliverables.get(id).cloned().unwrap_or_default(),
+                text: active
+                    .deliverables
+                    .get(&Unit::step(id))
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect();
-        let prompt = execution::build_prompt(&step, &skill_paths, &previous, false, None);
+        let upstream = active.is_upstream(&step.id);
+        let prompt =
+            execution::build_prompt(&step, &skill_paths, &previous, upstream, item.as_ref());
         if step.interactive {
-            return self.open_terminal(workflow_id, &step, prompt);
+            return self.open_terminal(workflow_id, &unit, &step, prompt);
         }
-        match self.spawn(workflow_id, &step, &cwd, &Run::New { prompt }) {
+        match self.spawn(workflow_id, &unit, &step, &cwd, &Run::New { prompt }) {
             Ok((session_id, process)) => {
-                self.track(workflow_id, step_id, process);
+                self.track(workflow_id, &unit, process);
                 self.set_status(
                     workflow_id,
-                    step_id,
+                    &unit,
                     StepStatus::Running,
                     Change {
                         session_id,
@@ -801,17 +947,17 @@ impl Manager {
                     },
                 );
             }
-            Err(reason) => self.fail(workflow_id, step_id, &reason),
+            Err(reason) => self.fail(workflow_id, &unit, &reason),
         }
     }
 
     /// Opens a Terminal running the Source's own interface on `prompt` for
-    /// an interactive step, in the Workflow's directory, then sets the step
-    /// `waiting` for the user. The step's session comes with the Terminal's
+    /// an interactive step or item, in the Workflow's directory, then sets
+    /// it `waiting` for the user. Its session comes with the Terminal's
     /// [`StepEvent`]s: at once for Claude Code, with the Source's state
     /// file for oh-my-pi. A Terminal that cannot start (program not found,
-    /// directory gone, PTY) `failed` the step.
-    fn open_terminal(&mut self, workflow_id: i64, step: &Step, prompt: String) {
+    /// directory gone, PTY) `failed` it.
+    fn open_terminal(&mut self, workflow_id: i64, unit: &Unit, step: &Step, prompt: String) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
         };
@@ -819,7 +965,8 @@ impl Manager {
             link: StepLink {
                 workflow_id,
                 workflow_name: active.name.clone(),
-                step_id: step.id.clone(),
+                step_id: unit.step_id.clone(),
+                item_id: unit.item_id.clone(),
             },
             step: step.clone(),
             prompt,
@@ -833,23 +980,18 @@ impl Manager {
         match opened {
             Ok(terminal_id) => {
                 if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active.terminals.insert(step.id.clone(), terminal_id);
+                    active.terminals.insert(unit.clone(), terminal_id);
                 }
-                self.set_status(
-                    workflow_id,
-                    &step.id,
-                    StepStatus::Waiting,
-                    Change::default(),
-                );
+                self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default());
             }
-            Err(err) => self.fail(workflow_id, &step.id, &launch_failure(err)),
+            Err(err) => self.fail(workflow_id, unit, &launch_failure(err)),
         }
     }
 
-    /// What a step Terminal reported. Only the Terminal a step currently
-    /// has counts (a stale one, or one of a Workflow that is over, is
-    /// ignored). The step follows the Terminal's current session; a Source
-    /// that exited, or a Terminal that was closed, leaves the step
+    /// What a step Terminal reported. Only the Terminal a step or item
+    /// currently has counts (a stale one, or one of a Workflow that is
+    /// over, is ignored). The step follows the Terminal's current session; a
+    /// Source that exited, or a Terminal that was closed, leaves the step
     /// `waiting`: it is announced, so a client reads the Terminal's new
     /// state.
     fn step_event(&mut self, event: StepEvent) {
@@ -858,21 +1000,25 @@ impl Manager {
             link,
             kind,
         } = event;
+        let unit = Unit {
+            step_id: link.step_id,
+            item_id: link.item_id,
+        };
         let Some(active) = self.active.get_mut(&link.workflow_id) else {
             return;
         };
-        let current = active.terminals.get(&link.step_id);
+        let current = active.terminals.get(&unit);
         if current != Some(&terminal_id) {
             return;
         }
         let project_id = active.project_id;
         match kind {
             StepEventKind::SessionChanged { session_id } => {
-                let known = active.sessions.get(&link.step_id) == Some(&session_id);
-                if !known && self.is_waiting(link.workflow_id, &link.step_id) {
+                let known = active.sessions.get(&unit) == Some(&session_id);
+                if !known && self.is_waiting(link.workflow_id, &unit) {
                     self.set_status(
                         link.workflow_id,
-                        &link.step_id,
+                        &unit,
                         StepStatus::Waiting,
                         Change::session(session_id),
                     );
@@ -880,7 +1026,7 @@ impl Manager {
             }
             StepEventKind::SourceExited { .. } => self.announce(link.workflow_id, project_id),
             StepEventKind::Closed => {
-                active.terminals.remove(&link.step_id);
+                active.terminals.remove(&unit);
                 self.announce(link.workflow_id, project_id);
             }
         }
@@ -897,6 +1043,7 @@ impl Manager {
     fn spawn(
         &self,
         workflow_id: i64,
+        unit: &Unit,
         step: &Step,
         cwd: &Path,
         run: &Run,
@@ -945,12 +1092,12 @@ impl Manager {
 
         {
             let requests = self.requests.clone();
-            let step_id = step.id.clone();
+            let unit = unit.clone();
             thread::spawn(move || {
                 drain_stdout(
                     stdout,
                     wants_session,
-                    (workflow_id, &step_id),
+                    (workflow_id, &unit),
                     &requests,
                     &first_line_read,
                 );
@@ -958,7 +1105,7 @@ impl Manager {
         }
         {
             let requests = self.requests.clone();
-            let step_id = step.id.clone();
+            let unit = unit.clone();
             thread::spawn(move || {
                 let status = child.wait();
                 let _ = reaped.send(());
@@ -969,7 +1116,7 @@ impl Manager {
                 }
                 let _ = requests.send(Request::Exited {
                     workflow_id,
-                    step_id,
+                    unit,
                     failure: exit_failure(status),
                 });
             });
@@ -983,38 +1130,36 @@ impl Manager {
         ))
     }
 
-    /// Remembers the process of a running step, to stop it.
-    fn track(&mut self, workflow_id: i64, step_id: &str, process: Process) {
+    /// Remembers the process of a running step or item, to stop it.
+    fn track(&mut self, workflow_id: i64, unit: &Unit, process: Process) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
-            active.processes.insert(step_id.to_string(), process);
+            active.processes.insert(unit.clone(), process);
         }
     }
 
-    /// A step's process ended: a failure, or a clean exit whose session is
-    /// read on a helper thread, so no other Workflow waits for the index.
-    fn exited(&mut self, workflow_id: i64, step_id: &str, failure: Option<String>) {
+    /// A process ended: a failure, or a clean exit whose session is read on
+    /// a helper thread, so no other Workflow waits for the index.
+    fn exited(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
-            active.processes.remove(step_id);
+            active.processes.remove(unit);
         }
-        if !self.is_running(workflow_id, step_id) {
+        if !self.is_running(workflow_id, unit) {
             return;
         }
         if let Some(reason) = failure {
-            return self.fail(workflow_id, step_id, &reason);
+            return self.fail(workflow_id, unit, &reason);
         }
         let active = &self.active[&workflow_id];
-        let Some(session_id) = active.sessions.get(step_id).cloned() else {
-            return self.fail(workflow_id, step_id, "no session id printed");
+        let Some(session_id) = active.sessions.get(unit).cloned() else {
+            return self.fail(workflow_id, unit, "no session id printed");
         };
-        let replies_before = active.replies.get(step_id).copied().unwrap_or(0);
-        let adapter =
-            source_of(active.steps[active.index_of(step_id).expect("a known step")].source)
-                .adapter();
+        let replies_before = active.replies.get(unit).copied().unwrap_or(0);
+        let adapter = source_of(active.step(unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
         let writer = self.writer.clone();
         let db_path = self.db_path.clone();
         let delay = self.config.index_delay;
-        let step_id = step_id.to_string();
+        let unit = unit.clone();
         thread::spawn(move || {
             let result = read_deliverable(
                 &db_path,
@@ -1025,39 +1170,43 @@ impl Manager {
             );
             let _ = requests.send(Request::Delivered {
                 workflow_id,
-                step_id,
+                unit,
                 result,
             });
         });
     }
 
-    /// The session of an exited step was read. Its deliverable is kept; a
-    /// gated step then `waiting` for the user, any other is `done` and the
-    /// steps that needed it may start. A session that could not be read
-    /// `failed` the step.
+    /// The session of an exited step or item was read. Its deliverable is
+    /// kept; a step another repeats over must hold a valid items block
+    /// ([`workflow::check_items`]), else it `failed` with every error,
+    /// before any gate; a gated one then `waiting` for the user, any other
+    /// is `done` and what needed it may start. A session that could not be
+    /// read `failed` it.
     fn delivered(
         &mut self,
         workflow_id: i64,
-        step_id: &str,
+        unit: &Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
     ) {
-        if !self.is_running(workflow_id, step_id) {
+        if !self.is_running(workflow_id, unit) {
             return;
         }
         let Deliverable { text, replies } = match result {
             Ok(deliverable) => deliverable,
-            Err(failure) => return self.fail(workflow_id, step_id, &failure.into_reason()),
+            Err(failure) => return self.fail(workflow_id, unit, &failure.into_reason()),
         };
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        let gated = active
-            .index_of(step_id)
-            .is_some_and(|index| active.steps[index].gate);
-        active
-            .deliverables
-            .insert(step_id.to_string(), text.clone());
-        active.replies.insert(step_id.to_string(), replies);
+        let gated = active.step(unit).is_some_and(|step| step.gate);
+        if unit.item_id.is_none()
+            && active.is_upstream(&unit.step_id)
+            && let Err(errors) = workflow::check_items(&text)
+        {
+            return self.fail(workflow_id, unit, &items_failure(&errors));
+        }
+        active.deliverables.insert(unit.clone(), text.clone());
+        active.replies.insert(unit.clone(), replies);
         let status = if gated {
             StepStatus::Waiting
         } else {
@@ -1065,7 +1214,7 @@ impl Manager {
         };
         self.set_status(
             workflow_id,
-            step_id,
+            unit,
             status,
             Change {
                 deliverable: Some(text),
@@ -1073,92 +1222,110 @@ impl Manager {
             },
         );
         if !gated {
-            self.start_ready_steps(workflow_id);
+            self.after_done(workflow_id, unit);
         }
     }
 
-    fn is_waiting(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.active.get(&workflow_id).is_some_and(|active| {
-            active
-                .index_of(step_id)
-                .is_some_and(|index| active.statuses[index] == StepStatus::Waiting)
-        })
+    /// What follows a step or item becoming `done`: the repeated step it
+    /// belongs to starts its next item (when it is not done itself), and
+    /// the steps that needed a step that is done start.
+    fn after_done(&mut self, workflow_id: i64, unit: &Unit) {
+        if unit.item_id.is_some() {
+            self.start_next_item(workflow_id, &unit.step_id);
+        }
+        self.start_ready_steps(workflow_id);
     }
 
-    /// Whether the step is `waiting` for the user's Approve or Refuse: an
-    /// interactive step waits for the user's own words, not for a gate.
-    fn is_waiting_for_gate(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.waits_for(workflow_id, step_id) == Some(WaitingFor::Gate)
+    fn is_waiting(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.active
+            .get(&workflow_id)
+            .is_some_and(|active| active.status_of(unit) == Some(StepStatus::Waiting))
     }
 
-    /// What the step waits for, `None` unless it is `waiting`: a taken-over
-    /// step waits for the user like an interactive one.
-    fn waits_for(&self, workflow_id: i64, step_id: &str) -> Option<WaitingFor> {
+    /// Whether the step or item is `waiting` for the user's Approve or
+    /// Refuse: an interactive one waits for the user's own words, not for a
+    /// gate.
+    fn is_waiting_for_gate(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.waits_for(workflow_id, unit) == Some(WaitingFor::Gate)
+    }
+
+    /// What the step or item waits for, `None` unless it is `waiting`: a
+    /// taken-over one waits for the user like an interactive one.
+    fn waits_for(&self, workflow_id: i64, unit: &Unit) -> Option<WaitingFor> {
         let active = self.active.get(&workflow_id)?;
-        let index = active.index_of(step_id)?;
         execution::waiting_for(
-            &active.steps[index],
-            active.statuses[index],
-            active.taken_over.contains(step_id),
+            active.step(unit)?,
+            active.status_of(unit)?,
+            active.taken_over.contains(unit),
         )
     }
 
-    /// The user approved the deliverable of a waiting step: it is `done`,
-    /// the steps that need it may start.
+    /// The user approved the deliverable of a waiting step (for a repeated
+    /// step, of its current item): it is `done`, what needs it may start.
     fn approve(&mut self, workflow_id: i64, step_id: &str) -> GateOutcome {
-        if !self.is_waiting_for_gate(workflow_id, step_id) {
+        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+            return GateOutcome::NotWaiting;
+        };
+        if !self.is_waiting_for_gate(workflow_id, &unit) {
             return GateOutcome::NotWaiting;
         }
-        self.set_status(workflow_id, step_id, StepStatus::Done, Change::default());
-        self.start_ready_steps(workflow_id);
+        self.set_status(workflow_id, &unit, StepStatus::Done, Change::default());
+        self.after_done(workflow_id, &unit);
         GateOutcome::Decided
     }
 
-    /// The user refused the deliverable of a waiting step: its session is
-    /// resumed with `comment` and the step is `running` again; a resume
-    /// that cannot start `failed` it.
+    /// The user refused the deliverable of a waiting step (or current item):
+    /// its session is resumed with `comment` and it is `running` again; a
+    /// resume that cannot start `failed` it.
     fn refuse(&mut self, workflow_id: i64, step_id: &str, comment: &str) -> GateOutcome {
-        if !self.is_waiting_for_gate(workflow_id, step_id) {
+        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+            return GateOutcome::NotWaiting;
+        };
+        if !self.is_waiting_for_gate(workflow_id, &unit) {
             return GateOutcome::NotWaiting;
         }
         let active = &self.active[&workflow_id];
-        let step = active.steps[active.index_of(step_id).expect("a known step")].clone();
+        let step = active.step(&unit).expect("a known step").clone();
         let cwd = active.cwd.clone();
-        let Some(session_id) = active.sessions.get(step_id).cloned() else {
-            self.fail(workflow_id, step_id, "no session to resume");
+        let Some(session_id) = active.sessions.get(&unit).cloned() else {
+            self.fail(workflow_id, &unit, "no session to resume");
             return GateOutcome::Decided;
         };
         let run = Run::Resume {
             session_id,
             comment: comment.to_string(),
         };
-        match self.spawn(workflow_id, &step, &cwd, &run) {
+        match self.spawn(workflow_id, &unit, &step, &cwd, &run) {
             Ok((_, process)) => {
-                self.track(workflow_id, step_id, process);
-                self.set_status(workflow_id, step_id, StepStatus::Running, Change::default());
+                self.track(workflow_id, &unit, process);
+                self.set_status(workflow_id, &unit, StepStatus::Running, Change::default());
             }
-            Err(reason) => self.fail(workflow_id, step_id, &reason),
+            Err(reason) => self.fail(workflow_id, &unit, &reason),
         }
         GateOutcome::Decided
     }
 
-    /// Whether the step is `waiting` for the user's own words in its
-    /// Terminal (an interactive step): "Step done" applies to it.
-    fn is_waiting_for_user(&self, workflow_id: i64, step_id: &str) -> bool {
-        self.waits_for(workflow_id, step_id) == Some(WaitingFor::User)
+    /// Whether the step or item is `waiting` for the user's own words in
+    /// its Terminal: "Step done" applies to it.
+    fn is_waiting_for_user(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.waits_for(workflow_id, unit) == Some(WaitingFor::User)
     }
 
-    /// The user ends a step waiting for them: its session is read on a
-    /// helper thread (as a step that exited is), which answers with
-    /// [`Request::DoneRead`]. A step whose end is already being read, or
-    /// that has no session yet, is not touched.
+    /// The user ends a step waiting for them (for a repeated step, its
+    /// current item): its session is read on a helper thread (as one that
+    /// exited is), which answers with [`Request::DoneRead`]. One whose end
+    /// is already being read, or that has no session yet, is not touched.
     fn step_done(
         &mut self,
         workflow_id: i64,
         step_id: String,
         reply: oneshot::Sender<DoneOutcome>,
     ) {
-        if !self.is_waiting_for_user(workflow_id, &step_id) {
+        let Some(unit) = self.current_unit(workflow_id, &step_id) else {
+            let _ = reply.send(DoneOutcome::NotWaiting);
+            return;
+        };
+        if !self.is_waiting_for_user(workflow_id, &unit) {
             let _ = reply.send(DoneOutcome::NotWaiting);
             return;
         }
@@ -1166,20 +1333,18 @@ impl Manager {
             .active
             .get_mut(&workflow_id)
             .expect("a step waiting for the user has its Workflow");
-        if active.ending.contains(&step_id) {
+        if active.ending.contains(&unit) {
             let _ = reply.send(DoneOutcome::InProgress);
             return;
         }
-        let Some(session_id) = active.sessions.get(&step_id).cloned() else {
+        let Some(session_id) = active.sessions.get(&unit).cloned() else {
             let _ = reply.send(DoneOutcome::NoDeliverable(
                 "the step has no session yet: its Source has not named it".to_string(),
             ));
             return;
         };
-        active.ending.insert(step_id.clone());
-        let adapter =
-            source_of(active.steps[active.index_of(&step_id).expect("a known step")].source)
-                .adapter();
+        active.ending.insert(unit.clone());
+        let adapter = source_of(active.step(&unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
         let writer = self.writer.clone();
         let db_path = self.db_path.clone();
@@ -1189,28 +1354,28 @@ impl Manager {
             let result = read_deliverable(&db_path, &writer, adapter, (&session_id, 0), delay);
             let _ = requests.send(Request::DoneRead {
                 workflow_id,
-                step_id,
+                unit,
                 result,
                 reply,
             });
         });
     }
 
-    /// The session of the step the user ends was read. With a Reply the
-    /// step is `done` (its end is its approval), the steps that need it
-    /// start, then its Terminal is closed, if it still has one. Without
-    /// one, or when the Archive failed, the step stays `waiting`; so it
-    /// does when it was stopped meanwhile, which `done` never undoes.
+    /// The session of the step or item the user ends was read. With a Reply
+    /// it is `done` (its end is its approval), what needs it starts, then
+    /// its Terminal is closed, if it still has one. Without a Reply, or
+    /// when the Archive failed, it stays `waiting`; so it does when it was
+    /// stopped meanwhile, which `done` never undoes.
     fn done_read(
         &mut self,
         workflow_id: i64,
-        step_id: &str,
+        unit: &Unit,
         result: std::result::Result<Deliverable, ReadFailure>,
     ) -> DoneOutcome {
         if let Some(active) = self.active.get_mut(&workflow_id) {
-            active.ending.remove(step_id);
+            active.ending.remove(unit);
         }
-        if !self.is_waiting_for_user(workflow_id, step_id) {
+        if !self.is_waiting_for_user(workflow_id, unit) {
             return DoneOutcome::NotWaiting;
         }
         let Deliverable { text, replies } = match result {
@@ -1225,21 +1390,19 @@ impl Manager {
         let project_id = active.project_id;
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
-        let terminal = active.terminals.remove(step_id);
-        active
-            .deliverables
-            .insert(step_id.to_string(), text.clone());
-        active.replies.insert(step_id.to_string(), replies);
+        let terminal = active.terminals.remove(unit);
+        active.deliverables.insert(unit.clone(), text.clone());
+        active.replies.insert(unit.clone(), replies);
         self.set_status(
             workflow_id,
-            step_id,
+            unit,
             StepStatus::Done,
             Change {
                 deliverable: Some(text),
                 ..Change::default()
             },
         );
-        self.start_ready_steps(workflow_id);
+        self.after_done(workflow_id, unit);
         if let Some(terminal_id) = terminal {
             self.terminals.close_blocking(&terminal_id);
         }
@@ -1247,23 +1410,26 @@ impl Manager {
         DoneOutcome::Done
     }
 
-    /// The user reopens the Terminal of a step waiting for them: the
-    /// session the step follows is resumed with the step's flags and no
-    /// prompt in a new Terminal, which the step then has; its exited
+    /// The user reopens the Terminal of a step (or current item) waiting
+    /// for them: the session it follows is resumed with the step's flags
+    /// and no prompt in a new Terminal, which it then has; its exited
     /// Terminal, if any, is closed ([`Terminals::resume_blocking`]). A
     /// Terminal that still runs the session is the answer and nothing
-    /// starts. The step stays `waiting`; the new Terminal is announced.
+    /// starts. It stays `waiting`; the new Terminal is announced.
     fn reopen(&mut self, workflow_id: i64, step_id: &str) -> ReopenOutcome {
-        if !self.is_waiting_for_user(workflow_id, step_id) {
+        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+            return ReopenOutcome::NotWaiting;
+        };
+        if !self.is_waiting_for_user(workflow_id, &unit) {
             return ReopenOutcome::NotWaiting;
         }
         let active = &self.active[&workflow_id];
-        let Some(session_id) = active.sessions.get(step_id).cloned() else {
+        let Some(session_id) = active.sessions.get(&unit).cloned() else {
             return ReopenOutcome::NoSession;
         };
-        let step = active.steps[active.index_of(step_id).expect("a known step")].clone();
+        let step = active.step(&unit).expect("a known step").clone();
         let project_id = active.project_id;
-        match self.resume_in_terminal(workflow_id, step, session_id) {
+        match self.resume_in_terminal(workflow_id, &unit, step, session_id) {
             Ok(resumed) if resumed.already_running => {
                 ReopenOutcome::AlreadyRunning(resumed.terminal_id)
             }
@@ -1276,19 +1442,19 @@ impl Manager {
     }
 
     /// Resumes the session `session_id` of `step` in a step Terminal of its
-    /// Workflow, with the step's flags and no prompt
-    /// ([`Terminals::resume_blocking`]). A new Terminal becomes the step's
+    /// Workflow (linked to `unit`), with the step's flags and no prompt
+    /// ([`Terminals::resume_blocking`]). A new Terminal becomes the unit's
     /// (the events of the one it replaces, still queued, are stale from
     /// then on); a Terminal that already runs the session is answered as
-    /// it is (`already_running`) and the step's is left unchanged.
+    /// it is (`already_running`) and the unit's is left unchanged.
     fn resume_in_terminal(
         &mut self,
         workflow_id: i64,
+        unit: &Unit,
         step: Step,
         session_id: String,
     ) -> std::result::Result<Resumed, LaunchError> {
         let active = &self.active[&workflow_id];
-        let step_id = step.id.clone();
         let request = ResumeRequest {
             project_id: active.project_id,
             source: source_of(step.source),
@@ -1300,7 +1466,8 @@ impl Manager {
                 link: StepLink {
                     workflow_id,
                     workflow_name: active.name.clone(),
-                    step_id: step_id.clone(),
+                    step_id: unit.step_id.clone(),
+                    item_id: unit.item_id.clone(),
                 },
                 step,
             }),
@@ -1311,7 +1478,7 @@ impl Manager {
         {
             active
                 .terminals
-                .insert(step_id, resumed.terminal_id.clone());
+                .insert(unit.clone(), resumed.terminal_id.clone());
         }
         Ok(resumed)
     }
@@ -1338,10 +1505,11 @@ impl Manager {
     }
 
     /// The Workflow `workflow_id` as the Archive holds it, through its
-    /// frozen template: its steps' statuses, sessions and deliverables, its
-    /// directory and which steps were taken over. Its skill paths are not
-    /// known yet (see [`Manager::take_over`]). `Err` is why it cannot be
-    /// taken over from: unknown, stopped, or unreadable.
+    /// frozen template: its steps' statuses, their items, sessions and
+    /// deliverables, its directory and which steps and items were taken
+    /// over. Its skill paths are not known yet (see
+    /// [`Manager::take_over`]). `Err` is why it cannot be taken over from:
+    /// unknown, stopped, or unreadable.
     fn reload(&self, workflow_id: i64) -> std::result::Result<ActiveWorkflow, TakeoverOutcome> {
         let unreadable = |err: anyhow::Error| TakeoverOutcome::Failed(LaunchError::Failed(err));
         let stored = archive::open_read_only(&self.db_path)
@@ -1354,53 +1522,97 @@ impl Manager {
             )));
         }
         let view = view(&stored).map_err(unreadable)?;
-        let by_step = |keep: fn(&StoredWorkflowStep) -> Option<String>| -> HashMap<String, String> {
-            view.steps
-                .iter()
-                .filter_map(|(step, row)| keep(row).map(|value| (step.id.clone(), value)))
-                .collect()
-        };
-        Ok(ActiveWorkflow {
+        let mut active = ActiveWorkflow {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
             cwd: PathBuf::from(&stored.cwd),
             steps: view.steps.iter().map(|(step, _)| step.clone()).collect(),
             statuses: view.steps.iter().map(|(_, row)| row.status).collect(),
-            sessions: by_step(|row| row.session_id.clone()),
-            deliverables: by_step(|row| row.deliverable.clone()),
+            repeated: HashMap::new(),
+            sessions: HashMap::new(),
+            deliverables: HashMap::new(),
             replies: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
-            taken_over: view
-                .steps
-                .iter()
-                .filter(|(_, row)| row.taken_over_at.is_some())
-                .map(|(step, _)| step.id.clone())
-                .collect(),
+            taken_over: HashSet::new(),
             ending: HashSet::new(),
-        })
+        };
+        for (step, row) in &view.steps {
+            let unit = Unit::step(&step.id);
+            if let Some(session_id) = &row.session_id {
+                active.sessions.insert(unit.clone(), session_id.clone());
+            }
+            if let Some(deliverable) = &row.deliverable {
+                active
+                    .deliverables
+                    .insert(unit.clone(), deliverable.clone());
+            }
+            if row.taken_over_at.is_some() {
+                active.taken_over.insert(unit);
+            }
+            if row.items.is_empty() {
+                continue;
+            }
+            active.repeated.insert(
+                step.id.clone(),
+                RepeatedItems {
+                    items: row
+                        .items
+                        .iter()
+                        .map(|item| Item {
+                            id: item.item_id.clone(),
+                            needs: item.needs.clone(),
+                            prompt: item.prompt.clone(),
+                        })
+                        .collect(),
+                    statuses: row.items.iter().map(|item| item.status).collect(),
+                },
+            );
+            for item in &row.items {
+                let unit = Unit::item(&step.id, &item.item_id);
+                if let Some(session_id) = &item.session_id {
+                    active.sessions.insert(unit.clone(), session_id.clone());
+                }
+                if let Some(deliverable) = &item.deliverable {
+                    active
+                        .deliverables
+                        .insert(unit.clone(), deliverable.clone());
+                }
+                if item.taken_over_at.is_some() {
+                    active.taken_over.insert(unit);
+                }
+            }
+        }
+        Ok(active)
     }
 
-    /// Takes over step `step_id` of the Workflow the manager holds
-    /// (`reloaded` from the Archive just now, so its skills are still to
-    /// resolve: those of its `pending` steps only, the ones that may still
-    /// start with a prompt; a resume, the Takeover's included, has no
+    /// Takes over step `step_id` of the Workflow the manager holds (for a
+    /// repeated step, its current item; `reloaded` from the Archive just
+    /// now, so its skills are still to resolve: those of the steps that may
+    /// still start with a prompt, `pending` ones and repeated steps with
+    /// items left to run; a resume, the Takeover's included, has no
     /// prompt). The checks come first and change nothing: the pure rule
     /// ([`execution::takeover_refusal`]), the skills, the session in the
     /// Archive (the Source is indexed now when it is not there yet: a
     /// session written just before the step failed may not be indexed) and
     /// no Terminal running it. Then the session is resumed in a Terminal
-    /// and, once it is open, the step is recorded `waiting` for the user.
+    /// and, once it is open, the step or item is recorded `waiting` for the
+    /// user.
     fn take_over(&mut self, workflow_id: i64, step_id: &str, reloaded: bool) -> TakeoverOutcome {
         let active = &self.active[&workflow_id];
         let Some(index) = active.index_of(step_id) else {
             return TakeoverOutcome::Refused("unknown step".to_string());
         };
+        let Some(unit) = active.current_unit(step_id) else {
+            return TakeoverOutcome::Refused(refusal_message(TakeoverRefusal::Status(
+                active.statuses[index],
+            )));
+        };
         let step = active.steps[index].clone();
-        let status = active.statuses[index];
-        let taken_over = active.taken_over.contains(step_id);
-        let session_id = active.sessions.get(step_id).cloned();
+        let status = active.status_of(&unit).expect("a known unit");
+        let taken_over = active.taken_over.contains(&unit);
+        let session_id = active.sessions.get(&unit).cloned();
         if let Some(refusal) =
             execution::takeover_refusal(&step, status, taken_over, session_id.is_some(), None)
         {
@@ -1414,14 +1626,19 @@ impl Manager {
                 .map_err(|err| TakeoverOutcome::Failed(LaunchError::Failed(err)));
             let skill_paths = match skill_paths {
                 Ok(Some(root)) => {
-                    let pending: Vec<Step> = active
+                    let to_start: Vec<Step> = active
                         .steps
                         .iter()
                         .zip(&active.statuses)
-                        .filter(|(_, status)| **status == StepStatus::Pending)
+                        .filter(|(step, status)| {
+                            **status == StepStatus::Pending
+                                || active.repeated.get(&step.id).is_some_and(|repeated| {
+                                    repeated.statuses.contains(&StepStatus::Pending)
+                                })
+                        })
                         .map(|(step, _)| step.clone())
                         .collect();
-                    step_skill_paths(Path::new(&root), &pending)
+                    step_skill_paths(Path::new(&root), &to_start)
                 }
                 Ok(None) => return TakeoverOutcome::Refused("unknown project".to_string()),
                 Err(outcome) => return outcome,
@@ -1446,7 +1663,7 @@ impl Manager {
             }
             Err(err) => return TakeoverOutcome::Failed(LaunchError::Failed(err)),
         }
-        match self.resume_in_terminal(workflow_id, step, session_id) {
+        match self.resume_in_terminal(workflow_id, &unit, step, session_id) {
             Ok(resumed) if resumed.already_running => TakeoverOutcome::Refused(format!(
                 "the step's session runs in Terminal {}: close it first",
                 resumed.terminal_id
@@ -1454,7 +1671,7 @@ impl Manager {
             Ok(resumed) => {
                 self.set_status(
                     workflow_id,
-                    step_id,
+                    &unit,
                     StepStatus::Waiting,
                     Change {
                         taken_over: true,
@@ -1486,7 +1703,7 @@ impl Manager {
         found()
     }
 
-    fn fail(&mut self, workflow_id: i64, step_id: &str, reason: &str) {
+    fn fail(&mut self, workflow_id: i64, unit: &Unit, reason: &str) {
         let failure = reason
             .lines()
             .map(str::trim)
@@ -1495,7 +1712,7 @@ impl Manager {
             .join(" ");
         self.set_status(
             workflow_id,
-            step_id,
+            unit,
             StepStatus::Failed,
             Change {
                 failure: Some(failure),
@@ -1504,47 +1721,154 @@ impl Manager {
         );
     }
 
-    /// Moves a step to `status` with what it learned, records it through
-    /// the writer thread and announces it. A Workflow that is over (done,
-    /// or failed with nothing left that can start) gets its end date in the
-    /// same write and leaves the manager.
-    fn set_status(&mut self, workflow_id: i64, step_id: &str, status: StepStatus, change: Change) {
+    /// The items to freeze when the step `unit` becomes `done`, for every
+    /// step that repeats over it: read from its deliverable (`deliverable`,
+    /// else the one kept), which was checked when it was read. `Err` is the
+    /// failure reason when it is not valid after all.
+    fn items_to_freeze(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+        deliverable: Option<&str>,
+    ) -> std::result::Result<Vec<ItemsToFreeze>, String> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Ok(Vec::new());
+        };
+        let repeating: Vec<&Step> = active
+            .steps
+            .iter()
+            .filter(|step| step.for_each.as_deref() == Some(unit.step_id.as_str()))
+            .collect();
+        if repeating.is_empty() {
+            return Ok(Vec::new());
+        }
+        let text = deliverable
+            .or_else(|| active.deliverables.get(unit).map(String::as_str))
+            .unwrap_or_default();
+        let items = workflow::check_items(text).map_err(|errors| items_failure(&errors))?;
+        Ok(repeating
+            .into_iter()
+            .map(|step| ItemsToFreeze {
+                step_id: step.id.clone(),
+                items: items.clone(),
+            })
+            .collect())
+    }
+
+    /// Moves a step or item to `status` with what it learned, records it
+    /// through the writer thread and announces it. A repeated step is
+    /// written with its derived status ([`execution::repeated_step_status`])
+    /// in the same write as each of its items, and with the concatenation
+    /// of their deliverables once all are done. A step that becomes `done`
+    /// freezes, in the same write, the items of the steps that repeat over
+    /// it. A Workflow that is over (done, or failed with nothing left that
+    /// can start) gets its end date in the same write and leaves the
+    /// manager.
+    fn set_status(&mut self, workflow_id: i64, unit: &Unit, status: StepStatus, change: Change) {
+        let frozen = if status == StepStatus::Done && unit.item_id.is_none() {
+            match self.items_to_freeze(workflow_id, unit, change.deliverable.as_deref()) {
+                Ok(frozen) => frozen,
+                Err(reason) => return self.fail(workflow_id, unit, &reason),
+            }
+        } else {
+            Vec::new()
+        };
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        let Some(index) = active.index_of(step_id) else {
+        let Some(index) = active.index_of(&unit.step_id) else {
             return;
         };
-        active.statuses[index] = status;
         if let Some(session_id) = &change.session_id {
-            active
-                .sessions
-                .insert(step_id.to_string(), session_id.clone());
+            active.sessions.insert(unit.clone(), session_id.clone());
         }
         if change.taken_over {
-            active.taken_over.insert(step_id.to_string());
+            active.taken_over.insert(unit.clone());
+        }
+        let mut item_update = None;
+        let mut step_deliverable = None;
+        match &unit.item_id {
+            None => active.statuses[index] = status,
+            Some(item_id) => {
+                let Some(repeated) = active.repeated.get_mut(&unit.step_id) else {
+                    return;
+                };
+                let Some(position) = repeated.items.iter().position(|item| &item.id == item_id)
+                else {
+                    return;
+                };
+                repeated.statuses[position] = status;
+                let derived = execution::repeated_step_status(&repeated.statuses);
+                let order = execution::item_order(&repeated.items);
+                active.statuses[index] = derived;
+                if derived == StepStatus::Done {
+                    let parts: Vec<ItemDeliverable> = order
+                        .into_iter()
+                        .map(|id| ItemDeliverable {
+                            text: active
+                                .deliverables
+                                .get(&Unit::item(&unit.step_id, &id))
+                                .cloned()
+                                .unwrap_or_default(),
+                            item_id: id,
+                        })
+                        .collect();
+                    let text = execution::repeated_deliverable(&parts);
+                    active
+                        .deliverables
+                        .insert(Unit::step(&unit.step_id), text.clone());
+                    step_deliverable = Some(text);
+                }
+                item_update = Some(ItemUpdate {
+                    item_id: item_id.clone(),
+                    status,
+                    session_id: change.session_id.clone(),
+                    deliverable: change.deliverable.clone(),
+                    failure: change.failure.clone(),
+                    taken_over: change.taken_over,
+                });
+            }
+        }
+        for items in &frozen {
+            active.repeated.insert(
+                items.step_id.clone(),
+                RepeatedItems {
+                    items: items.items.clone(),
+                    statuses: vec![StepStatus::Pending; items.items.len()],
+                },
+            );
         }
         let over = matches!(
             execution::workflow_status(&active.steps, &active.statuses, None),
             WorkflowStatus::Done | WorkflowStatus::Failed
         );
         let project_id = active.project_id;
+        let on_item = item_update.is_some();
         let update = StepUpdate {
             workflow_id,
-            step_id: step_id.to_string(),
-            status,
-            session_id: change.session_id,
-            deliverable: change.deliverable,
-            failure: change.failure,
+            step_id: unit.step_id.clone(),
+            status: active.statuses[index],
+            session_id: if on_item { None } else { change.session_id },
+            deliverable: if on_item {
+                step_deliverable
+            } else {
+                change.deliverable
+            },
+            failure: if on_item { None } else { change.failure },
             workflow_ends: over,
-            taken_over: change.taken_over,
+            taken_over: !on_item && change.taken_over,
+            item: item_update,
+            freeze: frozen,
         };
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
             update,
             reply,
         });
         if let Err(err) = recorded {
-            eprintln!("warning: cannot record step {step_id} of workflow {workflow_id}: {err:#}");
+            eprintln!(
+                "warning: cannot record step {} of workflow {workflow_id}: {err:#}",
+                unit.step_id
+            );
         }
         self.announce(workflow_id, project_id);
         if over {
@@ -1653,6 +1977,20 @@ fn skill_paths(project_root: &Path, skills: &[String]) -> std::result::Result<Ve
         .collect()
 }
 
+/// The failure reason of a step whose deliverable holds no valid items
+/// block: every error of [`workflow::check_items`], with its line when it
+/// has one.
+fn items_failure(errors: &[TemplateError]) -> String {
+    let found: Vec<String> = errors
+        .iter()
+        .map(|error| match error.line {
+            Some(line) => format!("line {line}: {}", error.message),
+            None => error.message.clone(),
+        })
+        .collect();
+    format!("invalid items block: {}", found.join("; "))
+}
+
 /// Why a step Terminal could not start, as the step's failure reason.
 fn launch_failure(err: LaunchError) -> String {
     match err {
@@ -1748,7 +2086,7 @@ fn end_processes(processes: Vec<Process>, grace: Duration) {
 fn drain_stdout(
     stdout: ChildStdout,
     wants_session: bool,
-    (workflow_id, step_id): (i64, &str),
+    (workflow_id, unit): (i64, &Unit),
     requests: &Sender<Request>,
     first_line_read: &Sender<()>,
 ) {
@@ -1762,7 +2100,7 @@ fn drain_stdout(
         if let Some(session_id) = args::parse_session_line(&line) {
             let _ = requests.send(Request::SessionKnown {
                 workflow_id,
-                step_id: step_id.to_string(),
+                unit: unit.clone(),
                 session_id,
             });
         }
@@ -1860,24 +2198,6 @@ fn source_of(source: StepSource) -> Source {
 /// The Archive's name of the Source a step runs on.
 pub fn source_name(source: StepSource) -> &'static str {
     source_of(source).adapter().name()
-}
-
-/// Why a template cannot be launched yet, naming the steps: `for_each`
-/// steps are still refused (milestone 6c). `None` when every step can run.
-pub fn unsupported_steps(steps: &[Step]) -> Option<String> {
-    let for_each: Vec<&str> = steps
-        .iter()
-        .filter(|step| step.for_each.is_some())
-        .map(|step| step.id.as_str())
-        .collect();
-    if for_each.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "this template cannot run yet: it has for_each steps ({})",
-            for_each.join(", ")
-        ))
-    }
 }
 
 /// Why a template cannot run on this `serve`, naming each Source it does

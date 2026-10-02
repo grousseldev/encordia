@@ -28,6 +28,6 @@ describe('RunWorkflowDialog', () => {
   })
 
   it("shows the server's refusal inside the modal", () => {
-    expect(render('this template cannot run yet')).toContain('this template cannot run yet')
+    expect(render('a skill is gone')).toContain('a skill is gone')
   })
 })
