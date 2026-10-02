@@ -6,6 +6,7 @@ steps:
     model: claude-sonnet-5-5
     effort: high
     interactive: false
+    permissions: all
     prompt: |
       Run the preflight of the /feature workflow and report it in one short
       list. Check that docs/agents/issue-tracker.md exists; that
@@ -45,6 +46,7 @@ steps:
     effort: high
     skills: [to-spec]
     interactive: false
+    permissions: all
     gate: true
     prompt: |
       Write the spec of the feature as a GitHub issue, following the to-spec
@@ -77,6 +79,7 @@ steps:
     model: claude-sonnet-5-5
     effort: high
     interactive: false
+    permissions: all
     prompt: |
       Create the feature branch from an up-to-date main:
       git switch -c feat/<spec-number>-<slug>.
@@ -90,6 +93,7 @@ steps:
     effort: high
     skills: [implement, tdd]
     interactive: false
+    permissions: all
     gate: true
     prompt: |
       Implement the ticket of the Item section on the feature branch,
