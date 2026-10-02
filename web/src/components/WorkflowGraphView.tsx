@@ -6,7 +6,8 @@
 // Terminal (spec #109); any other click selects the step. A repeated step
 // whose items are frozen is drawn as one node per item (spec #123): the
 // click and the selection (`?step=` and `?item=`) then name an item, whose
-// Terminal is the step's when it is the current one.
+// Terminal is the step's when it is the current one. The panel's tab
+// (Overview, or the Session's thread) is the caller's too (`?tab=`).
 
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
@@ -14,10 +15,11 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { itemNodeId, workflowToGraph } from '../lib/graph'
 import { stepClickPath } from '../lib/stepActions'
 import { useLastReply } from '../lib/useLastReply'
+import { useMainTimeline } from '../lib/useMainTimeline'
 import { useStepLayout } from '../lib/useStepLayout'
 import { FlowGraph } from './FlowGraph'
 import type { StepActionsProps } from './StepActions'
-import { WorkflowStepPanel } from './WorkflowStepPanel'
+import { type StepPanelTab, WorkflowStepPanel } from './WorkflowStepPanel'
 
 export interface WorkflowGraphViewProps {
   /** Changes when a different Workflow opens: it remounts (and re-fits) the graph. */
@@ -27,6 +29,9 @@ export interface WorkflowGraphViewProps {
   /** The selected item of the selected step, `null` for the step itself. */
   selectedItemId: string | null
   onSelectStep: (stepId: string | null, itemId: string | null) => void
+  /** The panel's tab (the URL's `?tab=` on the Workflow page) and its change. */
+  tab: StepPanelTab
+  onSelectTab: (tab: StepPanelTab) => void
   /** The gate's decisions, by step: the page sends the requests. */
   gate: {
     pending: boolean
@@ -50,6 +55,8 @@ export function WorkflowGraphView({
   selectedStepId,
   selectedItemId,
   onSelectStep,
+  tab,
+  onSelectTab,
   gate,
   actions,
 }: WorkflowGraphViewProps) {
@@ -70,6 +77,14 @@ export function WorkflowGraphView({
   const preview = useLastReply(
     selectedRow?.session?.source ?? '',
     acting && selectedRow?.waiting_for === 'user' ? (selectedRow.session?.session_id ?? null) : null,
+  )
+  // The Session tab's thread: the main-agent Timeline of the shown step's
+  // or item's current session, loaded only while the tab is open. The
+  // session on screen is refreshed by `live.ts`, so it follows a run live.
+  const shownSession = selectedItem === null ? selectedRow?.session : selectedItem.session
+  const timeline = useMainTimeline(
+    shownSession?.source ?? '',
+    tab === 'session' ? (shownSession?.session_id ?? null) : null,
   )
 
   // A node is a step, or an item of a repeated step.
@@ -106,6 +121,9 @@ export function WorkflowGraphView({
         <WorkflowStepPanel
           row={selectedRow}
           itemId={selectedItem?.id ?? null}
+          tab={tab}
+          onSelectTab={onSelectTab}
+          timeline={timeline}
           gate={{
             pending: gate.pending,
             error: gate.error,

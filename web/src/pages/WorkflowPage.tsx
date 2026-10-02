@@ -3,14 +3,16 @@
 // each step's status and a side panel for the step `?step=<id>` selects (or
 // the item `?item=<item>` of a repeated step, spec #123), where a step
 // waiting for its gate is approved or refused and a step with a Terminal is
-// opened, reopened, taken over or ended (spec #109). An unknown or malformed
-// id shows "workflow not found". Live: `workflow-change` refetches it
-// (`live.ts`).
+// opened, reopened, taken over or ended (spec #109). The panel has two
+// tabs, Overview and Session (the session's thread, `?tab=session`). An
+// unknown or malformed id shows "workflow not found". Live:
+// `workflow-change` refetches it (`live.ts`).
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { WorkflowGraphView } from '../components/WorkflowGraphView'
+import type { StepPanelTab } from '../components/WorkflowStepPanel'
 import { WorkflowHeader } from '../components/WorkflowHeader'
 import {
   decideGate,
@@ -30,6 +32,7 @@ export function WorkflowPage() {
   const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
   const selectedItemId = searchParams.get('item')
+  const selectedTab: StepPanelTab = searchParams.get('tab') === 'session' ? 'session' : 'overview'
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
   const workflow = useQuery({
@@ -83,6 +86,23 @@ export function WorkflowPage() {
       )
     },
     [setSearchParams, resetDecision, resetStepActions],
+  )
+  // The panel's tab outlives a click on another node: watching runs one
+  // after the other keeps the Session tab open. Overview is the default,
+  // left out of the URL.
+  const selectTab = useCallback(
+    (tab: StepPanelTab) => {
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current)
+          if (tab === 'overview') next.delete('tab')
+          else next.set('tab', tab)
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
   )
 
   if (id === null) {
@@ -143,6 +163,8 @@ export function WorkflowPage() {
           onRetry: stepActions.retry,
         }}
         onSelectStep={selectStep}
+        tab={selectedTab}
+        onSelectTab={selectTab}
       />
     </div>
   )
