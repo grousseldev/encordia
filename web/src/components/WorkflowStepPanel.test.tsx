@@ -68,17 +68,19 @@ describe('WorkflowStepPanel', () => {
     expect(markup).not.toContain('href="/sessions')
   })
 
-  it('renders the deliverable as preformatted plain text, never as HTML', () => {
+  it('renders the deliverable as Markdown, its raw HTML as text', () => {
     const markup = render(
-      workflowStepRow({ deliverable: 'Spec:\n<script>alert("deliverable")</script> <b>bold</b>' }),
+      workflowStepRow({
+        deliverable: '## Spec\n\nDo **this** <b>bold</b>\n\n<script>alert("deliverable")</script>',
+      }),
     )
 
+    expect(markup).toContain('<h2>Spec</h2>')
+    expect(markup).toContain('<strong>this</strong>')
     expect(markup).not.toContain('<script')
     expect(markup).not.toContain('<b>')
     expect(markup).toContain('&lt;script&gt;alert(&quot;deliverable&quot;)&lt;/script&gt;')
     expect(markup).toContain('&lt;b&gt;bold&lt;/b&gt;')
-    expect(markup).toContain('<pre')
-    expect(markup).toContain('Spec:\n')
   })
 
   it('renders the failure reason as plain text, never as HTML', () => {

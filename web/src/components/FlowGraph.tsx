@@ -53,7 +53,7 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
   const skills = data.skills.join(', ')
   return (
     <div className={nodeClassName(selected)}>
-      <Handle type="target" position={Position.Top} style={{ visibility: 'hidden' }} />
+      <Handle type="target" position={Position.Left} style={{ visibility: 'hidden' }} />
       <div className="flex items-baseline justify-between gap-2">
         <div className="truncate font-medium" title={data.label ?? id}>
           {data.label ?? id}
@@ -70,7 +70,7 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
         {skills === '' ? 'no skill' : skills}
       </div>
       <StepNodeBadges data={data} />
-      <Handle type="source" position={Position.Bottom} style={{ visibility: 'hidden' }} />
+      <Handle type="source" position={Position.Right} style={{ visibility: 'hidden' }} />
     </div>
   )
 }
