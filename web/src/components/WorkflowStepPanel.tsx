@@ -1,26 +1,38 @@
-// The Workflow page's side panel (milestone 6, spec #97): what a run
-// recorded for one step: its status, dates, session link, failure reason
-// and deliverable, for a step waiting for its gate the gate to approve or
-// refuse it, and the actions on its Terminal (milestone 6b, spec #109). For
-// an item of a repeated step (`itemId`, spec #123) the panel shows the
-// item's own status, dates, prompt, session, failure and deliverable; the
-// gate and the actions are the step's, which act on its current item, so
-// only that item offers them. The sessions a step or item ran before its
-// current one (replaced by a Retry or a Resume, spec #123) are listed, each
-// linking to its page. The prompt, the failure and the deliverable
-// are text a Source or a model wrote: rendered as plain text (React escapes
-// it), never as HTML.
+// The Workflow page's side panel (milestone 6, spec #97), in two tabs.
+// Overview: what a run recorded for one step: its status, dates, session
+// link, failure reason and deliverable, for a step waiting for its gate the
+// gate to approve or refuse it, and the actions on its Terminal (milestone
+// 6b, spec #109). For an item of a repeated step (`itemId`, spec #123) the
+// panel shows the item's own status, dates, prompt, session, failure and
+// deliverable; the gate and the actions are the step's, which act on its
+// current item, so only that item offers them. The sessions a step or item
+// ran before its current one (replaced by a Retry or a Resume, spec #123)
+// are listed, each linking to its page. Session: the thread (Timeline) of
+// the main agent of its current session, as the session page shows it,
+// live while it runs, autonomous or not. The prompt, the failure, the
+// deliverable and the Timeline are text a Source or a model wrote: rendered
+// as plain text (React escapes it), never as HTML.
 
 import type { ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
+import type { MainTimeline } from '../lib/useMainTimeline'
 import { StatusBadge } from './StatusBadge'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
+import { Timeline } from './Timeline'
+
+/** The tabs of the panel: what the run recorded, or the session's thread. */
+export type StepPanelTab = 'overview' | 'session'
+
+const STEP_PANEL_TABS: [StepPanelTab, string][] = [
+  ['overview', 'Overview'],
+  ['session', 'Session'],
+]
 
 export interface WorkflowStepPanelProps {
   row: WorkflowStepRow
@@ -31,6 +43,13 @@ export interface WorkflowStepPanelProps {
   gate: StepGateProps
   /** What the Terminal actions do. */
   actions: StepActionsProps
+  /** The tab shown, Overview by default, and its change (the page keeps it
+   * in the URL, `?tab=`). */
+  tab?: StepPanelTab
+  onSelectTab?: (tab: StepPanelTab) => void
+  /** The Session tab's Timeline: the main agent's of the shown step's or
+   * item's current session, loaded by the page while the tab is open. */
+  timeline?: MainTimeline
 }
 
 /** What the panel shows of a step, or of one of its items. */
@@ -83,11 +102,61 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
   }
 }
 
-export function WorkflowStepPanel({ row, itemId = null, gate, actions }: WorkflowStepPanelProps) {
+export function WorkflowStepPanel({
+  row,
+  itemId = null,
+  gate,
+  actions,
+  tab = 'overview',
+  onSelectTab = () => {},
+  timeline = { status: 'loading' },
+}: WorkflowStepPanelProps) {
   const unit = unitOf(row, itemId)
   return (
     <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
       <h2 className="text-base font-semibold">{unit.title}</h2>
+      <div role="tablist" className="mt-2 flex gap-1 border-b border-neutral-200">
+        {STEP_PANEL_TABS.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            onClick={() => onSelectTab(value)}
+            className={`-mb-px border-b-2 px-3 py-1 ${
+              tab === value
+                ? 'border-neutral-900 font-medium'
+                : 'border-transparent text-neutral-500 hover:text-neutral-900'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'session' ? (
+        <SessionTab session={unit.session} timeline={timeline} />
+      ) : (
+        <Overview row={row} unit={unit} gate={gate} actions={actions} />
+      )}
+    </aside>
+  )
+}
+
+/** The Overview tab: what the run recorded for the step or item, its gate
+ * and its actions. */
+function Overview({
+  row,
+  unit,
+  gate,
+  actions,
+}: {
+  row: WorkflowStepRow
+  unit: Unit
+  gate: StepGateProps
+  actions: StepActionsProps
+}) {
+  return (
+    <>
       <div className="mt-2">
         <Field label="Status">
           <span className="flex items-center justify-end gap-1">
@@ -150,7 +219,52 @@ export function WorkflowStepPanel({ row, itemId = null, gate, actions }: Workflo
         // step or item starts a fresh form: the old comment is not asked again.
         <StepGate key={`${row.step.id}\n${row.current_item}\n${unit.deliverable}`} {...gate} />
       )}
-    </aside>
+    </>
+  )
+}
+
+/** The Session tab: the Timeline of the main agent of the step's (or
+ * item's) current session, live while it runs (`live.ts` refreshes the
+ * session on screen), with a link to the full session page, where its agent
+ * graph and subagents are. A subagent named in the Timeline opens there. */
+function SessionTab({
+  session,
+  timeline,
+}: {
+  session: WorkflowSession | null
+  timeline: MainTimeline
+}) {
+  const navigate = useNavigate()
+  if (session === null) return <p className="mt-4 text-neutral-500">No session yet.</p>
+  const path = sessionPath(session.source, session.session_id)
+  return (
+    <div className="mt-4">
+      <Link to={path} className="underline">
+        Open the full session
+      </Link>
+      {timeline.status === 'loading' && (
+        <p className="mt-2 text-neutral-500">Loading the session…</p>
+      )}
+      {timeline.status === 'error' && (
+        <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
+      )}
+      {timeline.status === 'missing' && (
+        <p className="mt-2 text-neutral-500">
+          The session is not in the Archive yet: it shows here once it is indexed.
+        </p>
+      )}
+      {timeline.status === 'ready' && (
+        // Keyed by session: another step or item starts a fresh Timeline,
+        // every entry collapsed again.
+        <Timeline
+          key={path}
+          entries={timeline.entries}
+          session={timeline.session}
+          agentId={timeline.agentId}
+          onSelectAgent={(agentId) => navigate(`${path}?agent=${encodeURIComponent(agentId)}`)}
+        />
+      )}
+    </div>
   )
 }
 

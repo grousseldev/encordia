@@ -3,9 +3,10 @@ import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { workflowItemRow, workflowStepRow } from '../test-data'
+import type { MainTimeline } from '../lib/useMainTimeline'
+import { sessionDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
-import { WorkflowStepPanel } from './WorkflowStepPanel'
+import { type StepPanelTab, WorkflowStepPanel } from './WorkflowStepPanel'
 
 const gate = { pending: false, error: null, onApprove: () => {}, onRefuse: () => {} }
 const actions: StepActionsProps = {
@@ -477,5 +478,104 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(markup).toContain('>implement<')
     expect(markup).toContain('Approve')
     expect(markup).not.toContain('Prompt')
+  })
+})
+
+describe('WorkflowStepPanel, Overview and Session tabs', () => {
+  const running = workflowStepRow({
+    step: { id: 'implement' },
+    status: 'running',
+    session: { source: 'omp', session_id: 's1' },
+    deliverable: 'The previous deliverable.',
+  })
+  const ready: MainTimeline = {
+    status: 'ready',
+    session: sessionDetail().session,
+    agentId: 'main',
+    entries: [
+      { kind: 'prompt', timestamp: null, text: 'Implement the ticket.' },
+      { kind: 'reply', timestamp: null, text: 'Writing the failing test first.' },
+    ],
+  }
+
+  function renderTab(
+    row: WorkflowStepRow,
+    tab: StepPanelTab | undefined,
+    timeline: MainTimeline = ready,
+    itemId: string | null = null,
+  ) {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel
+          row={row}
+          itemId={itemId}
+          gate={gate}
+          actions={actions}
+          tab={tab}
+          onSelectTab={() => {}}
+          timeline={timeline}
+        />
+      </MemoryRouter>,
+    )
+  }
+
+  /** The label of the selected tab. */
+  function selectedTab(markup: string): string | undefined {
+    return /role="tab" aria-selected="true"[^>]*>([^<]+)</.exec(markup)?.[1]
+  }
+
+  it('opens on the Overview tab, which keeps the stats and the deliverable', () => {
+    const markup = renderTab(running, undefined)
+
+    expect(markup).toContain('>Overview<')
+    expect(markup).toContain('>Session<')
+    expect(selectedTab(markup)).toBe('Overview')
+    expect(markup).toContain('The previous deliverable.')
+    expect(markup).not.toContain('Writing the failing test first.')
+  })
+
+  it("shows the session's main-agent Timeline on the Session tab, not the overview", () => {
+    const markup = renderTab(running, 'session')
+
+    expect(selectedTab(markup)).toBe('Session')
+    expect(markup).toContain('Implement the ticket.')
+    expect(markup).toContain('Writing the failing test first.')
+    expect(markup).not.toContain('The previous deliverable.')
+    // The full session page (agent graph, subagents) stays one click away.
+    expect(markup).toContain('href="/sessions/omp/s1"')
+  })
+
+  it('says so on the Session tab while the step has no session, or the Archive does not hold it yet', () => {
+    expect(renderTab({ ...running, session: null }, 'session', { status: 'missing' })).toContain(
+      'No session yet',
+    )
+    expect(renderTab(running, 'session', { status: 'missing' })).toContain(
+      'The session is not in the Archive yet',
+    )
+    expect(renderTab(running, 'session', { status: 'loading' })).toContain('Loading the session')
+    expect(renderTab(running, 'session', { status: 'error' })).toContain(
+      'Could not load the session',
+    )
+  })
+
+  it("links an item's own session on its Session tab", () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      status: 'running',
+      current_item: 't1',
+      session: { source: 'omp', session_id: 'item-session' },
+      items: [
+        workflowItemRow({
+          id: 't1',
+          status: 'running',
+          session: { source: 'omp', session_id: 'item-session' },
+        }),
+      ],
+    })
+
+    const markup = renderTab(row, 'session', ready, 't1')
+
+    expect(markup).toContain('href="/sessions/omp/item-session"')
+    expect(markup).toContain('Writing the failing test first.')
   })
 })
