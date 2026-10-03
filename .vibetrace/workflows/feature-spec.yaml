@@ -13,7 +13,7 @@ steps:
       that .agents/skills/ holds grilling, domain-modeling and to-spec; that
       gh is authenticated (gh auth status); and that the working tree is
       clean, on main and up to date with origin/main. If a check fails, stop
-      and say what is missing and how to fix it.
+      and say what is missing and how to fix it. Change nothing.
     deliverable: |
       The preflight report: one line per check with its result, and the
       failing checks with their fix, if any.
@@ -23,21 +23,24 @@ steps:
     source: omp
     model: claude-opus-5-5
     effort: high
-    skills: [grilling, domain-modeling]
+    skills: [grilling]
     interactive: true
     prompt: |
-      Grill the maintainer on the feature idea, then record what you learn.
-      Read docs/besoin-fonctionnel.md, docs/architecture.md and
-      docs/roadmap.md first: the feature must fit a milestone or explicitly
-      say it changes the plan. Settle which milestone it belongs to and what
-      is out of scope, which SourceAdapter and model types it touches, the
-      test seams (prefer the existing ones: the inspect CLI output and insta
-      snapshots on fixtures/), and whether a new crate is needed. Record new
-      terms in CONTEXT.md and decisions in docs/adr/.
+      Grill the maintainer on the feature idea. Read docs/besoin-fonctionnel.md,
+      docs/architecture.md, docs/roadmap.md and CONTEXT.md first: the feature
+      must fit a milestone or explicitly say it changes the plan. Settle which
+      milestone it belongs to and what is out of scope, which SourceAdapter
+      and model types it touches, the test seams (prefer the existing ones:
+      the inspect CLI output and insta snapshots on fixtures/), and whether a
+      new crate is needed. This workflow changes nothing in the repository:
+      do not create, edit, commit or push any file or branch, CONTEXT.md and
+      docs/adr/ included. Keep the new terms and the decisions worth an ADR
+      in your answers, to be written in the spec.
     deliverable: |
       Every decision taken: the milestone, the scope and what is out of it,
-      the touched types, the test seams, whether a new crate is needed, and
-      the terms and ADRs recorded.
+      the touched types, the test seams, whether a new crate is needed, the
+      new terms (name, definition, terms to avoid) and the decisions worth
+      an ADR (decision, considered options, consequences).
 
   - id: spec
     needs: [grill]
@@ -52,5 +55,11 @@ steps:
       Write the spec of the feature as a GitHub issue, following the to-spec
       skill. There is no conversation to synthesise: work from the grill
       deliverable, CONTEXT.md and docs/adr/. Label the issue enhancement and
-      ready-for-agent.
+      ready-for-agent. This workflow changes nothing in the repository: do
+      not create, edit, commit or push any file or branch. Everything the
+      grill decided that the implementation must write down goes in the
+      issue, under a "Documentation changes" heading in Further Notes: the
+      new terms (name, definition, terms to avoid) for CONTEXT.md, the ADRs
+      (title, decision, considered options, consequences) for docs/adr/, and
+      any change to the other docs.
     deliverable: The spec issue number and its link.
