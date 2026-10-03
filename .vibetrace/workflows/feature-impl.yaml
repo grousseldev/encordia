@@ -1,5 +1,5 @@
 version: 1
-description: Develop one feature from idea to PR (the /feature workflow)
+description: Implement a specified feature, from its spec issue to a PR (the last steps of /feature; the spec comes from feature-spec)
 steps:
   - id: preflight
     source: omp
@@ -8,73 +8,39 @@ steps:
     interactive: false
     permissions: all
     prompt: |
-      Run the preflight of the /feature workflow and report it in one short
-      list. Check that docs/agents/issue-tracker.md exists; that
-      .agents/skills/ holds grilling, domain-modeling, tdd and code-review;
-      that the working tree is clean, on main and up to date with
-      origin/main; and that cargo test passes on main, so later failures are
-      ours. If a check fails, stop and say what is missing and how to fix it.
+      Run the preflight of the /feature workflow, from the tickets on, and
+      report it in one short list. Check that docs/agents/issue-tracker.md
+      exists; that .agents/skills/ holds to-tickets, implement, tdd and
+      code-review; that gh is authenticated (gh auth status); that the
+      working tree is clean, on main and up to date with origin/main; and
+      that cargo test passes on main, so later failures are ours. If a check
+      fails, stop and say what is missing and how to fix it. Change nothing.
     deliverable: |
       The preflight report: one line per check with its result, and the
       failing checks with their fix, if any.
 
-  - id: grill
-    needs: [preflight]
-    source: omp
-    model: claude-opus-5-5
-    effort: high
-    skills: [grilling, domain-modeling]
-    interactive: true
-    prompt: |
-      Grill the maintainer on the feature idea, then record what you learn.
-      Read docs/besoin-fonctionnel.md, docs/architecture.md and
-      docs/roadmap.md first: the feature must fit a milestone or explicitly
-      say it changes the plan. Settle which milestone it belongs to and what
-      is out of scope, which SourceAdapter and model types it touches, the
-      test seams (prefer the existing ones: the inspect CLI output and insta
-      snapshots on fixtures/), and whether a new crate is needed. Record new
-      terms in CONTEXT.md and decisions in docs/adr/.
-    deliverable: |
-      Every decision taken: the milestone, the scope and what is out of it,
-      the touched types, the test seams, whether a new crate is needed, and
-      the terms and ADRs recorded.
-
-  - id: spec
-    needs: [grill]
-    source: omp
-    model: claude-opus-5-5
-    effort: high
-    skills: [to-spec]
-    interactive: false
-    permissions: all
-    gate: true
-    prompt: |
-      Write the spec of the feature as a GitHub issue, following the to-spec
-      skill. There is no conversation to synthesise: work from the grill
-      deliverable, CONTEXT.md and docs/adr/. Label the issue enhancement and
-      ready-for-agent.
-    deliverable: The spec issue number and its link.
-
   - id: tickets
-    needs: [spec]
+    needs: [preflight]
     source: omp
     model: claude-sonnet-5-5
     effort: high
     skills: [to-tickets]
     interactive: true
     prompt: |
-      Split the spec issue into tickets, following the to-tickets skill. Each
-      ticket must keep cargo fmt, clippy and the tests green on its own.
-      Create the tickets as GitHub sub-issues of the spec when possible. Run
-      the skill's quiz with the maintainer on the proposed breakdown.
+      Split a spec issue into tickets, following the to-tickets skill. The
+      spec was written by the feature-spec workflow: ask the maintainer for
+      its issue number first, then read it. Each ticket must keep cargo fmt,
+      clippy and the tests green on its own. Create the tickets as GitHub
+      sub-issues of the spec when possible. Run the skill's quiz with the
+      maintainer on the proposed breakdown.
     deliverable: |
-      The items to implement: one per ticket, in dependency order. Each
-      item's id is t<number> (the ticket's issue number), its needs are the
-      items of the tickets it is blocked by, and its prompt gives the
-      ticket's number, title and link.
+      The spec issue number and its link, then the items to implement: one
+      per ticket, in dependency order. Each item's id is t<number> (the
+      ticket's issue number), its needs are the items of the tickets it is
+      blocked by, and its prompt gives the ticket's number, title and link.
 
   - id: branch
-    needs: [spec]
+    needs: [tickets]
     source: omp
     model: claude-sonnet-5-5
     effort: high
@@ -82,8 +48,9 @@ steps:
     permissions: all
     prompt: |
       Create the feature branch from an up-to-date main:
-      git switch -c feat/<spec-number>-<slug>.
-    deliverable: The branch name.
+      git switch -c feat/<spec-number>-<slug>, the spec number being the one
+      the tickets deliverable gives.
+    deliverable: The branch name and the spec issue number.
 
   - id: implement
     needs: [branch]
@@ -111,7 +78,7 @@ steps:
 
   - id: review
     needs: [implement]
-    deliverables_from: [implement, spec]
+    deliverables_from: [implement, branch]
     source: omp
     model: claude-opus-5-5
     effort: high
@@ -119,7 +86,8 @@ steps:
     interactive: true
     prompt: |
       Review the work of the whole branch against main, with the spec issue
-      as the spec source, following the code-review skill. Present both
+      (its number is in the branch deliverable) as the spec source,
+      following the code-review skill. Present both
       axes. For each finding, propose a fix and ask; apply only the accepted
       ones, each as its own commit, checks re-run. Then give the maintainer a
       short manual test checklist (3 to 6 steps, each a copy-pastable action
@@ -129,7 +97,7 @@ steps:
 
   - id: pr
     needs: [review]
-    deliverables_from: [review, spec]
+    deliverables_from: [review, branch]
     source: omp
     model: claude-sonnet-5-5
     effort: high
