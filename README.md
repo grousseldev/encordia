@@ -151,8 +151,9 @@ to the code it is reviewed with: `.vibetrace/workflows/<name>.yaml` at the
 repository root. The file name without `.yaml` is the template's name (`a-z`,
 `0-9` and `-`, not starting with `-`), a repository may hold several, only
 `*.yaml` files directly in that directory count (`.yml` and subdirectories
-are ignored). This repository's own `/feature` workflow is the reference
-case: `.vibetrace/workflows/feature.yaml`.
+are ignored). This repository's own `/feature` workflow, split in two
+templates, is the reference case: `.vibetrace/workflows/feature-spec.yaml`
+(idea to spec issue) and `.vibetrace/workflows/feature-impl.yaml` (spec to PR).
 
 ```yaml
 version: 1                      # required, only 1 is supported
@@ -265,8 +266,8 @@ path, then `ok` with its step count, or its errors one per line, `line <n>:
 This repository's reference template:
 
 ```text
-feature (/Users/me/code/vibetrace/.vibetrace/workflows/feature.yaml)
-  ok (9 steps)
+feature-impl (/Users/me/code/vibetrace/.vibetrace/workflows/feature-impl.yaml)
+  ok (7 steps)
 1 template(s) checked, 0 invalid
 ```
 
@@ -299,7 +300,7 @@ runs the template).
 A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
 This version runs **autonomous** and **interactive** steps, steps that
 **repeat** over a list of items, and can **retry** a failed step and
-**resume** a stopped Workflow (this repository's own `feature.yaml`
+**resume** a stopped Workflow (this repository's own `feature-impl.yaml`
 launches).
 
 **Repeated steps.** A step with `for_each: <step>` needs that step (no need

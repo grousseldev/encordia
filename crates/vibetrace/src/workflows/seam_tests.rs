@@ -4792,23 +4792,16 @@ async fn resuming_the_session_of_a_running_item_answers_409_naming_the_item() {
 }
 
 #[tokio::test]
-async fn this_repositorys_feature_template_launches_with_its_repeated_step() {
+async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step() {
     let setup = Setup::new().await;
-    let template =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.vibetrace/workflows/feature.yaml");
-    setup.write_template("feature", &std::fs::read_to_string(template).unwrap());
-    for skill in [
-        "grilling",
-        "domain-modeling",
-        "to-spec",
-        "to-tickets",
-        "implement",
-        "code-review",
-    ] {
+    let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.vibetrace/workflows/feature-impl.yaml");
+    setup.write_template("feature-impl", &std::fs::read_to_string(template).unwrap());
+    for skill in ["to-tickets", "implement", "tdd", "code-review"] {
         setup.write_skill(skill);
     }
 
-    let (status, body) = setup.launch(json!({ "template": "feature" })).await;
+    let (status, body) = setup.launch(json!({ "template": "feature-impl" })).await;
 
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let detail = setup.detail(json_of(&body)["id"].as_i64().unwrap()).await;
