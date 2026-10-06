@@ -75,7 +75,7 @@ _Avoid_: title (that is the one a Source generates for its sessions)
 ### Workflows
 
 **Template**:
-A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, and whether it is interactive or gated.
+A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, and the input it asks for at launch, if any.
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
@@ -101,6 +101,10 @@ _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 **Deliverable**:
 The text a step hands to later steps: the final message of its session. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
 _Avoid_: output, handoff, artifact, result
+
+**Step input**:
+The text the user gives, when launching a workflow, for a step whose template asks for it; frozen with the workflow, it replaces `{{input}}` in the step's prompt, or is added to the prompt in its own section when the prompt has no `{{input}}`.
+_Avoid_: parameter, argument, variable, prompt (the prompt is the whole text the step's session receives)
 
 **Interactive step**:
 A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in vibetrace, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.

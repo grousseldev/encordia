@@ -276,6 +276,17 @@ milestones and their status: `docs/roadmap.md`.
   repository, so review templates like code. `deliverables_from: [<step
   id>, …]` names the steps whose deliverables the prompt gets (default the
   direct `needs`, `[]` none, only ancestors by `needs`).
+  A Step also takes `input: <question>` (ADR 0011, spec #141): a non-empty
+  string, allowed on any step (a repeated step shares its text between its
+  items), asked at launch. A blank, non-string or mapping `input` is an
+  error on its line, as for the other text keys, and `input` is a step key
+  an item of an items block refuses ("not allowed in an item"). A
+  `{{input}}` in the `prompt` of a step without `input` (`{{`, optional
+  spaces or tabs, `input`, optional spaces or tabs, `}}`, case-sensitive,
+  one line; any other `{{name}}` is plain text) is an error on the
+  `prompt` line: `step "grill": "prompt" uses {{input}} but the step has no
+  "input"`. `check` and `check_frozen` apply both rules; the template
+  routes and the launch refuse such a template (`422`).
 - `cargo run -- token rotate`: replace the access token (file `token` in the
   data dir, next to the Archive). A running `serve` keeps the old token until
   restarted.

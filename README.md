@@ -166,8 +166,9 @@ steps:                          # required, not empty, in the order you want the
     skills: [grilling]          # optional: skills the repository has
     interactive: true           # required: waits for the user, or runs alone
     # no `gate` here: an interactive step has none, ending it approves it
+    input: The feature idea to refine   # optional: asked when the workflow is launched, see below
     prompt: |                   # required: the step's initial prompt
-      Grill the maintainer on the feature idea…
+      Grill the maintainer on this feature idea: {{input}}
     deliverable: |              # optional: what the step hands over to the next ones
       Every decision taken: milestone, scope, test seams…
   - id: spec
@@ -225,6 +226,14 @@ be listed in `needs` (it may be), and it counts as a direct need everywhere,
 so a step that repeats over `tickets` gets its deliverable by default and a
 cycle through it is reported.
 
+`input: <question>` makes the step ask the user for a text when the Workflow
+is launched (ADR 0011). It is a non-empty string, allowed on any step (a
+repeated step shares its text between its items). Where the step's `prompt`
+holds `{{input}}` (inner spaces or tabs allowed, case-sensitive, on one
+line), the text replaces it; any other `{{name}}` is plain text. A
+`{{input}}` in the `prompt` of a step that has no `input` is an error on
+the `prompt` line, so a placeholder is never sent unfilled.
+
 **Strict validation.** Unlike session files, which vibetrace reads
 tolerantly (their formats are not stable), a template is written by the team
 that runs it, so a silently ignored typo would run a step with the wrong
@@ -238,7 +247,8 @@ unknown `source` or `effort` (the message lists the accepted values), a
 malformed or duplicate step id or template name, a duplicate entry in
 `needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each` naming a
 step that itself has a `for_each` (add a step that needs it and lists the
-items), a `gate: true` on an `interactive` step
+items), an empty `input` or one that is not a string (a list, a mapping),
+a `{{input}}` in the prompt of a step that has no `input`, a `gate: true` on an `interactive` step
 (ending an interactive step approves it, so it has no gate), a dependency
 cycle (the steps in it are named), a skill the repository does not have, an
 unsupported `version` (reported alone) and a YAML syntax error. Nothing
@@ -276,8 +286,8 @@ and a template with errors (`fixtures/templates/.vibetrace/workflows/unknown-key
 ```text
 unknown-keys (fixtures/templates/.vibetrace/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"

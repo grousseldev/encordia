@@ -3197,7 +3197,7 @@ mod tests {
         ),
         (
             "a.yaml",
-            "version: 1\ndescription: Two steps\nsteps:\n  - id: one\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Do it.\n  - id: two\n    needs: [one]\n    source: claude-code\n    model: m2\n    effort: xhigh\n    interactive: true\n    skills: [grilling]\n    for_each: one\n    permissions: all\n    deliverables_from: []\n    prompt: Do more.\n    deliverable: Done.\n",
+            "version: 1\ndescription: Two steps\nsteps:\n  - id: one\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Do it.\n  - id: two\n    needs: [one]\n    source: claude-code\n    model: m2\n    effort: xhigh\n    interactive: true\n    skills: [grilling]\n    for_each: one\n    permissions: all\n    deliverables_from: []\n    input: The thing to do\n    prompt: Do more.\n    deliverable: Done.\n",
         ),
         (
             "a-b.yaml",
@@ -3316,13 +3316,14 @@ mod tests {
                     {
                         "id": "one", "source": "omp", "model": "m1", "effort": "low",
                         "interactive": false, "gate": true, "skills": [], "needs": [],
-                        "for_each": null, "prompt": "Do it.", "deliverable": null,
+                        "for_each": null, "input": null, "prompt": "Do it.", "deliverable": null,
                         "permissions": "default", "deliverables_from": [],
                     },
                     {
                         "id": "two", "source": "claude-code", "model": "m2", "effort": "xhigh",
                         "interactive": true, "gate": false, "skills": ["grilling"],
-                        "needs": ["one"], "for_each": "one", "prompt": "Do more.",
+                        "needs": ["one"], "for_each": "one", "input": "The thing to do",
+                        "prompt": "Do more.",
                         "deliverable": "Done.", "permissions": "all",
                         "deliverables_from": [],
                     },
