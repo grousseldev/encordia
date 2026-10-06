@@ -7,6 +7,7 @@
 import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
+import type { RepoStatus } from '../bindings/RepoStatus'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
@@ -79,6 +80,21 @@ async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
     throw new UnauthorizedError()
   }
   return response
+}
+
+export const repoKeys = {
+  status: () => ['repo'] as const,
+}
+
+/** `GET /api/repo`: the branch and sync status of the repository `serve`
+ * runs in; `null` outside a git repository (`404`). */
+export async function fetchRepoStatus(): Promise<RepoStatus | null> {
+  const response = await apiFetch('/api/repo')
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new Error(`GET /api/repo failed: ${response.status}`)
+  }
+  return (await response.json()) as RepoStatus
 }
 
 /** `GET /api/sessions`: every archived session, most recently started

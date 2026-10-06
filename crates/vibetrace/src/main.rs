@@ -6,6 +6,7 @@ mod front;
 mod prices;
 mod project;
 mod render;
+mod repo_status;
 mod security;
 mod template;
 mod terminal;

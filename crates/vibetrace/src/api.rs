@@ -154,6 +154,7 @@ pub fn router(state: AppState) -> Router {
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
             get(agent_timeline),
         )
+        .route("/api/repo", get(repo_status))
         .route("/api/events", get(events))
         .route("/api/terminals", get(list_terminals).post(open_terminal))
         .route(
@@ -586,6 +587,21 @@ async fn list_projects(State(state): State<AppState>) -> Response {
             let rows: Vec<ProjectRow> = summaries.into_iter().map(ProjectRow::from).collect();
             Json(rows).into_response()
         }
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/repo`: the branch and sync status of the repository `serve`
+/// was started from ([`crate::repo_status`]); `404` outside a repository.
+async fn repo_status() -> Response {
+    let status = run_blocking(|| {
+        let dir = std::env::current_dir()?;
+        Ok(crate::repo_status::read(&dir))
+    })
+    .await;
+    match status {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "not a git repository").into_response(),
         Err(response) => *response,
     }
 }
