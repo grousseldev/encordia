@@ -5,7 +5,7 @@ import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { workflowItemRow } from '../test-data'
+import { templateStep as step, workflowItemRow, workflowStepRow } from '../test-data'
 import { sessionToGraph, templateToGraph, workflowToGraph } from './graph'
 
 function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
@@ -112,25 +112,6 @@ describe('sessionToGraph', () => {
   })
 })
 
-function step(overrides: Partial<Step> & Pick<Step, 'id'>): Step {
-  return {
-    source: 'claude-code',
-    model: 'claude-opus-5-5',
-    effort: 'high',
-    interactive: false,
-    gate: false,
-    skills: [],
-    needs: [],
-    for_each: null,
-    input: null,
-    prompt: 'Do the thing.',
-    deliverable: null,
-    permissions: 'default',
-    deliverables_from: [],
-    ...overrides,
-  }
-}
-
 describe('templateToGraph', () => {
   it('yields one node per step in template order, even when a step is listed before the ones it needs', () => {
     const { nodes } = templateToGraph([
@@ -184,7 +165,7 @@ describe('templateToGraph', () => {
 
   it('carries what a step node shows: Source, model, effort, skills, badges and the iterated step', () => {
     const { nodes } = templateToGraph([
-      step({ id: 'tickets' }),
+      step({ id: 'tickets', source: 'claude-code', model: 'claude-opus-5-5' }),
       step({
         id: 'implement',
         source: 'omp',
@@ -225,24 +206,7 @@ function stepRow(
   stepFields: Partial<Step> & Pick<Step, 'id'>,
   status: WorkflowStepRow['status'],
 ): WorkflowStepRow {
-  return {
-    step: step(stepFields),
-    status,
-    input: null,
-    waiting_for: null,
-    can_take_over: false,
-    can_retry: false,
-    session: null,
-    deliverable: null,
-    failure: null,
-    started_at: null,
-    ended_at: null,
-    taken_over_at: null,
-    terminal: null,
-    items: null,
-    current_item: null,
-    earlier_sessions: [],
-  }
+  return workflowStepRow({ step: stepFields, status })
 }
 
 describe('workflowToGraph', () => {
@@ -265,7 +229,7 @@ describe('workflowToGraph', () => {
   it("draws the template's graph: the same nodes fields and one edge per needs entry", () => {
     const rows = [
       stepRow({ id: 'spec', gate: true }, 'waiting'),
-      stepRow({ id: 'build', needs: ['spec'], source: 'omp' }, 'pending'),
+      stepRow({ id: 'build', needs: ['spec'], source: 'claude-code' }, 'pending'),
     ]
 
     const graph = workflowToGraph(rows)
