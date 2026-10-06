@@ -1,7 +1,10 @@
 // What the "Run" form hands to the page that launches a Workflow (spec #97,
-// step inputs spec #141).
+// step inputs spec #141), and what the project page's "Run" modal knows of
+// the template it runs.
 
 import type { Step } from '../bindings/Step'
+import type { TemplateError } from '../bindings/TemplateError'
+import type { TemplateDetailResult } from './api'
 
 /** What the user chose: the launch body minus the template and the
  * project, which the page knows. */
@@ -28,4 +31,28 @@ export function workflowRun(
     run.inputs = Object.fromEntries(asking.map((step) => [step.id, texts[step.id] ?? '']))
   }
   return run
+}
+
+/** The template the "Run" modal launches, as its detail read: its steps
+ * (the form asks each one's input), or why the form cannot open. */
+export type RunTemplate =
+  | { state: 'loading' }
+  | { state: 'ready'; steps: Step[] }
+  | { state: 'invalid'; errors: TemplateError[] }
+  | { state: 'unavailable'; message: string }
+
+/** The modal's template from its detail query: its last answer wins over a
+ * failed refetch; a template gone since the list was read, or invalid
+ * since, never leaves the modal loading. */
+export function runTemplate(data: TemplateDetailResult | undefined, failed: boolean): RunTemplate {
+  if (data === undefined) {
+    return failed
+      ? { state: 'unavailable', message: 'Could not read the template. Close and try again.' }
+      : { state: 'loading' }
+  }
+  if (!data.found) {
+    return { state: 'unavailable', message: 'This template is no longer in the project.' }
+  }
+  if (data.detail.steps === null) return { state: 'invalid', errors: data.detail.errors }
+  return { state: 'ready', steps: data.detail.steps }
 }

@@ -9,7 +9,6 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { SessionRow } from '../bindings/SessionRow'
-import type { Step } from '../bindings/Step'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
@@ -17,7 +16,7 @@ import { formatCost, formatProject, formatTimestamp } from '../lib/format'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
-import type { WorkflowRun } from '../lib/workflowRun'
+import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
@@ -33,18 +32,20 @@ export interface LaunchState {
   onReset: () => void
 }
 
-/** The "Run" modal's request, owned by the page. */
+/** The "Run" modal and its request, owned by the page, which reads the
+ * open template's steps. */
 export interface RunState {
-  /** The steps of each valid template read so far, by template name: the
-   * "Run" modal asks each step's input and waits for its template's. */
-  steps: Record<string, Step[]>
+  /** The template whose "Run" modal is open and its steps as read so
+   * far, `null` when no modal is open. */
+  open: { name: string; template: RunTemplate } | null
   /** The server's message for the last launch it refused, if any. */
   error: string | null
   /** A launch is on its way. */
   pending: boolean
+  onOpen: (templateName: string) => void
   onSubmit: (templateName: string, run: WorkflowRun) => void
-  /** Forgets the last error: the modal was closed. */
-  onReset: () => void
+  /** Closes the modal and forgets the last error. */
+  onClose: () => void
 }
 
 export interface ProjectViewProps {
@@ -89,16 +90,11 @@ export function ProjectView({
   const canHide = project.id !== null
   const [formOpen, setFormOpen] = useState(false)
   // The template whose "Run" modal is open, if any.
-  const [running, setRunning] = useState<string | null>(null)
+  const runOpen = run.open
 
   function closeForm() {
     launch.onReset()
     setFormOpen(false)
-  }
-
-  function closeRun() {
-    run.onReset()
-    setRunning(null)
   }
 
   return (
@@ -168,18 +164,18 @@ export function ProjectView({
       )}
 
       {project.id !== null && project.root !== null && (
-        <ProjectTemplates projectId={project.id} templates={templates} onRun={setRunning} />
+        <ProjectTemplates projectId={project.id} templates={templates} onRun={run.onOpen} />
       )}
-      {running !== null && project.root !== null && (
+      {runOpen !== null && project.root !== null && (
         <RunWorkflowDialog
-          templateName={running}
+          templateName={runOpen.name}
           root={project.root}
           worktrees={detail.worktrees}
-          steps={run.steps[running] ?? null}
+          template={runOpen.template}
           error={run.error}
           pending={run.pending}
-          onSubmit={(choice) => run.onSubmit(running, choice)}
-          onClose={closeRun}
+          onSubmit={(choice) => run.onSubmit(runOpen.name, choice)}
+          onClose={run.onClose}
         />
       )}
 

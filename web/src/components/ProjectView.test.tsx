@@ -25,7 +25,14 @@ function render(
         templates={templates}
         workflows={workflows}
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
-        run={{ steps: {}, error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
+        run={{
+          open: null,
+          error: null,
+          pending: false,
+          onOpen: () => {},
+          onSubmit: () => {},
+          onClose: () => {},
+        }}
         onCloseTerminal={() => {}}
         closingTerminal={false}
       />

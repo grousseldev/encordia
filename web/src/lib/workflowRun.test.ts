@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { templateStep } from '../test-data'
-import { workflowRun } from './workflowRun'
+import { runTemplate, workflowRun } from './workflowRun'
 
 describe('workflowRun', () => {
   const steps = [
@@ -23,5 +23,39 @@ describe('workflowRun', () => {
     const run = workflowRun('/work/app', '', [templateStep({ id: 'plan' })], {})
 
     expect(run).toEqual({ cwd: '/work/app' })
+  })
+})
+
+describe('runTemplate', () => {
+  const detail = { name: 'feature', description: null, errors: [] }
+
+  it('loads until the detail answers, and gives the steps of a valid template', () => {
+    const steps = [templateStep({ id: 'grill', input: 'What feature?' })]
+
+    expect(runTemplate(undefined, false)).toEqual({ state: 'loading' })
+    expect(runTemplate({ found: true, detail: { ...detail, steps } }, false)).toEqual({
+      state: 'ready',
+      steps,
+    })
+  })
+
+  it('never stays loading: a failed read, a gone template and an invalid one each say why', () => {
+    const errors = [{ line: 3, message: 'unknown key "skils"' }]
+
+    expect(runTemplate(undefined, true).state).toBe('unavailable')
+    expect(runTemplate({ found: false }, false).state).toBe('unavailable')
+    expect(runTemplate({ found: true, detail: { ...detail, steps: null, errors } }, false)).toEqual({
+      state: 'invalid',
+      errors,
+    })
+  })
+
+  it('keeps the last answer when a later read fails', () => {
+    const steps = [templateStep({ id: 'plan' })]
+
+    expect(runTemplate({ found: true, detail: { ...detail, steps } }, true)).toEqual({
+      state: 'ready',
+      steps,
+    })
   })
 })
