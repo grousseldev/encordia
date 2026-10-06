@@ -228,6 +228,7 @@ function stepRow(
   return {
     step: step(stepFields),
     status,
+    input: null,
     waiting_for: null,
     can_take_over: false,
     can_retry: false,

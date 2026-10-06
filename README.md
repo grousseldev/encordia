@@ -556,13 +556,14 @@ included, is marked stopped with the reason `serve` before any request is
 served: no step Terminal survives a restart, and **Resume** puts the
 Workflow back in progress.
 
-**Storage.** Workflows live in the Archive (schema version 6, migrated in
-place from version 5 without losing a row): `workflows` (id, project,
+**Storage.** Workflows live in the Archive (schema version 7, migrated in
+place from version 6 without losing a row): `workflows` (id, project,
 template name and frozen text, name, directory, start and end dates, stop
 reason), `workflow_steps` (one row per step: Source, status, deliverable,
 failure reason, dates, the date the step was taken over, empty until a step
 is, and what it was doing when its Workflow was stopped, `running` or
-`waiting`, empty before a stop), `workflow_items` (one row per frozen item
+`waiting`, empty before a stop, and the text the user gave the step at
+launch when its template asks for one), `workflow_items` (one row per frozen item
 of a repeated step: its position in the block, needs, prompt, and the same
 status, deliverable, failure, dates and stop note as a step) and
 `workflow_sessions` (one row per session a step or item ran; the current
@@ -1107,15 +1108,21 @@ answers `403`, a missing or wrong token `401`):
   `xhigh` or `max`.
 - `POST /api/projects/{project_id}/workflows` (JSON, like the other writes):
   runs a template of the project's repository as a Workflow, body
-  `{"template": "feature", "name"?: "…", "cwd": "/abs/dir"}`, answer `201`
+  `{"template": "feature", "name"?: "…", "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}`, answer `201`
   `{"id": 7}`. `name` follows the Session name rule (at most 100
   characters, no control character); empty or absent, it becomes
   `<template> <YYYY-MM-DD HH:MM>` in `serve`'s local time. `cwd` must be the
   project's root or one of its `worktrees` (as for `POST /api/terminals`).
   The template is read and frozen at that moment, and the paths of its
   steps' skills resolved; the first steps are started before the answer,
-  the rest go on by themselves. Answers: `400` invalid name, or a `cwd`
-  outside the project; `404` unknown project, `none`, or a template not in
+  the rest go on by themselves. `inputs` maps the id of each step that
+  declares an `input` to the text the user gives it (absent means `{}`); it
+  is checked once the template is valid, and the texts are stored as given
+  (only the blank check trims). Answers: `400` invalid name, a `cwd`
+  outside the project, or `inputs` that do not match the template (a step
+  that declares `input` without a text or with a blank one, a text for a
+  step that declares none, a key that names no step; the body lists every
+  problem, one per line, and nothing is created); `404` unknown project, `none`, or a template not in
   the project's listing; `422` the directory is gone, the template is
   invalid (the body lists its errors, one per line with its line number),
   a step runs on a Source this `serve` does
@@ -1157,6 +1164,8 @@ answers `403`, a missing or wrong token `401`):
   Terminal (an interactive step, from the moment it starts until the
   Terminal is closed), `null` otherwise; `can_retry` tells whether the step
   can be retried (it is `failed` and its Workflow is not stopped).
+  `input` is the text the user gave the step at launch, `null` for a step
+  that declares no `input` (the question itself is `step.input`).
 
   A step that repeats over another (`for_each`) also carries `items`:
   `null` until the items are frozen (and for a step that does not repeat),

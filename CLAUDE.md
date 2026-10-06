@@ -68,10 +68,15 @@ milestones and their status: `docs/roadmap.md`.
   an unlisted name) read `.vibetrace/workflows/` from the project root at
   each request (no cache, no Archive table, no SSE event). `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
-  `POST /api/projects/{id}/workflows` (`{template, name?, cwd}`: `201
-  {id}`; `400` for a bad name or a `cwd` that is neither the project's
-  root nor one of its worktrees; `404` for an unknown project, `none` or
-  an unlisted template; `422` for an invalid template, a
+  `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, cwd}`:
+  `201 {id}`; `400` for a bad name or a `cwd` that is neither the project's
+  root nor one of its worktrees, and, once the template is valid, for
+  `inputs` (an object from step id to text, `{}` when absent) that do not
+  match the template: a step that declares `input` gets no text or a
+  blank one, a text is given to a step that declares none, a key names no
+  step; every problem is listed, one per line, in the template's step
+  order, and a refusal creates nothing; `404` for an unknown project,
+  `none` or an unlisted template; `422` for an invalid template, a
   step on a Source this `serve` does not index (`--source`), a skill that
   is gone (skill paths are resolved once, at launch) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
@@ -242,6 +247,14 @@ milestones and their status: `docs/roadmap.md`.
   `workflow_sessions`; `workflow_steps` gained `stopped_from` (`running` |
   `waiting`, null for every migrated step). User data: indexing never
   reads, rebuilds or deletes these tables.
+  Archive schema v7 (one migration from v6 in one transaction, every row
+  kept): `workflow_steps` gains `input` (the text the user gave the step at
+  launch, stored verbatim in the same write that creates the Workflow and
+  never again; null for a step that declares no `input` and for every
+  migrated row); `GET /api/workflows/{id}` carries it on each step row
+  (`input`, `null` for a step that asks for none); the engine holds the
+  texts per step and `active_from` reloads them. User data: indexing never
+  reads, rebuilds or deletes it.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
