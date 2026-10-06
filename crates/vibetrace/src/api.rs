@@ -17,7 +17,7 @@
 //! security layer ([`crate::security`]): `Host`/`Origin` checks and the
 //! access token (ADR 0004).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1666,7 +1666,7 @@ struct LaunchWorkflowBody {
     cwd: String,
     /// The text of each step that declares an `input`, by step id.
     #[serde(default)]
-    inputs: std::collections::BTreeMap<String, String>,
+    inputs: BTreeMap<String, String>,
 }
 
 /// Answer of `POST /api/projects/{project_id}/workflows`.
@@ -1676,11 +1676,16 @@ struct LaunchedWorkflow {
 }
 
 /// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
-/// "cwd"}`: records a Workflow of the project's template, frozen as it is
-/// now, and starts its first steps (they go on by themselves, see
-/// [`workflows::Workflows`]). `201` with its id. `400`
-/// for a name that is not a valid Session name, or a `cwd` that is
-/// neither the project's root nor one of its worktrees; `404` for an
+/// "inputs"?, "cwd"}`: records a Workflow of the project's template, frozen
+/// as it is now with the text of each step that asks for one (`inputs`,
+/// step id to text, `{}` when absent), and starts its first steps (they go
+/// on by themselves, see [`workflows::Workflows`]). `201` with its id.
+/// `400` for a name that is not a valid Session name, a `cwd` that is
+/// neither the project's root nor one of its worktrees, or, once every
+/// other check passed, `inputs` that do not match the template (a step
+/// that asks for an input gets no text or a blank one, a text for a step
+/// that asks for none, a key that names no step: every problem, one per
+/// line, in the template's step order); `404` for an
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
 /// errors in the body), a step on a Source this `serve` does not
