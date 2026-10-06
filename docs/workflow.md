@@ -100,4 +100,11 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
 
 - Nouvelle idée pour plus tard : `/roadmap-idea <idée>` (ou « ajoute cette idée aux jalons »), qui propose une formulation et une place dans `docs/roadmap.md`.
 - Bug ou idée à trier : `/triage`.
+- Petite amélioration (nouveau template, retouche visuelle) : le template
+  `improvement` (`.vibetrace/workflows/improvement.yaml`), lancé depuis
+  vibetrace. Preflight, grill rapide (deux tours de questions au plus, avec
+  un verdict : amélioration, ou feature à passer par `feature-spec`), spec
+  courte en issue GitHub (validation), branche, implémentation en une seule
+  étape (validation), review, PR, puis nettoyage après le merge (retour sur
+  `main` à jour, branche supprimée).
 - Petite correction évidente : pas besoin de `/feature`, une branche + PR suffit.

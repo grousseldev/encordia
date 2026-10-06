@@ -154,6 +154,9 @@ repository root. The file name without `.yaml` is the template's name (`a-z`,
 are ignored). This repository's own `/feature` workflow, split in two
 templates, is the reference case: `.vibetrace/workflows/feature-spec.yaml`
 (idea to spec issue) and `.vibetrace/workflows/feature-impl.yaml` (spec to PR).
+A third one, `.vibetrace/workflows/improvement.yaml`, runs a lighter loop for
+small changes (a quick grill, a short spec issue, one implementation step,
+review, PR and cleanup).
 
 ```yaml
 version: 1                      # required, only 1 is supported
