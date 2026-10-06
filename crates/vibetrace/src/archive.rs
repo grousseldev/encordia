@@ -67,13 +67,14 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
     MIGRATION_V4_SQL,
     MIGRATION_V5_SQL,
     MIGRATION_V6_SQL,
+    MIGRATION_V7_SQL,
 ];
 
 /// The Archive's schema version this build of vibetrace understands
@@ -396,6 +397,15 @@ ORDER BY ws.rowid;
 DROP INDEX workflow_steps_by_session;
 ALTER TABLE workflow_steps DROP COLUMN session_id;
 ALTER TABLE workflow_steps ADD COLUMN stopped_from TEXT;
+";
+
+/// The v6 -> v7 step (spec #141, ADR 0011): the text the user gave a step
+/// when launching its Workflow. NULL for a step that asks for no input and
+/// for every migrated step. User data like the rest of `workflow_steps`:
+/// written once, with the Workflow; indexing never reads, rebuilds or
+/// deletes it.
+const MIGRATION_V7_SQL: &str = "
+ALTER TABLE workflow_steps ADD COLUMN input TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1372,12 +1382,14 @@ pub struct NewWorkflow {
     pub steps: Vec<NewWorkflowStep>,
 }
 
-/// One step of a [`NewWorkflow`]: its id in the template and the name of
-/// the Source it runs on (`claude-code` | `omp`).
+/// One step of a [`NewWorkflow`]: its id in the template, the name of the
+/// Source it runs on (`claude-code` | `omp`) and, for a step that declares
+/// an `input`, the text the user gave at launch, verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewWorkflowStep {
     pub step_id: String,
     pub source: String,
+    pub input: Option<String>,
 }
 
 /// Records a Workflow and its steps, every step `pending` with nothing
@@ -1408,9 +1420,15 @@ pub fn create_workflow(
     let id = tx.last_insert_rowid();
     for step in &workflow.steps {
         tx.execute(
-            "INSERT INTO workflow_steps (workflow_id, step_id, source, status)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![id, step.step_id, step.source, StepStatus::Pending.as_str()],
+            "INSERT INTO workflow_steps (workflow_id, step_id, source, status, input)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id,
+                step.step_id,
+                step.source,
+                StepStatus::Pending.as_str(),
+                step.input
+            ],
         )
         .context("recording a workflow step")?;
     }
@@ -2665,6 +2683,10 @@ mod reads {
         pub step_id: String,
         /// `claude-code` | `omp`.
         pub source: String,
+        /// The text the user gave the step when launching its Workflow,
+        /// frozen with it; `None` for a step that asks for no input and
+        /// for one recorded before schema v7.
+        pub input: Option<String>,
         /// The step's current session (`workflow_sessions`, not replaced).
         pub session_id: Option<String>,
         pub status: StepStatus,
@@ -2823,7 +2845,8 @@ mod reads {
                          WHERE wse.workflow_id = ws.workflow_id AND wse.step_id = ws.step_id
                            AND wse.item_id IS NULL AND wse.replaced_at IS NULL),
                         ws.status, ws.deliverable, ws.failure,
-                        ws.started_at, ws.ended_at, ws.taken_over_at, ws.stopped_from
+                        ws.started_at, ws.ended_at, ws.taken_over_at, ws.stopped_from,
+                        ws.input
                  FROM workflow_steps ws WHERE ws.workflow_id = ?1 ORDER BY ws.rowid",
             )
             .context("preparing the workflow steps read")?;
@@ -2840,6 +2863,7 @@ mod reads {
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })
             .context("reading the workflow steps")?
@@ -2858,6 +2882,7 @@ mod reads {
             ended,
             taken,
             stopped_from,
+            input,
         ) in rows
         {
             steps.push(StoredWorkflowStep {
@@ -2873,6 +2898,7 @@ mod reads {
                 ended_at: parse_timestamp(ended.as_deref())?,
                 taken_over_at: parse_timestamp(taken.as_deref())?,
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
+                input,
                 earlier_sessions: Vec::new(),
                 items: Vec::new(),
             });
@@ -3121,7 +3147,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -3169,7 +3195,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -3226,7 +3252,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3272,7 +3298,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3327,7 +3353,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -3378,12 +3404,12 @@ mod tests {
         let path = temp.path().join("archive.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
         }
 
         let error = open(&path).unwrap_err().to_string();
         assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains('7'), "{error}");
+        assert!(error.contains('8'), "{error}");
         assert!(error.contains(&SCHEMA_VERSION.to_string()), "{error}");
     }
 
@@ -5479,6 +5505,7 @@ mod tests {
                 .map(|id| NewWorkflowStep {
                     step_id: id.to_string(),
                     source: if *id == "spec" { "omp" } else { "claude-code" }.to_string(),
+                    input: None,
                 })
                 .collect(),
         }
@@ -5741,7 +5768,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert_eq!(
             workflow_session_rows(&conn),
             vec![
@@ -5809,6 +5836,111 @@ mod tests {
         assert!(!step_columns.contains(&"session_id".to_string()));
         let linked = session_workflow(&conn, "omp", "abc").unwrap().unwrap();
         assert_eq!((linked.id, linked.step_id.as_str()), (1, "spec"));
+    }
+
+    // --- Schema v7 (ticket #144, spec #141): `workflow_steps.input`.
+
+    #[test]
+    fn opening_a_v6_archive_adds_the_step_input_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in [
+                SCHEMA_V1_SQL,
+                MIGRATION_V2_SQL,
+                MIGRATION_V3_SQL,
+                MIGRATION_V4_SQL,
+                MIGRATION_V5_SQL,
+                MIGRATION_V6_SQL,
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'my run', '/work/app', '2026-09-21T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            for (step, status, stopped_from) in [
+                ("plan", "done", None),
+                ("build", "stopped", Some("running")),
+            ] {
+                conn.execute(
+                    "INSERT INTO workflow_steps
+                         (workflow_id, step_id, source, status, deliverable, started_at, stopped_from)
+                     VALUES (1, ?1, 'omp', ?2, 'text', '2026-09-21T09:00:05Z', ?3)",
+                    params![step, status, stopped_from],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (1, 'build', 'one', 0, '[]', 'Do one.', 'stopped')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_sessions (workflow_id, step_id, item_id, source, session_id, started_at)
+                 VALUES (1, 'plan', NULL, 'omp', 'abc', '2026-09-21T09:00:05Z'),
+                        (1, 'build', 'one', 'omp', 'def', '2026-09-21T09:01:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+        let workflow = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(workflow.name, "my run");
+        assert_eq!(workflow.steps.len(), 2);
+        let (plan, build) = (&workflow.steps[0], &workflow.steps[1]);
+        assert_eq!(plan.input, None);
+        assert_eq!(build.input, None);
+        assert_eq!(plan.status, StepStatus::Done);
+        assert_eq!(plan.deliverable.as_deref(), Some("text"));
+        assert_eq!(plan.session_id.as_deref(), Some("abc"));
+        assert_eq!(build.status, StepStatus::Stopped);
+        assert_eq!(build.stopped_from, Some(StoppedFrom::Running));
+        assert_eq!(build.items.len(), 1);
+        assert_eq!(build.items[0].item_id, "one");
+        assert_eq!(build.items[0].session_id.as_deref(), Some("def"));
+        assert_eq!(workflow_session_rows(&conn).len(), 2);
+    }
+
+    #[test]
+    fn a_workflow_keeps_the_texts_its_steps_were_created_with_verbatim() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let mut workflow = new_workflow(project, "run", &["spec", "tickets", "build"]);
+        let text = "  Add a dark mode\n\n- tables\n  - charts  \n";
+        workflow.steps[0].input = Some(text.to_string());
+        workflow.steps[2].input = Some("Small commits.".to_string());
+
+        let id = create_workflow(
+            &mut conn,
+            &workflow,
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        let inputs: Vec<Option<&str>> = stored
+            .steps
+            .iter()
+            .map(|step| step.input.as_deref())
+            .collect();
+        assert_eq!(inputs, vec![Some(text), None, Some("Small commits.")]);
     }
 
     fn step_update(

@@ -716,6 +716,130 @@ async fn an_invalid_template_answers_422_with_its_errors_and_launches_nothing() 
     assert_eq!(setup.workflows().await, json!([]));
 }
 
+/// A template whose steps `a` and `c` ask for an input and `b` does not.
+fn asking_template() -> String {
+    template_of(&[
+        step("a", "input: The feature idea"),
+        step("b", ""),
+        step("c", "input: The audience"),
+    ])
+}
+
+#[tokio::test]
+async fn a_workflow_launched_with_inputs_shows_each_text_verbatim_on_its_step_row() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &asking_template());
+    let idea = "  Add a dark mode\n\n- tables too\n  - and charts  \n";
+
+    let id = setup
+        .launch_ok(json!({ "inputs": { "a": idea, "c": "Maintainers" } }))
+        .await;
+
+    let detail = setup.detail(id).await;
+    let steps = detail["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["input"], idea);
+    assert_eq!(steps[1]["input"], Value::Null);
+    assert_eq!(steps[2]["input"], "Maintainers");
+}
+
+#[tokio::test]
+async fn a_template_that_asks_for_nothing_launches_without_inputs_and_its_rows_have_no_input() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", TWO_STEPS);
+
+    let id = setup.launch_ok(json!({})).await;
+    let with_empty = setup.launch_ok(json!({ "inputs": {} })).await;
+
+    for id in [id, with_empty] {
+        for row in setup.detail(id).await["steps"].as_array().unwrap() {
+            assert_eq!(row.get("input"), Some(&Value::Null));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_launch_whose_inputs_are_wrong_answers_400_naming_each_step_and_creates_nothing() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &asking_template());
+
+    // (inputs, steps the message names, ids it must not name)
+    let cases = [
+        (json!({ "c": "ok" }), vec!["a"], vec!["b", "c"]),
+        (json!({ "a": "ok" }), vec!["c"], vec!["a", "b"]),
+        (json!({}), vec!["a", "c"], vec!["b"]),
+        (
+            json!({ "a": "   \n\t ", "c": "ok" }),
+            vec!["a"],
+            vec!["b", "c"],
+        ),
+        (json!({ "a": "ok", "c": "" }), vec!["c"], vec!["a", "b"]),
+        (
+            json!({ "a": "ok", "b": "not asked", "c": "ok" }),
+            vec!["b"],
+            vec!["a", "c"],
+        ),
+        (
+            json!({ "a": "ok", "c": "ok", "nope": "x" }),
+            vec!["nope"],
+            vec!["a", "b", "c"],
+        ),
+    ];
+    for (inputs, named, not_named) in cases {
+        let (status, text) = setup.launch(json!({ "inputs": inputs })).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{inputs}: {text}");
+        for id in named {
+            assert!(text.contains(&format!("{id:?}")), "{id} is in {text:?}");
+        }
+        for id in not_named {
+            assert!(
+                !text.contains(&format!("{id:?}")),
+                "{id} is not in {text:?}"
+            );
+        }
+    }
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn every_problem_of_the_inputs_is_listed_one_per_line_in_the_templates_step_order() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &asking_template());
+
+    let (status, text) = setup
+        .launch(json!({ "inputs": { "b": "not asked", "c": " ", "zzz": "x" } }))
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    let lines: Vec<&str> = text.lines().filter(|line| line.contains("step")).collect();
+    let position = |id: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(&format!("{id:?}")))
+    };
+    let (a, b, c) = (position("a"), position("b"), position("c"));
+    assert!(a.is_some() && b.is_some() && c.is_some(), "{text}");
+    assert!(a < b && b < c, "{text}");
+    assert!(text.contains("\"zzz\""), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn an_invalid_template_answers_422_whatever_the_inputs_hold() {
+    let setup = Setup::new().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[step("a", "needs: [missing]\ninput: Idea")]),
+    );
+
+    for inputs in [json!({}), json!({ "a": "text" }), json!({ "zzz": " " })] {
+        let (status, text) = setup.launch(json!({ "inputs": inputs })).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{inputs}: {text}");
+    }
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
 #[tokio::test]
 async fn a_template_with_for_each_steps_launches_with_the_items_of_each_still_unknown() {
     let setup = Setup::new().await;
@@ -2115,6 +2239,7 @@ fn seed_workflow(
                 .map(|(id, _)| archive::NewWorkflowStep {
                     step_id: id.to_string(),
                     source: "omp".to_string(),
+                    input: None,
                 })
                 .collect(),
         },
@@ -2399,6 +2524,7 @@ impl Setup {
                     .map(|step_id| archive::NewWorkflowStep {
                         step_id: step_id.clone(),
                         source: "omp".to_string(),
+                        input: None,
                     })
                     .collect(),
             },
@@ -6394,6 +6520,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                     .map(|(source, step_id)| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
                         source: source.to_string(),
+                        input: None,
                     })
                     .collect(),
             },
@@ -7053,6 +7180,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                     .map(|step_id| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
                         source: "omp".to_string(),
+                        input: None,
                     })
                     .collect(),
             },
@@ -7479,6 +7607,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                     .map(|(source, step_id)| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
                         source: source.to_string(),
+                        input: None,
                     })
                     .collect(),
             },

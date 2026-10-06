@@ -1348,12 +1348,16 @@ struct WorkflowDetail {
 /// and `waiting_for`, `can_take_over`, `session`, `failure`,
 /// `taken_over_at` and `terminal` are those of the current item (`null` or
 /// `false` without one). `earlier_sessions` are the sessions the step ran
-/// before its current one.
+/// before its current one. `input` is the text the user gave the step at
+/// launch, frozen with the Workflow (`null` for a step that declares no
+/// `input`): the one the step's own `Step.input` question asked for. Items
+/// do not repeat it.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowStepRow {
     step: Step,
     status: StepStatus,
+    input: Option<String>,
     waiting_for: Option<WaitingFor>,
     can_take_over: bool,
     can_retry: bool,
@@ -1622,6 +1626,7 @@ fn workflow_detail_json(
                     step,
                     status: row.status,
                     deliverable: row.deliverable,
+                    input: row.input,
                     started_at: row.started_at,
                     ended_at: row.ended_at,
                     terminal,
@@ -1659,6 +1664,9 @@ struct LaunchWorkflowBody {
     template: String,
     name: Option<String>,
     cwd: String,
+    /// The text of each step that declares an `input`, by step id.
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, String>,
 }
 
 /// Answer of `POST /api/projects/{project_id}/workflows`.
@@ -1743,6 +1751,9 @@ async fn launch_workflow(
     if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
         return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
     }
+    if let Some(message) = workflows::invalid_inputs(&steps, &body.inputs) {
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    }
     let template_text = report
         .text
         .expect("a valid template was read from its file");
@@ -1780,6 +1791,7 @@ async fn launch_workflow(
                     .map(|step| archive::NewWorkflowStep {
                         step_id: step.id.clone(),
                         source: workflows::source_name(step.source).to_string(),
+                        input: body.inputs.get(&step.id).cloned(),
                     })
                     .collect(),
             },
@@ -3711,6 +3723,7 @@ mod tests {
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
                             source: "omp".to_string(),
+                            input: None,
                         })
                         .to_vec(),
                 },

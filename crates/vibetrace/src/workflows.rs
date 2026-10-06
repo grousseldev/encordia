@@ -68,7 +68,7 @@
 
 pub(crate) mod args;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -661,6 +661,13 @@ struct ActiveWorkflow {
     name: String,
     /// The paths of each step's skills, resolved at launch, by step id.
     skill_paths: HashMap<String, Vec<String>>,
+    /// The text the user gave each step that declares an `input`, frozen
+    /// with the Workflow, by step id.
+    #[expect(
+        dead_code,
+        reason = "read by unit_prompt once the engine uses it (#145)"
+    )]
+    inputs: HashMap<String, String>,
     cwd: PathBuf,
     steps: Vec<Step>,
     /// One per step, in the same order. The status of a repeated step is
@@ -1002,6 +1009,12 @@ impl Manager {
         let project_id = launch.workflow.project_id;
         let name = launch.workflow.name.clone();
         let cwd = PathBuf::from(&launch.workflow.cwd);
+        let inputs = launch
+            .workflow
+            .steps
+            .iter()
+            .filter_map(|step| Some((step.step_id.clone(), step.input.clone()?)))
+            .collect();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
             workflow: launch.workflow,
             reply,
@@ -1013,6 +1026,7 @@ impl Manager {
                 project_id,
                 name,
                 skill_paths: launch.skill_paths,
+                inputs,
                 cwd,
                 statuses: vec![StepStatus::Pending; template.steps.len()],
                 steps: template.steps,
@@ -2171,6 +2185,11 @@ impl Manager {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
+            inputs: view
+                .steps
+                .iter()
+                .filter_map(|(step, row)| Some((step.id.clone(), row.input.clone()?)))
+                .collect(),
             cwd: PathBuf::from(&stored.cwd),
             steps: view.steps.iter().map(|(step, _)| step.clone()).collect(),
             statuses: view.steps.iter().map(|(_, row)| row.status).collect(),
@@ -2898,6 +2917,40 @@ pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
             "serve does not index {}: restart it without --source to run this template",
             parts.join(" and ")
         ))
+    }
+}
+
+/// Why the texts a launch gives are not the ones the template asks for,
+/// one line per problem, steps in the template's order then the keys that
+/// name no step: a step that declares an `input` gets no text or a blank
+/// one (the only place a text is trimmed, to look at it), a text is given
+/// to a step that declares none. `None` when they match.
+pub fn invalid_inputs(steps: &[Step], inputs: &BTreeMap<String, String>) -> Option<String> {
+    let mut lines = Vec::new();
+    for step in steps {
+        let text = inputs.get(&step.id);
+        match (&step.input, text) {
+            (Some(_), Some(text)) if !text.trim().is_empty() => {}
+            (Some(_), _) => lines.push(format!(
+                "step {:?} asks for an input: give it a text that is not blank",
+                step.id
+            )),
+            (None, Some(_)) => lines.push(format!(
+                "step {:?} asks for no input: give it no text",
+                step.id
+            )),
+            (None, None) => {}
+        }
+    }
+    for id in inputs.keys() {
+        if !steps.iter().any(|step| &step.id == id) {
+            lines.push(format!("no step {id:?} in the template"));
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(format!("invalid inputs\n  {}", lines.join("\n  ")))
     }
 }
 

@@ -24,6 +24,9 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * and `waiting_for`, `can_take_over`, `session`, `failure`,
  * `taken_over_at` and `terminal` are those of the current item (`null` or
  * `false` without one). `earlier_sessions` are the sessions the step ran
- * before its current one.
+ * before its current one. `input` is the text the user gave the step at
+ * launch, frozen with the Workflow (`null` for a step that declares no
+ * `input`): the one the step's own `Step.input` question asked for. Items
+ * do not repeat it.
  */
-export type WorkflowStepRow = { step: Step, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, current_item: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };
+export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, current_item: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };

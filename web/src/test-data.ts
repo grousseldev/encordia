@@ -108,6 +108,7 @@ export function workflowStepRow(
       ...step,
     },
     status: 'pending',
+    input: null,
     waiting_for: null,
     can_take_over: false,
     can_retry: false,
