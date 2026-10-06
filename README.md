@@ -420,12 +420,17 @@ a skill of a `pending` step is gone. A launch error changes nothing.
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
 `<template> <YYYY-MM-DD HH:MM>` in the local time of `serve`; names need not
-be unique) and the working directory, the project's root or one of its
-worktrees. Submitting records the Workflow in the Archive, with the
-template's text **frozen** as it was (editing the file later changes
-nothing for that Workflow), starts every step whose `needs` are done and
-opens the Workflow's page. Several Workflows can run at once. Every step,
-parallel ones included, runs in that one directory.
+be unique), the working directory, the project's root or one of its
+worktrees, and one required multi-line field per step that declares an
+`input`, in the template's order, labelled with the step's question (no
+field for a template whose steps ask for nothing). Submitting records the
+Workflow in the Archive, with the template's text and the input texts
+**frozen** as they were (editing the file later changes nothing for that
+Workflow; a different text means a new Workflow), starts every step whose
+`needs` are done and opens the Workflow's page. A refusal (a blank text,
+named by its step, for instance) shows under the form and creates nothing.
+Several Workflows can run at once. Every step, parallel ones included, runs
+in that one directory.
 
 **What a step runs.** Each step is its own session (ADR 0006), started as
 a non-interactive process of its Source, in the Workflow's directory, with
@@ -460,19 +465,27 @@ non-interactive run (the tool answers that it needs approval and no
 interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
 
-**The prompt** of a step is, in this order: the step's `prompt` as written;
-for each skill, the line ``Read and follow the skill at `<path>`.`` (the
+**The prompt** of a step is, in this order: the step's `prompt`, in which
+every `{{input}}` is replaced by the step's input when it has one (nothing
+else is substituted: not a deliverable, an item's prompt or the text itself,
+and any other `{{name}}` stays as written); for each skill, the line
+``Read and follow the skill at `<path>`.`` (the
 path of its `SKILL.md`, relative to the repository root, looked up in
 `.agents/skills/` then `.claude/skills/` of the project's root once, when
 the Workflow is launched, for every step; a skill found in neither refuses
 the launch); a note that the session's final message is its deliverable,
 followed by the step's `deliverable` description; for a step another step
 repeats over, the items format instruction (an interactive one also gets a
-note that its last reply must hold the block); then, if the step receives
-any, `## Deliverables of previous steps` with one `### <step id>` heading
-per step of `deliverables_from`, in that order, holding that step's
-deliverable; for an item of a repeated step, a last `## Item <id>` section
-with the item's prompt.
+note that its last reply must hold the block); then, when the step has an
+`input` and its `prompt` holds no `{{input}}`, an `## Input` section with
+the text (the first `##` section, so the text is never sent twice); then, if
+the step receives any, `## Deliverables of previous steps` with one
+`### <step id>` heading per step of `deliverables_from`, in that order,
+holding that step's deliverable; for an item of a repeated step, a last
+`## Item <id>` section with the item's prompt. The frozen input is in every
+prompt built for the step: its first run, each item, a Retry, a Resume that
+runs a killed step again and the Terminal an interactive step opens on its
+prompt (after a `serve` restart too).
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
 vibetrace asks the writer thread to index the step's Source right away and
@@ -691,9 +704,12 @@ next to the buttons. Reopen terminal and Take over land on the Terminal
 page; Step done keeps you on the Workflow page. **Retry** appears next to
 Take over when the step can be retried, and the panel lists the step's
 **earlier sessions** (replaced by a Retry or a Resume), each a link to its
-session page with the failure a Retry replaced. Clicking an item opens its
+session page with the failure a Retry replaced. A step that asks for an input
+shows it in full, as plain text, under **Input** in its Overview (nothing is
+shown for a step that asks for none). Clicking an item opens its
 own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
-full (plain text), its session, failure, deliverable and earlier sessions;
+full (plain text), its step's input when the step asks for one, its session,
+failure, deliverable and earlier sessions;
 the gate and the actions above only appear on the panel of the step's
 current item, since they act on it. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click

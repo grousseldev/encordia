@@ -9,7 +9,7 @@ then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
 and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
 reads and validates workflow Templates versioned in a repository, and
-(milestones 6a-6c, ADRs 0008-0010) runs their steps (autonomous or
+(milestones 6a-6c bis, ADRs 0008-0011) runs their steps (autonomous or
 interactive, repeated per item, retried, resumed): a Workflow is one
 execution of a Template, run inside `serve`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
@@ -255,6 +255,19 @@ milestones and their status: `docs/roadmap.md`.
   (`input`, `null` for a step that asks for none); the engine holds the
   texts per step and `active_from` reloads them. User data: indexing never
   reads, rebuilds or deletes it.
+  A step's input reaches the prompt `execution::build_prompt` builds
+  (ADR 0011, spec #141): every `{{input}}` of the step's own `prompt` is
+  replaced by the frozen text (`workflow::input_placeholders` defines the
+  placeholder once, for the validation and the substitution) and nothing is
+  added; a `prompt` with no `{{input}}` gets the text in an `## Input`
+  section, the first `##` section, after the deliverable note and the items
+  format and before `## Deliverables of previous steps` and `## Item <id>`.
+  Any other `{{name}}` stays as written, and nothing else is substituted
+  (not a deliverable, an item's prompt or the text itself). The text is in
+  every prompt vibetrace builds for the step: its first run, each item's
+  session, a Retry, a Resume that runs a killed step again and the Terminal
+  an interactive step opens on its prompt (after a `serve` restart too); a
+  refused gate, Reopen terminal and Take over send no prompt.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints

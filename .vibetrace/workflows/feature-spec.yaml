@@ -25,8 +25,11 @@ steps:
     effort: high
     skills: [grilling]
     interactive: true
+    input: The feature idea to refine
     prompt: |
-      Grill the maintainer on the feature idea. Read docs/besoin-fonctionnel.md,
+      Grill the maintainer on this feature idea: {{input}}
+
+      Read docs/besoin-fonctionnel.md,
       docs/architecture.md, docs/roadmap.md and CONTEXT.md first: the feature
       must fit a milestone or explicitly say it changes the plan. Settle which
       milestone it belongs to and what is out of scope, which SourceAdapter
