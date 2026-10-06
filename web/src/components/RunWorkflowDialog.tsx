@@ -2,22 +2,23 @@
 // (`RunWorkflowForm`) over the page, for one template of the project. The
 // request belongs to the page around it (`ProjectPage`), which opens the
 // Workflow's page once it is launched, and which reads the template's steps
-// (the form asks each one's input): until they are there, the form waits.
-// Escape or a click outside closes it.
+// (the form asks each one's input): until they are there, the form waits;
+// a template that became invalid shows its errors, one that cannot be read
+// says so, in place of the form. Escape or a click outside closes it.
 
 import { useEffect } from 'react'
-import type { Step } from '../bindings/Step'
 import type { Worktree } from '../bindings/Worktree'
-import type { WorkflowRun } from '../lib/workflowRun'
+import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { RunWorkflowForm } from './RunWorkflowForm'
+import { TemplateErrors } from './TemplateErrors'
 
 export interface RunWorkflowDialogProps {
   templateName: string
   /** The project's root: the default working directory. */
   root: string
   worktrees: Worktree[]
-  /** The template's steps, `null` while they load. */
-  steps: Step[] | null
+  /** The template's steps, or why the form cannot open. */
+  template: RunTemplate
   /** The server's message for the last launch it refused, if any. */
   error: string | null
   /** A launch is on its way. */
@@ -30,7 +31,7 @@ export function RunWorkflowDialog({
   templateName,
   root,
   worktrees,
-  steps,
+  template,
   error,
   pending,
   onSubmit,
@@ -59,14 +60,25 @@ export function RunWorkflowDialog({
         <h2 id="run-workflow-title" className="px-4 pt-3 text-lg font-semibold">
           {`Run ${templateName}`}
         </h2>
-        {steps === null ? (
+        {template.state === 'loading' && (
           <p className="px-4 py-3 text-sm text-neutral-500">Loading the template…</p>
-        ) : (
+        )}
+        {template.state === 'invalid' && (
+          <div className="px-4 py-3">
+            <TemplateErrors errors={template.errors} />
+          </div>
+        )}
+        {template.state === 'unavailable' && (
+          <p role="alert" className="px-4 py-3 text-sm text-red-600">
+            {template.message}
+          </p>
+        )}
+        {template.state === 'ready' && (
           <RunWorkflowForm
             templateName={templateName}
             root={root}
             worktrees={worktrees}
-            steps={steps}
+            steps={template.steps}
             error={error}
             pending={pending}
             onSubmit={onSubmit}

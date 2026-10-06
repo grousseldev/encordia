@@ -1,16 +1,21 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Step } from '../bindings/Step'
+import type { RunTemplate } from '../lib/workflowRun'
 import { templateStep } from '../test-data'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 
-function render(error: string | null = null, steps: Step[] | null = []) {
+function render(error: string | null = null, steps: Step[] = []) {
+  return renderTemplate({ state: 'ready', steps }, error)
+}
+
+function renderTemplate(template: RunTemplate, error: string | null = null) {
   return renderToStaticMarkup(
     <RunWorkflowDialog
       templateName="feature"
       root="/work/app"
       worktrees={[]}
-      steps={steps}
+      template={template}
       error={error}
       pending={false}
       onSubmit={() => {}}
@@ -49,9 +54,30 @@ describe('RunWorkflowDialog', () => {
   })
 
   it("waits for the template's steps before offering the form", () => {
-    const markup = render(null, null)
+    const markup = renderTemplate({ state: 'loading' })
 
     expect(markup).toContain('Loading the template')
+    expect(markup).not.toContain('aria-label="Workflow name"')
+  })
+
+  it('shows the errors of a template that became invalid instead of the form', () => {
+    const markup = renderTemplate({
+      state: 'invalid',
+      errors: [{ line: 4, message: 'unknown key "skils"' }],
+    })
+
+    expect(markup).toContain('line 4')
+    expect(markup).toContain('unknown key')
+    expect(markup).not.toContain('Loading the template')
+    expect(markup).not.toContain('aria-label="Workflow name"')
+  })
+
+  it('says why a template that cannot be read has no form', () => {
+    const markup = renderTemplate({ state: 'unavailable', message: 'This template is gone.' })
+
+    expect(markup).toContain('role="alert"')
+    expect(markup).toContain('This template is gone.')
+    expect(markup).not.toContain('Loading the template')
     expect(markup).not.toContain('aria-label="Workflow name"')
   })
 })

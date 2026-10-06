@@ -7,9 +7,9 @@
 // "Run" modal of each valid template, which opens the launched Workflow's
 // page.
 
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import type { Step } from '../bindings/Step'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
@@ -28,6 +28,7 @@ import {
   terminalKeys,
   workflowKeys,
 } from '../lib/api'
+import { runTemplate } from '../lib/workflowRun'
 import { terminalPath, workflowPath } from '../lib/format'
 
 export function ProjectPage() {
@@ -59,21 +60,13 @@ export function ProjectPage() {
     queryFn: () => fetchTemplates(id ?? 0),
     enabled: id !== null,
   })
-  // The steps of each valid template, for the "Run" modal's input fields
-  // (same query as the template page: a click on "Run" finds them cached).
-  const validTemplates = (templates.data ?? []).filter((template) => template.errors.length === 0)
-  const templateDetails = useQueries({
-    queries: validTemplates.map((template) => ({
-      queryKey: templateKeys.detail(projectId, template.name),
-      queryFn: () => fetchTemplateDetail(projectId, template.name),
-    })),
-  })
-  const templateSteps: Record<string, Step[]> = {}
-  validTemplates.forEach((template, index) => {
-    const result = templateDetails[index]?.data
-    if (result?.found === true && result.detail.steps !== null) {
-      templateSteps[template.name] = result.detail.steps
-    }
+  // The template whose "Run" modal is open, and its steps for the modal's
+  // input fields, read when it opens (same query as the template page).
+  const [runName, setRunName] = useState<string | null>(null)
+  const runDetail = useQuery({
+    queryKey: templateKeys.detail(projectId, runName ?? ''),
+    queryFn: () => fetchTemplateDetail(projectId, runName ?? ''),
+    enabled: runName !== null,
   })
   // The project's Workflows, kept live by `workflow-change` (`live.ts`).
   const workflows = useQuery({
@@ -146,13 +139,20 @@ export function ProjectPage() {
         onReset: () => launch.reset(),
       }}
       run={{
-        steps: templateSteps,
+        open:
+          runName === null
+            ? null
+            : { name: runName, template: runTemplate(runDetail.data, runDetail.isError) },
         error: runError,
         pending: run.isPending,
+        onOpen: setRunName,
         onSubmit: (template, choice) => {
           if (id !== null) run.mutate({ projectId: id, template, ...choice })
         },
-        onReset: () => run.reset(),
+        onClose: () => {
+          run.reset()
+          setRunName(null)
+        },
       }}
       onCloseTerminal={(terminalId) => close.mutate(terminalId)}
       closingTerminal={close.isPending}
