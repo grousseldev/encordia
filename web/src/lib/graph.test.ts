@@ -122,6 +122,7 @@ function step(overrides: Partial<Step> & Pick<Step, 'id'>): Step {
     skills: [],
     needs: [],
     for_each: null,
+    input: null,
     prompt: 'Do the thing.',
     deliverable: null,
     permissions: 'default',

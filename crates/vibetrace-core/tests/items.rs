@@ -248,6 +248,7 @@ fn step_keys_are_not_allowed_in_an_item() {
         "for_each: a",
         "deliverable: d",
         "deliverables_from: [a]",
+        "input: The idea",
     ];
     for entry in keys {
         let key = entry.split(':').next().unwrap();

@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ pub struct Step {
     pub skills: Vec<String>,
     pub needs: Vec<String>,
     pub for_each: Option<String>,
+    // The question asked at launch (ADR 0011); the text answering it reaches
+    // the prompt through `input_placeholders` or its own section.
+    pub input: Option<String>,
     pub prompt: String,
     pub deliverable: Option<String>,
     pub permissions: Permissions,
@@ -127,12 +131,13 @@ pub struct TemplateError {
 }
 
 const TOP_LEVEL_KEYS: [&str; 3] = ["version", "description", "steps"];
-const STEP_KEYS: [&str; 13] = [
+const STEP_KEYS: [&str; 14] = [
     "id",
     "source",
     "model",
     "effort",
     "interactive",
+    "input",
     "prompt",
     "skills",
     "needs",
@@ -142,6 +147,38 @@ const STEP_KEYS: [&str; 13] = [
     "permissions",
     "deliverables_from",
 ];
+
+/// Where `text` holds the `{{input}}` placeholder (ADR 0011), as byte
+/// ranges in order: `{{`, optional spaces or tabs, `input`, optional spaces
+/// or tabs, `}}`. Case-sensitive, never across a line break; any other
+/// `{{name}}` is plain text. The validation and the prompt's substitution
+/// both read the placeholder here, so they cannot diverge.
+pub fn input_placeholders(text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = text[from..].find("{{") {
+        let start = from + offset;
+        match placeholder_length(&text[start + 2..]) {
+            Some(length) => {
+                found.push(start..start + 2 + length);
+                from = start + 2 + length;
+            }
+            None => from = start + 1,
+        }
+    }
+    found
+}
+
+/// The length of what follows a `{{` up to the end of its `}}`, when it
+/// completes the `{{input}}` placeholder.
+fn placeholder_length(rest: &str) -> Option<usize> {
+    let blanks = |text: &str| text.trim_start_matches([' ', '\t']).len();
+    let after_open = &rest[rest.len() - blanks(rest)..];
+    let after_name = after_open.strip_prefix("input")?;
+    let closing = &after_name[after_name.len() - blanks(after_name)..];
+    closing.strip_prefix("}}")?;
+    Some(rest.len() - closing.len() + 2)
+}
 
 /// The step id rule, as error messages state it. Template names follow it
 /// too.
@@ -578,6 +615,7 @@ impl Checker {
             _ => gate,
         };
         let for_each = self.optional_text(entries, "for_each", &scope);
+        let input = self.optional_text(entries, "input", &scope);
         let deliverable = self.optional_text(entries, "deliverable", &scope);
         let permissions = self.choice(
             entries,
@@ -592,6 +630,21 @@ impl Checker {
             None => Some(None),
         };
 
+        // A placeholder nobody fills would reach the session as written.
+        if let Some(prompt) = &prompt
+            && find(entries, "input").is_none()
+            && !input_placeholders(prompt).is_empty()
+        {
+            let line = find(entries, "prompt").and_then(|e| line_of(&e.value.referenced));
+            self.error(
+                line,
+                format!(
+                    "{}: \"prompt\" uses {{{{input}}}} but the step has no \"input\"",
+                    scope.label
+                ),
+            );
+        }
+
         let for_each_line = find(entries, "for_each").and_then(|e| line_of(&e.value.referenced));
         let step = match (
             id.clone(),
@@ -603,6 +656,7 @@ impl Checker {
             skills,
             needs,
             for_each,
+            input,
             prompt,
             deliverable,
             permissions,
@@ -618,6 +672,7 @@ impl Checker {
                 Some(skills),
                 Some(needs),
                 Some(for_each),
+                Some(input),
                 Some(prompt),
                 Some(deliverable),
                 Some(permissions),
@@ -648,6 +703,7 @@ impl Checker {
                     },
                     needs: all_needs,
                     for_each: for_each.clone(),
+                    input,
                     prompt,
                     deliverable,
                     permissions,
@@ -1319,6 +1375,7 @@ steps:
                 skills: Vec::new(),
                 needs: Vec::new(),
                 for_each: None,
+                input: None,
                 prompt: "Do it.".to_string(),
                 deliverable: None,
                 permissions: Permissions::Default,
@@ -1660,5 +1717,90 @@ steps:
         let template = check_frozen(&text).unwrap();
 
         assert_eq!(template.steps[1].needs, vec!["a"]);
+    }
+
+    /// A one-step template whose step has `prompt` and `extra` lines.
+    fn step_with_prompt(prompt: &str, extra: &str) -> String {
+        format!(
+            "version: 1\nsteps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: {prompt}\n{extra}"
+        )
+    }
+
+    #[test]
+    fn a_step_reads_its_input_and_none_when_absent() {
+        let asked = only_step_of(&step_with_prompt("do", "    input: The idea\n"));
+        assert_eq!(asked.input.as_deref(), Some("The idea"));
+        assert_eq!(only_step_of(&template_of(&[step("a", "")])).input, None);
+    }
+
+    #[test]
+    fn a_frozen_template_keeps_the_input_of_its_steps() {
+        let template = check_frozen(&step_with_prompt("do", "    input: The idea\n")).unwrap();
+        assert_eq!(template.steps[0].input.as_deref(), Some("The idea"));
+    }
+
+    #[test]
+    fn a_blank_or_non_text_input_is_reported_on_the_line_of_its_value() {
+        for (value, found) in [
+            ("\"  \"", "\"input\" must not be empty"),
+            (
+                "42",
+                "\"input\" must be a string, found the number 42 (quote it to use it as text)",
+            ),
+            ("[a]", "\"input\" must be a string, found a list"),
+            ("{q: idea}", "\"input\" must be a string, found a mapping"),
+        ] {
+            let text = step_with_prompt("do", &format!("    input: {value}\n"));
+            assert_eq!(
+                messages(&errors_of(&text)),
+                vec![format!("9: step \"a\": {found}")],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_placeholder_in_the_prompt_of_a_step_without_input_is_reported_on_the_prompt_line() {
+        let text = step_with_prompt("\"Go on {{input}}.\"", "");
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["8: step \"a\": \"prompt\" uses {{input}} but the step has no \"input\""]
+        );
+    }
+
+    #[test]
+    fn the_placeholder_tolerates_spaces_and_tabs_and_nothing_else_is_one() {
+        for prompt in ["{{ input }}", "{{\tinput\t}}", "{{  input}}"] {
+            let text = step_with_prompt(&format!("\"go {prompt}\""), "");
+            assert_eq!(errors_of(&text).len(), 1, "{prompt}");
+            let asked = step_with_prompt(&format!("\"go {prompt}\""), "    input: Q\n");
+            assert!(check(&asked, &HashSet::new()).is_ok(), "{prompt}");
+        }
+        for prompt in [
+            "{{Input}}",
+            "{{inputs}}",
+            "{{in put}}",
+            "{{name}}",
+            "{input}",
+            "{{\\ninput}}",
+        ] {
+            let text = step_with_prompt(&format!("\"go {prompt}\""), "");
+            assert!(check(&text, &HashSet::new()).is_ok(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_frozen_template_applies_the_placeholder_rule_too() {
+        let text = step_with_prompt("\"Go on {{input}}.\"", "");
+        assert_eq!(check_frozen(&text).unwrap_err().len(), 1);
+    }
+
+    #[test]
+    fn a_blank_input_and_a_placeholder_are_not_reported_twice() {
+        let text = step_with_prompt("\"Go on {{input}}.\"", "    input: \"\"\n");
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["9: step \"a\": \"input\" must not be empty"]
+        );
     }
 }

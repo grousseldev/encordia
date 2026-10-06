@@ -1,0 +1,38 @@
+version: 1
+description: Every way a step's input can be wrong
+steps:
+  - id: blank
+    source: claude-code
+    model: model-small
+    effort: low
+    interactive: false
+    input: "   "
+    prompt: Do the first thing.
+  - id: number
+    source: claude-code
+    model: model-small
+    effort: low
+    interactive: false
+    input: 42
+    prompt: Do the second thing.
+  - id: object
+    source: omp
+    model: model-small
+    effort: low
+    interactive: true
+    input:
+      question: The feature idea
+    prompt: Do the third thing.
+  - id: unasked
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Do the fourth thing on {{input}} that nobody asked for.
+  - id: other
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: |
+      Text with {{name}} and {{Input}} and {{in put}} stays plain.

@@ -100,6 +100,7 @@ export function workflowStepRow(
       skills: [],
       needs: [],
       for_each: null,
+      input: null,
       prompt: 'Write the spec.',
       deliverable: null,
       permissions: 'default',

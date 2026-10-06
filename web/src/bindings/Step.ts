@@ -7,7 +7,7 @@ import type { StepSource } from "./StepSource";
  * One stage of a template, defaults applied. Serialized as the API's
  * `Step`.
  */
-export type Step = { id: string, source: StepSource, model: string, effort: Effort, interactive: boolean, gate: boolean, skills: Array<string>, needs: Array<string>, for_each: string | null, prompt: string, deliverable: string | null, permissions: Permissions, 
+export type Step = { id: string, source: StepSource, model: string, effort: Effort, interactive: boolean, gate: boolean, skills: Array<string>, needs: Array<string>, for_each: string | null, input: string | null, prompt: string, deliverable: string | null, permissions: Permissions, 
 /**
  * The steps whose deliverables this step receives: the listed ones,
  * or the direct `needs` when the template says nothing.

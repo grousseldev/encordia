@@ -7,8 +7,9 @@ steps:
     effort: max
     skills: [grilling]
     interactive: true
+    input: The feature idea to refine
     prompt: |
-      Ask every question needed to settle the idea.
+      Ask every question needed to settle this idea: {{ input }}
     deliverable: Every decision taken.
   - id: spec
     needs: [grill]

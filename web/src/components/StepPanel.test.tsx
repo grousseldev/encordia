@@ -13,6 +13,7 @@ const step: Step = {
   skills: ['implement', 'tdd'],
   needs: ['tickets', 'branch'],
   for_each: 'tickets',
+  input: null,
   prompt: 'Line one\n<script>alert("prompt")</script>',
   deliverable: '<b>bold</b> list',
   permissions: 'default',
