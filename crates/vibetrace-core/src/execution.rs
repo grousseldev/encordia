@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 
-use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step};
+use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders};
 
 /// Where one step of a Workflow stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -246,24 +246,43 @@ pub struct PreviousDeliverable {
 }
 
 /// The prompt a step's session gets, in this order: the step's `prompt`
-/// verbatim; one line per skill telling to read and follow it
+/// verbatim, every `{{input}}` of it replaced by the step's `input` text in
+/// one pass (the text is not scanned again; nothing else is, ADR 0011);
+/// one line per skill telling to read and follow it
 /// (`skill_paths`: the paths of their `SKILL.md`, relative to the
 /// repository root, in the step's order); a note that the session's final
 /// message is its deliverable (for an interactive step: that the last reply
 /// when the user ends the step is), then the step's `deliverable`
 /// description; for a step another step repeats over (`upstream`), the
 /// items format instruction (for an interactive one, also that the last
-/// reply when the user ends the step must hold the block); the deliverables
-/// of previous steps, one heading per step, in the order given; for an
-/// `item`, a last `## Item <id>` section with the item's prompt verbatim.
+/// reply when the user ends the step must hold the block); when `input`
+/// holds a text and the `prompt` has no `{{input}}`, an `## Input` section
+/// with the text verbatim; the deliverables of previous steps, one heading
+/// per step, in the order given; for an `item`, a last `## Item <id>`
+/// section with the item's prompt verbatim.
 pub fn build_prompt(
     step: &Step,
     skill_paths: &[String],
     deliverables: &[PreviousDeliverable],
     upstream: bool,
     item: Option<&Item>,
+    input: Option<&str>,
 ) -> String {
-    let mut prompt = step.prompt.clone();
+    let placeholders = input_placeholders(&step.prompt);
+    let mut prompt = match input {
+        Some(text) if !placeholders.is_empty() => {
+            let mut replaced = String::new();
+            let mut from = 0;
+            for placeholder in &placeholders {
+                replaced.push_str(&step.prompt[from..placeholder.start]);
+                replaced.push_str(text);
+                from = placeholder.end;
+            }
+            replaced.push_str(&step.prompt[from..]);
+            replaced
+        }
+        _ => step.prompt.clone(),
+    };
 
     if !skill_paths.is_empty() {
         end_paragraph(&mut prompt);
@@ -294,6 +313,14 @@ pub fn build_prompt(
                 "When the user ends this step, the last reply of this session must hold this items block.",
             );
         }
+    }
+
+    if let Some(text) = input
+        && placeholders.is_empty()
+    {
+        end_paragraph(&mut prompt);
+        prompt.push_str("## Input\n\n");
+        prompt.push_str(text);
     }
 
     if !deliverables.is_empty() {
