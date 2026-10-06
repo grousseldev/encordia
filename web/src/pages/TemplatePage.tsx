@@ -132,11 +132,12 @@ export function TemplatePage() {
         )}
       </header>
 
-      {runFormOpen && runnableProject !== null && projectRoot !== null && (
+      {runFormOpen && detail.steps !== null && runnableProject !== null && projectRoot !== null && (
         <RunWorkflowForm
           templateName={detail.name}
           root={projectRoot}
           worktrees={runnableProject.worktrees}
+          steps={detail.steps}
           error={runError}
           pending={run.isPending}
           onSubmit={(choice) => {
@@ -146,6 +147,7 @@ export function TemplatePage() {
                 template: detail.name,
                 cwd: choice.cwd,
                 name: choice.name,
+                inputs: choice.inputs,
               })
             }
           }}

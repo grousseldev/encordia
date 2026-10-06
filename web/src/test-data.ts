@@ -4,6 +4,7 @@
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
+import type { Step } from './bindings/Step'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
@@ -51,6 +52,25 @@ export function templateRow(overrides: Partial<TemplateRow> = {}): TemplateRow {
     description: null,
     step_count: 3,
     errors: [],
+    ...overrides,
+  }
+}
+
+export function templateStep(overrides: Partial<Step> & Pick<Step, 'id'>): Step {
+  return {
+    source: 'omp',
+    model: 'some-model',
+    effort: 'high',
+    interactive: false,
+    gate: false,
+    skills: [],
+    needs: [],
+    for_each: null,
+    input: null,
+    prompt: 'Do the thing.',
+    deliverable: null,
+    permissions: 'default',
+    deliverables_from: [],
     ...overrides,
   }
 }

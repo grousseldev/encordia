@@ -371,13 +371,17 @@ export interface LaunchWorkflowRequest {
   template: string
   cwd: string
   name?: string
+  /** Step id to the text the user typed for that step's `input`, exactly as
+   * typed; left out when no step asks for one. */
+  inputs?: Record<string, string>
 }
 
-/** A `400` (name or directory), `404` (project or template) or `422`
- * (invalid template, a Source `serve` does not index, a skill or a directory
- * that is gone)
+/** A `400` (name, directory or step inputs), `404` (project or template) or
+ * `422` (invalid template, a Source `serve` does not index, a skill or a
+ * directory that is gone)
  * is the user's to fix, not a failure: its plain-text message, several
- * lines for an invalid template's errors, is shown under the Run form. */
+ * lines for an invalid template's errors or the inputs' problems, is shown
+ * under the Run form. */
 export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: false; message: string }
 
 /** `POST /api/projects/{project_id}/workflows`: `201` gives the new
@@ -387,12 +391,13 @@ export async function launchWorkflow({
   template,
   cwd,
   name,
+  inputs,
 }: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
   const url = `/api/projects/${projectId}/workflows`
   const response = await apiFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ template, cwd, name }),
+    body: JSON.stringify({ template, cwd, name, inputs }),
   })
   if ([400, 404, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }

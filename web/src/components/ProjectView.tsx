@@ -9,6 +9,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { Step } from '../bindings/Step'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
@@ -16,7 +17,7 @@ import { formatCost, formatProject, formatTimestamp } from '../lib/format'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
-import type { WorkflowRun } from './RunWorkflowForm'
+import type { WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
@@ -34,6 +35,9 @@ export interface LaunchState {
 
 /** The "Run" modal's request, owned by the page. */
 export interface RunState {
+  /** The steps of each valid template read so far, by template name: the
+   * "Run" modal asks each step's input and waits for its template's. */
+  steps: Record<string, Step[]>
   /** The server's message for the last launch it refused, if any. */
   error: string | null
   /** A launch is on its way. */
@@ -171,6 +175,7 @@ export function ProjectView({
           templateName={running}
           root={project.root}
           worktrees={detail.worktrees}
+          steps={run.steps[running] ?? null}
           error={run.error}
           pending={run.pending}
           onSubmit={(choice) => run.onSubmit(running, choice)}

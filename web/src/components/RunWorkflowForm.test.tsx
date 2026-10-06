@@ -1,13 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import type { Step } from '../bindings/Step'
+import { templateStep } from '../test-data'
 import { RunWorkflowForm } from './RunWorkflowForm'
 
-function render(error: string | null = null) {
+function render(error: string | null = null, steps: Step[] = []) {
   return renderToStaticMarkup(
     <RunWorkflowForm
       templateName="feature"
       root="/Users/demo/code/my-app"
       worktrees={[{ name: 'feat-x', path: '/Users/demo/code/my-app-feat-x' }]}
+      steps={steps}
       now={new Date(2026, 0, 5, 9, 7)}
       error={error}
       pending={false}
@@ -52,5 +55,30 @@ describe('RunWorkflowForm', () => {
     expect(markup).toContain('template &quot;feature&quot; is invalid\n  line 4: unknown key `&lt;b&gt;skils&lt;/b&gt;`')
     expect(markup).not.toContain('<b>')
     expect(markup).toMatch(/<pre[^>]*role="alert"|role="alert"[^>]*>/)
+  })
+
+  it("asks each step's input question in a multi-line field, in the template's step order", () => {
+    const markup = render(null, [
+      templateStep({ id: 'grill', input: 'What feature do you want?' }),
+      templateStep({ id: 'plan' }),
+      templateStep({ id: 'ship', input: 'Which <b>branch</b>?' }),
+    ])
+
+    expect(markup.match(/<textarea/g)).toHaveLength(2)
+    expect(markup).toContain('What feature do you want?')
+    expect(markup).toContain('Which &lt;b&gt;branch&lt;/b&gt;?')
+    expect(markup.indexOf('What feature do you want?')).toBeLessThan(
+      markup.indexOf('Which &lt;b&gt;branch&lt;/b&gt;?'),
+    )
+    expect(markup.indexOf('aria-label="Workflow name"')).toBeLessThan(
+      markup.indexOf('What feature do you want?'),
+    )
+    expect(markup.indexOf('What feature do you want?')).toBeLessThan(markup.indexOf('>Run<'))
+  })
+
+  it('has no field when no step asks for an input', () => {
+    const markup = render(null, [templateStep({ id: 'grill' }), templateStep({ id: 'plan' })])
+
+    expect(markup).not.toContain('<textarea')
   })
 })
