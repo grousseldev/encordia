@@ -1,0 +1,170 @@
+version: 1
+description: Ship a small improvement (a template, a visual tweak) from the idea to a PR, with a quick grill, a short spec and one implementation step; a bigger idea goes through feature-spec instead
+steps:
+  - id: preflight
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    permissions: all
+    prompt: |
+      Run the preflight of the improvement workflow and report it in one
+      short list. Check that docs/agents/issue-tracker.md exists; that
+      .agents/skills/ holds grilling, implement, tdd and code-review; that gh
+      is authenticated (gh auth status); that the working tree is clean, on
+      main and up to date with origin/main; and that cargo test passes on
+      main, so later failures are ours. If a check fails, stop and say what
+      is missing and how to fix it. Change nothing.
+    deliverable: |
+      The preflight report: one line per check with its result, and the
+      failing checks with their fix, if any.
+
+  - id: grill
+    needs: [preflight]
+    source: omp
+    model: claude-opus-5-5
+    effort: high
+    skills: [grilling]
+    interactive: true
+    input: The improvement to make
+    prompt: |
+      Grill the maintainer quickly on this improvement: {{input}}
+
+      This workflow is for small improvements (a new template, a visual
+      tweak, a wording change): keep the grill short, two rounds of at most
+      four questions each, recommended answers included. Read
+      docs/roadmap.md, CONTEXT.md and the code the improvement touches
+      first. Settle the expected result, what is out of scope, the files or
+      components it touches and how to check it (a test at an existing
+      seam, or a manual check when there is no behaviour to pin, as for a
+      style).
+
+      Then give your verdict: improvement or feature. It is a feature when
+      it needs a new domain term or an ADR, changes the Archive schema, an
+      API route or a session parser, or would not fit in one small commit
+      series. For a feature, tell the maintainer to stop this workflow and
+      launch feature-spec with the idea instead. This workflow changes
+      nothing in the repository until its branch step: do not create, edit,
+      commit or push any file or branch.
+    deliverable: |
+      The verdict (improvement or feature) and why. For an improvement,
+      every decision taken: the expected result, the scope and what is out
+      of it, the touched files or components, and how to check it.
+
+  - id: spec
+    needs: [grill]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    permissions: all
+    gate: true
+    prompt: |
+      If the grill deliverable's verdict is feature, create nothing and
+      answer only that this idea goes through the feature-spec workflow: the
+      maintainer stops this workflow at the gate.
+
+      Otherwise write a short spec of the improvement as a GitHub issue
+      (see docs/agents/issue-tracker.md), from the grill deliverable alone:
+      no interview. The body holds four headings, a few lines each: Problem,
+      Solution, Acceptance criteria (a short checklist, each item
+      observable) and Out of scope; add a Documentation changes heading only
+      when a doc must change. Label the issue enhancement and
+      ready-for-agent. This step changes nothing in the repository: do not
+      create, edit, commit or push any file or branch.
+    deliverable: The spec issue number, its title and its link.
+
+  - id: branch
+    needs: [spec]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: false
+    permissions: all
+    prompt: |
+      Create the improvement branch from an up-to-date main:
+      git switch -c <type>/<spec-number>-<slug>, the type being the
+      Conventional Commits type of the change (feat, fix, chore or docs) and
+      the spec number the one the spec deliverable gives.
+    deliverable: The branch name and the spec issue number.
+
+  - id: implement
+    needs: [branch]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    skills: [implement, tdd]
+    interactive: false
+    permissions: all
+    gate: true
+    prompt: |
+      Implement the whole spec issue (its number is in the branch
+      deliverable) in one go on the branch, following the implement skill;
+      the review is the next step, so skip the skill's own review. When the
+      change has behaviour a test can pin, follow the tdd skill: write the
+      failing test at an existing seam, run it and show the failure, then
+      the minimal code that passes. A change with nothing to pin (a
+      template, a style, a wording) needs no new test: say so. Respect the
+      CLAUDE.md Rust rules and update the docs the change makes stale. Then
+      run cargo fmt, cargo clippy --all-targets -- -D warnings and cargo
+      test (and npm run lint, npm run test and npm run build in web/ if it
+      changed). Commit on the branch, Conventional Commits, with a
+      Closes #<spec> footer. Do not push.
+    deliverable: |
+      A recap of what changed (files, key functions), the commits, and the
+      new snapshots to accept, if any.
+
+  - id: review
+    needs: [implement]
+    deliverables_from: [implement, branch]
+    source: omp
+    model: claude-opus-5-5
+    effort: high
+    skills: [code-review]
+    interactive: true
+    prompt: |
+      Review the work of the whole branch against main, with the spec issue
+      (its number is in the branch deliverable) as the spec source,
+      following the code-review skill. Present both axes. For each finding,
+      propose a fix and ask; apply only the accepted ones, each as its own
+      commit, checks re-run. Then give the maintainer a short manual test
+      checklist (2 to 4 steps, each a copy-pastable action and its expected
+      result).
+    deliverable: |
+      The accepted fixes and their commits, and the manual test checklist.
+
+  - id: pr
+    needs: [review]
+    deliverables_from: [review, branch]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: true
+    prompt: |
+      Ask the maintainer before pushing. Then git push -u origin HEAD and
+      open the PR with gh pr create: a Conventional Commits style title; a
+      body with the summary, Closes #<spec> and the test plan (the manual
+      checklist as a task list). Report the CI status. The maintainer
+      merges; never enable auto-merge.
+    deliverable: The PR number, its link and its CI status.
+
+  - id: cleanup
+    needs: [pr]
+    deliverables_from: [pr, branch]
+    source: omp
+    model: claude-sonnet-5-5
+    effort: high
+    interactive: true
+    prompt: |
+      Bring the repository back to its nominal state once the PR is merged.
+      Check the merge with gh pr view first; if the PR is not merged yet,
+      tell the maintainer and wait. Then git switch main, git pull
+      --ff-only and git fetch --prune. Delete the local branch with git
+      branch -d; if git refuses because the PR was squashed or rebased,
+      ask before git branch -D. Delete the remote branch only if GitHub kept
+      it, and only after asking. Check that the spec issue is closed; close
+      it only after asking. End with git status: clean, on main and up to
+      date with origin/main.
+    deliverable: |
+      What was cleaned (local and remote branch, spec issue) and the final
+      git status.
