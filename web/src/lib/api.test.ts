@@ -278,6 +278,23 @@ describe('launchWorkflow', () => {
     expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({ template: 'feature', cwd: '/x' })
   })
 
+  it('sends the step inputs, step id to text, when the form collected some', async () => {
+    const stub = stubFetch(Response.json({ id: 7 }, { status: 201 }))
+
+    await launchWorkflow({
+      projectId: 12,
+      template: 'feature',
+      cwd: '/x',
+      inputs: { grill: 'Add dark mode\n  to the settings', spec: '' },
+    })
+
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({
+      template: 'feature',
+      cwd: '/x',
+      inputs: { grill: 'Add dark mode\n  to the settings', spec: '' },
+    })
+  })
+
   it.each([400, 404, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('template "feature" is invalid\n  line 4: bad key', { status }))
 

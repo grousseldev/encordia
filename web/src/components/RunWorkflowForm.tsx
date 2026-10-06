@@ -1,28 +1,28 @@
-// The template page's "Run" form (milestone 6, spec #97): an optional
-// Workflow name (its placeholder shows the name the server generates when it
-// is left empty) and the working directory, the project root or one of its
-// worktrees, never a free path, as the "New session" form offers. The
-// request itself belongs to the page around it (`TemplatePage`); the
-// server's refusal, a plain-text message that can span several lines (an
-// invalid template lists its errors), is shown under the form.
+// The template page's "Run" form (milestone 6, spec #97; step inputs, spec
+// #141): an optional Workflow name (its placeholder shows the name the server
+// generates when it is left empty), the working directory, the project root
+// or one of its worktrees, never a free path, as the "New session" form
+// offers, and one multi-line field per step that declares an `input`, in the
+// template's step order, labelled with the step's question. The request
+// itself belongs to the page around it (`TemplatePage`); the server's
+// refusal, a plain-text message that can span several lines (an invalid
+// template lists its errors, a bad input its problems), is shown under the
+// form. No rule is checked here: the texts go as typed.
 
 import { useState, type FormEvent } from 'react'
+import type { Step } from '../bindings/Step'
 import type { Worktree } from '../bindings/Worktree'
 import { defaultWorkflowName } from '../lib/format'
+import { workflowRun, type WorkflowRun } from '../lib/workflowRun'
 import { CwdSelect } from './CwdSelect'
-
-/** What the user chose: the launch body minus the template and the
- * project, which the page knows. */
-export interface WorkflowRun {
-  name?: string
-  cwd: string
-}
 
 export interface RunWorkflowFormProps {
   templateName: string
   /** The project's root: the default working directory. */
   root: string
   worktrees: Worktree[]
+  /** The template's steps, in order: each one with an `input` gets a field. */
+  steps: Step[]
   /** The time the placeholder's generated name is computed from. */
   now?: Date
   /** The server's message for the last launch it refused, if any. */
@@ -39,6 +39,7 @@ export function RunWorkflowForm({
   templateName,
   root,
   worktrees,
+  steps,
   now,
   error,
   pending,
@@ -47,12 +48,11 @@ export function RunWorkflowForm({
 }: RunWorkflowFormProps) {
   const [cwd, setCwd] = useState(root)
   const [name, setName] = useState('')
+  const [texts, setTexts] = useState<Record<string, string>>({})
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const run: WorkflowRun = { cwd }
-    if (name.trim() !== '') run.name = name.trim()
-    onSubmit(run)
+    onSubmit(workflowRun(cwd, name, steps, texts))
   }
 
   return (
@@ -79,22 +79,36 @@ export function RunWorkflowForm({
             className={FIELD}
           />
         </label>
-        <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={pending}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
-          >
-            Run
-          </button>
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
-          >
-            Cancel
-          </button>
-        </div>
+      </div>
+      {steps.map(
+        (step) =>
+          step.input !== null && (
+            <label key={step.id} className="mt-3 flex flex-col gap-1 text-sm">
+              {step.input}
+              <textarea
+                value={texts[step.id] ?? ''}
+                onChange={(event) => setTexts({ ...texts, [step.id]: event.target.value })}
+                rows={3}
+                className={`${FIELD} w-full`}
+              />
+            </label>
+          ),
+      )}
+      <div className="mt-3 flex gap-2">
+        <button
+          type="submit"
+          disabled={pending}
+          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+        >
+          Run
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+        >
+          Cancel
+        </button>
       </div>
       {error !== null && (
         <pre role="alert" className="mt-2 whitespace-pre-wrap text-sm text-red-600">
