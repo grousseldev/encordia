@@ -26,6 +26,7 @@ import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
+import { runningStepTerminal } from '../lib/stepActions'
 import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { MarkdownText } from './MarkdownText'
@@ -55,6 +56,8 @@ export interface WorkflowStepPanelProps {
 
 /** What the panel shows of a step, or of one of its items. */
 interface Unit {
+  /** The item shown; `null` for a step. */
+  itemId: string | null
   title: string
   status: StepStatus
   takenOverAt: string | null
@@ -75,6 +78,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
   const item = itemId === null ? undefined : row.items?.find((candidate) => candidate.id === itemId)
   if (item === undefined) {
     return {
+      itemId: null,
       title: row.step.id,
       status: row.status,
       takenOverAt: row.taken_over_at,
@@ -89,6 +93,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     }
   }
   return {
+    itemId: item.id,
     title: `${row.step.id} · ${item.id}`,
     status: item.status,
     takenOverAt: item.taken_over_at,
@@ -139,9 +144,7 @@ export function WorkflowStepPanel({
       ) : tab === 'usage' ? (
         <UsageTab
           session={unit.session}
-          // The step's Terminal is its current item's: an item that is not
-          // the current one has none.
-          running={unit.status === 'running' || (unit.acting && row.terminal?.state === 'running')}
+          running={unit.status === 'running' || runningStepTerminal(row, unit.itemId) !== null}
         />
       ) : (
         <Overview row={row} unit={unit} gate={gate} actions={actions} />

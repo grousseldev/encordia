@@ -712,6 +712,39 @@ describe('WorkflowStepPanel, Usage tab', () => {
     expect(field(renderUsage(row, details, null), 'Cost')).toBe('~$2.0000')
   })
 
+  describe('Elapsed', () => {
+    const sessions = { 'sess-1': usedBy(0.1, 1_000), 'sess-2': usedBy(2, 9_000) }
+    /** A repeated step whose current item `t2` waits in its Terminal. */
+    function waitingInTerminal(state: 'running' | 'exited'): WorkflowStepRow {
+      return workflowStepRow({
+        step: { id: 'implement', for_each: 'tickets' },
+        status: 'waiting',
+        waiting_for: 'user',
+        current_item: 't2',
+        session: { source: 'omp', session_id: 'sess-2' },
+        terminal: { id: 'term', state },
+        items: [
+          workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 'sess-1' } }),
+          workflowItemRow({ id: 't2', status: 'waiting', session: { source: 'omp', session_id: 'sess-2' } }),
+        ],
+      })
+    }
+
+    // The sessions started on 2026-01-01: up to now is far more than an hour.
+    it('counts up to now while the step runs or its current item waits in a running Terminal', () => {
+      const running = workflowStepRow({ status: 'running', session: { source: 'omp', session_id: 'sess-1' } })
+
+      expect(field(renderUsage(running, sessions), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
+      expect(field(renderUsage(waitingInTerminal('running'), sessions, 't2'), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
+      expect(field(renderUsage(waitingInTerminal('running'), sessions, null), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
+    })
+
+    it("shows the session's known duration for another item, or once the Terminal exited", () => {
+      expect(field(renderUsage(waitingInTerminal('running'), sessions, 't1'), 'Elapsed')).toBe('5m00s')
+      expect(field(renderUsage(waitingInTerminal('exited'), sessions, 't2'), 'Elapsed')).toBe('5m00s')
+    })
+  })
+
   it('says a step with no session has none yet', () => {
     const markup = renderUsage(workflowStepRow({ status: 'pending', session: null }), {})
 
