@@ -1,0 +1,7 @@
+---
+source: crates/vibetrace-core/tests/execution.rs
+expression: "build_prompt(&step, &[], &[], false, None, None)"
+---
+Idea: {{input}}.
+
+The final message of this session is its deliverable, handed to the steps that come next.

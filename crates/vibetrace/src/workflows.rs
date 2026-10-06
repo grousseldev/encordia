@@ -1155,7 +1155,7 @@ impl Manager {
             })
             .collect();
         let upstream = active.is_upstream(&step.id);
-        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item);
+        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item, None);
         Some((step, active.cwd.clone(), prompt))
     }
 

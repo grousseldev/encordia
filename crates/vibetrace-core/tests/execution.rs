@@ -219,7 +219,7 @@ fn paths(paths: &[&str]) -> Vec<String> {
 #[test]
 fn prompt_without_skills_nor_deliverable_description() {
     let step = last_step("deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
 }
 
 #[test]
@@ -229,13 +229,13 @@ fn prompt_with_skills() {
         ".agents/skills/grilling/SKILL.md",
         ".claude/skills/tdd/SKILL.md",
     ]);
-    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None));
+    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None, None));
 }
 
 #[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn prompt_with_several_deliverables_in_the_given_order() {
         previous("spec", "The spec.\n\nWith two paragraphs."),
         previous("tickets", "- ticket 1\n- ticket 2"),
     ];
-    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, false, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, false, None, None));
 }
 
 #[test]
@@ -255,7 +255,14 @@ fn prompt_with_everything() {
     );
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     let deliverables = [previous("tickets", "- ticket 1")];
-    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables, false, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &skills,
+        &deliverables,
+        false,
+        None,
+        None
+    ));
 }
 
 /// The last step of `step_text`, made interactive.
@@ -272,7 +279,7 @@ fn prompt_of_an_interactive_step_says_the_last_reply_is_its_deliverable() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
 }
 
 #[test]
@@ -282,7 +289,14 @@ fn prompt_of_an_interactive_step_with_everything() {
     );
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     let deliverables = [previous("tickets", "- ticket 1")];
-    insta::assert_snapshot!(build_prompt(&step, &skills, &deliverables, false, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &skills,
+        &deliverables,
+        false,
+        None,
+        None
+    ));
 }
 
 /// An autonomous step and an interactive one.
@@ -694,13 +708,13 @@ fn stopped_from_is_stored_under_its_status_name_and_nothing_else_parses() {
 fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
     let step = last_step("deliverable: One item per ticket.\ndeliverables_from: [spec]");
     let deliverables = [previous("spec", "The spec.")];
-    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, true, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, true, None, None));
 }
 
 #[test]
 fn prompt_of_an_interactive_step_repeated_over_says_the_last_reply_holds_the_block() {
     let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None, None));
 }
 
 #[test]
@@ -720,7 +734,8 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
         &skills,
         &deliverables,
         false,
-        Some(&item)
+        Some(&item),
+        None
     ));
 }
 
@@ -741,4 +756,176 @@ fn the_deliverable_of_a_repeated_step_holds_each_item_under_its_heading_in_run_o
         },
     ];
     insta::assert_snapshot!(repeated_deliverable(&deliverables));
+}
+
+/// A step that asks for an input, whose own prompt is `prompt`.
+fn step_asking_for_input(prompt: &str, extra: &str) -> Step {
+    let mut step = last_step(&format!("input: The feature idea\n{extra}"));
+    step.prompt = prompt.to_string();
+    step
+}
+
+#[test]
+fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
+    let step = step_asking_for_input(
+        "Refine the idea.\n",
+        "skills: [tdd]\ndeliverable: The refined idea.\ndeliverables_from: []",
+    );
+    let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &skills,
+        &[],
+        false,
+        None,
+        Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept")
+    ));
+}
+
+#[test]
+fn input_section_comes_before_the_previous_deliverables_and_the_item() {
+    let step = step_asking_for_input("Implement.", "deliverables_from: [tickets]");
+    let deliverables = [previous("tickets", "- t1\n- t2")];
+    let item = Item {
+        id: "t2".to_string(),
+        needs: ids(&["t1"]),
+        prompt: "Implement ticket #2.".to_string(),
+    };
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        Some(&item),
+        Some("Be quick.")
+    ));
+}
+
+#[test]
+fn input_section_comes_after_the_items_format_of_an_upstream_step() {
+    let step = step_asking_for_input("Split the work.", "deliverables_from: [spec]");
+    let deliverables = [previous("spec", "The spec.")];
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        true,
+        None,
+        Some("Small tickets.")
+    ));
+}
+
+#[test]
+fn input_section_of_an_interactive_step_comes_after_its_notes() {
+    let text = step_text("input: The feature idea\ndeliverables_from: []").replace(
+        "interactive: false\n    prompt: |",
+        "interactive: true\n    prompt: |",
+    );
+    let step = steps_of(&text).pop().unwrap();
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        true,
+        None,
+        Some("Add a dark mode.")
+    ));
+}
+
+#[test]
+fn every_placeholder_is_replaced_and_no_input_section_is_added() {
+    let step = step_asking_for_input(
+        "Grill me on {{input}}.\nAgain, {{input}}, then {{input}}{{input}}.",
+        "deliverables_from: [tickets]",
+    );
+    let deliverables = [previous("tickets", "- t1")];
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        None,
+        Some("a dark mode")
+    ));
+}
+
+#[test]
+fn spaced_placeholders_are_replaced_and_other_names_are_left_as_written() {
+    let step = step_asking_for_input(
+        "Idea: {{ input }} / {{\tinput\t}}\nKeep {{other}}, {{Input}} and {{ input\n}} as they are.",
+        "deliverables_from: []",
+    );
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        Some("a dark mode")
+    ));
+}
+
+#[test]
+fn the_inserted_text_is_not_scanned_again() {
+    let step = step_asking_for_input("Idea: {{input}} and {{input}}.", "deliverables_from: []");
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        Some("use {{input}} literally")
+    ));
+}
+
+#[test]
+fn the_text_of_the_input_section_is_not_scanned_either() {
+    let step = step_asking_for_input("Refine the idea.", "deliverables_from: []");
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        Some("use {{input}} literally")
+    ));
+}
+
+#[test]
+fn a_placeholder_in_a_previous_deliverable_or_an_item_prompt_is_not_replaced() {
+    let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: [tickets]");
+    let deliverables = [previous("tickets", "Echo {{input}} and {{ input }}.")];
+    let item = Item {
+        id: "t1".to_string(),
+        needs: Vec::new(),
+        prompt: "Item says {{input}}.".to_string(),
+    };
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        Some(&item),
+        Some("a dark mode")
+    ));
+}
+
+#[test]
+fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
+    let step = step_asking_for_input("Refine the idea.", "deliverables_from: [tickets]");
+    let deliverables = [previous("tickets", "Echo {{input}}.")];
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        None,
+        Some("a dark mode")
+    ));
+}
+
+#[test]
+fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
+    let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: []");
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
 }
