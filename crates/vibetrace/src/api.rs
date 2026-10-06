@@ -1751,9 +1751,6 @@ async fn launch_workflow(
     if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
         return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
     }
-    if let Some(message) = workflows::invalid_inputs(&steps, &body.inputs) {
-        return (StatusCode::BAD_REQUEST, message).into_response();
-    }
     let template_text = report
         .text
         .expect("a valid template was read from its file");
@@ -1775,6 +1772,9 @@ async fn launch_workflow(
         Ok(Err(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
         Err(response) => return *response,
     };
+    if let Some(message) = workflows::invalid_inputs(&steps, &body.inputs) {
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    }
 
     let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
     let launched = state
