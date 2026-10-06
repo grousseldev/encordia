@@ -8,7 +8,7 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { sessionKeys } from '../lib/api'
 import type { StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
-import { sessionDetail, workflowItemRow, workflowStepRow } from '../test-data'
+import { fieldValue, sessionDetail, twoAgentDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
 import { WorkflowStepPanel } from './WorkflowStepPanel'
 
@@ -615,32 +615,25 @@ describe('WorkflowStepPanel, Overview and Session tabs', () => {
 })
 
 describe('WorkflowStepPanel, Usage tab', () => {
-  /** Two agents: the figures are their sum. */
-  function usedBy(cost: number, input: number): SessionDetail {
-    const detail = sessionDetail({ total_cost: { kind: 'estimated', usd: cost } })
-    const main = detail.session.agents[0]
-    detail.session.agents = [
-      { ...main, usage: { input, output: 200, cache_read: 3_000, cache_write: 40 }, llm_calls: 3 },
-      {
-        ...main,
-        id: 'sub',
-        parent_id: 'main',
-        usage: { input: 500, output: 100, cache_read: 1_000, cache_write: 10 },
-        llm_calls: 2,
-      },
-    ]
-    return detail
+  /** The current sessions of items `t1` and `t2`, told apart by their cost. */
+  const itemSessions = {
+    'sess-1': twoAgentDetail({ cost: 0.1 }),
+    'sess-2': twoAgentDetail({ cost: 2, mainInput: 9_000 }),
   }
 
-  /** The Usage tab, with the session details the Archive would answer. */
+  /** The Usage tab, with the session details the Archive would answer
+   * (`null`: a session it does not hold yet). */
   function renderUsage(
     row: WorkflowStepRow,
-    details: Record<string, SessionDetail>,
+    details: Record<string, SessionDetail | null>,
     itemId: string | null = null,
   ) {
     const client = new QueryClient()
     for (const [sessionId, detail] of Object.entries(details)) {
-      client.setQueryData(sessionKeys.detail('omp', sessionId), { found: true, detail })
+      client.setQueryData(
+        sessionKeys.detail('omp', sessionId),
+        detail === null ? { found: false } : { found: true, detail },
+      )
     }
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
@@ -656,12 +649,6 @@ describe('WorkflowStepPanel, Usage tab', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-  }
-
-  function field(markup: string, label: string): string {
-    const match = new RegExp(`<dt[^>]*>${label}</dt><dd>([^<]*)</dd>`).exec(markup)
-    if (match === null) throw new Error(`no field ${label} in ${markup}`)
-    return match[1]
   }
 
   it('offers Overview, Session and Usage, in that order', () => {
@@ -681,15 +668,15 @@ describe('WorkflowStepPanel, Usage tab', () => {
       session: { source: 'omp', session_id: 's1' },
     })
 
-    const markup = renderUsage(row, { s1: usedBy(0.5, 1_000) })
+    const markup = renderUsage(row, { s1: twoAgentDetail() })
 
-    expect(field(markup, 'Cost')).toBe('~$0.5000')
-    expect(field(markup, 'Input tokens')).toBe('1.5k')
-    expect(field(markup, 'Output tokens')).toBe('300')
-    expect(field(markup, 'Cache read tokens')).toBe('4.0k')
-    expect(field(markup, 'Cache write tokens')).toBe('50')
-    expect(field(markup, 'LLM calls')).toBe('5')
-    expect(field(markup, 'Agents')).toBe('2')
+    expect(fieldValue(markup, 'Cost')).toBe('~$0.5000')
+    expect(fieldValue(markup, 'Input tokens')).toBe('1.5k')
+    expect(fieldValue(markup, 'Output tokens')).toBe('300')
+    expect(fieldValue(markup, 'Cache read tokens')).toBe('4.0k')
+    expect(fieldValue(markup, 'Cache write tokens')).toBe('50')
+    expect(fieldValue(markup, 'LLM calls')).toBe('5')
+    expect(fieldValue(markup, 'Agents')).toBe('2')
     // The Usage tab is the panel's content, not a collapsible section.
     expect(markup).not.toContain('<details')
   })
@@ -705,15 +692,13 @@ describe('WorkflowStepPanel, Usage tab', () => {
         workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 'sess-2' } }),
       ],
     })
-    const details = { 'sess-1': usedBy(0.1, 1_000), 'sess-2': usedBy(2, 9_000) }
 
-    expect(field(renderUsage(row, details, 't1'), 'Cost')).toBe('~$0.1000')
-    expect(field(renderUsage(row, details, 't2'), 'Cost')).toBe('~$2.0000')
-    expect(field(renderUsage(row, details, null), 'Cost')).toBe('~$2.0000')
+    expect(fieldValue(renderUsage(row, itemSessions, 't1'), 'Cost')).toBe('~$0.1000')
+    expect(fieldValue(renderUsage(row, itemSessions, 't2'), 'Cost')).toBe('~$2.0000')
+    expect(fieldValue(renderUsage(row, itemSessions, null), 'Cost')).toBe('~$2.0000')
   })
 
   describe('Elapsed', () => {
-    const sessions = { 'sess-1': usedBy(0.1, 1_000), 'sess-2': usedBy(2, 9_000) }
     /** A repeated step whose current item `t2` waits in its Terminal. */
     function waitingInTerminal(state: 'running' | 'exited'): WorkflowStepRow {
       return workflowStepRow({
@@ -734,14 +719,18 @@ describe('WorkflowStepPanel, Usage tab', () => {
     it('counts up to now while the step runs or its current item waits in a running Terminal', () => {
       const running = workflowStepRow({ status: 'running', session: { source: 'omp', session_id: 'sess-1' } })
 
-      expect(field(renderUsage(running, sessions), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
-      expect(field(renderUsage(waitingInTerminal('running'), sessions, 't2'), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
-      expect(field(renderUsage(waitingInTerminal('running'), sessions, null), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
+      expect(fieldValue(renderUsage(running, itemSessions), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
+      expect(fieldValue(renderUsage(waitingInTerminal('running'), itemSessions, 't2'), 'Elapsed')).toMatch(
+        /^\d+h\d{2}m$/,
+      )
+      expect(fieldValue(renderUsage(waitingInTerminal('running'), itemSessions, null), 'Elapsed')).toMatch(
+        /^\d+h\d{2}m$/,
+      )
     })
 
     it("shows the session's known duration for another item, or once the Terminal exited", () => {
-      expect(field(renderUsage(waitingInTerminal('running'), sessions, 't1'), 'Elapsed')).toBe('5m00s')
-      expect(field(renderUsage(waitingInTerminal('exited'), sessions, 't2'), 'Elapsed')).toBe('5m00s')
+      expect(fieldValue(renderUsage(waitingInTerminal('running'), itemSessions, 't1'), 'Elapsed')).toBe('7m30s')
+      expect(fieldValue(renderUsage(waitingInTerminal('exited'), itemSessions, 't2'), 'Elapsed')).toBe('7m30s')
     })
   })
 
@@ -755,16 +744,9 @@ describe('WorkflowStepPanel, Usage tab', () => {
   it('waits for a session the Archive does not hold yet', () => {
     const row = workflowStepRow({ status: 'running', session: { source: 'omp', session_id: 'gone' } })
 
-    const client = new QueryClient()
-    client.setQueryData(sessionKeys.detail('omp', 'gone'), { found: false })
-    const waiting = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <WorkflowStepPanel row={row} gate={gate} actions={actions} tab="usage" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    expect(waiting).toContain('Waiting for session…')
-    expect(waiting).not.toContain('<dl')
+    const markup = renderUsage(row, { gone: null })
+
+    expect(markup).toContain('Waiting for session…')
+    expect(markup).not.toContain('<dl')
   })
 })
