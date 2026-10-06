@@ -10,6 +10,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
+import { RepoBadge } from '../components/RepoBadge'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
@@ -121,6 +122,7 @@ export function ProjectPage() {
   return (
     <ProjectView
       detail={data.detail}
+      repo={id !== null && <RepoBadge projectId={id} />}
       onSetHidden={(hidden) => {
         if (id !== null) hide.mutate({ id, hidden })
       }}

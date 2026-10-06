@@ -82,17 +82,18 @@ async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   return response
 }
 
+/** A project's repository status; `projectId` is the numeric project id. */
 export const repoKeys = {
-  status: () => ['repo'] as const,
+  status: (projectId: number) => ['repo', projectId] as const,
 }
 
-/** `GET /api/repo`: the branch and sync status of the repository `serve`
- * runs in; `null` outside a git repository (`404`). */
-export async function fetchRepoStatus(): Promise<RepoStatus | null> {
-  const response = await apiFetch('/api/repo')
+/** `GET /api/projects/{id}/repo`: the branch and sync status of the
+ * project's repository; `null` when it is not a git repository (`404`). */
+export async function fetchRepoStatus(projectId: number): Promise<RepoStatus | null> {
+  const response = await apiFetch(`/api/projects/${projectId}/repo`)
   if (response.status === 404) return null
   if (!response.ok) {
-    throw new Error(`GET /api/repo failed: ${response.status}`)
+    throw new Error(`GET /api/projects/${projectId}/repo failed: ${response.status}`)
   }
   return (await response.json()) as RepoStatus
 }

@@ -154,7 +154,7 @@ pub fn router(state: AppState) -> Router {
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
             get(agent_timeline),
         )
-        .route("/api/repo", get(repo_status))
+        .route("/api/projects/{project_id}/repo", get(project_repo))
         .route("/api/events", get(events))
         .route("/api/terminals", get(list_terminals).post(open_terminal))
         .route(
@@ -591,15 +591,16 @@ async fn list_projects(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `GET /api/repo`: the branch and sync status of the repository `serve`
-/// was started from ([`crate::repo_status`]); `404` outside a repository.
-async fn repo_status() -> Response {
-    let status = run_blocking(|| {
-        let dir = std::env::current_dir()?;
-        Ok(crate::repo_status::read(&dir))
-    })
-    .await;
-    match status {
+/// `GET /api/projects/{project_id}/repo`: the branch and sync status of
+/// the project's repository, read from its root on disk at each request
+/// ([`crate::repo_status`]); `404` as [`read_project_root`], and when the
+/// root is gone or is not a git repository.
+async fn project_repo(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    let root = match read_project_root(&state, &project_id).await {
+        Ok(root) => root,
+        Err(response) => return *response,
+    };
+    match run_blocking(move || Ok(crate::repo_status::read(&PathBuf::from(root)))).await {
         Ok(Some(status)) => Json(status).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "not a git repository").into_response(),
         Err(response) => *response,
@@ -706,14 +707,10 @@ impl From<TemplateReport> for TemplateDetail {
     }
 }
 
-/// The templates of the project `project_id` names, read from its root on
-/// disk at each call ([`template::read_templates`]): empty when the root
-/// is gone or has none. `Err` is the response to send: `404` for "No
-/// project" (it has no repository) or an unknown or malformed id.
-async fn read_project_templates(
-    state: &AppState,
-    project_id: &str,
-) -> Result<Vec<TemplateReport>, Box<Response>> {
+/// The root of the project `project_id` names. `Err` is the response to
+/// send: `404` for "No project" (it has no repository) or an unknown or
+/// malformed id.
+async fn read_project_root(state: &AppState, project_id: &str) -> Result<String, Box<Response>> {
     let not_found = || Box::new((StatusCode::NOT_FOUND, "unknown project").into_response());
     let Some(archive::ProjectKey::Id(id)) = parse_project_key(project_id) else {
         return Err(not_found());
@@ -722,9 +719,18 @@ async fn read_project_templates(
         archive::ProjectReadOutcome::Found { project, .. } => project.root,
         archive::ProjectReadOutcome::NotFound => return Err(not_found()),
     };
-    let Some(root) = root else {
-        return Err(not_found());
-    };
+    root.ok_or_else(not_found)
+}
+
+/// The templates of the project `project_id` names, read from its root on
+/// disk at each call ([`template::read_templates`]): empty when the root
+/// is gone or has none. `Err` is the response to send: `404` for "No
+/// project" (it has no repository) or an unknown or malformed id.
+async fn read_project_templates(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Vec<TemplateReport>, Box<Response>> {
+    let root = read_project_root(state, project_id).await?;
     run_blocking(move || template::read_templates(&PathBuf::from(root))).await
 }
 
@@ -3264,6 +3270,30 @@ mod tests {
         let router = router(state_at(path, None));
         let id = project_id_of(&router, repo.to_str().unwrap()).await;
         (router, id, repo)
+    }
+
+    #[tokio::test]
+    async fn a_project_repo_is_its_branch_and_404_when_not_a_git_repository() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = templates_project(&temp, &path, &[]).await;
+
+        let (status, _) = request(&router, &format!("/api/projects/{id}/repo")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "trunk"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repo")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["branch"], "trunk");
+        assert_eq!(body["upstream"], Value::Null);
+        assert_eq!(body["dirty"], true);
+
+        let (status, _) = request(&router, "/api/projects/none/repo").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

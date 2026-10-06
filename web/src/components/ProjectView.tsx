@@ -5,7 +5,7 @@
 // close mutations belong to the page around it (`ProjectPage`). The "No project" pseudo-project has no directory, so
 // it has neither the button nor the sections.
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { SessionRow } from '../bindings/SessionRow'
@@ -50,6 +50,8 @@ export interface RunState {
 
 export interface ProjectViewProps {
   detail: ProjectDetail
+  /** Shown under the title: the project's branch and sync status. */
+  repo?: ReactNode
   /** Hides (`true`) or unhides (`false`) the project. */
   onSetHidden: (hidden: boolean) => void
   /** A hide or unhide is on its way. */
@@ -73,6 +75,7 @@ export interface ProjectViewProps {
 
 export function ProjectView({
   detail,
+  repo = null,
   onSetHidden,
   pending,
   error = null,
@@ -109,6 +112,7 @@ export function ProjectView({
               </span>
             )}
           </h1>
+          {repo}
           {project.root !== null && <p className="mt-1 text-neutral-500">{project.root}</p>}
         </div>
         {canHide && (

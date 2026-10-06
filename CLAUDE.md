@@ -66,7 +66,12 @@ milestones and their status: `docs/roadmap.md`.
   `GET /api/projects/{id}/templates/{name}` (`{name, description, steps,
   errors}`, `200` even when invalid; `404` for an unknown project, `none` or
   an unlisted name) read `.vibetrace/workflows/` from the project root at
-  each request (no cache, no Archive table, no SSE event). `serve` also
+  each request (no cache, no Archive table, no SSE event).
+  `GET /api/projects/{id}/repo` (`{branch, upstream, ahead, behind, dirty}`,
+  from `git status` run in the project's root at each request; `branch` is
+  null for a detached HEAD; `404` for an unknown project, `none` or a root
+  that is not a git repository) feeds the branch line under a project
+  page's title. `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
   `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, cwd}`:
   `201 {id}`; `400` for a bad name or a `cwd` that is neither the project's
