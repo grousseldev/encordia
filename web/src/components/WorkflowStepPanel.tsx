@@ -26,6 +26,7 @@ import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
+import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { MarkdownText } from './MarkdownText'
 import { SessionUsage } from './SessionUsagePanel'
@@ -33,16 +34,6 @@ import { StatusBadge } from './StatusBadge'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
 import { Timeline } from './Timeline'
-
-/** The tabs of the panel: what the run recorded, the session's thread, or
- * what the session used. */
-export type StepPanelTab = 'overview' | 'session' | 'usage'
-
-const STEP_PANEL_TABS: [StepPanelTab, string][] = [
-  ['overview', 'Overview'],
-  ['session', 'Session'],
-  ['usage', 'Usage'],
-]
 
 export interface WorkflowStepPanelProps {
   row: WorkflowStepRow

@@ -14,12 +14,13 @@ import { useNavigate } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { itemNodeId, workflowToGraph } from '../lib/graph'
 import { stepClickPath } from '../lib/stepActions'
+import type { StepPanelTab } from '../lib/stepPanelTab'
 import { useLastReply } from '../lib/useLastReply'
 import { useMainTimeline } from '../lib/useMainTimeline'
 import { useStepLayout } from '../lib/useStepLayout'
 import { FlowGraph } from './FlowGraph'
 import type { StepActionsProps } from './StepActions'
-import { type StepPanelTab, WorkflowStepPanel } from './WorkflowStepPanel'
+import { WorkflowStepPanel } from './WorkflowStepPanel'
 
 export interface WorkflowGraphViewProps {
   /** Changes when a different Workflow opens: it remounts (and re-fits) the graph. */

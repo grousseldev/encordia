@@ -6,10 +6,11 @@ import type { SessionDetail } from '../bindings/SessionDetail'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { sessionKeys } from '../lib/api'
+import type { StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { sessionDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
-import { type StepPanelTab, WorkflowStepPanel } from './WorkflowStepPanel'
+import { WorkflowStepPanel } from './WorkflowStepPanel'
 
 const gate = { pending: false, error: null, onApprove: () => {}, onRefuse: () => {} }
 const actions: StepActionsProps = {

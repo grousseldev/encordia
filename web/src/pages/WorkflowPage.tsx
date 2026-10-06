@@ -13,7 +13,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { WorkflowGraphView } from '../components/WorkflowGraphView'
-import type { StepPanelTab } from '../components/WorkflowStepPanel'
 import { WorkflowHeader } from '../components/WorkflowHeader'
 import {
   decideGate,
@@ -25,6 +24,7 @@ import {
   workflowKeys,
 } from '../lib/api'
 import { formatProject } from '../lib/format'
+import { type StepPanelTab, stepPanelTab } from '../lib/stepPanelTab'
 import { useStepActions } from '../lib/useStepActions'
 
 export function WorkflowPage() {
@@ -33,9 +33,7 @@ export function WorkflowPage() {
   const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
   const selectedItemId = searchParams.get('item')
-  const tabParam = searchParams.get('tab')
-  const selectedTab: StepPanelTab =
-    tabParam === 'session' || tabParam === 'usage' ? tabParam : 'overview'
+  const selectedTab = stepPanelTab(searchParams.get('tab'))
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
   const workflow = useQuery({
