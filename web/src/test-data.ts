@@ -110,23 +110,7 @@ export function workflowStepRow(
 ): WorkflowStepRow {
   const { step, ...row } = overrides
   return {
-    step: {
-      id: 'spec',
-      source: 'omp',
-      model: 'demo-model',
-      effort: 'high',
-      interactive: false,
-      gate: false,
-      skills: [],
-      needs: [],
-      for_each: null,
-      input: null,
-      prompt: 'Write the spec.',
-      deliverable: null,
-      permissions: 'default',
-      deliverables_from: [],
-      ...step,
-    },
+    step: templateStep({ id: 'spec', model: 'demo-model', prompt: 'Write the spec.', ...step }),
     status: 'pending',
     input: null,
     waiting_for: null,
