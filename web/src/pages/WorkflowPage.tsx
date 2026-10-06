@@ -3,8 +3,9 @@
 // each step's status and a side panel for the step `?step=<id>` selects (or
 // the item `?item=<item>` of a repeated step, spec #123), where a step
 // waiting for its gate is approved or refused and a step with a Terminal is
-// opened, reopened, taken over or ended (spec #109). The panel has two
-// tabs, Overview and Session (the session's thread, `?tab=session`). An
+// opened, reopened, taken over or ended (spec #109). The panel has three
+// tabs, Overview, Session (the session's thread, `?tab=session`) and Usage
+// (`?tab=usage`, spec #153). An
 // unknown or malformed id shows "workflow not found". Live:
 // `workflow-change` refetches it (`live.ts`).
 
@@ -32,7 +33,9 @@ export function WorkflowPage() {
   const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
   const selectedItemId = searchParams.get('item')
-  const selectedTab: StepPanelTab = searchParams.get('tab') === 'session' ? 'session' : 'overview'
+  const tabParam = searchParams.get('tab')
+  const selectedTab: StepPanelTab =
+    tabParam === 'session' || tabParam === 'usage' ? tabParam : 'overview'
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
   const workflow = useQuery({
@@ -88,7 +91,7 @@ export function WorkflowPage() {
     [setSearchParams, resetDecision, resetStepActions],
   )
   // The panel's tab outlives a click on another node: watching runs one
-  // after the other keeps the Session tab open. Overview is the default,
+  // after the other keeps the Session or Usage tab open. Overview is the default,
   // left out of the URL.
   const selectTab = useCallback(
     (tab: StepPanelTab) => {

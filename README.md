@@ -713,12 +713,16 @@ failure, deliverable and earlier sessions;
 the gate and the actions above only appear on the panel of the step's
 current item, since they act on it. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
-opens the panel. The panel has two tabs: **Overview** (everything above)
-and **Session**, the thread (Timeline) of the main agent of the step's or
+opens the panel. The panel has three tabs: **Overview** (everything above),
+**Session**, the thread (Timeline) of the main agent of the step's or
 item's current session, as its session page shows it, updated live while
 it runs, autonomous steps included, with a link to the full session page
-for its Agent graph and subagents (`?tab=session` keeps the tab open while
-you click from node to node). The project page's "Workflows" section lists the project's
+for its Agent graph and subagents, and **Usage**: what that session used so
+far, summed over its agents (cost, elapsed time, input, output, cache read and
+cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
+it, updated live; the elapsed time ticks while the step or item, or its
+Terminal, runs (`?tab=session` and `?tab=usage` keep the tab open while you
+click from node to node). The project page's "Workflows" section lists the project's
 Workflows, newest first (name, template, status, launch date); when there is
 none it invites you to run a template. A session that ran a step shows
 "Workflow <name> · step <id>" (and " · item <item>" for an item), a link to

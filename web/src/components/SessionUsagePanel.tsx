@@ -1,23 +1,27 @@
-// The Terminal control screen's "Usage" section: what the Terminal's current
-// session used so far, summed over its agents (cost, time elapsed, tokens,
-// LLM calls, agents). It reads the session detail query, which `live.ts`
-// refreshes on every `session-change` naming the session; while the
-// Terminal runs, the elapsed time also ticks every second.
+// What a session used so far, summed over its agents (cost, time elapsed,
+// tokens, LLM calls, agents): `SessionUsage`, which the Terminal control
+// screen's "Usage" section (`SessionUsagePanel`) and the Workflow step
+// panel's Usage tab (spec #153) both render. It reads the session detail
+// query, which `live.ts` refreshes on every `session-change` naming the
+// session; while `running`, the elapsed time also ticks every second.
 
 import { useEffect, useState } from 'react'
 import { formatCost, formatDuration, formatTokens } from '../lib/format'
 import { sessionUsage } from '../lib/sessionUsage'
 import { useSessionDetail } from '../lib/useSessionDetail'
 
-export interface SessionUsagePanelProps {
+export interface SessionUsageProps {
   source: string
   /** `null` until the Source's state file names a session. */
   sessionId: string | null
-  /** The Terminal's Source still runs: the elapsed time counts up to now. */
+  /** The session's Source still runs: the elapsed time counts up to now. */
   running: boolean
 }
 
-export function SessionUsagePanel({ source, sessionId, running }: SessionUsagePanelProps) {
+/** The Usage fields of a session, or what stands in for them while it loads,
+ * fails, or is not in the Archive yet. Shared by the Terminal's "Usage"
+ * section and the Workflow step panel's Usage tab. */
+export function SessionUsage({ source, sessionId, running }: SessionUsageProps) {
   const detail = useSessionDetail(source, sessionId ?? undefined)
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
@@ -26,34 +30,34 @@ export function SessionUsagePanel({ source, sessionId, running }: SessionUsagePa
     return () => clearInterval(timer)
   }, [running])
 
-  let body
   if (sessionId === null || detail.data?.found === false) {
-    body = <p className="mt-2 text-neutral-500">Waiting for session…</p>
-  } else if (detail.isError) {
-    body = <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
-  } else if (detail.isPending) {
-    body = <p className="mt-2 text-neutral-500">Loading…</p>
-  } else {
-    const used = sessionUsage(detail.data.detail.session)
-    const until = running ? now.toISOString() : used.endedAt
-    body = (
-      <dl className="mt-2">
-        <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
-        <Field label="Elapsed" value={formatDuration(used.startedAt, until)} />
-        <Field label="Input tokens" value={formatTokens(used.usage.input)} />
-        <Field label="Output tokens" value={formatTokens(used.usage.output)} />
-        <Field label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
-        <Field label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
-        <Field label="LLM calls" value={`${used.llmCalls}`} />
-        <Field label="Agents" value={`${used.agents}`} />
-      </dl>
-    )
+    return <p className="mt-2 text-neutral-500">Waiting for session…</p>
   }
+  if (detail.isError) {
+    return <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
+  }
+  if (detail.isPending) return <p className="mt-2 text-neutral-500">Loading…</p>
+  const used = sessionUsage(detail.data.detail.session)
+  const until = running ? now.toISOString() : used.endedAt
+  return (
+    <dl className="mt-2">
+      <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
+      <Field label="Elapsed" value={formatDuration(used.startedAt, until)} />
+      <Field label="Input tokens" value={formatTokens(used.usage.input)} />
+      <Field label="Output tokens" value={formatTokens(used.usage.output)} />
+      <Field label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
+      <Field label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
+      <Field label="LLM calls" value={`${used.llmCalls}`} />
+      <Field label="Agents" value={`${used.agents}`} />
+    </dl>
+  )
+}
 
+export function SessionUsagePanel(props: SessionUsageProps) {
   return (
     <details open className="shrink-0 border-b border-neutral-200 px-4 py-3 text-sm">
       <summary className="cursor-pointer font-medium">Usage</summary>
-      {body}
+      <SessionUsage {...props} />
     </details>
   )
 }
