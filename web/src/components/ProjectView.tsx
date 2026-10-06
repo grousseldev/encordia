@@ -13,6 +13,7 @@ import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { formatCost, formatProject, formatTimestamp } from '../lib/format'
+import { FolderIcon } from './icons'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
@@ -113,7 +114,12 @@ export function ProjectView({
             )}
           </h1>
           {repo}
-          {project.root !== null && <p className="mt-1 text-neutral-500">{project.root}</p>}
+          {project.root !== null && (
+            <p className="mt-1 flex items-center gap-1.5 text-neutral-500">
+              <FolderIcon />
+              {project.root}
+            </p>
+          )}
         </div>
         {canHide && (
           <button
