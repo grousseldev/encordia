@@ -9,7 +9,9 @@
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
-// live while it runs, autonomous or not. The prompt and the failure are
+// live while it runs, autonomous or not. The step's input (the text the user
+// gave at launch, shown on the step's and each of its items' panels), the
+// prompt and the failure are
 // text a Source or a model wrote: rendered as plain text (React escapes
 // it), never as HTML. The deliverable and the Timeline's Prompts and
 // Replies are rendered as Markdown, raw HTML in them shown as text.
@@ -185,6 +187,15 @@ function Overview({
           )}
         </Field>
       </div>
+      {row.input !== null && (
+        // The text the user gave at launch: shown in full, never rendered.
+        <>
+          <h3 className="mt-4 font-medium">Input</h3>
+          <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-neutral-50 p-2 font-mono text-xs">
+            {row.input}
+          </pre>
+        </>
+      )}
       {unit.prompt !== null && (
         <>
           <h3 className="mt-4 font-medium">Prompt</h3>

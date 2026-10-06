@@ -53,6 +53,23 @@ describe('WorkflowStepPanel', () => {
     expect(markup).toContain(new Date('2026-01-01T10:05:00Z').toLocaleString())
   })
 
+  it("shows the step's input in full, as plain text", () => {
+    const text = '# Idea\n\nRefine **this**\n\n- one\n- two <script>alert(1)</script>\n\n\n  indented'
+    const markup = render(workflowStepRow({ input: text }))
+
+    expect(markup).toContain('>Input<')
+    expect(markup).toContain(
+      '# Idea\n\nRefine **this**\n\n- one\n- two &lt;script&gt;alert(1)&lt;/script&gt;\n\n\n  indented',
+    )
+    expect(markup).not.toContain('<h1>')
+    expect(markup).not.toContain('<strong>this')
+    expect(markup).not.toContain('<script')
+  })
+
+  it('has no Input block for a step that asks for none', () => {
+    expect(render(workflowStepRow({ input: null }))).not.toContain('Input')
+  })
+
   it("links the step's session to its page", () => {
     const markup = render(
       workflowStepRow({ session: { source: 'claude-code', session_id: 'abc-123' } }),
@@ -426,6 +443,17 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     const markup = renderItem(takenOver, 't1')
     expect(markup).toContain('Failed before takeover: exit code 1')
     expect(markup).toContain('>taken over<')
+  })
+
+  it("shows its step's input in the item's panel", () => {
+    const markup = renderItem(repeated({ input: 'Refactor the <b>parser</b>.' }), 't3')
+
+    expect(markup).toContain('>Input<')
+    expect(markup).toContain('Refactor the &lt;b&gt;parser&lt;/b&gt;.')
+  })
+
+  it('has no Input block in the panel of an item whose step asks for none', () => {
+    expect(renderItem(repeated({ input: null }), 't3')).not.toContain('Input')
   })
 
   it('says an item has no session or deliverable yet', () => {
