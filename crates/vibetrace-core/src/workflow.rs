@@ -174,12 +174,12 @@ pub fn input_placeholders(text: &str) -> Vec<Range<usize>> {
 /// The length of what follows a `{{` up to the end of its `}}`, when it
 /// completes the `{{input}}` placeholder.
 fn placeholder_length(rest: &str) -> Option<usize> {
-    let blanks = |text: &str| text.trim_start_matches([' ', '\t']).len();
-    let after_open = &rest[rest.len() - blanks(rest)..];
-    let after_name = after_open.strip_prefix("input")?;
-    let closing = &after_name[after_name.len() - blanks(after_name)..];
-    closing.strip_prefix("}}")?;
-    Some(rest.len() - closing.len() + 2)
+    let after_close = rest
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("input")?
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("}}")?;
+    Some(rest.len() - after_close.len())
 }
 
 /// The step id rule, as error messages state it. Template names follow it
