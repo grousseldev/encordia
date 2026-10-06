@@ -7,7 +7,7 @@
 // whose items are frozen is drawn as one node per item (spec #123): the
 // click and the selection (`?step=` and `?item=`) then name an item, whose
 // Terminal is the step's when it is the current one. The panel's tab
-// (Overview, or the Session's thread) is the caller's too (`?tab=`).
+// (Overview, the Session's thread or its Usage) is the caller's too (`?tab=`).
 
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'

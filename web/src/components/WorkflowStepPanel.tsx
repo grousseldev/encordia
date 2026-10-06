@@ -1,4 +1,4 @@
-// The Workflow page's side panel (milestone 6, spec #97), in two tabs.
+// The Workflow page's side panel (milestone 6, spec #97), in three tabs.
 // Overview: what a run recorded for one step: its status, dates, session
 // link, failure reason and deliverable, for a step waiting for its gate the
 // gate to approve or refuse it, and the actions on its Terminal (milestone
@@ -9,7 +9,10 @@
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
-// live while it runs, autonomous or not. The step's input (the text the user
+// live while it runs, autonomous or not. Usage (spec #153): what that
+// session used so far (cost, elapsed time, tokens, LLM calls, agents), the
+// Terminal's Usage fields (`SessionUsage`), live; the elapsed time ticks
+// while the step or item, or its Terminal, runs. The step's input (the text the user
 // gave at launch, shown on the step's and each of its items' panels), the
 // prompt and the failure are
 // text a Source or a model wrote: rendered as plain text (React escapes
@@ -25,17 +28,20 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { MarkdownText } from './MarkdownText'
+import { SessionUsage } from './SessionUsagePanel'
 import { StatusBadge } from './StatusBadge'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
 import { Timeline } from './Timeline'
 
-/** The tabs of the panel: what the run recorded, or the session's thread. */
-export type StepPanelTab = 'overview' | 'session'
+/** The tabs of the panel: what the run recorded, the session's thread, or
+ * what the session used. */
+export type StepPanelTab = 'overview' | 'session' | 'usage'
 
 const STEP_PANEL_TABS: [StepPanelTab, string][] = [
   ['overview', 'Overview'],
   ['session', 'Session'],
+  ['usage', 'Usage'],
 ]
 
 export interface WorkflowStepPanelProps {
@@ -139,6 +145,13 @@ export function WorkflowStepPanel({
       </div>
       {tab === 'session' ? (
         <SessionTab session={unit.session} timeline={timeline} />
+      ) : tab === 'usage' ? (
+        <UsageTab
+          session={unit.session}
+          // The step's Terminal is its current item's: an item that is not
+          // the current one has none.
+          running={unit.status === 'running' || (unit.acting && row.terminal?.state === 'running')}
+        />
       ) : (
         <Overview row={row} unit={unit} gate={gate} actions={actions} />
       )}
@@ -276,6 +289,16 @@ function SessionTab({
         />
       )}
     </div>
+  )
+}
+
+/** The Usage tab: what the step's (or item's) current session used, summed
+ * over its agents. Live: `live.ts` refreshes the session on screen, and the
+ * elapsed time ticks while `running`. */
+function UsageTab({ session, running }: { session: WorkflowSession | null; running: boolean }) {
+  if (session === null) return <p className="mt-4 text-neutral-500">No session yet.</p>
+  return (
+    <SessionUsage source={session.source} sessionId={session.session_id} running={running} />
   )
 }
 

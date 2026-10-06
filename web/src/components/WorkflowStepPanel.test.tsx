@@ -1,8 +1,11 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
+import type { SessionDetail } from '../bindings/SessionDetail'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
+import { sessionKeys } from '../lib/api'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { sessionDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import type { StepActionsProps } from './StepActions'
@@ -607,5 +610,127 @@ describe('WorkflowStepPanel, Overview and Session tabs', () => {
 
     expect(markup).toContain('href="/sessions/omp/item-session"')
     expect(markup).toContain('Writing the failing test first.')
+  })
+})
+
+describe('WorkflowStepPanel, Usage tab', () => {
+  /** Two agents: the figures are their sum. */
+  function usedBy(cost: number, input: number): SessionDetail {
+    const detail = sessionDetail({ total_cost: { kind: 'estimated', usd: cost } })
+    const main = detail.session.agents[0]
+    detail.session.agents = [
+      { ...main, usage: { input, output: 200, cache_read: 3_000, cache_write: 40 }, llm_calls: 3 },
+      {
+        ...main,
+        id: 'sub',
+        parent_id: 'main',
+        usage: { input: 500, output: 100, cache_read: 1_000, cache_write: 10 },
+        llm_calls: 2,
+      },
+    ]
+    return detail
+  }
+
+  /** The Usage tab, with the session details the Archive would answer. */
+  function renderUsage(
+    row: WorkflowStepRow,
+    details: Record<string, SessionDetail>,
+    itemId: string | null = null,
+  ) {
+    const client = new QueryClient()
+    for (const [sessionId, detail] of Object.entries(details)) {
+      client.setQueryData(sessionKeys.detail('omp', sessionId), { found: true, detail })
+    }
+    return renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel
+            row={row}
+            itemId={itemId}
+            gate={gate}
+            actions={actions}
+            tab="usage"
+            onSelectTab={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  function field(markup: string, label: string): string {
+    const match = new RegExp(`<dt[^>]*>${label}</dt><dd>([^<]*)</dd>`).exec(markup)
+    if (match === null) throw new Error(`no field ${label} in ${markup}`)
+    return match[1]
+  }
+
+  it('offers Overview, Session and Usage, in that order', () => {
+    const markup = renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel row={workflowStepRow()} gate={gate} actions={actions} />
+      </MemoryRouter>,
+    )
+
+    const labels = [...markup.matchAll(/role="tab"[^>]*>([^<]+)</g)].map((match) => match[1])
+    expect(labels).toEqual(['Overview', 'Session', 'Usage'])
+  })
+
+  it("shows the step's cost and tokens, summed over its agents", () => {
+    const row = workflowStepRow({
+      status: 'done',
+      session: { source: 'omp', session_id: 's1' },
+    })
+
+    const markup = renderUsage(row, { s1: usedBy(0.5, 1_000) })
+
+    expect(field(markup, 'Cost')).toBe('~$0.5000')
+    expect(field(markup, 'Input tokens')).toBe('1.5k')
+    expect(field(markup, 'Output tokens')).toBe('300')
+    expect(field(markup, 'Cache read tokens')).toBe('4.0k')
+    expect(field(markup, 'Cache write tokens')).toBe('50')
+    expect(field(markup, 'LLM calls')).toBe('5')
+    expect(field(markup, 'Agents')).toBe('2')
+    // The Usage tab is the panel's content, not a collapsible section.
+    expect(markup).not.toContain('<details')
+  })
+
+  it("shows the displayed item's session of a repeated step, the current item's without one", () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      status: 'running',
+      current_item: 't2',
+      session: { source: 'omp', session_id: 'sess-2' },
+      items: [
+        workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 'sess-1' } }),
+        workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 'sess-2' } }),
+      ],
+    })
+    const details = { 'sess-1': usedBy(0.1, 1_000), 'sess-2': usedBy(2, 9_000) }
+
+    expect(field(renderUsage(row, details, 't1'), 'Cost')).toBe('~$0.1000')
+    expect(field(renderUsage(row, details, 't2'), 'Cost')).toBe('~$2.0000')
+    expect(field(renderUsage(row, details, null), 'Cost')).toBe('~$2.0000')
+  })
+
+  it('says a step with no session has none yet', () => {
+    const markup = renderUsage(workflowStepRow({ status: 'pending', session: null }), {})
+
+    expect(markup).toContain('No session yet.')
+    expect(markup).not.toContain('<dl')
+  })
+
+  it('waits for a session the Archive does not hold yet', () => {
+    const row = workflowStepRow({ status: 'running', session: { source: 'omp', session_id: 'gone' } })
+
+    const client = new QueryClient()
+    client.setQueryData(sessionKeys.detail('omp', 'gone'), { found: false })
+    const waiting = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel row={row} gate={gate} actions={actions} tab="usage" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(waiting).toContain('Waiting for session…')
+    expect(waiting).not.toContain('<dl')
   })
 })
