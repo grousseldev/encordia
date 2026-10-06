@@ -663,10 +663,6 @@ struct ActiveWorkflow {
     skill_paths: HashMap<String, Vec<String>>,
     /// The text the user gave each step that declares an `input`, frozen
     /// with the Workflow, by step id.
-    #[expect(
-        dead_code,
-        reason = "read by unit_prompt once the engine uses it (#145)"
-    )]
     inputs: HashMap<String, String>,
     cwd: PathBuf,
     steps: Vec<Step>,
@@ -1169,7 +1165,8 @@ impl Manager {
             })
             .collect();
         let upstream = active.is_upstream(&step.id);
-        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item, None);
+        let input = active.inputs.get(&step.id).map(String::as_str);
+        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item, input);
         Some((step, active.cwd.clone(), prompt))
     }
 

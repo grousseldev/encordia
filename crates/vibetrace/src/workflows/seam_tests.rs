@@ -7728,3 +7728,392 @@ async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_sta
     let (status, body) = setup.stop(id).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
+
+// --- Step input (ticket #145, spec #141): the frozen text reaches every
+// prompt a session gets.
+
+/// What a user typed for a step: several lines, a list, a trailing space.
+const IDEA: &str = "Add a dark mode\n\n- tables too\n  - and charts ";
+
+/// The prompt a fake Source echoed in its Reply: everything after
+/// `prompt:`.
+fn echoed_prompt(reply: &str) -> &str {
+    reply
+        .split_once("\nprompt:\n")
+        .unwrap_or_else(|| panic!("no prompt in {reply:?}"))
+        .1
+}
+
+impl Setup {
+    /// Writes the template `flow` made of `steps` and launches it with
+    /// `inputs` (an object from step id to text).
+    async fn run_with_inputs(&self, steps: &[String], inputs: Value) -> i64 {
+        self.write_template("flow", &template_of(steps));
+        self.launch_ok(json!({ "inputs": inputs })).await
+    }
+}
+
+#[tokio::test]
+async fn an_autonomous_step_gets_its_text_in_an_input_section_or_in_place_of_its_placeholder_and_a_step_without_input_gets_neither()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run_with_inputs(
+                &[
+                    step_with("asks", source, "Plan it.", "input: The idea"),
+                    step_with(
+                        "placed",
+                        source,
+                        "Plan {{input}} now, then {{ input }} again.",
+                        "input: The idea",
+                    ),
+                    step_with("plain", source, "Plan nothing.", ""),
+                ],
+                json!({ "asks": IDEA, "placed": "the {{input}} text" }),
+            )
+            .await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        // Not placed: an `## Input` section with the text verbatim, after
+        // the deliverable note.
+        let asks = deliverable(&detail, "asks");
+        assert!(
+            echoed_prompt(&asks).starts_with("Plan it.\n\n"),
+            "{source}: {asks}"
+        );
+        assert!(
+            asks.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
+            "{source}: {asks}"
+        );
+        // Placed: every placeholder replaced in one pass (the text is not
+        // scanned again), and no `## Input` section.
+        let placed = deliverable(&detail, "placed");
+        assert!(
+            echoed_prompt(&placed)
+                .starts_with("Plan the {{input}} text now, then the {{input}} text again.\n\n"),
+            "{source}: {placed}"
+        );
+        assert!(!placed.contains("## Input"), "{source}: {placed}");
+        // No input: exactly the prompt it got before.
+        let plain = deliverable(&detail, "plain");
+        assert!(!plain.contains("## Input"), "{source}: {plain}");
+        assert_eq!(
+            echoed_prompt(&plain),
+            "Plan nothing.\n\nThe final message of this session is its deliverable, handed to the steps that come next.\nend",
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_later_step_gets_its_own_text_before_the_deliverables_of_its_needs() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run_with_inputs(
+            &[
+                step_with("first", "omp", "Write.", ""),
+                step_with("second", "omp", "Split.", "needs: [first]\ninput: Audience"),
+            ],
+            json!({ "second": "Maintainers" }),
+        )
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    let second = deliverable(&detail, "second");
+    assert!(
+        second.contains(
+            "\n\n## Input\n\nMaintainers\n\n## Deliverables of previous steps\n\n### first\n\n"
+        ),
+        "{second}"
+    );
+    // The first step's own prompt is not touched by the second one's text.
+    assert!(!deliverable(&detail, "first").contains("Maintainers"));
+}
+
+#[tokio::test]
+async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_its_text() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run_with_inputs(
+                &[
+                    tui_step("talk", source, "Talk it over.", "input: The idea"),
+                    tui_step(
+                        "placed",
+                        source,
+                        "Talk about {{input}}.",
+                        "needs: [talk]\ninput: The idea",
+                    ),
+                ],
+                json!({ "talk": IDEA, "placed": "dark mode" }),
+            )
+            .await;
+
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let replies = setup.replies(source, &session_id(&detail, "talk"), 1).await;
+        let reply = replies.last().unwrap();
+
+        assert!(
+            reply.contains("prompt:\nTalk it over.\n\n"),
+            "{source}: {reply}"
+        );
+        assert!(
+            reply.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
+            "{source}: {reply}"
+        );
+        let terminal = terminal_id(&detail, "talk");
+        setup
+            .say_and_end_step(id, "talk", &terminal, "the talk")
+            .await;
+
+        let next = setup.waiting_with_terminal(id, "placed").await;
+        let replies = setup.replies(source, &session_id(&next, "placed"), 1).await;
+        let reply = replies.last().unwrap();
+        assert!(
+            echoed_prompt(reply).starts_with("Talk about dark mode.\n\n"),
+            "{source}: {reply}"
+        );
+        assert!(!reply.contains("## Input"), "{source}: {reply}");
+    }
+}
+
+impl Setup {
+    /// Types `text` as a Reply into Terminal `terminal_id`, waits until the
+    /// Source wrote it and ends step `step` with "Step done".
+    async fn say_and_end_step(&self, id: i64, step: &str, terminal_id: &str, text: &str) {
+        self.type_line(terminal_id, &format!("reply {text}"));
+        self.session_file_holds(text).await;
+        let (status, body) = self.done(id, step).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn every_item_of_a_repeated_step_gets_the_steps_text_before_the_deliverables_and_its_own_section()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run_with_inputs(
+            &[
+                step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+                step_with(
+                    "implement",
+                    "omp",
+                    "do implement",
+                    "for_each: tickets\ninput: The branch",
+                ),
+            ],
+            json!({ "implement": "Work on feat/dark" }),
+        )
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    for item in ["t1", "t2"] {
+        let text = item_row(&detail, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains(
+                "\n\n## Input\n\nWork on feat/dark\n\n## Deliverables of previous steps\n\n### tickets\n\n"
+            ),
+            "{item}: {text}"
+        );
+        assert!(
+            text.ends_with(&format!("\n\n## Item {item}\n\ndo {item}\nend")),
+            "{item}: {text}"
+        );
+        assert_eq!(text.matches("## Input").count(), 1, "{item}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_items_terminal_opens_on_a_prompt_that_holds_the_steps_text() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+        let marker = setup.reply_marker("items", &block);
+        let id = setup
+            .run_with_inputs(
+                &[
+                    step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+                    tui_step(
+                        "implement",
+                        source,
+                        "do implement",
+                        "for_each: tickets\ninput: The branch",
+                    ),
+                ],
+                json!({ "implement": "Work on feat/dark" }),
+            )
+            .await;
+
+        for item in ["t1", "t2"] {
+            let detail = setup.waiting_on_item(id, item).await;
+            let replies = setup
+                .replies(source, &session_id(&detail, "implement"), 1)
+                .await;
+            let reply = replies.last().unwrap();
+            assert!(
+                reply.contains(
+                    "\n\n## Input\n\nWork on feat/dark\n\n## Deliverables of previous steps"
+                ),
+                "{source} {item}: {reply}"
+            );
+            assert!(
+                reply.ends_with(&format!("\n\n## Item {item}\n\ndo {item}\nend")),
+                "{source} {item}: {reply}"
+            );
+            let terminal = terminal_id(&detail, "implement");
+            setup
+                .say_and_end(id, &terminal, &format!("the work of {item}"))
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_retry_runs_the_step_again_on_the_prompt_it_first_got_text_included() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let (marker, release) = setup.fail_until("draft");
+        let id = setup
+            .run_with_inputs(
+                &[step_with(
+                    "draft",
+                    source,
+                    &format!("{marker} FAKE_SLEEP Write."),
+                    "input: The idea",
+                )],
+                json!({ "draft": IDEA }),
+            )
+            .await;
+        let failed = setup.finished(id).await;
+        assert_eq!(failed["status"], "failed", "{source}: {failed:#}");
+        let first = setup
+            .replies(source, &session_id(&failed, "draft"), 1)
+            .await;
+        std::fs::write(&release, "").unwrap();
+
+        let (status, body) = setup.retry(id, "draft").await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+        let again = deliverable(&done, "draft");
+        assert!(
+            again.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
+            "{source}: {again}"
+        );
+        assert_eq!(
+            echoed_prompt(&again),
+            echoed_prompt(first.last().unwrap()),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_included() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let (marker, release) = setup.wait_until("work");
+        let id = setup
+            .run_with_inputs(
+                &[step_with(
+                    "work",
+                    source,
+                    &format!("{marker} Do it."),
+                    "input: The idea",
+                )],
+                json!({ "work": IDEA }),
+            )
+            .await;
+        setup.hanging(1).await;
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        std::fs::write(&release, "").unwrap();
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let done = setup.finished(id).await;
+        assert_eq!(done["status"], "done", "{source}: {done:#}");
+        let again = deliverable(&done, "work");
+        assert!(
+            again.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
+            "{source}: {again}"
+        );
+        assert_eq!(
+            echoed_prompt(&again),
+            format!(
+                "{marker} Do it.\n\nThe final message of this session is its deliverable, handed to the steps that come next.\n\n## Input\n\n{IDEA}\nend"
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_the_text_the_archive_kept()
+ {
+    use vibetrace_core::execution::StepStatus;
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project_id| {
+        let steps = [tui_step("talk", "omp", "Talk it over.", "input: The idea")];
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        id = archive::create_workflow(
+            conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "flow".to_string(),
+                template_text: template_of(&steps),
+                name: "left behind".to_string(),
+                cwd: "/tmp".to_string(),
+                steps: vec![archive::NewWorkflowStep {
+                    step_id: "talk".to_string(),
+                    source: "omp".to_string(),
+                    input: Some("Add a dark mode".to_string()),
+                }],
+            },
+            now,
+        )
+        .unwrap();
+        archive::update_workflow_step(
+            conn,
+            &archive::StepUpdate {
+                workflow_id: id,
+                step_id: "talk".to_string(),
+                status: StepStatus::Waiting,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: None,
+                freeze: Vec::new(),
+            },
+            now,
+        )
+        .unwrap();
+    })
+    .await;
+    setup.stopped(id).await;
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The Terminal's Source wrote its session on the built prompt, which
+    // holds the text reloaded from the Archive.
+    setup
+        .session_file_holds("## Input\\n\\nAdd a dark mode")
+        .await;
+}
