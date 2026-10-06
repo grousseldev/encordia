@@ -7,7 +7,14 @@ import type { StepSource } from "./StepSource";
  * One stage of a template, defaults applied. Serialized as the API's
  * `Step`.
  */
-export type Step = { id: string, source: StepSource, model: string, effort: Effort, interactive: boolean, gate: boolean, skills: Array<string>, needs: Array<string>, for_each: string | null, input: string | null, prompt: string, deliverable: string | null, permissions: Permissions, 
+export type Step = { id: string, source: StepSource, model: string, effort: Effort, interactive: boolean, gate: boolean, skills: Array<string>, needs: Array<string>, for_each: string | null, 
+/**
+ * The question the user answers at launch (ADR 0011), `null` when the
+ * step asks for none. The text the user gives is the step row's
+ * `input`; it reaches the prompt in place of `{{input}}` or in its own
+ * `## Input` section.
+ */
+input: string | null, prompt: string, deliverable: string | null, permissions: Permissions, 
 /**
  * The steps whose deliverables this step receives: the listed ones,
  * or the direct `needs` when the template says nothing.

@@ -41,8 +41,10 @@ pub struct Step {
     pub skills: Vec<String>,
     pub needs: Vec<String>,
     pub for_each: Option<String>,
-    // The question asked at launch (ADR 0011); the text answering it reaches
-    // the prompt through `input_placeholders` or its own section.
+    /// The question the user answers at launch (ADR 0011), `null` when the
+    /// step asks for none. The text the user gives is the step row's
+    /// `input`; it reaches the prompt in place of `{{input}}` or in its own
+    /// `## Input` section.
     pub input: Option<String>,
     pub prompt: String,
     pub deliverable: Option<String>,
