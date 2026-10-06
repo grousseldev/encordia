@@ -1,5 +1,6 @@
 // Hand-written API rows for the component tests: a complete row with
-// neutral values, overridden field by field.
+// neutral values, overridden field by field; and the markup readers several
+// tests share.
 
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { SessionDetail } from './bindings/SessionDetail'
@@ -200,4 +201,31 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     total_cost: { kind: 'recorded', usd: 0.25 },
     ...overrides,
   }
+}
+
+/** A session detail with a main agent and a subagent that ends after it
+ * (10:00 to 10:07:30): its Usage fields are their sum. */
+export function twoAgentDetail({ cost = 0.5, mainInput = 1_000 } = {}): SessionDetail {
+  const detail = sessionDetail({ total_cost: { kind: 'estimated', usd: cost } })
+  const main = detail.session.agents[0]
+  detail.session.agents = [
+    { ...main, usage: { input: mainInput, output: 200, cache_read: 3_000, cache_write: 40 }, llm_calls: 3 },
+    {
+      ...main,
+      id: 'sub',
+      parent_id: 'main',
+      started_at: '2026-01-01T10:01:00Z',
+      ended_at: '2026-01-01T10:07:30Z',
+      usage: { input: 500, output: 100, cache_read: 1_000, cache_write: 10 },
+      llm_calls: 2,
+    },
+  ]
+  return detail
+}
+
+/** The value a `<dl>` in `markup` shows next to `label`. */
+export function fieldValue(markup: string, label: string): string {
+  const match = new RegExp(`<dt[^>]*>${label}</dt><dd>([^<]*)</dd>`).exec(markup)
+  if (match === null) throw new Error(`no field ${label} in ${markup}`)
+  return match[1]
 }
