@@ -949,11 +949,19 @@ fn without_a_marked_reply_there_is_no_deliverable() {
 
 #[test]
 fn a_tag_counts_only_alone_on_its_line_spaces_and_tabs_ignored() {
-    let replies = replies(&["  <deliverable>\t\nThe plan.\n\t</deliverable>  "]);
-    assert_eq!(deliverable(&replies), Some("The plan.".to_string()));
+    let spaced = replies(&["  <deliverable>\t\nThe plan.\n\t</deliverable>  "]);
+    assert_eq!(deliverable(&spaced), Some("The plan.".to_string()));
 
     let inline = replies_of_inline();
     assert_eq!(deliverable(&inline), None);
+
+    // Only spaces and tabs are ignored: a non-breaking space or another
+    // blank is part of the line, so the tag is not alone on it.
+    let other_blanks = replies(&[
+        "\u{a0}<deliverable>\nThe plan.\n</deliverable>",
+        "<deliverable>\nThe plan.\n</deliverable>\u{3000}",
+    ]);
+    assert_eq!(deliverable(&other_blanks), None);
 }
 
 fn replies_of_inline() -> Vec<String> {
