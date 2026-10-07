@@ -2147,7 +2147,9 @@ impl Manager {
         let outcome = archive::open_read_only(&self.db_path)
             .and_then(|conn| archive::read_session(&conn, adapter, session_id));
         match outcome {
-            Ok(SessionReadOutcome::Found(session)) => marked_count(&replies(&session)),
+            Ok(SessionReadOutcome::Found(session)) => {
+                execution::marked_reply_count(&replies(&session))
+            }
             _ => 0,
         }
     }
@@ -2839,7 +2841,7 @@ fn read_deliverable(
             .map_err(|err| ReadFailure::Archive(format!("cannot read the session: {err:#}")))?;
         if let SessionReadOutcome::Found(session) = outcome {
             let replies = replies(&session);
-            let marked = marked_count(&replies);
+            let marked = execution::marked_reply_count(&replies);
             return match execution::deliverable(&replies) {
                 Some(text) if marked > marked_before => Ok(Deliverable { text, marked }),
                 _ if marked_before == 0 => Err(ReadFailure::NoMarkedReply),
@@ -2867,15 +2869,6 @@ fn ask_writer<T>(
     answer
         .recv()
         .map_err(|_| anyhow!("the writer thread dropped the request"))?
-}
-
-/// How many of `replies` are Marked replies: a deliverable is extracted
-/// from them ([`execution::marked_deliverable`]).
-fn marked_count(replies: &[String]) -> usize {
-    replies
-        .iter()
-        .filter(|reply| execution::marked_deliverable(reply).is_some())
-        .count()
 }
 
 /// The non-blank Replies of the session's main agent, in order: what the

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
     StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, deliverable, item_order, marked_deliverable, next_item, repeated_deliverable,
+    can_take_over, deliverable, item_order, marked_reply_count, next_item, repeated_deliverable,
     repeated_step_status, resume_action, retry_refusal, startable_steps, takeover_refusal,
     waiting_for, workflow_status,
 };
@@ -1049,16 +1049,13 @@ fn a_newer_marked_reply_replaces_an_older_one() {
 }
 
 #[test]
-fn marked_deliverable_extracts_one_reply_so_that_marked_replies_can_be_counted() {
+fn only_replies_a_deliverable_is_extracted_from_count_as_marked() {
     let replies = replies(&[
         "<deliverable>\nA.\n</deliverable>",
         "chatter",
         "<deliverable>\nunclosed",
+        "<deliverable>\n  \n</deliverable>",
         "<deliverable>\nB.\n</deliverable>",
     ]);
-    let marked = replies
-        .iter()
-        .filter(|reply| marked_deliverable(reply).is_some())
-        .count();
-    assert_eq!(marked, 2);
+    assert_eq!(marked_reply_count(&replies), 2);
 }
