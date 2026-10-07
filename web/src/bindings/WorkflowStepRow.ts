@@ -17,16 +17,17 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * engine opens one; `can_retry` is the pure rule of
  * [`execution::can_retry`].
  *
- * For a step that repeats over another (spec #123), `status` is derived
- * from its items and `deliverable` is their concatenation once all are
- * done; `items` is `null` until they are frozen, then every item in run
- * order; `current_item` is the one running, waiting, failed or stopped;
- * and `waiting_for`, `can_take_over`, `session`, `failure`,
- * `taken_over_at` and `terminal` are those of the current item (`null` or
- * `false` without one). `earlier_sessions` are the sessions the step ran
- * before its current one. `input` is the text the user gave the step at
- * launch, frozen with the Workflow (`null` for a step that declares no
- * `input`): the one the step's own `Step.input` question asked for. Items
- * do not repeat it.
+ * A step that repeats over another (spec #123) has no session, Terminal or
+ * action of its own, only its items do (`items` is `null` until they are
+ * frozen, then every item in run order): its `waiting_for`, `session`,
+ * `taken_over_at` and `terminal` are `null`, `can_take_over` and `can_retry`
+ * `false` and `earlier_sessions` empty (the items carry theirs; its own
+ * `failure` is only set when its items could not be frozen). Its `status`
+ * is derived from its items
+ * ([`execution::repeated_step_status`]) and its `deliverable` is their
+ * concatenation once all are done. `input` is the text the user gave the
+ * step at launch, frozen with the Workflow (`null` for a step that
+ * declares no `input`): the one the step's own `Step.input` question asked
+ * for. Items do not repeat it.
  */
-export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, current_item: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };
+export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, earlier_sessions: Array<WorkflowEarlierSession>, };

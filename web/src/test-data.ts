@@ -125,7 +125,6 @@ export function workflowStepRow(
     taken_over_at: null,
     terminal: null,
     items: null,
-    current_item: null,
     earlier_sessions: [],
     ...row,
   }

@@ -186,38 +186,48 @@ milestones and their status: `docs/roadmap.md`.
   permissions, skills, in the Workflow's directory) with its prompt, the
   deliverables of its `deliverables_from` (never the other items') and a
   last `## Item <id>` section holding the item's prompt. A failed item
-  fails the step and leaves the others `pending`; when every item is done
+  does not stop its step (ADR 0013, which amends ADR 0010 on this point):
+  the items that do not need it go on, one at a time, and the items that
+  need it stay `pending`; the repeated step is `failed` once nothing else
+  can start. The pure rules are `execution::ready_items` (the `pending`
+  items whose needs are all `done`, in run order; one at a time: none while
+  an item runs, waits or is stopped, a failed one not counting as active,
+  else only the first) and `execution::repeated_step_status` (`waiting` if
+  any item waits, else `running` if any runs or a `pending` one has its
+  needs done, else `stopped` if any is stopped, else `failed` if any
+  failed, else `done` if all are, else `pending`). When every item is done
   the step is `done` and its deliverable is each item's, in run order, under
   a `#### <item id>` heading, which the steps after it receive. A gated
   repeated step asks one gate per item (a refusal resumes that item's
   session); an interactive one opens one step Terminal per item (its link
   carries the item id), the next one opening when "Step done" ends the
-  current. Approve, Refuse, Step done, Reopen terminal and Take over act on
-  the step's current item (the one running, waiting, failed or stopped;
-  `404` stays for an unknown step, the item's state decides the `409`s); a
-  failed item taken over, then ended with "Step done", lets the remaining
-  items run on their own. `WorkflowStepRow` gains `can_retry` (the pure
-  rule `execution::can_retry`), `earlier_sessions` (`[{session: {source,
-  session_id}, started_at, replaced_at, replaced_by: "retry" | "resume",
-  failure}]`, oldest first), `current_item` and `items` (`null` for a step
-  that does not repeat and until its items are frozen, else every item in
-  run order: `{id, needs, prompt, status, session, deliverable, failure,
-  started_at, ended_at, taken_over_at, earlier_sessions}`). For a repeated
-  step `status` is derived from its items (`pending` until one starts,
-  `done` when all are, else its current item's); `waiting_for`,
-  `can_take_over`, `session`, `failure`, `taken_over_at` and `terminal` are
-  those of its current item (`null`/`false` without one); `deliverable` is
-  the concatenation once the step is `done`, else `null`.
+  current. A repeated step has no current item and no action of its own:
+  the step routes (`approve`, `refuse`, `done`, `reopen`, `takeover`,
+  `retry`) answer `409` `step "<id>" repeats: act on one of its items`
+  (after the `404` for an unknown Workflow or step); its items' routes
+  below decide the `409`s by the item's own state. A failed item taken
+  over, then ended with "Step done", lets the items that needed it run.
+  `WorkflowStepRow` gains `can_retry` (the pure rule `execution::can_retry`),
+  `earlier_sessions` (`[{session: {source, session_id}, started_at,
+  replaced_at, replaced_by: "retry" | "resume", failure}]`, oldest first)
+  and `items` (`null` for a step that does not repeat and until its items
+  are frozen, else every item in run order: `{id, needs, prompt, status,
+  session, deliverable, failure, started_at, ended_at, taken_over_at,
+  earlier_sessions}`); there is no `current_item`. For a repeated step
+  `status` is the derived one above and `deliverable` the concatenation
+  once the step is `done`, else `null`; `waiting_for`, `session`,
+  `taken_over_at` and `terminal` are `null`, `can_take_over` and
+  `can_retry` `false` and `earlier_sessions` `[]` (they live on the items;
+  `failure` is only set when the items could not be frozen).
   Actions can name an item (ticket #163, spec #138): `POST
   /api/workflows/{id}/steps/{step_id}/items/{item_id}/{approve|refuse|done|
   reopen|takeover|retry}` answer the same codes and bodies as the step
-  routes, decided by that item's own status, takeover and session instead
-  of the step's current item; `404` for an unknown Workflow, step or item,
-  or a step whose items are not frozen yet. Each item row carries
-  `waiting_for`, `can_take_over` (`execution::can_take_over`), `can_retry`
-  (`execution::can_retry`) and `terminal` (`{id, state} | null`), computed
-  for the item, next to its `session`, `failure`, `taken_over_at` and
-  `earlier_sessions`. The step routes and `current_item` stay.
+  routes, decided by that item's own status, takeover and session; `404`
+  for an unknown Workflow, step or item, or a step whose items are not
+  frozen yet. Each item row carries `waiting_for`, `can_take_over`
+  (`execution::can_take_over`), `can_retry` (`execution::can_retry`) and
+  `terminal` (`{id, state} | null`), computed for the item, next to its
+  `session`, `failure`, `taken_over_at` and `earlier_sessions`.
   `POST /api/workflows/{id}/steps/{step_id}/retry` runs a `failed` step
   again (an interactive one whose Terminal could not start included; for a
   repeated step, its failed item, the done items kept) in a new session
@@ -241,8 +251,8 @@ milestones and their status: `docs/roadmap.md`.
   not index or a skill that is gone, for the steps that are neither `done`
   nor `failed`; `404` for an unknown Workflow; `500` when the Archive cannot
   be read or written. The checks change nothing; then, in one write, the
-  stop reason and end date are cleared and each `stopped` step (for a
-  repeated step, its current item, the done items kept) follows
+  stop reason and end date are cleared and each `stopped` step or item (for
+  a repeated step, the stopped items, the done items kept) follows
   `vibetrace_core::execution::resume_action`: a step that waited for its
   gate waits for it again with its deliverable; a step whose process the
   stop killed (or a stop recorded before schema v6, which has no

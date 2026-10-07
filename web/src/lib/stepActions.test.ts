@@ -47,7 +47,6 @@ describe('stepClickPath, an item of a repeated step', () => {
   it("never takes the repeated step's own row for an item's Terminal", () => {
     const row = repeated([workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2' })], {
       terminal: running,
-      current_item: 't2',
     })
 
     expect(stepClickPath(row, 't1')).toBeNull()

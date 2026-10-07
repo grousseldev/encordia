@@ -59,7 +59,8 @@
 //! when its needed steps are done and runs its items one at a time, in
 //! [`execution::item_order`], each exactly like a step (a [`Unit`] is a
 //! step or an item): its row is written with its derived status in the same
-//! write as each item, a failed item fails the step, and when every item is
+//! write as each item, a failed item leaves the items that do not need it
+//! to go on, and when every item is
 //! done the step is `done` with the concatenation of their deliverables.
 //!
 //! The status of a Workflow is never stored: [`view`] derives it with the
@@ -473,7 +474,7 @@ impl Workflows {
     }
 
     /// Approves the deliverable of the `waiting` step `step_id` (item
-    /// `item_id` of a repeated step, the current item without one): it is
+    /// `item_id` of a repeated step, required for one): it is
     /// `done` and what needs it starts.
     pub async fn approve(
         &self,
@@ -661,8 +662,8 @@ fn manager_gone() -> anyhow::Error {
 }
 
 /// What runs one session: a step that does not repeat (`item_id` `None`),
-/// or one item of a repeated step (spec #123, ADR 0010). The actions on a
-/// repeated step address its current item.
+/// or one item of a repeated step (spec #123, ADR 0010). A repeated step has
+/// no unit of its own: its actions name an item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Unit {
     step_id: String,
@@ -784,33 +785,21 @@ impl ActiveWorkflow {
             return false;
         };
         repeated.statuses[position] = status;
-        self.statuses[index] = execution::repeated_step_status(&repeated.statuses);
+        self.statuses[index] = execution::repeated_step_status(&repeated.items, &repeated.statuses);
         true
     }
 
-    /// The unit the actions on step `step_id` address: the step, or for a
-    /// repeated step its current item ([`execution::is_current`]); `None`
-    /// for an unknown step, or a repeated step with no current item.
-    fn current_unit(&self, step_id: &str) -> Option<Unit> {
-        let index = self.index_of(step_id)?;
-        if self.steps[index].for_each.is_none() {
-            return Some(Unit::step(step_id));
-        }
-        let repeated = self.repeated.get(step_id)?;
-        let position = repeated
-            .statuses
-            .iter()
-            .position(|status| execution::is_current(*status))?;
-        Some(Unit::item(step_id, &repeated.items[position].id))
-    }
-
     /// The unit an action addresses: item `item_id` of repeated step
-    /// `step_id` when one is named (`None` for an item the step does not
-    /// have, or while its items are not frozen), else the step's
-    /// [`ActiveWorkflow::current_unit`].
+    /// `step_id` (`None` for an item the step does not have, or while its
+    /// items are not frozen), or the step itself when no item is named.
+    /// A repeated step has no unit of its own: its actions name an item.
     fn addressed_unit(&self, step_id: &str, item_id: Option<&str>) -> Option<Unit> {
+        let index = self.index_of(step_id)?;
         let Some(item_id) = item_id else {
-            return self.current_unit(step_id);
+            return self.steps[index]
+                .for_each
+                .is_none()
+                .then(|| Unit::step(step_id));
         };
         let repeated = self.repeated.get(step_id)?;
         repeated
@@ -1154,7 +1143,7 @@ impl Manager {
     }
 
     /// Starts a step whose needed steps are done: a step that does not
-    /// repeat runs; a repeated step starts its first item.
+    /// repeat runs; a repeated step starts the items that are ready.
     fn start_step(&mut self, workflow_id: i64, step_id: &str) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
@@ -1169,9 +1158,11 @@ impl Manager {
         }
     }
 
-    /// Starts the item of the repeated step `step_id` that runs next
-    /// ([`execution::next_item`]); nothing when one is current already or
-    /// none is left. A step whose items were never frozen `failed`.
+    /// Starts the items of the repeated step `step_id` that are ready
+    /// ([`execution::ready_items`]): the first `pending` item whose needs
+    /// are done, none while one is running, waiting or stopped (a `failed`
+    /// one does not hold the others back). A step whose items were never
+    /// frozen `failed`.
     fn start_next_item(&mut self, workflow_id: i64, step_id: &str) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
@@ -1180,7 +1171,8 @@ impl Manager {
             let reason = format!("the items of step {step_id} are not frozen");
             return self.fail(workflow_id, &Unit::step(step_id), &reason);
         };
-        if let Some(item_id) = execution::next_item(&repeated.items, &repeated.statuses) {
+        let ready = execution::ready_items(&repeated.items, &repeated.statuses, false);
+        for item_id in ready {
             self.start_unit(workflow_id, Unit::item(step_id, &item_id));
         }
     }
@@ -1588,7 +1580,7 @@ impl Manager {
     }
 
     /// The user approved the deliverable of a waiting step (for a repeated
-    /// step, of its current item): it is `done`, what needs it may start.
+    /// step, of the item named): it is `done`, what needs it may start.
     fn approve(&mut self, workflow_id: i64, step_id: &str, item_id: Option<&str>) -> GateOutcome {
         let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
             return GateOutcome::NotWaiting;
@@ -1601,7 +1593,7 @@ impl Manager {
         GateOutcome::Decided
     }
 
-    /// The user refused the deliverable of a waiting step (or current item):
+    /// The user refused the deliverable of a waiting step (or item):
     /// its session is resumed with `comment` and it is `running` again; a
     /// resume that cannot start `failed` it.
     fn refuse(
@@ -1645,7 +1637,7 @@ impl Manager {
     }
 
     /// The user ends a step waiting for them (for a repeated step, its
-    /// current item): its session is read on a helper thread (as one that
+    /// item): its session is read on a helper thread (as one that
     /// exited is), which answers with [`Request::DoneRead`]. One whose end
     /// is already being read, or that has no session yet, is not touched.
     fn step_done(
@@ -1763,7 +1755,7 @@ impl Manager {
         DoneOutcome::Done
     }
 
-    /// The user reopens the Terminal of a step (or current item) waiting
+    /// The user reopens the Terminal of a step (or item) waiting
     /// for them: the session it follows is resumed with the step's flags
     /// and no prompt in a new Terminal, which it then has; its exited
     /// Terminal, if any, is closed ([`Terminals::resume_blocking`]). A
@@ -2049,7 +2041,7 @@ impl Manager {
         self.put_back(workflow_id, &stored)
     }
 
-    /// Puts every `stopped` step and current item of the Workflow just held
+    /// Puts every `stopped` step and item of the Workflow just held
     /// back where its stop left it ([`Manager::put_unit_back`]), records
     /// that, with the end of the stop, in one write, announces it, then
     /// starts what can start: the repeated steps between two items and the
@@ -2090,7 +2082,7 @@ impl Manager {
                 continue;
             };
             if row.status == StepStatus::Stopped {
-                let derived = execution::repeated_step_status(&items.statuses);
+                let derived = execution::repeated_step_status(&items.items, &items.statuses);
                 active.statuses[index] = derived;
                 repeated.push((row.step_id.clone(), derived));
             }
@@ -2363,7 +2355,7 @@ impl Manager {
     }
 
     /// Takes over step `step_id` of the Workflow the manager holds (for a
-    /// repeated step, its current item; `reloaded` from the Archive just
+    /// repeated step, the item `item_id` names; `reloaded` from the Archive just
     /// now, so its skills are still to resolve: those of the steps that may
     /// still start with a prompt, `pending` ones and repeated steps with
     /// items left to run; a resume, the Takeover's included, has no
@@ -2484,6 +2476,8 @@ impl Manager {
         found()
     }
 
+    /// Fails a step or item with `reason`. A failed item does not stop its
+    /// repeated step: the items that do not need it go on.
     fn fail(&mut self, workflow_id: i64, unit: &Unit, reason: &str) {
         let failure = one_line(reason);
         self.set_status(
@@ -2495,6 +2489,9 @@ impl Manager {
                 ..Change::default()
             },
         );
+        if unit.item_id.is_some() {
+            self.start_next_item(workflow_id, &unit.step_id);
+        }
     }
 
     /// The items to freeze when the step `unit` becomes `done`, for every
@@ -2575,7 +2572,7 @@ impl Manager {
                     return;
                 };
                 repeated.statuses[position] = status;
-                let derived = execution::repeated_step_status(&repeated.statuses);
+                let derived = execution::repeated_step_status(&repeated.items, &repeated.statuses);
                 let order = execution::item_order(&repeated.items);
                 active.statuses[index] = derived;
                 if derived == StepStatus::Done {

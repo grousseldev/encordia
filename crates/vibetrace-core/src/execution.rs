@@ -370,46 +370,70 @@ pub fn item_order(items: &[Item]) -> Vec<String> {
     order
 }
 
-/// Whether an item with this status is the current item of its step: the
-/// one running, waiting, failed or stopped.
-pub fn is_current(status: StepStatus) -> bool {
-    matches!(
-        status,
-        StepStatus::Running | StepStatus::Waiting | StepStatus::Failed | StepStatus::Stopped
-    )
-}
-
-/// The item to run next: `None` while one is running, waiting, failed or
-/// stopped (one at a time, a failure stops the step), else the first
-/// `pending` item in run order. `statuses` follow `items`, in list order.
-pub fn next_item(items: &[Item], statuses: &[StepStatus]) -> Option<String> {
-    if statuses.iter().any(|status| is_current(*status)) {
-        return None;
-    }
-    item_order(items).into_iter().find(|id| {
+/// The items that can start now, in run order: the `pending` ones whose
+/// needs are all `done`. An item that needs a `failed` one is not ready, so
+/// a failure only holds back what depends on it. `statuses` follow `items`,
+/// in list order.
+///
+/// A step that runs its items one at a time (`parallel` is `false`) has at
+/// most one item active: none is ready while one is running, waiting or
+/// stopped (a failed one is not active), else only the first.
+pub fn ready_items(items: &[Item], statuses: &[StepStatus], parallel: bool) -> Vec<String> {
+    let status_of = |id: &str| {
         items
             .iter()
-            .position(|item| &item.id == id)
+            .position(|item| item.id == id)
             .and_then(|index| statuses.get(index))
-            == Some(&StepStatus::Pending)
-    })
+            .copied()
+    };
+    let active = statuses.iter().any(|status| {
+        matches!(
+            status,
+            StepStatus::Running | StepStatus::Waiting | StepStatus::Stopped
+        )
+    });
+    if active && !parallel {
+        return Vec::new();
+    }
+    let mut ready: Vec<String> = item_order(items)
+        .into_iter()
+        .filter(|id| {
+            status_of(id) == Some(StepStatus::Pending)
+                && items
+                    .iter()
+                    .find(|item| &item.id == id)
+                    .is_some_and(|item| {
+                        item.needs
+                            .iter()
+                            .all(|need| status_of(need) == Some(StepStatus::Done))
+                    })
+        })
+        .collect();
+    if !parallel {
+        ready.truncate(1);
+    }
+    ready
 }
 
-/// The status of a repeated step, from its items' statuses (any order):
-/// `pending` while none started, `done` when all are, else the status of
-/// its current item (the one running, waiting, failed or stopped), and
-/// `running` when the items are all done or pending with no current one
-/// (between two items).
-pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
-    let current = statuses.iter().find(|status| is_current(**status));
-    if let Some(status) = current {
-        *status
-    } else if statuses.iter().all(|status| *status == StepStatus::Pending) {
-        StepStatus::Pending
-    } else if statuses.iter().all(|status| *status == StepStatus::Done) {
+/// The status of a repeated step, from its items and their statuses (in
+/// list order): `waiting` if any item waits; else `running` if any runs or
+/// a `pending` one has its needs done; else `stopped` if any is stopped;
+/// else `failed` if any failed (nothing else can start); else `done` if
+/// every item is; else `pending`.
+pub fn repeated_step_status(items: &[Item], statuses: &[StepStatus]) -> StepStatus {
+    let any = |status: StepStatus| statuses.contains(&status);
+    if any(StepStatus::Waiting) {
+        StepStatus::Waiting
+    } else if any(StepStatus::Running) || !ready_items(items, statuses, true).is_empty() {
+        StepStatus::Running
+    } else if any(StepStatus::Stopped) {
+        StepStatus::Stopped
+    } else if any(StepStatus::Failed) {
+        StepStatus::Failed
+    } else if !statuses.is_empty() && statuses.iter().all(|status| *status == StepStatus::Done) {
         StepStatus::Done
     } else {
-        StepStatus::Running
+        StepStatus::Pending
     }
 }
 
@@ -513,14 +537,12 @@ pub fn repeated_deliverable(deliverables: &[ItemDeliverable]) -> String {
 pub enum RetryRefusal {
     /// Its Workflow has a stop reason: resume the Workflow first.
     Stopped,
-    /// The step (for a repeated step, its current item) is not `failed`:
-    /// its status.
+    /// The step or item is not `failed`: its status.
     Status(StepStatus),
 }
 
-/// Why a step cannot be retried, `None` when it can: its Workflow has no
-/// stop reason and the step is `failed` (for a repeated step, `status` is
-/// the derived one, `failed` when its current item is). The engine adds the
+/// Why a step or item cannot be retried, `None` when it can: its Workflow
+/// has no stop reason and it is `failed`. The engine adds the
 /// checks that need the disk (directory, Sources, skills).
 pub fn retry_refusal(status: StepStatus, stop_reason: Option<StopReason>) -> Option<RetryRefusal> {
     if stop_reason.is_some() {
@@ -568,7 +590,7 @@ impl StoppedFrom {
     }
 }
 
-/// What Resume does with a `stopped` step (or current item).
+/// What Resume does with a `stopped` step or item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeAction {
     /// Wait for the gate again, the deliverable kept.

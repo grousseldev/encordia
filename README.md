@@ -360,18 +360,23 @@ model, effort, permissions and skills). An item's prompt is the step's,
 with the deliverables of the step's `deliverables_from` (never the other
 items' deliverables), then a last `## Item <id>` section holding the item's
 prompt verbatim. An item has the step statuses; the step's status follows
-its items: `pending` until one starts, `done` when all are, else that of
-its current item (the one running, waiting, failed or stopped). A failed
-item fails the step and the other items stay `pending`. When every item is
-done the step is `done` and the steps after it receive every item's
-deliverable, in run order, each under a `#### <item id>` heading inside the
-step's `### <step id>` block. A gated repeated step asks one gate per item,
-and a refusal resumes that item's session. An interactive one opens one
-Terminal per item (the Source's own interface, with the step's prompt and
-the item's section), ended with **Step done**, which opens the next item's
-Terminal. **Approve**, **Refuse**, **Step done**, **Reopen terminal** and
-**Take over** act on the step's current item; a failed item taken over
-and ended with **Step done** lets the remaining items run on their own.
+its items: `waiting` if one waits, else `running` if one runs or a pending
+one has its needs done, else `stopped` if one is stopped, else `failed` if
+one failed (nothing else can start), else `done` when all are, else
+`pending`. A failed item does not stop the step: the items that do not need
+it go on, one at a time, and the items that need it stay `pending`. When
+every item is done the step is `done` and the steps after it receive every
+item's deliverable, in run order, each under a `#### <item id>` heading
+inside the step's `### <step id>` block. A gated repeated step asks one
+gate per item, and a refusal resumes that item's session. An interactive
+one opens one Terminal per item (the Source's own interface, with the
+step's prompt and the item's section), ended with **Step done**, which opens
+the next item's Terminal. A repeated step has no action of its own:
+**Approve**, **Refuse**, **Step done**, **Reopen terminal**, **Take over**
+and **Retry** go through the item (`.../steps/{step}/items/{item}/...`),
+and the step routes answer `409` (`step "<id>" repeats: act on one of its
+items`). A failed item taken over and ended with **Step done** lets the
+items that needed it run.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
@@ -551,7 +556,7 @@ its panel with the failure it ended on. A repeated step starts again from
 its failed item, the done items kept (the item has its own button and
 earlier sessions). It works while other branches still run, and on a failed
 Workflow, which is loaded back from the Archive and runs again with no end
-date. Not possible: `409` when the step (or its current item) is not
+date. Not possible: `409` when the item (or the step) is not
 `failed`, or the Workflow is stopped (the message says to resume it first);
 `422` naming a directory that is gone, a Source of the step or of a
 `pending` step that this `serve` does not index, or a skill that is gone
@@ -569,7 +574,7 @@ that waited for you (interactive, or taken over) gets its Terminal back,
 resuming its session, or opened with its prompt when it had none yet. Then
 the `pending` steps whose needs are done start; `done` steps stay done and
 `failed` steps stay failed (Retry and Take over apply). A repeated step
-keeps its done items and puts its current item back the same way. A
+keeps its done items and puts its stopped items back the same way. A
 Workflow stopped by an earlier version, which did not record what its steps
 were doing, resumes too: its autonomous steps run again in a new session.
 `409` when the Workflow is not stopped, or while its Stop is still ending
@@ -734,8 +739,8 @@ shown for a step that asks for none). Clicking an item opens its
 own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
 full (plain text), its step's input when the step asks for one, its session,
 failure, deliverable and earlier sessions;
-the gate and the actions above only appear on the panel of the step's
-current item, since they act on it. Clicking a step or item whose
+the gate and the actions above appear on the panel of each item, from the
+item's own row. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
 opens the panel. The panel has three tabs: **Overview** (everything above),
 **Session**, the thread (Timeline) of the main agent of the step's or
@@ -1222,17 +1227,19 @@ answers `403`, a missing or wrong token `401`):
 
   A step that repeats over another (`for_each`) also carries `items`:
   `null` until the items are frozen (and for a step that does not repeat),
-  then one row per item in run order, `{id, needs, prompt, status, session,
-  deliverable, failure, started_at, ended_at, taken_over_at,
-  earlier_sessions}`. Its `status` is derived from its items (`pending`
-  until one starts, `done` when all are, else its current item's), its
-  `deliverable` the items' deliverables in run order, each under a `####
-  <item id>` heading, once it is `done` (`null` before), and `current_item`
-  the id of the item running, waiting, failed or stopped (`null` otherwise
-  and for a step that does not repeat); `waiting_for`, `can_take_over`,
-  `session`, `failure`, `taken_over_at` and `terminal` are those of the
-  current item (`null`, `false` when there is none), the one the actions
-  below act on. `earlier_sessions` (on a step, and on each item) lists the
+  then one row per item in run order, `{id, needs, prompt, status,
+  waiting_for, can_take_over, can_retry, session, deliverable, failure,
+  started_at, ended_at, taken_over_at, terminal, earlier_sessions}`: what
+  the item's actions need, computed for the item. The repeated step itself
+  has no current item and no action: its `status` is derived from its
+  items (`waiting` if one waits, else `running` if one runs or a pending one
+  has its needs done, else `stopped`, else `failed`, else `done` when all
+  are, else `pending`), its `deliverable` the items' deliverables in run
+  order, each under a `#### <item id>` heading, once it is `done` (`null`
+  before), and `waiting_for`, `session`, `taken_over_at` and `terminal` are
+  `null`, `can_take_over` and `can_retry` `false`, `earlier_sessions` `[]`:
+  they live on the items. `earlier_sessions` (on a step, and on each item)
+  lists the
   sessions it ran before its current one, oldest first: `{session: {source,
   session_id}, started_at, replaced_at, replaced_by: "retry" | "resume",
   failure}` (`failure` is the reason the Retry replaced, `null` for a
@@ -1261,7 +1268,6 @@ answers `403`, a missing or wrong token `401`):
         "waiting_for": "gate",
         "can_take_over": true,
         "can_retry": false,
-        "current_item": null,
         "items": null,
         "earlier_sessions": [],
         "taken_over_at": null,
@@ -1270,17 +1276,16 @@ answers `403`, a missing or wrong token `401`):
       {
         "step": { "id": "implement", "for_each": "tickets", "gate": true, "...": "as above" },
         "status": "waiting",
-        "session": { "source": "omp", "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f" },
+        "session": null,
         "deliverable": null,
         "failure": null,
         "started_at": "2026-09-30T09:40:10Z",
         "ended_at": null,
-        "waiting_for": "gate",
-        "can_take_over": true,
+        "waiting_for": null,
+        "can_take_over": false,
         "can_retry": false,
         "taken_over_at": null,
         "terminal": null,
-        "current_item": "t102",
         "earlier_sessions": [],
         "items": [
           {
@@ -1288,14 +1293,16 @@ answers `403`, a missing or wrong token `401`):
             "status": "done", "deliverable": "Done t101.", "failure": null,
             "session": { "source": "omp", "session_id": "01a0d8f2-0000-7000-8000-0a0b0c0d0e0f" },
             "started_at": "2026-09-30T09:40:10Z", "ended_at": "2026-09-30T09:52:31Z",
-            "taken_over_at": null, "earlier_sessions": []
+            "waiting_for": null, "can_take_over": false, "can_retry": false,
+            "taken_over_at": null, "terminal": null, "earlier_sessions": []
           },
           {
             "id": "t102", "needs": ["t101"], "prompt": "Implement ticket #102.",
             "status": "waiting", "deliverable": "Done t102.", "failure": null,
             "session": { "source": "omp", "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f" },
             "started_at": "2026-09-30T09:52:31Z", "ended_at": null,
-            "taken_over_at": null, "earlier_sessions": []
+            "waiting_for": "gate", "can_take_over": true, "can_retry": false,
+            "taken_over_at": null, "terminal": null, "earlier_sessions": []
           }
         ]
       }
@@ -1304,16 +1311,21 @@ answers `403`, a missing or wrong token `401`):
   ```
 
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/approve`: approves the
-  deliverable of a `waiting` step (for a repeated step, of its current
-  item) and starts what comes next. `204`; `409` when the step is not
-  `waiting`, or waits for the user rather than for its gate (`waiting_for`
-  is `"user"`); `404` for an unknown Workflow or step.
+  deliverable of a `waiting` step and starts what comes next. `204`; `409`
+  when the step is not `waiting`, or waits for the user rather than for its
+  gate (`waiting_for` is `"user"`), or repeats (`step "<id>" repeats: act on
+  one of its items`); `404` for an unknown Workflow or step.
+- `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/{approve|refuse|done|reopen|takeover|retry}`:
+  the same actions on one item of a repeated step, with the same bodies and
+  codes as the step routes, decided by that item's own status, takeover and
+  session; `404` for an unknown Workflow, step or item, or a step whose
+  items are not frozen yet. A repeated step has no action of its own: all
+  six step routes answer `409` on it.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
   trimming); `409` as for approve; `404` for an unknown
-  Workflow or step. For a repeated step, the comment goes to the session of
-  its current item.
+  Workflow or step.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: ends a step
   waiting for the user ("Step done"): the content of the last Marked reply
   of its session, read from the Archive after indexing its Source now, is

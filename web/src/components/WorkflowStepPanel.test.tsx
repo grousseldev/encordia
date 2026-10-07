@@ -517,7 +517,6 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
         can_retry: true,
         terminal: running,
         session: { source: 'omp', session_id: 'of-step' },
-        current_item: 't2',
         items: [workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2', status: 'waiting' })],
       })
 
