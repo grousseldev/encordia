@@ -39,6 +39,7 @@ steps:
   - id: implement
     needs: [branch]
     for_each: tickets
+    parallel: true
     source: claude-code
     model: model-medium
     effort: high
@@ -47,3 +48,12 @@ steps:
     permissions: edits
     deliverables_from: [tickets, spec]
     prompt: Implement one ticket.
+  - id: review-each
+    needs: [implement]
+    for_each: tickets
+    parallel: true
+    source: omp
+    model: model-medium
+    effort: high
+    interactive: true
+    prompt: Review one ticket with the user.

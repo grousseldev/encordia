@@ -341,6 +341,15 @@ milestones and their status: `docs/roadmap.md`.
   (`step "c": "for_each" names "b", which is itself repeated: add a step
   that needs "b" and lists the items`): the items of a step are listed by a
   step that runs once.
+  A Step also takes `parallel: true|false` (ADR 0013, spec #138; `false`
+  when absent, so templates frozen before 6d read unchanged): allowed
+  only on a step with `for_each`, interactive ones included. On any other
+  step, whatever its value, it is an error on the `parallel` line (`step
+  "x": "parallel" is only allowed on a step with "for_each"`); a
+  non-boolean value is an error on its line. `Step.parallel` is in the
+  bindings and a parallel step carries a "parallel" badge on the planned
+  graph and on the Workflow graph. The engine does not run it differently
+  yet.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`
   passes no flag (the Source's own settings apply), `edits` is Claude

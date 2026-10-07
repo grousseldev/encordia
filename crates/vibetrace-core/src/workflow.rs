@@ -41,6 +41,10 @@ pub struct Step {
     pub skills: Vec<String>,
     pub needs: Vec<String>,
     pub for_each: Option<String>,
+    /// A repeated step whose items run at the same time (ADR 0013, spec
+    /// #138). Only allowed with `for_each`; `false` when the key is absent,
+    /// so a Workflow frozen before 6d reads unchanged.
+    pub parallel: bool,
     /// The question the user answers at launch (ADR 0011), `null` when the
     /// step asks for none. The text the user gives is the step row's
     /// `input`; it reaches the prompt in place of `{{input}}` or in its own
@@ -133,7 +137,7 @@ pub struct TemplateError {
 }
 
 const TOP_LEVEL_KEYS: [&str; 3] = ["version", "description", "steps"];
-const STEP_KEYS: [&str; 14] = [
+const STEP_KEYS: [&str; 15] = [
     "id",
     "source",
     "model",
@@ -145,6 +149,7 @@ const STEP_KEYS: [&str; 14] = [
     "needs",
     "gate",
     "for_each",
+    "parallel",
     "deliverable",
     "permissions",
     "deliverables_from",
@@ -617,6 +622,7 @@ impl Checker {
             _ => gate,
         };
         let for_each = self.optional_text(entries, "for_each", &scope);
+        let parallel = self.parallel(entries, &scope);
         let input = self.optional_text(entries, "input", &scope);
         let deliverable = self.optional_text(entries, "deliverable", &scope);
         let permissions = self.choice(
@@ -658,6 +664,7 @@ impl Checker {
             skills,
             needs,
             for_each,
+            parallel,
             input,
             prompt,
             deliverable,
@@ -674,6 +681,7 @@ impl Checker {
                 Some(skills),
                 Some(needs),
                 Some(for_each),
+                Some(parallel),
                 Some(input),
                 Some(prompt),
                 Some(deliverable),
@@ -705,6 +713,7 @@ impl Checker {
                     },
                     needs: all_needs,
                     for_each: for_each.clone(),
+                    parallel,
                     input,
                     prompt,
                     deliverable,
@@ -871,6 +880,24 @@ impl Checker {
                 }
                 default
             }
+        }
+    }
+
+    /// `parallel`: a boolean, only on a step with `for_each` (whatever its
+    /// value elsewhere). `false` when absent.
+    fn parallel(&mut self, entries: &[Entry], scope: &Scope) -> Option<bool> {
+        match (find(entries, "parallel"), find(entries, "for_each")) {
+            (Some(entry), None) => {
+                self.error(
+                    line_of(&entry.value.referenced),
+                    format!(
+                        "{}: \"parallel\" is only allowed on a step with \"for_each\"",
+                        scope.label
+                    ),
+                );
+                None
+            }
+            _ => self.boolean(entries, "parallel", Some(false), scope),
         }
     }
 
@@ -1377,6 +1404,7 @@ steps:
                 skills: Vec::new(),
                 needs: Vec::new(),
                 for_each: None,
+                parallel: false,
                 input: None,
                 prompt: "Do it.".to_string(),
                 deliverable: None,
@@ -1436,6 +1464,70 @@ steps:
         let step = only_step_of(&template_of(&[step("a", "gate: true")]));
 
         assert!(!step.interactive && step.gate);
+    }
+
+    /// A repeated step (`for_each: a`) after the step it repeats over.
+    fn repeated_template(extra: &str, interactive: bool) -> String {
+        let repeated = format!("for_each: a\n{extra}");
+        let repeated = if interactive {
+            interactive_step("b", &repeated)
+        } else {
+            step("b", &repeated)
+        };
+        template_of(&[step("a", ""), repeated])
+    }
+
+    #[test]
+    fn parallel_is_accepted_on_a_repeated_step_interactive_ones_included() {
+        for interactive in [false, true] {
+            let template = check(
+                &repeated_template("parallel: true", interactive),
+                &HashSet::new(),
+            )
+            .unwrap();
+
+            assert!(template.steps[1].parallel, "interactive: {interactive}");
+            assert!(!template.steps[0].parallel);
+        }
+    }
+
+    #[test]
+    fn a_repeated_step_is_not_parallel_unless_it_says_so() {
+        for extra in ["", "parallel: false"] {
+            let template = check(&repeated_template(extra, false), &HashSet::new()).unwrap();
+
+            assert!(!template.steps[1].parallel, "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_on_a_step_without_for_each_is_an_error_on_the_parallel_line_whatever_its_value() {
+        for value in ["true", "false", "maybe"] {
+            let text = template_of(&[step("x", &format!("parallel: {value}"))]);
+
+            assert_eq!(
+                messages(&errors_of(&text)),
+                vec!["4: step \"x\": \"parallel\" is only allowed on a step with \"for_each\""],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_boolean_parallel_is_an_error_on_its_line() {
+        let text = repeated_template("parallel: maybe", false);
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["11: step \"b\": \"parallel\" must be true or false, found the string \"maybe\""]
+        );
+    }
+
+    #[test]
+    fn a_frozen_template_without_the_key_reads_as_not_parallel() {
+        let text = repeated_template("", false);
+
+        assert!(!check_frozen(&text).unwrap().steps[1].parallel);
     }
 
     #[test]

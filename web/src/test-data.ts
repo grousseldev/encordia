@@ -67,6 +67,7 @@ export function templateStep(overrides: Partial<Step> & Pick<Step, 'id'>): Step 
     skills: [],
     needs: [],
     for_each: null,
+    parallel: false,
     input: null,
     prompt: 'Do the thing.',
     deliverable: null,
