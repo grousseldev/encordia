@@ -7804,7 +7804,7 @@ async fn an_autonomous_step_gets_its_text_in_an_input_section_or_in_place_of_its
         assert!(!plain.contains("## Input"), "{source}: {plain}");
         assert_eq!(
             echoed_prompt(&plain),
-            "Plan nothing.\n\nThe final message of this session is its deliverable, handed to the steps that come next.\nend",
+            "Plan nothing.\n\nGive this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\nend",
             "{source}"
         );
     }
@@ -8056,7 +8056,7 @@ async fn a_resume_runs_the_killed_step_again_on_the_prompt_it_first_got_text_inc
         assert_eq!(
             echoed_prompt(&again),
             format!(
-                "{marker} Do it.\n\nThe final message of this session is its deliverable, handed to the steps that come next.\n\n## Input\n\n{IDEA}\nend"
+                "{marker} Do it.\n\nGive this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.\n\n## Input\n\n{IDEA}\nend"
             ),
             "{source}"
         );

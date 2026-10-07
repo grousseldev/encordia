@@ -5,4 +5,4 @@ expression: "build_prompt(&step, &[], &[])"
 Implement the tickets.
 Keep the commits small.
 
-The final message of this session is its deliverable, handed to the steps that come next.
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.

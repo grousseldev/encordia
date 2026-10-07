@@ -5,7 +5,7 @@ expression: "build_prompt(&step, &[], &[], true, None)"
 Implement the tickets.
 Keep the commits small.
 
-When the user ends this step, the last reply of this session is its deliverable, handed to the steps that come next.
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one when the user ends this step is handed to the steps that come next.
 One item per ticket.
 
 The deliverable must list the items that the steps repeating over this step will run, one session per item. Put the list in exactly one fenced code block whose info string is `items`, written as a YAML list. Each item has these keys, and no other:
@@ -27,4 +27,4 @@ Example with two items, the second one needing the first:
     Implement ticket #102, "Run one session per item".
 ```
 
-When the user ends this step, the last reply of this session must hold this items block.
+The items block goes inside the deliverable.

@@ -294,10 +294,13 @@ pub fn build_prompt(
     }
 
     end_paragraph(&mut prompt);
+    prompt.push_str(
+        "Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one",
+    );
     prompt.push_str(if step.interactive {
-        "When the user ends this step, the last reply of this session is its deliverable, handed to the steps that come next."
+        " when the user ends this step is handed to the steps that come next."
     } else {
-        "The final message of this session is its deliverable, handed to the steps that come next."
+        " is handed to the steps that come next."
     });
     if let Some(description) = &step.deliverable {
         prompt.push('\n');
@@ -307,12 +310,8 @@ pub fn build_prompt(
     if upstream {
         end_paragraph(&mut prompt);
         prompt.push_str(ITEMS_FORMAT_INSTRUCTION);
-        if step.interactive {
-            end_paragraph(&mut prompt);
-            prompt.push_str(
-                "When the user ends this step, the last reply of this session must hold this items block.",
-            );
-        }
+        end_paragraph(&mut prompt);
+        prompt.push_str("The items block goes inside the deliverable.");
     }
 
     if let Some(text) = input

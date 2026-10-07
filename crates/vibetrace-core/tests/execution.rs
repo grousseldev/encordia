@@ -276,7 +276,7 @@ fn last_interactive_step(extra: &str) -> Step {
 }
 
 #[test]
-fn prompt_of_an_interactive_step_says_the_last_reply_is_its_deliverable() {
+fn prompt_of_an_interactive_step_announces_the_deliverable_tags() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
@@ -713,7 +713,7 @@ fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
 }
 
 #[test]
-fn prompt_of_an_interactive_step_repeated_over_says_the_last_reply_holds_the_block() {
+fn prompt_of_an_interactive_step_repeated_over_says_the_items_block_goes_inside_the_deliverable() {
     let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
     insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None, None));
 }
