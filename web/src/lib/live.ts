@@ -19,6 +19,7 @@ import {
   type TerminalResult,
   type WorkflowResult,
 } from './api'
+import { ownUnit } from './stepActions'
 
 /** The session page currently open, if any: what a `session-change` is
  * compared against. `null` on the list page or any other route. */
@@ -218,10 +219,7 @@ function stepSession(queryClient: QueryClient, openStep: OpenStep): OpenSession 
   const cached = queryClient.getQueryData<WorkflowResult>(workflowKeys.detail(openStep.workflowId))
   if (!cached?.found) return null
   const row = cached.workflow.steps.find((candidate) => candidate.step.id === openStep.stepId)
-  const session =
-    openStep.itemId == null
-      ? row?.session
-      : row?.items?.find((item) => item.id === openStep.itemId)?.session
+  const session = row === undefined ? null : ownUnit(row, openStep.itemId ?? null)?.session
   return session ? { source: session.source, sessionId: session.session_id } : null
 }
 

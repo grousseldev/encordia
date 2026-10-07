@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { workflowStepRow } from '../test-data'
+import { workflowItemRow, workflowStepRow } from '../test-data'
 import { stepClickPath } from './stepActions'
 
 describe('stepClickPath', () => {
@@ -19,24 +19,39 @@ describe('stepClickPath', () => {
 
 describe('stepClickPath, an item of a repeated step', () => {
   const running = { id: 't1', state: 'running' } as const
+  const repeated = (items: ReturnType<typeof workflowItemRow>[], overrides = {}) =>
+    workflowStepRow({ step: { id: 'implement', for_each: 'tickets' }, items, ...overrides })
 
-  it("goes to the Terminal page of the current item's running Terminal", () => {
-    const row = workflowStepRow({ terminal: running, current_item: 't2' })
+  it("goes to the Terminal page of the item's own running Terminal, whichever item it is", () => {
+    const row = repeated([
+      workflowItemRow({ id: 't1', terminal: { id: 'term-1', state: 'running' } }),
+      workflowItemRow({ id: 't2' }),
+      workflowItemRow({ id: 't3', terminal: { id: 'term-3', state: 'running' } }),
+    ])
 
-    expect(stepClickPath(row, 't2')).toBe('/terminals/t1')
+    expect(stepClickPath(row, 't1')).toBe('/terminals/term-1')
+    expect(stepClickPath(row, 't3')).toBe('/terminals/term-3')
   })
 
-  it("opens the panel of any other item, whose own Terminal is not the step's running one", () => {
-    const row = workflowStepRow({ terminal: running, current_item: 't2' })
+  it('opens the panel of an item with no Terminal or an exited one', () => {
+    const row = repeated([
+      workflowItemRow({ id: 't1', terminal: { id: 'term-1', state: 'exited' } }),
+      workflowItemRow({ id: 't2', terminal: null }),
+    ])
 
     expect(stepClickPath(row, 't1')).toBeNull()
-    expect(stepClickPath(row, 't3')).toBeNull()
+    expect(stepClickPath(row, 't2')).toBeNull()
+    expect(stepClickPath(row, 'unknown')).toBeNull()
   })
 
-  it('opens the panel of the current item when its Terminal is not running', () => {
-    expect(
-      stepClickPath(workflowStepRow({ terminal: { id: 't1', state: 'exited' }, current_item: 't2' }), 't2'),
-    ).toBeNull()
-    expect(stepClickPath(workflowStepRow({ terminal: null, current_item: 't2' }), 't2')).toBeNull()
+  it("never takes the repeated step's own row for an item's Terminal", () => {
+    const row = repeated([workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2' })], {
+      terminal: running,
+      current_item: 't2',
+    })
+
+    expect(stepClickPath(row, 't1')).toBeNull()
+    expect(stepClickPath(row, 't2')).toBeNull()
+    expect(stepClickPath(row)).toBeNull()
   })
 })

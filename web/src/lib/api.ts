@@ -415,24 +415,35 @@ export async function launchWorkflow({
  * step panel. */
 export type GateResult = { ok: true } | { ok: false; message: string }
 
-/** The user's decision on a `waiting` step's deliverable: approve it, or
- * refuse it with a comment for the step's session. */
-export interface GateDecision {
+/** Which step to act on: a Workflow's id and the step's id, plus the item's
+ * id for an item of a repeated step (`null` for a step that does not
+ * repeat). */
+export interface StepRef {
   workflowId: number
   stepId: string
+  itemId: string | null
+}
+
+/** `/api/workflows/{id}/steps/{step_id}[/items/{item_id}]/{action}`: an
+ * action on an item of a repeated step goes through the item route, any
+ * other through the step route. */
+function stepActionUrl({ workflowId, stepId, itemId }: StepRef, action: string): string {
+  const step = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}`
+  const unit = itemId === null ? step : `${step}/items/${encodeURIComponent(itemId)}`
+  return `${unit}/${action}`
+}
+
+/** The user's decision on a `waiting` step's (or item's) deliverable:
+ * approve it, or refuse it with a comment for its session. */
+export interface GateDecision extends StepRef {
   /** `null` approves; a comment refuses. */
   comment: string | null
 }
 
-/** `POST /api/workflows/{id}/steps/{step_id}/approve` or `/refuse`
- * `{comment}`: `204` when the decision was taken. */
-export async function decideGate({
-  workflowId,
-  stepId,
-  comment,
-}: GateDecision): Promise<GateResult> {
-  const action = comment === null ? 'approve' : 'refuse'
-  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/${action}`
+/** `POST /api/workflows/{id}/steps/{step_id}[/items/{item_id}]/approve` or
+ * `/refuse` `{comment}`: `204` when the decision was taken. */
+export async function decideGate({ comment, ...step }: GateDecision): Promise<GateResult> {
+  const url = stepActionUrl(step, comment === null ? 'approve' : 'refuse')
   const response = await apiFetch(
     url,
     comment === null
@@ -503,16 +514,10 @@ export type RetryResult = { ok: true } | { ok: false; message: string }
  * the Step done button. */
 export type StepDoneResult = { ok: true } | { ok: false; message: string }
 
-/** Which step to end: a Workflow's id and the step's id. */
-export interface StepRef {
-  workflowId: number
-  stepId: string
-}
-
-/** `POST /api/workflows/{id}/steps/{step_id}/done`: `204` once the engine
- * took the session's last Marked reply as the step's deliverable. */
-export async function markStepDone({ workflowId, stepId }: StepRef): Promise<StepDoneResult> {
-  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/done`
+/** `POST /api/workflows/{id}/steps/{step_id}[/items/{item_id}]/done`: `204`
+ * once the engine took the session's last Marked reply as the deliverable. */
+export async function markStepDone(step: StepRef): Promise<StepDoneResult> {
+  const url = stepActionUrl(step, 'done')
   const response = await apiFetch(url, { method: 'POST' })
   if ([404, 409].includes(response.status)) {
     return { ok: false, message: await response.text() }
@@ -523,15 +528,15 @@ export async function markStepDone({ workflowId, stepId }: StepRef): Promise<Ste
   return { ok: true }
 }
 
-/** `POST /api/workflows/{id}/steps/{step_id}/{action}` for the two routes
- * that give a step a Terminal: the new (or already running) Terminal's id,
- * or the plain-text message of a refusal (`404`, `409`, `422`), shown next
- * to the button. */
+/** `POST /api/workflows/{id}/steps/{step_id}[/items/{item_id}]/{action}` for
+ * the two routes that give a step or item a Terminal: the new (or already
+ * running) Terminal's id, or the plain-text message of a refusal (`404`,
+ * `409`, `422`), shown next to the button. */
 async function postStepTerminal(
-  { workflowId, stepId }: StepRef,
+  step: StepRef,
   action: 'reopen' | 'takeover',
 ): Promise<LaunchResult> {
-  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/${action}`
+  const url = stepActionUrl(step, action)
   const response = await apiFetch(url, { method: 'POST' })
   if ([404, 409, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }
@@ -554,10 +559,10 @@ export function takeOverStep(step: StepRef): Promise<LaunchResult> {
   return postStepTerminal(step, 'takeover')
 }
 
-/** `POST /api/workflows/{id}/steps/{step_id}/retry`: `204` once the failed
- * step (or its failed item) started again in a new session. */
-export async function retryStep({ workflowId, stepId }: StepRef): Promise<RetryResult> {
-  const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/retry`
+/** `POST /api/workflows/{id}/steps/{step_id}[/items/{item_id}]/retry`: `204`
+ * once the failed step or item started again in a new session. */
+export async function retryStep(step: StepRef): Promise<RetryResult> {
+  const url = stepActionUrl(step, 'retry')
   const response = await apiFetch(url, { method: 'POST' })
   if ([404, 409, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }

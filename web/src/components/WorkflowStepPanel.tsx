@@ -4,8 +4,8 @@
 // gate to approve or refuse it, and the actions on its Terminal (milestone
 // 6b, spec #109). For an item of a repeated step (`itemId`, spec #123) the
 // panel shows the item's own status, dates, prompt, session, failure and
-// deliverable; the gate and the actions are the step's, which act on its
-// current item, so only that item offers them. The sessions a step or item
+// deliverable, and its own gate and actions, read from the item's row
+// whichever item it is (spec #138): a repeated step has none of its own. The sessions a step or item
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
@@ -26,7 +26,7 @@ import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
-import { runningStepTerminal } from '../lib/stepActions'
+import { ownUnit, runningStepTerminal, type OwnUnit } from '../lib/stepActions'
 import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import { MarkdownText } from './MarkdownText'
@@ -70,12 +70,14 @@ interface Unit {
   prompt: string | null
   /** The sessions it ran before its current one. */
   earlierSessions: WorkflowEarlierSession[]
-  /** The step's gate and actions apply to it. */
-  acting: boolean
+  /** Whose gate and actions the panel offers: the step's, or the item's own;
+   * `null` for a repeated step, which has none. */
+  acting: OwnUnit | null
 }
 
 function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
   const item = itemId === null ? undefined : row.items?.find((candidate) => candidate.id === itemId)
+  const acting = ownUnit(row, item?.id ?? null)
   if (item === undefined) {
     return {
       itemId: null,
@@ -84,12 +86,12 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       takenOverAt: row.taken_over_at,
       startedAt: row.started_at,
       endedAt: row.ended_at,
-      session: row.session,
+      session: acting?.session ?? null,
       failure: row.failure,
       deliverable: row.deliverable,
       prompt: null,
       earlierSessions: row.earlier_sessions,
-      acting: true,
+      acting,
     }
   }
   return {
@@ -104,7 +106,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     deliverable: item.deliverable,
     prompt: item.prompt,
     earlierSessions: item.earlier_sessions,
-    acting: row.current_item === item.id,
+    acting,
   }
 }
 
@@ -231,11 +233,11 @@ function Overview({
         <MarkdownText text={unit.deliverable} className="mt-2 rounded bg-neutral-50 p-2" />
       )}
       <EarlierSessions sessions={unit.earlierSessions} />
-      {unit.acting && <StepActions row={row} {...actions} />}
-      {unit.acting && row.waiting_for === 'gate' && (
+      {unit.acting !== null && <StepActions unit={unit.acting} {...actions} />}
+      {unit.acting?.waiting_for === 'gate' && (
         // A new deliverable (the refusal was taken into account) or another
         // step or item starts a fresh form: the old comment is not asked again.
-        <StepGate key={`${row.step.id}\n${row.current_item}\n${unit.deliverable}`} {...gate} />
+        <StepGate key={`${row.step.id}\n${unit.itemId}\n${unit.deliverable}`} {...gate} />
       )}
     </>
   )

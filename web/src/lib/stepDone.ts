@@ -10,9 +10,8 @@ import { workflowStepPath } from './format'
 export async function completeStep(
   step: StepRef,
   navigate: (path: string) => void,
-  itemId: string | null = null,
 ): Promise<StepDoneResult> {
   const result = await markStepDone(step)
-  if (result.ok) navigate(workflowStepPath(step.workflowId, step.stepId, itemId))
+  if (result.ok) navigate(workflowStepPath(step.workflowId, step.stepId, step.itemId))
   return result
 }

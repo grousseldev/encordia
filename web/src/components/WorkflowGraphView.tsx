@@ -6,14 +6,14 @@
 // Terminal (spec #109); any other click selects the step. A repeated step
 // whose items are frozen is drawn as one node per item (spec #123): the
 // click and the selection (`?step=` and `?item=`) then name an item, whose
-// Terminal is the step's when it is the current one. The panel's tab
+// own Terminal, gate and actions the panel carries (spec #138). The panel's tab
 // (Overview, the Session's thread or its Usage) is the caller's too (`?tab=`).
 
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { itemNodeId, workflowToGraph } from '../lib/graph'
-import { stepClickPath } from '../lib/stepActions'
+import { ownUnit, stepClickPath } from '../lib/stepActions'
 import type { StepPanelTab } from '../lib/stepPanelTab'
 import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 import { useMainTimeline } from '../lib/useMainTimeline'
@@ -33,20 +33,21 @@ export interface WorkflowGraphViewProps {
   /** The panel's tab (the URL's `?tab=` on the Workflow page) and its change. */
   tab: StepPanelTab
   onSelectTab: (tab: StepPanelTab) => void
-  /** The gate's decisions, by step: the page sends the requests. */
+  /** The gate's decisions, by step and item (`null` for a step that does
+   * not repeat): the page sends the requests. */
   gate: {
     pending: boolean
     error: string | null
-    onApprove: (stepId: string) => void
-    onRefuse: (stepId: string, comment: string) => void
+    onApprove: (stepId: string, itemId: string | null) => void
+    onRefuse: (stepId: string, itemId: string | null, comment: string) => void
   }
-  /** The Terminal actions, by step: the page sends the requests. The
-   * deliverable preview is read here, for the selected step. */
+  /** The Terminal actions, by step and item: the page sends the requests.
+   * The deliverable preview is read here, for the selected step or item. */
   actions: Omit<StepActionsProps, 'preview' | 'onDone' | 'onReopen' | 'onTakeOver' | 'onRetry'> & {
-    onDone: (stepId: string) => void
-    onReopen: (stepId: string) => void
-    onTakeOver: (stepId: string) => void
-    onRetry: (stepId: string) => void
+    onDone: (stepId: string, itemId: string | null) => void
+    onReopen: (stepId: string, itemId: string | null) => void
+    onTakeOver: (stepId: string, itemId: string | null) => void
+    onRetry: (stepId: string, itemId: string | null) => void
   }
 }
 
@@ -70,19 +71,19 @@ export function WorkflowGraphView({
   const selectedRow = steps.find((row) => row.step.id === selectedStepId) ?? null
   // The item of the repeated step the panel shows, if the step has it.
   const selectedItem = selectedRow?.items?.find((item) => item.id === selectedItemId) ?? null
-  // Whether the step's gate and actions (its current item's) are on the
-  // panel: always for a step, for an item only when it is the current one.
-  const acting = selectedItem === null || selectedRow?.current_item === selectedItem.id
-  // The preview of what "Step done" would take, for a step (or its current
-  // item) waiting for the user only. Its queries are refreshed by `live.ts`.
+  // The step or item whose gate and actions the panel carries: the item's
+  // own row, whichever item it is; a repeated step has none of its own.
+  const acting = selectedRow === null ? null : ownUnit(selectedRow, selectedItem?.id ?? null)
+  // The preview of what "Step done" would take, for a step or item waiting
+  // for the user only. Its queries are refreshed by `live.ts`.
   const preview = useDeliverablePreview(
-    selectedRow?.session?.source ?? '',
-    acting && selectedRow?.waiting_for === 'user' ? (selectedRow.session?.session_id ?? null) : null,
+    acting?.session?.source ?? '',
+    acting?.waiting_for === 'user' ? (acting.session?.session_id ?? null) : null,
   )
   // The Session tab's thread: the main-agent Timeline of the shown step's
   // or item's current session, loaded only while the tab is open. The
   // session on screen is refreshed by `live.ts`, so it follows a run live.
-  const shownSession = selectedItem === null ? selectedRow?.session : selectedItem.session
+  const shownSession = acting?.session
   const timeline = useMainTimeline(
     shownSession?.source ?? '',
     tab === 'session' ? (shownSession?.session_id ?? null) : null,
@@ -128,17 +129,17 @@ export function WorkflowGraphView({
           gate={{
             pending: gate.pending,
             error: gate.error,
-            onApprove: () => gate.onApprove(selectedRow.step.id),
-            onRefuse: (comment) => gate.onRefuse(selectedRow.step.id, comment),
+            onApprove: () => gate.onApprove(selectedRow.step.id, selectedItem?.id ?? null),
+            onRefuse: (comment) => gate.onRefuse(selectedRow.step.id, selectedItem?.id ?? null, comment),
           }}
           actions={{
             preview,
             pending: actions.pending,
             error: actions.error,
-            onDone: () => actions.onDone(selectedRow.step.id),
-            onReopen: () => actions.onReopen(selectedRow.step.id),
-            onTakeOver: () => actions.onTakeOver(selectedRow.step.id),
-            onRetry: () => actions.onRetry(selectedRow.step.id),
+            onDone: () => actions.onDone(selectedRow.step.id, selectedItem?.id ?? null),
+            onReopen: () => actions.onReopen(selectedRow.step.id, selectedItem?.id ?? null),
+            onTakeOver: () => actions.onTakeOver(selectedRow.step.id, selectedItem?.id ?? null),
+            onRetry: () => actions.onRetry(selectedRow.step.id, selectedItem?.id ?? null),
           }}
         />
       )}
