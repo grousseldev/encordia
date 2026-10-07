@@ -10,6 +10,15 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::terminal::find_program;
 
+/// What [`Git::merge_no_ff`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merge {
+    /// The branch is merged.
+    Merged,
+    /// The merge stopped on these conflicting files.
+    Conflict(Vec<String>),
+}
+
 /// The `git` found on `path`, looked up at each call, so installing it
 /// while `serve` runs is enough.
 #[derive(Debug, Clone)]
@@ -57,14 +66,43 @@ impl Git {
         Ok(count.trim() != "0")
     }
 
+    /// The files `git status --porcelain` reports in the working tree
+    /// `dir`, one path per line of its output: with `untracked` the files
+    /// git does not track and does not ignore too, else tracked files only.
+    /// Empty when the working tree is clean.
+    pub fn uncommitted_files(&self, dir: &Path, untracked: bool) -> Result<Vec<String>> {
+        let mode = if untracked {
+            "--untracked-files=all"
+        } else {
+            "--untracked-files=no"
+        };
+        let status = self.run(dir, &["status", "--porcelain", mode])?;
+        Ok(status
+            .lines()
+            .filter_map(|line| line.get(3..))
+            .map(str::to_string)
+            .collect())
+    }
+
     /// Merges `branch` into the `HEAD` of `dir` with a merge commit
-    /// (`--no-ff`) whose message is `message`.
-    pub fn merge_no_ff(&self, dir: &Path, branch: &str, message: &str) -> Result<()> {
-        self.run(
-            dir,
-            &["merge", "--no-ff", "--no-edit", "-m", message, branch],
-        )?;
-        Ok(())
+    /// (`--no-ff`) whose message is `message`. A merge that stops on
+    /// conflicts is not an error: it is left in progress, for
+    /// [`Git::merge_abort`], and its conflicting files are returned. Any
+    /// other failure (no identity, a hook, an untracked file the merge would
+    /// overwrite) is an error carrying git's message.
+    pub fn merge_no_ff(&self, dir: &Path, branch: &str, message: &str) -> Result<Merge> {
+        let args = ["merge", "--no-ff", "--no-edit", "-m", message, branch];
+        let Err(err) = self.run(dir, &args) else {
+            return Ok(Merge::Merged);
+        };
+        let unmerged = self
+            .run(dir, &["diff", "--name-only", "--diff-filter=U"])
+            .unwrap_or_default();
+        let files: Vec<String> = unmerged.lines().map(str::to_string).collect();
+        if files.is_empty() {
+            return Err(err);
+        }
+        Ok(Merge::Conflict(files))
     }
 
     /// Aborts the merge in progress in `dir`, if there is one.

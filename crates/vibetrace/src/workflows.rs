@@ -102,7 +102,7 @@ use crate::archive::{
     self, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit,
     SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
-use crate::git::Git;
+use crate::git::{Git, Merge};
 use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
@@ -1349,10 +1349,42 @@ impl Manager {
         }))
     }
 
+    /// The failure reason of the item `unit` when its worktree holds
+    /// changes that are not committed (anything `git status --porcelain`
+    /// reports, untracked files that are not ignored included): vibetrace
+    /// never commits for the user, and a merge would lose them. `Ok` for a
+    /// unit with no Item worktree. An `Err` is also git's message when it
+    /// cannot say.
+    fn check_worktree(&self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
+        let Some(worktree) = self
+            .active
+            .get(&workflow_id)
+            .and_then(|active| active.worktrees.get(unit))
+        else {
+            return Ok(());
+        };
+        let files = self
+            .config
+            .git
+            .uncommitted_files(Path::new(&worktree.path), true)
+            .map_err(|err| format!("{err:#}"))?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "uncommitted changes in the item's worktree: {}",
+            files.join(", ")
+        ))
+    }
+
     /// Merges the branch of the done item `unit` of a parallel step into the
     /// Workflow's directory with a merge commit (`--no-ff`), unless it holds
-    /// no commit: then there is nothing to merge. A merge that fails is
-    /// aborted. `Err` is the failure reason: git's message.
+    /// no commit: then there is nothing to merge. vibetrace never stashes,
+    /// commits or forces anything for the user, so first the item's worktree
+    /// is checked again for uncommitted changes
+    /// ([`Manager::check_worktree`]), then, when there is a merge to make,
+    /// the Workflow's directory for tracked ones. A merge that fails is
+    /// aborted. `Err` is the failure reason.
     fn merge_item(&self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
         let Some(active) = self.active.get(&workflow_id) else {
             return Err("the workflow is gone".to_string());
@@ -1360,6 +1392,7 @@ impl Manager {
         let Some(worktree) = active.worktrees.get(unit) else {
             return Ok(());
         };
+        self.check_worktree(workflow_id, unit)?;
         let git = &self.config.git;
         let new_commits = git
             .has_new_commits(&active.cwd, &worktree.branch)
@@ -1367,19 +1400,32 @@ impl Manager {
         if !new_commits {
             return Ok(());
         }
+        let changed = git
+            .uncommitted_files(&active.cwd, false)
+            .map_err(|err| format!("{err:#}"))?;
+        if !changed.is_empty() {
+            return Err(format!(
+                "the workflow's directory has uncommitted changes: {}",
+                changed.join(", ")
+            ));
+        }
         let message = format!(
             "Merge item {} of step {} (vibetrace workflow {})",
             unit.item_id.as_deref().unwrap_or_default(),
             unit.step_id,
             active.name
         );
-        git.merge_no_ff(&active.cwd, &worktree.branch, &message)
-            .map_err(|err| {
-                // Best effort: there is no merge to abort when git refused
-                // to start one.
-                let _ = git.merge_abort(&active.cwd);
-                format!("{err:#}")
-            })
+        let merged = git.merge_no_ff(&active.cwd, &worktree.branch, &message);
+        // Best effort: there is no merge to abort when git refused to start
+        // one.
+        if !matches!(merged, Ok(Merge::Merged)) {
+            let _ = git.merge_abort(&active.cwd);
+        }
+        match merged {
+            Ok(Merge::Merged) => Ok(()),
+            Ok(Merge::Conflict(files)) => Err(format!("merge conflict: {}", files.join(", "))),
+            Err(err) => Err(format!("{err:#}")),
+        }
     }
 
     /// Removes the worktree of the merged item `unit` and deletes its
@@ -1749,6 +1795,13 @@ impl Manager {
                     ..Change::default()
                 },
             );
+        }
+        if let Err(reason) = self.check_worktree(workflow_id, unit) {
+            let change = Change {
+                deliverable: Some(text),
+                ..Change::default()
+            };
+            return self.fail_with(workflow_id, unit, &reason, change);
         }
         let change = Change {
             deliverable: Some(text),

@@ -9463,3 +9463,245 @@ impl Setup {
         }
     }
 }
+
+// --- Merge failures: the item fails and the repository is left as it was
+// (ticket #170, spec #138).
+
+#[tokio::test]
+async fn an_item_that_ends_with_uncommitted_changes_in_its_worktree_fails_before_its_gate_and_the_others_go_on()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    // t3 needs t1, which fails: it stays pending. t2 is independent.
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            "do t1 FAKE_COMMIT=a.txt:one FAKE_DIRTY=notes.txt:draft",
+        ),
+        ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+        ("t3", &["t1"], "do t3"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+
+    let detail = setup
+        .wait_for(id, "t1 to fail and t2 to wait for its gate", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "failed"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+
+    // t1 failed instead of waiting for its gate, naming the file; its
+    // deliverable is kept, shown but not handed on.
+    let t1 = item_row(&detail, "implement", "t1");
+    let failure = t1["failure"].as_str().unwrap();
+    assert!(
+        failure.starts_with("uncommitted changes in the item's worktree"),
+        "{failure}"
+    );
+    assert!(failure.contains("notes.txt"), "{failure}");
+    assert!(t1["deliverable"].is_string(), "{t1:#}");
+    assert_eq!(t1["waiting_for"], Value::Null);
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    assert!(worktree.join("notes.txt").is_file());
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+    assert!(!setup.repo.join("a.txt").exists());
+
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["failed", "done", "pending"]
+    );
+    assert_eq!(
+        setup.merge_subjects(),
+        ["Merge item t2 of step implement (vibetrace workflow parallel run)"]
+    );
+    assert!(worktree.is_dir());
+}
+
+#[tokio::test]
+async fn an_item_whose_merge_finds_tracked_changes_in_the_workflows_directory_fails_and_touches_nothing()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    // t3 needs t1, which fails: it stays pending. t4 commits nothing, so
+    // there is nothing to merge for it.
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+        ("t3", &["t1"], "do t3"),
+        ("t4", &[], "do t4"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 and t2 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+    // The user edits a tracked file of the Workflow's directory meanwhile.
+    std::fs::write(setup.repo.join("README"), "edited by the user\n").unwrap();
+    std::fs::write(setup.repo.join("stray.txt"), "untracked\n").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["failed", "failed", "pending", "done"]
+    );
+    for item in ["t1", "t2"] {
+        let failure = item_row(&detail, "implement", item)["failure"]
+            .as_str()
+            .unwrap();
+        assert!(
+            failure.contains("the workflow's directory has uncommitted changes"),
+            "{failure}"
+        );
+        // The worktree and its branch are kept, with the item's commit.
+        assert!(setup.worktrees.join(id.to_string()).join(item).is_dir());
+    }
+    // Nothing was merged, and the user's edit is as they left it (an
+    // untracked file does not stop a merge).
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+    assert_eq!(setup.git(&["diff", "--name-only"]), "README\n");
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "edited by the user\n"
+    );
+    assert!(!setup.repo.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn a_merge_conflict_fails_the_item_with_the_files_aborts_the_merge_and_keeps_its_worktree() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    // Both items rewrite README: t1 is merged first, t2 then conflicts. t3
+    // needs t2 and stays pending, t4 is independent.
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=README:two")),
+        ("t3", &["t2"], "do t3"),
+        ("t4", &[], "do t4"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+    let head = setup.git(&["rev-parse", "HEAD"]);
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "failed", "pending", "done"]
+    );
+    let failure = item_row(&detail, "implement", "t2")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.starts_with("merge conflict"), "{failure}");
+    assert!(failure.contains("README"), "{failure}");
+    // The Workflow's directory is as t1's merge left it: no merge in
+    // progress, nothing modified, and t2's worktree is still there with its
+    // commit.
+    assert_eq!(setup.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        setup.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert!(!setup.repo.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "one\n"
+    );
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("README")).unwrap(),
+        "two\n"
+    );
+    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+}
+
+#[tokio::test]
+async fn a_merge_that_git_refuses_fails_the_item_with_gits_message_and_leaves_the_directory_alone()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!("do t1 {wait} FAKE_COMMIT=notes.txt:one"),
+        ),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+        })
+        .await;
+    // An untracked file the merge would overwrite: git refuses to merge.
+    std::fs::write(setup.repo.join("notes.txt"), "the user's notes\n").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "done"]);
+    let failure = item_row(&detail, "implement", "t1")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.contains("notes.txt"), "{failure}");
+    assert!(!failure.starts_with("merge conflict"), "{failure}");
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("notes.txt")).unwrap(),
+        "the user's notes\n"
+    );
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+    assert!(!setup.repo.join(".git/MERGE_HEAD").exists());
+    assert!(setup.worktrees.join(id.to_string()).join("t1").is_dir());
+}
+
+#[tokio::test]
+async fn an_approve_whose_merge_conflicts_answers_204_and_fails_the_item() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        ("t2", &[], "do t2 FAKE_COMMIT=README:two"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    setup
+        .wait_for(id, "the gates of t1 and t2", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+
+    for item in ["t1", "t2"] {
+        let (status, body) = setup.approve_item(id, "implement", item).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    let detail = setup.finished(id).await;
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "failed"]);
+    let failure = item_row(&detail, "implement", "t2")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.starts_with("merge conflict"), "{failure}");
+    assert_eq!(setup.merge_subjects().len(), 1);
+}

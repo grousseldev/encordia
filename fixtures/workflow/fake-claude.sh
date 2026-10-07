@@ -39,6 +39,9 @@
 #   FAKE_COMMIT=<file>:<content>
 #                  after hanging (if asked), commit <file> holding <content>
 #                  in the working directory (commit_if_asked in common.sh)
+#   FAKE_DIRTY=<file>:<content>
+#                  after the commit (if asked), leave <file> holding
+#                  <content> uncommitted (dirty_if_asked in common.sh)
 #   FAKE_LIST_FILES add the files git tracks to the last Reply (reply_text)
 FAKE_NAME=fake-claude
 . "${0%/*}/common.sh"
@@ -74,6 +77,7 @@ has_marker FAKE_NO_FILE && exit 0
 has_marker FAKE_SLEEP && sleep 1
 hang_if_asked
 commit_if_asked
+dirty_if_asked
 
 dir="$FAKE_ROOT/-fake-project"
 mkdir -p "$dir"
