@@ -413,6 +413,11 @@ struct SessionDetail {
     /// The Workflow step this session ran, `null` for every other session.
     /// Same as [`SessionRow::workflow`].
     workflow: Option<SessionWorkflow>,
+    /// The marked deliverable of the session's main agent
+    /// ([`execution::deliverable`], the engine's own rule): what "Step
+    /// done" would hand on. `null` for a session of no Workflow and for
+    /// one with no Marked reply.
+    deliverable: Option<String>,
     /// Typed with optional values in TypeScript (spec #46): a front must
     /// treat an agent missing from this map as an unknown cost.
     #[ts(type = "{ [key in string]?: Cost }")]
@@ -2268,6 +2273,11 @@ async fn session_detail(
             Ok(session) => session,
             Err(response) => return *response,
         };
+    // The marked deliverable is read before the Timelines are emptied: no
+    // extra read (ADR 0012).
+    let deliverable = workflow
+        .as_ref()
+        .and_then(|_| execution::deliverable(&workflows::replies(&session)));
     // The session detail is refetched on every change of the open
     // session and stays small on purpose: a client fetches an agent's
     // full Timeline from the new per-agent endpoint instead (spec #54).
@@ -2303,6 +2313,7 @@ async fn session_detail(
         launched: launch.is_some(),
         name: launch.and_then(|launch| launch.name),
         workflow: workflow.map(SessionWorkflow::from),
+        deliverable,
         agent_costs,
         total_cost,
     })
@@ -3777,6 +3788,104 @@ mod tests {
         )
         .await;
         assert_eq!(other["workflow"], Value::Null);
+    }
+
+    /// Writes an oh-my-pi session of `replies` (the main agent's Replies,
+    /// in order) under `root`.
+    fn write_omp_session(root: &Path, id: &str, replies: &[&str]) {
+        let dir = root.join("-Users-demo-code-omp-app");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lines = vec![
+            r#"{"type":"title","v":1,"title":"","updatedAt":"2026-09-21T10:00:00.000Z","pad":""}"#
+                .to_string(),
+            format!(
+                r#"{{"type":"session","version":3,"id":"{id}","timestamp":"2026-09-21T10:00:00.000Z","cwd":"/Users/demo/code/omp-app"}}"#
+            ),
+        ];
+        let mut parent = "null".to_string();
+        for (index, reply) in replies.iter().enumerate() {
+            let entry_id = format!("a{index}");
+            let text = serde_json::to_string(reply).unwrap();
+            lines.push(format!(
+                r#"{{"type":"message","id":"{entry_id}","parentId":{parent},"timestamp":"2026-09-21T10:00:{:02}.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":{text}}}],"api":"anthropic-messages","provider":"anthropic","model":"claude-opus-5-5","usage":{{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}},"stopReason":"endTurn"}}}}"#,
+                index + 1
+            ));
+            parent = format!("\"{entry_id}\"");
+        }
+        std::fs::write(
+            dir.join(format!("2026-09-21T10-00-00-000Z_{id}.jsonl")),
+            lines.join("\n"),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_detail_carries_the_marked_deliverable_only_for_a_workflow_session() {
+        let (temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let marked = [
+            "Here is the plan.",
+            "<deliverable>\nThe plan\n</deliverable>",
+            "Anything else?",
+        ];
+        let sessions = temp.path().join("sessions");
+        for id in ["step", "item", "earlier", "outside"] {
+            write_omp_session(&sessions, id, &marked);
+        }
+        write_omp_session(&sessions, "unmarked", &["Only chatter."]);
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            index_source(&mut conn, &OmpAdapter, &sessions).unwrap();
+            let project_id: i64 = conn
+                .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+                .unwrap();
+            let id = archive::create_workflow(
+                &mut conn,
+                &archive::NewWorkflow {
+                    project_id,
+                    template_name: "flow".to_string(),
+                    template_text: String::new(),
+                    name: "Nightly".to_string(),
+                    cwd: "/tmp".to_string(),
+                    steps: ["plan", "build"]
+                        .map(|step_id| archive::NewWorkflowStep {
+                            step_id: step_id.to_string(),
+                            source: "omp".to_string(),
+                            input: None,
+                        })
+                        .to_vec(),
+                },
+                "2026-09-21T09:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+            // (step, item, session, replaced): a step's current session, an
+            // item's, an earlier session of a step and a session with no
+            // Marked reply.
+            for (step, item, session, replaced) in [
+                ("plan", None, "step", None),
+                ("build", Some("i1"), "item", None),
+                ("plan", None, "earlier", Some("2026-09-21T09:30:00Z")),
+                ("build", Some("i2"), "unmarked", None),
+            ] {
+                conn.execute(
+                    "INSERT INTO workflow_sessions
+                     (workflow_id, step_id, item_id, source, session_id, started_at, replaced_at)
+                     VALUES (?1, ?2, ?3, 'omp', ?4, '2026-09-21T09:01:00Z', ?5)",
+                    rusqlite::params![id, step, item, session, replaced],
+                )
+                .unwrap();
+            }
+        }
+        let router = router(state_at(&path, None));
+
+        for session in ["step", "item", "earlier"] {
+            let (_, detail) = request(&router, &format!("/api/sessions/omp/{session}")).await;
+            assert_eq!(detail["deliverable"], "The plan", "{session}: {detail}");
+        }
+        for session in ["unmarked", "outside"] {
+            let (_, detail) = request(&router, &format!("/api/sessions/omp/{session}")).await;
+            assert_eq!(detail["deliverable"], Value::Null, "{session}: {detail}");
+        }
     }
 
     /// A request with a JSON body (`content-type: application/json`) and
