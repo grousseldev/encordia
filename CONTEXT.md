@@ -99,8 +99,12 @@ One stage of a template, run as its own session with its own Source, model, effo
 _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 
 **Deliverable**:
-The text a step hands to later steps: the final message of its session. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
-_Avoid_: output, handoff, artifact, result
+The text a step hands to later steps: what the last marked reply of its session holds between its deliverable tags. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
+_Avoid_: output, handoff, artifact, result, last reply, final message
+
+**Marked reply**:
+A Reply in which the session gives its deliverable, between a line `<deliverable>` and a line `</deliverable>`.
+_Avoid_: deliverable message, tagged message, final answer
 
 **Step input**:
 The text the user gives, when launching a workflow, for a step whose template asks for it; frozen with the workflow, it replaces `{{input}}` in the step's prompt, or is added to the prompt in its own section when the prompt has no `{{input}}`.

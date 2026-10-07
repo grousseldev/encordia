@@ -22,7 +22,7 @@ in a terminal shown in the browser, with its live usage.
   versioned in the repository, validate it with `vibetrace template check`
   and see it as a graph, see Templates below.
 - **Run workflows**: run a template from its page in the web UI, one session
-  per step, each step's final message handed to the next ones, with
+  per step, each step's marked deliverable handed to the next ones, with
   approval gates; see Workflows below (autonomous steps only for now).
 
 ## Try it
@@ -337,16 +337,18 @@ template only says what the items are (one per ticket, say):
 ```
 ````
 
-The block is checked strictly, like a template, when that step's
-deliverable is read, and every error is reported at once with its line
+The block goes inside the step's marked deliverable (between the
+`<deliverable>` lines, see Deliverables below; a block left outside the tags
+is a missing block) and is checked strictly, like a template, when that
+step's deliverable is read, and every error is reported at once with its line
 (counted inside the block): no `items` block or several, an empty list, a
 missing or empty `prompt`, a missing or duplicate `id`, an unknown need, a
 cycle, an unknown key. An autonomous step whose block is invalid fails with
 `invalid items block:` and the errors, before its gate if it has one (its
 deliverable is kept, so you see the block the errors are about; a
 refused gate checks the corrected deliverable again). **Step done** on a
-step you end yourself (interactive, or taken over) whose last Reply holds
-no valid block is refused (`409`) with the errors and the step keeps
+step you end yourself (interactive, or taken over) whose marked deliverable
+holds no valid block is refused (`409`) with the errors and the step keeps
 waiting, so you ask the agent to fix the block in the same session. Once
 the step is `done`, its items are frozen with the Workflow: the repeated
 step runs the list that was approved, whatever the session writes later.
@@ -383,13 +385,16 @@ step stays `waiting` and its Terminal reads `exited` until it is closed. A
 Terminal that cannot start (program not in the `PATH` of `serve`, directory
 gone) fails the step with that reason. Its session is the step's session,
 not a Session you launched. **Step done** ends the step: vibetrace reads the
-last Reply of its session as of that click (it asks the writer to index the
-Source first, so the Reply you just saw is the one handed on; it cannot
-know whether the agent is still answering, in which case the previous Reply
-is), the step is `done` (ending it is its approval: no gate), the steps that
+last Marked reply of its session as of that click (it asks the writer to
+index the Source first, so the deliverable you just saw is the one handed
+on; it cannot know whether the agent is still answering, in which case the
+last Marked reply already written is; a question asked after the
+deliverable does not overwrite it), the step is `done` (ending it is its approval: no gate), the steps that
 need it start, then its Terminal is closed. It works whether the Terminal
-is running, exited or already closed. Without a Reply (yet) it answers `409`
-and the step stays `waiting`: keep talking to the agent. If you closed the
+is running, exited or already closed. Without a Marked reply (yet) it
+answers `409` and the step stays `waiting`: ask the agent for its
+deliverable between a line `<deliverable>` and a line `</deliverable>`, in
+the same Terminal, and try again. If you closed the
 Terminal or quit the Source, **Reopen terminal** resumes the step's session
 in a new Terminal, with the step's own flags (model, effort, permissions)
 and no prompt: the session does not get its first message twice. While the
@@ -408,7 +413,8 @@ effort, permissions) and no prompt. Once the Terminal is open the step is
 Takeover (`taken_over_at`); a failed step keeps its failure reason, and a
 failed Workflow is `waiting` again, with no end date. A taken-over step
 ends like an interactive one: **Step done** approves it (a gated step needs
-no second approval) and hands on its last Reply, even when you added none;
+no second approval) and hands on its last Marked reply, even one written
+before the Takeover;
 Approve and Refuse answer `409`, and Reopen terminal works as for an
 interactive step. A Workflow `serve` no longer holds (it failed, or `serve`
 was restarted since) is loaded back from the Archive, the skills of its
@@ -476,10 +482,12 @@ and any other `{{name}}` stays as written); for each skill, the line
 path of its `SKILL.md`, relative to the repository root, looked up in
 `.agents/skills/` then `.claude/skills/` of the project's root once, when
 the Workflow is launched, for every step; a skill found in neither refuses
-the launch); a note that the session's final message is its deliverable,
-followed by the step's `deliverable` description; for a step another step
-repeats over, the items format instruction (an interactive one also gets a
-note that its last reply must hold the block); then, when the step has an
+the launch); a note that the session must give its deliverable in one reply, between a
+line `<deliverable>` and a line `</deliverable>`, and that the last reply
+holding one is handed to the steps that come next (an interactive step's
+note adds "when the user ends this step"), followed by the step's
+`deliverable` description; for a step another step repeats over, the items
+format instruction and "The items block goes inside the deliverable."; then, when the step has an
 `input` and its `prompt` holds no `{{input}}`, an `## Input` section with
 the text (the first `##` section, so the text is never sent twice); then, if
 the step receives any, `## Deliverables of previous steps` with one
@@ -493,10 +501,20 @@ prompt (after a `serve` restart too).
 **Deliverables.** A step ends when its process exits. After a clean exit,
 vibetrace asks the writer thread to index the step's Source right away and
 reads the session from the Archive (never from an earlier index): the step's
-**Deliverable** is the last non-blank Reply of the session's main agent. It
-is copied into the Workflow's record, so it stays visible even if the
-Source deletes the session file. A session still missing from the Archive
-after 10 seconds, or with no Reply, fails the step.
+**Deliverable** is the content of the last **Marked reply** of the session's
+main agent: a Reply that holds a line `<deliverable>`, the deliverable, then
+a line `</deliverable>` (lowercase, each tag alone on its line, spaces
+around it ignored; within a Reply the first opening line and the last
+closing line after it delimit the content, which is kept as written without
+the tags and the blank lines at its start and end). Replies after it do not
+overwrite it, a newer Marked reply replaces it, a tag in the middle of a
+sentence does not count, and an opening tag with no closing one, or a blank
+content, is not a deliverable. There is no fallback on the last Reply. The
+content is copied into the Workflow's record (without the tags), so it
+stays visible even if the Source deletes the session file. A session still
+missing from the Archive after 10 seconds fails the step, and so does one
+with no Marked reply ("no deliverable: …"): Retry and Take over apply.
+Deliverables stored before this rule stay as they are.
 
 **Gates.** A step with `gate: true` is `waiting` once its deliverable is
 read; nothing that needs it starts. On the Workflow's page, you read the
@@ -504,8 +522,8 @@ deliverable and **approve** it (the step is `done`, the steps that need it
 start) or **refuse** it with a comment: the same session is resumed
 non-interactively (same flags, see the table) with the comment as its
 prompt, the step is `running` again, and the new deliverable replaces the
-old one and is gated again. A resume that ends without adding a Reply fails
-the step ("the session has no new Reply"). An empty comment is rejected. A
+old one and is gated again. A resume that ends without adding a Marked reply fails
+the step ("no deliverable: the session has no new marked reply"). An empty comment is rejected. A
 repeated step has one gate per item.
 
 **Status.** A step is `pending`, `running`, `waiting` (for its gate),
@@ -518,7 +536,7 @@ steps, never stored, with this precedence: `stopped` (it has a stop reason),
 its process exits non-zero (`exit code N`) or is killed (`killed by signal
 N`), when its program is not on `serve`'s `PATH`, when oh-my-pi prints no
 session id, when its session is not found in the Archive, or when it has no
-Reply (no new Reply after a refused gate), or, for a step another step
+Marked reply (no new Marked reply after a refused gate), or, for a step another step
 repeats over, when its items block is invalid. The steps that need a failed
 step stay `pending`; branches that do not need it keep running.
 
@@ -691,14 +709,16 @@ linked from the steps the repeated step needs, items no other item needs to
 the steps after it). Clicking a step opens a panel: its status and dates, a
 link to its session page (the live Agent graph, so you can watch the step
 while it runs), its failure reason, its
-deliverable rendered as Markdown (raw HTML is shown as text), "Approve" and "Refuse
+deliverable rendered as Markdown (raw HTML is shown as text; "No deliverable yet" without one), "Approve" and "Refuse
 with a comment" for a step waiting for its gate, and the step's Terminal
 actions, each shown from the step row alone: **Open terminal** (a link to
 the step's Terminal page) when the step's Terminal runs, **Reopen terminal**
 when it waits for you and its Terminal is gone or exited, **Take over** when
 the step can be taken over, and **Step done**, with the collapsible
-"Deliverable (last reply)" block above it (the text Step done would hand on,
-refreshed live), when it waits for you. A step you took over carries a
+"Deliverable" block above it (the session's marked deliverable, as the
+server computes it: the text Step done would hand on, refreshed live, or
+"No deliverable yet" with a hint to ask the agent for it), when it waits
+for you. A step you took over carries a
 "taken over" badge, in the panel and on its graph node; if it had failed,
 the panel shows its reason as history ("Failed before takeover: ..."), not
 as an error. The server's message for a refusal (the step moved on, a
@@ -820,16 +840,18 @@ puts its step at the top of the side panel: "Workflow <name> · step <id>",
 or "Workflow <name> · step <id> · item <item>" for the Terminal of an item,
 a link back to that step on the Workflow page
 (`/workflows/<id>?step=<step id>`, plus `&item=<item>` for an item), the
-"Deliverable (last reply)" in full, rendered as Markdown,
-and a **Step done** button. The deliverable is the last
-non-empty Reply of the session's main agent (the text Step done would hand
-on), refreshed as the session changes; "No reply yet" until the agent has
-answered. Step done ends the step: on success you land on the Workflow
+"Deliverable" in full, rendered as Markdown,
+and a **Step done** button. The deliverable is the content of the last
+Marked reply of the session's main agent (the text Step done would hand
+on), computed by the server (the `deliverable` of the session detail) and
+refreshed as the session changes; "No deliverable yet" with a hint to ask
+the agent for its deliverable until it has marked one. Step done stays
+enabled and ends the step: on success you land on the Workflow
 page with the step selected, otherwise the server's message (the step is
-not waiting for you, the session has no Reply yet…) shows under the
+not waiting for you, the session has no Marked reply yet…) shows under the
 button. The click is not guarded against the agent being mid-turn:
-vibetrace reads the last Reply at the moment of the click, so check the
-deliverable first.
+vibetrace reads the last Marked reply at the moment of the click, so check
+the deliverable first.
 
 **Terminal lifetime.** A Terminal lives in `serve`, not in the tab: closing
 or reloading the tab, or opening the control screen in a second tab,
@@ -930,6 +952,7 @@ answers `403`, a missing or wrong token `401`):
     "launched": true,
     "name": "graph fix",
     "workflow": null,
+    "deliverable": null,
     "agent_costs": {
       "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f": { "kind": "recorded", "usd": 0.001272 },
       "SmokeOpus": { "kind": "unknown", "usd": null },
@@ -942,6 +965,12 @@ answers `403`, a missing or wrong token `401`):
   A cost's `kind` is `recorded`, `estimated` or `unknown` (`usd` is
   `null` only for `unknown`), the JSON counterpart of `inspect`'s `$`,
   `~$` and `$?`.
+
+  `deliverable` is the session's marked deliverable (the content of the
+  last Marked reply of its main agent, the rule of Workflow steps, see
+  Deliverables), computed by the server: what "Step done" would hand on.
+  It is `null` for a session that belongs to no Workflow (a step, an item
+  or an earlier session of one) and for one with no Marked reply.
 
 - `GET /api/sessions/{source}/{session_id}/agents/{agent_id}` (`{agent_id}`
   is percent-encoded, so an oh-my-pi dotted id like
@@ -1285,15 +1314,17 @@ answers `403`, a missing or wrong token `401`):
   Workflow or step. For a repeated step, the comment goes to the session of
   its current item.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: ends a step
-  waiting for the user ("Step done"): the last non-empty Reply of its
-  session, read from the Archive after indexing its Source now, is its
-  deliverable; the step is `done`, the steps that need it start (their
-  prompt holds that Reply), then its Terminal is closed. `204`; `409` with
+  waiting for the user ("Step done"): the content of the last Marked reply
+  of its session, read from the Archive after indexing its Source now, is
+  its deliverable; the step is `done`, the steps that need it start (their
+  prompt holds that content), then its Terminal is closed. `204`; `409` with
   a plain-text message when the step is not waiting for the user, when
   another "Step done" of it is in progress, or when it has no deliverable
   yet (its Source has not named its session, the session is not in the
-  Archive, it has no Reply, or, for a step another step repeats over, its
-  last Reply holds no valid items block: the message lists every error with
+  Archive, it has no Marked reply (the message tells you to ask the agent
+  for its deliverable between a line `<deliverable>` and a line
+  `</deliverable>`), or, for a step another step repeats over, its marked
+  deliverable holds no valid items block: the message lists every error with
   its line, as `invalid items block: line 3: …`): the step stays `waiting`;
   `500` when the
   Archive cannot be indexed or read (the step stays `waiting`); `404` for

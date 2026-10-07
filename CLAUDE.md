@@ -9,7 +9,7 @@ then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
 and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
 reads and validates workflow Templates versioned in a repository, and
-(milestones 6a-6c bis, ADRs 0008-0011) runs their steps (autonomous or
+(milestones 6a-6c ter, ADRs 0008-0012) runs their steps (autonomous or
 interactive, repeated per item, retried, resumed): a Workflow is one
 execution of a Template, run inside `serve`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
@@ -94,13 +94,15 @@ milestones and their status: `docs/roadmap.md`.
   when the step is not `waiting` or waits for the user
   (`waiting_for: "user"`); `404` for an unknown Workflow or step),
   `POST .../refuse` (`{comment}`: `204`; `400` for an empty comment; `409`
-  and `404` as for approve), `POST .../done` (`204`: the step's last
-  non-empty Reply, read after `IndexNow`, is its deliverable, the step is
-  `done`, its dependants start, then its Terminal is closed; `409` with a
-  message when the step is not waiting for the user, another done of it is
-  in progress, or it has no session, no session in the Archive or no Reply,
-  or, for a step another repeats over, its last Reply holds no valid items
-  block (the message lists every error and its line)
+  and `404` as for approve), `POST .../done` (`204`: the content of the
+  step's last Marked reply, read after `IndexNow`, is its deliverable, the
+  step is `done`, its dependants start, then its Terminal is closed; `409`
+  with a message when the step is not waiting for the user, another done of
+  it is in progress, or it has no session, no session in the Archive or no
+  Marked reply (the message tells the user to ask the agent for its
+  deliverable between a line `<deliverable>` and a line `</deliverable>`),
+  or, for a step another repeats over, its marked deliverable holds no valid
+  items block (the message lists every error and its line)
   (the step stays `waiting`); `500` when the Archive cannot be indexed or
   read (the step stays `waiting`); `404` as for approve), `POST .../reopen`
   (resumes the session the step follows with the step's flags and no
@@ -116,7 +118,7 @@ milestones and their status: `docs/roadmap.md`.
   `taken_over_at` set and its failure reason kept, and a failed Workflow
   is `waiting` again with no end date, all in one write once the Terminal
   is open; approve and refuse then answer `409`, "Step done" approves it
-  and accepts the last Reply even without a new one; a Workflow the
+  and accepts the last Marked reply, even one written before the Takeover; a Workflow the
   engine no longer holds is reloaded from the Archive, the skill paths of
   its `pending` steps resolved again from the project root; `409` with a
   message when the step is interactive, `pending`/`running`/`done`/
@@ -130,7 +132,11 @@ milestones and their status: `docs/roadmap.md`.
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
-  step or item too: `item_id` is null for a step that does not repeat). An
+  step or item too: `item_id` is null for a step that does not repeat); the
+  session detail also carries `deliverable` (`string | null`): the marked
+  deliverable of the session's main agent, computed by the server with the
+  engine's own rule (`vibetrace_core::execution::deliverable`), `null`
+  unless the session belongs to a Workflow and has a Marked reply. An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
@@ -144,8 +150,11 @@ milestones and their status: `docs/roadmap.md`.
   step as its own process: `claude -p --output-format stream-json
   --verbose --session-id/--resume` or `omp -p --mode json [--resume=<id>]`,
   the prompt last after `--`, from `serve`'s `PATH` and environment, in the
-  Workflow's directory. It reads the deliverable (last Reply of the main
-  agent) from the Archive once the process exited, and **kills every
+  Workflow's directory. It reads the deliverable (the content of the last
+  Marked reply of the main agent, ADR 0012) from the Archive once the
+  process exited (an exit `0` without a Marked reply fails the step with
+  `no deliverable: …`; a refused gate counts Marked replies, the resumed
+  session must add one or the step fails with `no new marked reply`), and **kills every
   running step's process group on shutdown** (`SIGTERM`, then `SIGKILL`
   after 3 s), as it does for Terminals; a Workflow's Stop and `serve`'s
   shutdown also close the Terminals of its interactive steps (`SIGHUP`,
@@ -161,8 +170,9 @@ milestones and their status: `docs/roadmap.md`.
   `id`, optional `needs` (other items) and `prompt`, no other key (a step
   key is "not allowed in an item"). `build_prompt` appends the block's
   format (`workflow::ITEMS_FORMAT_INSTRUCTION`, next to `check_items`) to
-  the prompt of every step another repeats over. The block is checked when
-  that step's deliverable is read: an invalid or missing one fails an
+  the prompt of every step another repeats over, with "The items block goes
+  inside the deliverable.": the block must be inside the marked deliverable
+  and is checked on the extracted text when that step's deliverable is read: an invalid or missing one fails an
   autonomous upstream step with `invalid items block:` and every error with
   its line (counted inside the block), before any gate (its deliverable is
   kept, shown but not handed on), and refuses "Step
@@ -255,6 +265,22 @@ milestones and their status: `docs/roadmap.md`.
   (`input`, `null` for a step that asks for none); the engine holds the
   texts per step and `active_from` reloads them. User data: indexing never
   reads, rebuilds or deletes it.
+  The deliverable of a step or an item (ADR 0012, spec #151) is the
+  content of the last Marked reply of its current session's main agent: a
+  Reply holding a line `<deliverable>` then a line `</deliverable>` (exact
+  lowercase, each alone on its line, surrounding spaces ignored; within a
+  Reply the first opening line and the last closing line after it delimit
+  the content, kept as written without the tags and the blank lines at its
+  start and end; an unclosed or blank one is no Marked reply). Unmarked
+  Replies after it do not overwrite it and there is no fallback on the
+  last Reply. The rule is one pure function, `execution::deliverable`, used
+  by the engine and the API; the Archive stores the content without the
+  tags (no migration, stored deliverables stay as they are).
+  `execution::build_prompt` announces it in every prompt: "Give this
+  session's deliverable in one reply, between a line `<deliverable>` and a
+  line `</deliverable>`; the last reply holding one is handed to the steps
+  that come next." (an interactive step's adds "when the user ends this
+  step"), then the step's `deliverable` description.
   A step's input reaches the prompt `execution::build_prompt` builds
   (ADR 0011, spec #141): every `{{input}}` of the step's own `prompt` is
   replaced by the frozen text (`workflow::input_placeholders` defines the
