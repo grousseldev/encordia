@@ -9,12 +9,12 @@
 //! mode ([`args`] builds the command line), with one waiter thread per
 //! process reporting its exit on the manager's channel. After a clean exit
 //! a helper thread asks the writer thread to index the step's Source now and
-//! reads the last Reply of the session's main agent: the step's
-//! deliverable, handed to the later steps in their prompt. A gated step
+//! reads the content of the last Marked reply of the session's main agent
+//! (ADR 0012): the step's deliverable, handed to the later steps in their prompt. A gated step
 //! then waits for the user: approving it starts the steps that need it,
 //! refusing it resumes the same session with the user's comment (a second
 //! process, same flags) and reads the new deliverable, which replaces the
-//! old one and is gated again (a resume that adds no Reply fails the
+//! old one and is gated again (a resume that adds no Marked reply fails the
 //! step). An interactive step (spec #109, ADR 0009) is not run as a process
 //! but opened in a Terminal of [`crate::terminal`] once its needed steps
 //! are done, with the built prompt as the Source's first message, and is
@@ -23,10 +23,10 @@
 //! (`serve` hands their receiving end to [`Workflows::start`]) and
 //! announces every open, exit and close of a step Terminal; a Source that
 //! exits leaves the step `waiting`. The user ends such a step with "Step
-//! done": a helper thread reads the last Reply of its session (the same
+//! done": a helper thread reads the last Marked reply of its session (the same
 //! read as for an autonomous step), the step is `done` (ending it is its
 //! approval, it has no gate), the steps that need it start, then its
-//! Terminal is closed; without a Reply the step stays `waiting`. A step
+//! Terminal is closed; without a Marked reply the step stays `waiting`. A step
 //! whose Terminal is gone or whose Source exited can be reopened: its
 //! session is resumed in a new Terminal with the step's flags and no prompt
 //! (a Terminal that still runs it is handed back instead). After a `/clear`
@@ -212,7 +212,7 @@ pub enum DoneOutcome {
     /// The end of that step is already being read: nothing changed.
     InProgress,
     /// The step has no deliverable to hand on yet and goes on waiting: why
-    /// (no session, session not in the Archive, no Reply).
+    /// (no session, session not in the Archive, no Marked reply).
     NoDeliverable(String),
     /// The step another repeats over holds no valid items block (the
     /// message lists every error): it goes on waiting, the user asks its
@@ -526,7 +526,7 @@ impl Workflows {
     }
 
     /// Ends the interactive step `step_id`, `waiting` for the user ("Step
-    /// done"): reads the last Reply of its session, now, as its
+    /// done"): reads the last Marked reply of its session, now, as its
     /// deliverable. The step is `done`, the steps that need it start, then
     /// its Terminal is closed. Returns once that is done, or why it was
     /// not.
@@ -677,9 +677,9 @@ struct ActiveWorkflow {
     /// The deliverable of each step or item that has one; a repeated step's
     /// is the concatenation of its items', once they are all done.
     deliverables: HashMap<Unit, String>,
-    /// How many Replies the main agent of each session had when its
+    /// How many Marked replies the main agent of each session had when its
     /// deliverable was read: a resume must add one.
-    replies: HashMap<Unit, usize>,
+    marked: HashMap<Unit, usize>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -1029,7 +1029,7 @@ impl Manager {
                 repeated: HashMap::new(),
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
-                replies: HashMap::new(),
+                marked: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -1390,7 +1390,7 @@ impl Manager {
         let Some(session_id) = active.sessions.get(unit).cloned() else {
             return self.fail(workflow_id, unit, "no session id printed");
         };
-        let replies_before = active.replies.get(unit).copied().unwrap_or(0);
+        let marked_before = active.marked.get(unit).copied().unwrap_or(0);
         let adapter = source_of(active.step(unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
         let epoch = active.epoch;
@@ -1403,7 +1403,7 @@ impl Manager {
                 &db_path,
                 &writer,
                 adapter,
-                (&session_id, replies_before),
+                (&session_id, marked_before),
                 delay,
             );
             let _ = requests.send(Request::Delivered {
@@ -1431,7 +1431,7 @@ impl Manager {
         if !self.is_running(workflow_id, unit) {
             return;
         }
-        let Deliverable { text, replies } = match result {
+        let Deliverable { text, marked } = match result {
             Ok(deliverable) => deliverable,
             Err(failure) => return self.fail(workflow_id, unit, &failure.into_reason()),
         };
@@ -1445,7 +1445,7 @@ impl Manager {
             None
         };
         active.deliverables.insert(unit.clone(), text.clone());
-        active.replies.insert(unit.clone(), replies);
+        active.marked.insert(unit.clone(), marked);
         if let Some(errors) = invalid_items {
             return self.set_status(
                 workflow_id,
@@ -1602,7 +1602,7 @@ impl Manager {
         let db_path = self.db_path.clone();
         let delay = self.config.index_delay;
         thread::spawn(move || {
-            // Every Reply counts: the user ended the step, not a resume.
+            // Every Marked reply counts: the user ended the step, not a resume.
             let result = read_deliverable(&db_path, &writer, adapter, (&session_id, 0), delay);
             let _ = requests.send(Request::DoneRead {
                 workflow_id,
@@ -1614,12 +1614,12 @@ impl Manager {
         });
     }
 
-    /// The session of the step or item the user ends was read. With a Reply
-    /// it is `done` (its end is its approval), what needs it starts, then
-    /// its Terminal is closed, if it still has one. Without a Reply, with
-    /// an upstream step's invalid items block, or when the Archive failed,
-    /// it stays `waiting`; so it does when it was stopped meanwhile, which
-    /// `done` never undoes.
+    /// The session of the step or item the user ends was read. With a
+    /// Marked reply it is `done` (its end is its approval), what needs it
+    /// starts, then its Terminal is closed, if it still has one. Without
+    /// one, with an upstream step's invalid items block, or when the
+    /// Archive failed, it stays `waiting`; so it does when it was stopped
+    /// meanwhile, which `done` never undoes.
     fn done_read(
         &mut self,
         workflow_id: i64,
@@ -1632,10 +1632,15 @@ impl Manager {
         if !self.is_waiting_for_user(workflow_id, unit) {
             return DoneOutcome::NotWaiting;
         }
-        let Deliverable { text, replies } = match result {
+        let Deliverable { text, marked } = match result {
             Ok(deliverable) => deliverable,
-            Err(ReadFailure::NoDeliverable(reason)) => return DoneOutcome::NoDeliverable(reason),
             Err(ReadFailure::Archive(reason)) => return DoneOutcome::Failed(reason),
+            Err(failure @ ReadFailure::NotInArchive) => {
+                return DoneOutcome::NoDeliverable(failure.into_reason());
+            }
+            Err(ReadFailure::NoMarkedReply | ReadFailure::NoNewMarkedReply) => {
+                return DoneOutcome::NoDeliverable(ASK_FOR_DELIVERABLE.to_string());
+            }
         };
         let active = self
             .active
@@ -1654,7 +1659,7 @@ impl Manager {
         // the announce below is the only one.
         let terminal = active.terminals.remove(unit);
         active.deliverables.insert(unit.clone(), text.clone());
-        active.replies.insert(unit.clone(), replies);
+        active.marked.insert(unit.clone(), marked);
         self.set_status(
             workflow_id,
             unit,
@@ -1872,7 +1877,7 @@ impl Manager {
         active.skill_paths.extend(paths);
         active.sessions.remove(&unit);
         active.deliverables.remove(&unit);
-        active.replies.remove(&unit);
+        active.marked.remove(&unit);
         active.taken_over.remove(&unit);
         active.retrying.insert(unit.clone());
         self.start_unit(workflow_id, unit);
@@ -2068,13 +2073,13 @@ impl Manager {
         };
         let started: std::result::Result<(), String> = match action {
             ResumeAction::WaitForGate => {
-                // A refusal later must add a Reply to the ones this
+                // A refusal later must add a Marked reply to the ones this
                 // deliverable already had.
-                let replies = session_id
+                let marked = session_id
                     .as_deref()
-                    .map_or(0, |session| self.reply_count(step.source, session));
+                    .map_or(0, |session| self.marked_count(step.source, session));
                 if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active.replies.insert(unit.clone(), replies);
+                    active.marked.insert(unit.clone(), marked);
                 }
                 Ok(())
             }
@@ -2130,19 +2135,19 @@ impl Manager {
                 active.sessions.insert(unit.clone(), session_id.clone());
             }
             active.deliverables.remove(unit);
-            active.replies.remove(unit);
+            active.marked.remove(unit);
         }
         Ok(session_id)
     }
 
-    /// How many Replies the main agent of an archived session has: `0`
-    /// when it is not in the Archive.
-    fn reply_count(&self, source: StepSource, session_id: &str) -> usize {
+    /// How many Marked replies the main agent of an archived session has:
+    /// `0` when it is not in the Archive.
+    fn marked_count(&self, source: StepSource, session_id: &str) -> usize {
         let adapter = source_of(source).adapter();
         let outcome = archive::open_read_only(&self.db_path)
             .and_then(|conn| archive::read_session(&conn, adapter, session_id));
         match outcome {
-            Ok(SessionReadOutcome::Found(session)) => replies(&session).len(),
+            Ok(SessionReadOutcome::Found(session)) => marked_count(&replies(&session)),
             _ => 0,
         }
     }
@@ -2193,7 +2198,7 @@ impl Manager {
             repeated: HashMap::new(),
             sessions: HashMap::new(),
             deliverables: HashMap::new(),
-            replies: HashMap::new(),
+            marked: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
@@ -2579,27 +2584,42 @@ impl Change {
     }
 }
 
-/// What reading an exited step's session gave: its last Reply, and how
-/// many Replies its main agent had then.
+/// What reading an exited step's session gave: the content of its last
+/// Marked reply, and how many Marked replies its main agent had then.
 struct Deliverable {
     text: String,
-    replies: usize,
+    marked: usize,
 }
+
+/// What the `409` of a Step done tells the user when the session has no
+/// Marked reply.
+const ASK_FOR_DELIVERABLE: &str = "no deliverable yet: ask the agent for its deliverable between a line `<deliverable>` and a line `</deliverable>`";
 
 /// Why a session's deliverable could not be read.
 enum ReadFailure {
     /// The Archive could not be indexed or read: why.
     Archive(String),
-    /// The session has nothing to hand on: not in the Archive, or no (new)
-    /// Reply.
-    NoDeliverable(String),
+    /// The session is not in the Archive.
+    NotInArchive,
+    /// The session has no Marked reply.
+    NoMarkedReply,
+    /// The session has no Marked reply more than it had.
+    NoNewMarkedReply,
 }
 
 impl ReadFailure {
     /// The failure as a step's failure reason.
     fn into_reason(self) -> String {
         match self {
-            ReadFailure::Archive(reason) | ReadFailure::NoDeliverable(reason) => reason,
+            ReadFailure::Archive(reason) => reason,
+            ReadFailure::NotInArchive => "session not found in the Archive".to_string(),
+            ReadFailure::NoMarkedReply => {
+                "no deliverable: the session has no reply between `<deliverable>` and `</deliverable>`"
+                    .to_string()
+            }
+            ReadFailure::NoNewMarkedReply => {
+                "no deliverable: the session has no new marked reply".to_string()
+            }
         }
     }
 }
@@ -2794,23 +2814,23 @@ fn drain_stdout(
 }
 
 /// The deliverable of the session `session_id` of `adapter`'s Source, once
-/// its process exited: the last Reply of its main agent, which must have
-/// more Replies than `replies_before` (the count when the step's previous
+/// its process exited: the content of the last Marked reply of its main
+/// agent ([`execution::deliverable`]), which must come with more Marked
+/// replies than `marked_before` (the count when the step's previous
 /// deliverable was read; `0` for a new session), so a resume that ended
-/// without answering never hands back the old Reply. The writer thread
-/// is asked to index that Source first, and again while the session is
-/// not in the Archive yet, up to `delay`, so an index older than the exit
-/// is never read. `Err` says why not: the Archive failed, or the session
-/// has nothing to hand on.
+/// without giving a new deliverable never hands back the old one. The
+/// writer thread is asked to index that Source first, and again while the
+/// session is not in the Archive yet, up to `delay`, so an index older
+/// than the exit is never read. `Err` says why not: the Archive failed, or
+/// the session has nothing to hand on.
 fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
     adapter: &'static (dyn SourceAdapter + Sync),
-    (session_id, replies_before): (&str, usize),
+    (session_id, marked_before): (&str, usize),
     delay: Duration,
 ) -> std::result::Result<Deliverable, ReadFailure> {
     let deadline = Instant::now() + delay;
-    let none = |reason: &str| ReadFailure::NoDeliverable(reason.to_string());
     loop {
         ask_writer(writer, |reply| WriterRequest::IndexNow { adapter, reply })
             .map_err(|err| ReadFailure::Archive(format!("cannot index the session: {err:#}")))?;
@@ -2819,17 +2839,15 @@ fn read_deliverable(
             .map_err(|err| ReadFailure::Archive(format!("cannot read the session: {err:#}")))?;
         if let SessionReadOutcome::Found(session) = outcome {
             let replies = replies(&session);
-            return match replies.last() {
-                Some(last) if replies.len() > replies_before => Ok(Deliverable {
-                    text: last.to_string(),
-                    replies: replies.len(),
-                }),
-                _ if replies_before == 0 => Err(none("the session has no Reply")),
-                _ => Err(none("the session has no new Reply")),
+            let marked = marked_count(&replies);
+            return match execution::deliverable(&replies) {
+                Some(text) if marked > marked_before => Ok(Deliverable { text, marked }),
+                _ if marked_before == 0 => Err(ReadFailure::NoMarkedReply),
+                _ => Err(ReadFailure::NoNewMarkedReply),
             };
         }
         if Instant::now() >= deadline {
-            return Err(none("session not found in the Archive"));
+            return Err(ReadFailure::NotInArchive);
         }
         thread::sleep(INDEX_POLL);
     }
@@ -2851,8 +2869,17 @@ fn ask_writer<T>(
         .map_err(|_| anyhow!("the writer thread dropped the request"))?
 }
 
+/// How many of `replies` are Marked replies: a deliverable is extracted
+/// from them ([`execution::marked_deliverable`]).
+fn marked_count(replies: &[String]) -> usize {
+    replies
+        .iter()
+        .filter(|reply| execution::marked_deliverable(reply).is_some())
+        .count()
+}
+
 /// The non-blank Replies of the session's main agent, in order.
-fn replies(session: &Session) -> Vec<&str> {
+fn replies(session: &Session) -> Vec<String> {
     let Some(agent) = session.main_agent() else {
         return Vec::new();
     };
@@ -2860,7 +2887,7 @@ fn replies(session: &Session) -> Vec<&str> {
         .timeline
         .iter()
         .filter_map(|entry| match entry {
-            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.clone()),
             _ => None,
         })
         .collect()

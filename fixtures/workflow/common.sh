@@ -117,10 +117,27 @@ marker_value() {
   esac
 }
 
+# wrap <text>: <text> as a Marked reply, between a line `<deliverable>` and a
+# line `</deliverable>`.
+wrap() {
+  printf '<deliverable>\n%s\n</deliverable>' "$1"
+}
+
+# mark <text>: <text> as a Marked reply (see wrap), unless the marker
+# FAKE_UNMARKED asks for <text> as is, so the session gives no deliverable.
+mark() {
+  if has_marker FAKE_UNMARKED; then
+    printf '%s' "$1"
+  else
+    wrap "$1"
+  fi
+}
+
 # reply_text: what a fake Source's last Reply says: the flags it got (the
-# prompt is not among them), its working directory and the prompt.
+# prompt is not among them), its working directory and the prompt, as a
+# Marked reply (see mark).
 reply_text() {
-  printf 'args:%s\ncwd:%s\nprompt:\n%s\nend' "$flags" "$PWD" "$prompt"
+  mark "$(printf 'args:%s\ncwd:%s\nprompt:\n%s\nend' "$flags" "$PWD" "$prompt")"
 }
 
 # has_marker <marker>: whether the first line of the prompt, or the first
@@ -140,14 +157,17 @@ has_marker() {
 
 # final_reply: what the last Reply of a new session says: the contents of
 # the file named by the marker FAKE_REPLY_FILE=<path> when the prompt has
-# it (how a test chooses the Reply, an items block for one), else
-# reply_text.
+# it (how a test chooses the Reply, an items block for one), as a Marked
+# reply (see mark), else reply_text. Marker FAKE_ITEMS_OUTSIDE: the file's
+# contents come after the closing tag, outside the deliverable.
 final_reply() {
   marker_value FAKE_REPLY_FILE
-  if [ -n "$marker_val" ]; then
-    cat "$marker_val"
-  else
+  if [ -z "$marker_val" ]; then
     reply_text
+  elif has_marker FAKE_ITEMS_OUTSIDE; then
+    printf '<deliverable>\nThe list is below.\n</deliverable>\n%s' "$(cat "$marker_val")"
+  else
+    mark "$(cat "$marker_val")"
   fi
 }
 
@@ -225,9 +245,10 @@ split_tui_args() {
 # read_commands: what the interactive fakes do with the lines typed into
 # their terminal, until it closes or they are killed:
 #   exit <code>   exit with that code
-#   reply <text>  add a Reply saying <text> to the session (add_reply)
+#   reply <text>  add a Reply saying <text> to the session (add_reply), as is
+#   reply_marked <text>  add a Marked reply saying <text>
 #   reply_file <path>  add a Reply saying what the file <path> holds, which
-#                 may span lines (an items block, say)
+#                 may span lines (an items block, say), as is
 #   session       switch to a new session (switch_session)
 #   args          add a Reply saying the flags this Source was started with
 #                 (a resume shows there which ones it got)
@@ -241,6 +262,7 @@ read_commands() {
       "exit "*) exit "${line#exit }" ;;
       "reply "*) add_reply "${line#reply }" ;;
       "reply_file "*) add_reply "$(cat "${line#reply_file }")" ;;
+      "reply_marked "*) add_reply "$(wrap "${line#reply_marked }")" ;;
       session) switch_session ;;
       args) add_reply "args:$flags" ;;
     esac

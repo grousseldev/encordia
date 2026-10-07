@@ -14,9 +14,11 @@
 # needs that file to exist. Either way it writes its state file
 # ($FAKE_STATE/<pid>.json, naming the session), then reads what is typed
 # until it is killed or the terminal closes (read_commands in common.sh:
-# `exit <code>`, `reply <text>`, `session`, `args`). Markers in the first line of the
-# prompt: FAKE_NO_FILE (a new session writes no session file), FAKE_NO_REPLY
-# (its file holds the user turn only), FAKE_IGNORE_HUP (see read_commands).
+# `exit <code>`, `reply <text>`, `reply_marked <text>`, `reply_file <path>`,
+# `session`, `args`). Markers in the first line of the prompt: FAKE_NO_FILE
+# (a new session writes no session file), FAKE_NO_REPLY (its file holds the
+# user turn only), FAKE_UNMARKED (its first Reply is not a Marked reply),
+# FAKE_IGNORE_HUP (see read_commands).
 # It records its pid (record_pid).
 FAKE_NAME=fake-claude-tui
 . "${0%/*}/common.sh"
@@ -92,7 +94,7 @@ switch_session() {
   file="$dir/$session_id.jsonl"
   n=0
   add_user "(new session)"
-  add_reply "new session $session_id"
+  add_reply "$(wrap "new session $session_id")"
   write_state
 }
 

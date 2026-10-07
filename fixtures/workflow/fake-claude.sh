@@ -18,6 +18,11 @@
 #                  like FAKE_EXIT_LATE until the file <path> exists
 #   FAKE_NO_REPLY  write a session with no Reply (on a resume, append the
 #                  user turn only)
+#   FAKE_UNMARKED  write the Replies as they are, with no `<deliverable>`
+#                  tags around them (see mark in common.sh)
+#   FAKE_ITEMS_OUTSIDE
+#                  with FAKE_REPLY_FILE: the file's contents come after the
+#                  closing tag, outside the deliverable
 #   FAKE_NO_FILE   write no session file, exit 0
 #   FAKE_SLEEP     sleep a second before writing the session file
 #   FAKE_DRAFT     write the session with the Reply "early draft", wait two
@@ -96,7 +101,7 @@ write_session() {
 }
 
 if has_marker FAKE_DRAFT; then
-  write_session "early draft"
+  write_session "$(mark "early draft")"
   sleep 2
 fi
 write_session "$(final_reply)"
