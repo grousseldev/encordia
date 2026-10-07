@@ -29,6 +29,13 @@ impl Resolution {
     }
 }
 
+/// Whether `root`, a Project's root, is a git repository and not a plain
+/// directory: it holds a `.git` entry, or it is a bare repository itself
+/// (what [`resolve`] gives for a bare repository's worktree).
+pub fn has_repository(root: &Path) -> bool {
+    root.join(".git").exists() || (root.join("HEAD").is_file() && root.join("objects").is_dir())
+}
+
 /// Resolves `cwd` to its project. `cwd` is normalized lexically first
 /// (`.`/`..` segments and trailing slashes removed, no symlink
 /// resolution), and every path this function returns or reads is

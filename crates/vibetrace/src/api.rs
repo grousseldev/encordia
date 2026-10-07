@@ -1714,9 +1714,11 @@ struct LaunchedWorkflow {
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
 /// errors in the body), a step on a Source this `serve` does not
-/// index (Source and steps named) or a skill that is gone (step and skill
-/// named). The skills' paths are resolved here, once, from the project's
-/// root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
+/// index (Source and steps named), a skill that is gone (step and skill
+/// named) or, for a template with a parallel step, `git` not on `serve`'s
+/// `PATH`, a project that is a plain directory or a `cwd` that is not a git
+/// working tree ([`workflows::parallel_refusal`]). The skills' paths are
+/// resolved here, once, from the project's root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
 /// in local time.
 async fn launch_workflow(
     State(state): State<AppState>,
@@ -1789,6 +1791,7 @@ async fn launch_workflow(
     };
     let skill_paths = {
         let steps = steps.clone();
+        let project_root = project_root.clone();
         run_blocking(move || {
             Ok(workflows::step_skill_paths(
                 std::path::Path::new(&project_root),
@@ -1802,6 +1805,20 @@ async fn launch_workflow(
         Ok(Err(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
         Err(response) => return *response,
     };
+    let parallel_refusal = {
+        let workflows = state.workflows.clone();
+        let steps = steps.clone();
+        let cwd = cwd.clone();
+        run_blocking(move || {
+            Ok(workflows.parallel_refusal(&steps, &cwd, std::path::Path::new(&project_root)))
+        })
+        .await
+    };
+    match parallel_refusal {
+        Ok(None) => {}
+        Ok(Some(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
+        Err(response) => return *response,
+    }
     if let Some(message) = workflows::invalid_inputs(&steps, &body.inputs) {
         return (StatusCode::BAD_REQUEST, message).into_response();
     }

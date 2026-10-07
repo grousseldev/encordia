@@ -350,6 +350,17 @@ milestones and their status: `docs/roadmap.md`.
   bindings and a parallel step carries a "parallel" badge on the planned
   graph and on the Workflow graph. The engine does not run it differently
   yet.
+  A launch, a Retry and a Resume of a Workflow whose template has a
+  parallel step answer `422` before anything changes (ADR 0013, ticket
+  #167): `git` is not on the `PATH` given to `serve` (looked up at each
+  request in `git::Git`, which runs the user's `git` with one value per
+  argument, never through a shell, a non-zero exit being an error carrying
+  git's stderr), the project is a plain directory with no repository
+  (`project::has_repository`), or the Workflow's directory is not a git
+  working tree, each with its own message, in that order
+  (`workflows::parallel_refusal`, after the skills check at launch, Retry
+  and Resume). A template without a parallel step never meets these checks,
+  and vibetrace never falls back to running the items one at a time.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`
   passes no flag (the Source's own settings apply), `edits` is Claude

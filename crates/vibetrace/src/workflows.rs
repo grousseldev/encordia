@@ -93,6 +93,8 @@ use crate::archive::{
     self, ItemUpdate, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome,
     StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
+use crate::git::Git;
+use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
     LaunchError, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch, StepLink,
@@ -126,14 +128,16 @@ const MAX_FIRST_LINE: u64 = 64 * 1024;
 /// What the [`Workflows`] run, injectable so tests use fake programs and
 /// short delays: the program each Source runs, by name (looked up in
 /// `PATH` at each launch) or by path, how long the engine waits for a
-/// session to show up in the Archive once its process exited, and how
-/// long a stopped step's processes get to end on `SIGTERM` before `SIGKILL`.
+/// session to show up in the Archive once its process exited, how
+/// long a stopped step's processes get to end on `SIGTERM` before `SIGKILL`,
+/// and the `git` a parallel step needs (the `PATH` it is looked up in).
 #[derive(Debug, Clone)]
 pub struct WorkflowConfig {
     pub claude_program: String,
     pub omp_program: String,
     pub index_delay: Duration,
     pub kill_grace: Duration,
+    pub git: Git,
 }
 
 impl Default for WorkflowConfig {
@@ -144,6 +148,7 @@ impl Default for WorkflowConfig {
             omp_program: "omp".to_string(),
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
+            git: Git::new(std::env::var_os("PATH")),
         }
     }
 }
@@ -159,6 +164,7 @@ impl WorkflowConfig {
             omp_program: "/nonexistent/omp".to_string(),
             index_delay: Duration::from_millis(200),
             kill_grace: Duration::from_millis(200),
+            git: Git::new(None),
         }
     }
 }
@@ -271,8 +277,9 @@ pub enum RetryOutcome {
     /// Nothing changed.
     Refused(String),
     /// The Workflow's directory is gone, a Source of the steps that may
-    /// start is not indexed by this `serve`, or a skill is gone: the
-    /// message names it. Nothing changed.
+    /// start is not indexed by this `serve`, a skill is gone, or a parallel
+    /// step lacks its git ([`parallel_refusal`]): the message names it.
+    /// Nothing changed.
     CannotStart(String),
     /// The Archive could not be read: why. Nothing changed.
     Failed(String),
@@ -290,8 +297,9 @@ pub enum ResumeOutcome {
     /// ending, unknown). Nothing changed.
     Refused(String),
     /// The Workflow's directory is gone, a Source of the steps that may run
-    /// is not indexed by this `serve`, or a skill is gone: the message
-    /// names it. Nothing changed.
+    /// is not indexed by this `serve`, a skill is gone, or a parallel step
+    /// lacks its git ([`parallel_refusal`]): the message names it. Nothing
+    /// changed.
     CannotStart(String),
     /// The Archive could not be read or written: why. Nothing runs.
     Failed(String),
@@ -414,6 +422,9 @@ enum Request {
 pub struct Workflows {
     requests: Sender<Request>,
     changes: broadcast::Sender<WorkflowChange>,
+    /// The `git` of [`WorkflowConfig`], for the checks the API makes before
+    /// a launch.
+    git: Git,
 }
 
 impl Workflows {
@@ -431,6 +442,7 @@ impl Workflows {
     ) -> Workflows {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
+        let git = config.git.clone();
         let manager = Manager {
             config,
             db_path,
@@ -454,7 +466,23 @@ impl Workflows {
                 }
             });
         }
-        Workflows { requests, changes }
+        Workflows {
+            requests,
+            changes,
+            git,
+        }
+    }
+
+    /// Why a template with a parallel step cannot run in `cwd` for a
+    /// project rooted at `project_root` ([`parallel_refusal`]), with this
+    /// engine's `git`. Runs `git`: call it off the async runtime.
+    pub fn parallel_refusal(
+        &self,
+        steps: &[Step],
+        cwd: &Path,
+        project_root: &Path,
+    ) -> Option<String> {
+        parallel_refusal(&self.git, steps, cwd, project_root)
     }
 
     /// Every change of a Workflow from now on.
@@ -1906,7 +1934,8 @@ impl Manager {
     /// manager holds has no stop reason), the Workflow's directory, every
     /// Source of the steps that may start (this one and the `pending`
     /// ones, or with items left to run) among `indexed`, and their skills,
-    /// resolved again from the project's root. Then the step or item is
+    /// resolved again from the project's root, then the git a parallel
+    /// step needs ([`parallel_refusal`]). Then the step or item is
     /// started as at launch: its next write is the Retry's (the failed
     /// session becomes an earlier one, the failure and end date are
     /// cleared), whether it runs, waits in its Terminal or fails again at
@@ -1966,6 +1995,14 @@ impl Manager {
             Ok(paths) => paths,
             Err(message) => return RetryOutcome::CannotStart(message),
         };
+        if let Some(message) = parallel_refusal(
+            &self.config.git,
+            &self.active[&workflow_id].steps,
+            &self.active[&workflow_id].cwd,
+            Path::new(&root),
+        ) {
+            return RetryOutcome::CannotStart(message);
+        }
 
         let active = self
             .active
@@ -1986,7 +2023,8 @@ impl Manager {
     /// once the checks passed. They change nothing: the stop is over (not
     /// still ending), the Workflow's directory exists, every Source of the
     /// steps that may run (neither `done` nor `failed`) is among `indexed`
-    /// and their skills resolve from the project's root. Then
+    /// and their skills resolve from the project's root, and the git a
+    /// parallel step needs is there ([`parallel_refusal`]). Then
     /// [`Manager::put_back`].
     fn resume(&mut self, workflow_id: i64, indexed: &[Source]) -> ResumeOutcome {
         if self.stopping.contains(&workflow_id) {
@@ -2037,6 +2075,14 @@ impl Manager {
             Ok(paths) => paths,
             Err(message) => return ResumeOutcome::CannotStart(message),
         };
+        if let Some(message) = parallel_refusal(
+            &self.config.git,
+            &active.steps,
+            &active.cwd,
+            Path::new(&root),
+        ) {
+            return ResumeOutcome::CannotStart(message);
+        }
         self.hold(workflow_id, active);
         self.put_back(workflow_id, &stored)
     }
@@ -3031,6 +3077,48 @@ pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
             parts.join(" and ")
         ))
     }
+}
+
+/// Why a template with a parallel step cannot run here: each of its items
+/// needs a git worktree (ADR 0013), and vibetrace never falls back to
+/// running them one at a time. In this order: `git` is not on the `PATH`,
+/// the project (`project_root`) is a plain directory with no repository,
+/// `cwd`, the Workflow's directory, is not a git working tree. `None` when
+/// no step is parallel or every check passes.
+pub fn parallel_refusal(
+    git: &Git,
+    steps: &[Step],
+    cwd: &Path,
+    project_root: &Path,
+) -> Option<String> {
+    if !steps.iter().any(|step| step.parallel) {
+        return None;
+    }
+    if !git.is_available() {
+        return Some(
+            "`git` was not found: a parallel step needs it to give each item its own worktree, \
+             and it must be on the PATH of the shell that started `vibetrace serve`"
+                .to_string(),
+        );
+    }
+    if !project::has_repository(project_root) {
+        return Some(format!(
+            "the project {} has no git repository: a parallel step needs one to give each item its own worktree",
+            project_root.display()
+        ));
+    }
+    match git.is_work_tree(cwd) {
+        Ok(true) => None,
+        Ok(false) => Some(not_a_work_tree(cwd, "it is inside a git directory")),
+        Err(err) => Some(not_a_work_tree(cwd, &format!("{err:#}"))),
+    }
+}
+
+fn not_a_work_tree(cwd: &Path, why: &str) -> String {
+    format!(
+        "directory {} is not a git working tree ({why}): a parallel step needs one to give each item its own worktree",
+        cwd.display()
+    )
 }
 
 /// Why the texts a launch gives are not the ones the template asks for,
