@@ -33,7 +33,9 @@ export interface GraphModel<N extends { id: string } = GraphNode> {
 }
 
 /** What a step node shows (milestone 5, spec #87): `forEach` names the
- * step a `for_each` step iterates over, `null` for any other step.
+ * step a `for_each` step iterates over, `null` for any other step, and
+ * `parallel` whether its items run at the same time (spec #138): an item
+ * node keeps its step's `parallel`.
  * `status` is what a Workflow's run recorded for the step (milestone 6,
  * spec #97) and `takenOver` whether the user took the step over (spec
  * #109): both absent on the planned template's graph. An item node of a
@@ -48,6 +50,7 @@ export interface StepGraphNode {
   interactive: boolean
   gate: boolean
   forEach: string | null
+  parallel: boolean
   status?: StepStatus
   takenOver?: boolean
   label?: string
@@ -73,6 +76,7 @@ export function templateToGraph(steps: Step[]): GraphModel<StepGraphNode> {
       interactive: step.interactive,
       gate: step.gate,
       forEach: step.for_each,
+      parallel: step.parallel,
     })),
     edges: steps.flatMap((step) => step.needs.map((needed) => ({ source: needed, target: step.id }))),
   }

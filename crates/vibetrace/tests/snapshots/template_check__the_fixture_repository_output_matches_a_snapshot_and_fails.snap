@@ -17,6 +17,9 @@ bad-input (templates/.vibetrace/workflows/bad-input.yaml)
   line 16: step "number": "input" must be a string, found the number 42 (quote it to use it as text)
   line 24: step "object": "input" must be a string, found a mapping
   line 31: step "unasked": "prompt" uses {{input}} but the step has no "input"
+bad-parallel (templates/.vibetrace/workflows/bad-parallel.yaml)
+  line 14: step "alone": "parallel" is only allowed on a step with "for_each"
+  line 22: step "repeated": "parallel" must be true or false, found the string "maybe"
 bad-permissions (templates/.vibetrace/workflows/bad-permissions.yaml)
   line 8: step "a": unknown permissions "root", expected one of default, edits, all
   line 15: step "b": "permissions" must be one of default, edits, all, found the number 3
@@ -67,13 +70,13 @@ syntax-error (templates/.vibetrace/workflows/syntax-error.yaml)
   line 5: invalid YAML: illegal placement of ':' indicator
 unknown-keys (templates/.vibetrace/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"
 unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
   line 1: unsupported version: found the number 2, only version 1 is supported
 valid (templates/.vibetrace/workflows/valid.yaml)
-  ok (5 steps)
-17 template(s) checked, 16 invalid
+  ok (6 steps)
+18 template(s) checked, 17 invalid

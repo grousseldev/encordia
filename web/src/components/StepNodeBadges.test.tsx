@@ -13,6 +13,7 @@ function node(overrides: Partial<StepGraphNode> = {}): StepGraphNode {
     interactive: false,
     gate: false,
     forEach: null,
+    parallel: false,
     ...overrides,
   }
 }
@@ -26,6 +27,17 @@ describe('StepNodeBadges', () => {
     expect(markup).toContain('>interactive<')
     expect(markup).toContain('>gate<')
     expect(markup).toContain('× tickets')
+  })
+
+  it('shows the parallel badge of a parallel step only', () => {
+    const parallel = renderToStaticMarkup(
+      <StepNodeBadges data={node({ forEach: 'tickets', parallel: true })} />,
+    )
+
+    expect(parallel).toContain('>parallel<')
+    expect(renderToStaticMarkup(<StepNodeBadges data={node({ forEach: 'tickets' })} />)).not.toContain(
+      'parallel',
+    )
   })
 
   it('shows the taken over badge of a taken-over step only', () => {

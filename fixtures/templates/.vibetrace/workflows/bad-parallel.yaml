@@ -1,0 +1,31 @@
+version: 1
+steps:
+  - id: a
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: List the items.
+  - id: alone
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    parallel: true
+    prompt: Do it.
+  - id: repeated
+    for_each: a
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    parallel: maybe
+    prompt: Do one item.
+  - id: ok
+    for_each: a
+    source: omp
+    model: model-small
+    effort: low
+    interactive: true
+    parallel: true
+    prompt: Do one item with the user.

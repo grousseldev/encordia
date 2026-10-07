@@ -176,6 +176,7 @@ describe('templateToGraph', () => {
         gate: true,
         needs: ['tickets'],
         for_each: 'tickets',
+        parallel: true,
       }),
     ])
 
@@ -188,6 +189,7 @@ describe('templateToGraph', () => {
       interactive: false,
       gate: false,
       forEach: null,
+      parallel: false,
     })
     expect(nodes[1]).toEqual({
       id: 'implement',
@@ -198,6 +200,7 @@ describe('templateToGraph', () => {
       interactive: true,
       gate: true,
       forEach: 'tickets',
+      parallel: true,
     })
   })
 })
@@ -315,6 +318,25 @@ describe('workflowToGraph, a repeated step', () => {
       forEach: null,
     })
     expect(nodes[0].label).toBeUndefined()
+  })
+
+  it('keeps the parallel badge data of a parallel step on each of its item nodes and on the unexpanded node', () => {
+    const parallelImplement = (items: WorkflowItemRow[] | null): WorkflowStepRow => ({
+      ...stepRow(
+        { id: 'implement', needs: ['tickets'], for_each: 'tickets', parallel: true },
+        'running',
+      ),
+      items,
+    })
+
+    const planned = workflowToGraph([tickets(), parallelImplement(null)])
+    const expanded = workflowToGraph([
+      tickets(),
+      parallelImplement([workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2' })]),
+    ])
+
+    expect(planned.nodes.map((node) => node.parallel)).toEqual([false, true])
+    expect(expanded.nodes.map((node) => node.parallel)).toEqual([false, true, true])
   })
 
   it('links every edge into the step to each item without needs and every edge out of it from each item no other item needs', () => {

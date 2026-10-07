@@ -178,6 +178,7 @@ mod tests {
             skills: Vec::new(),
             needs: Vec::new(),
             for_each: None,
+            parallel: false,
             input: None,
             prompt: "unused: the prompt is an argument".to_string(),
             deliverable: None,

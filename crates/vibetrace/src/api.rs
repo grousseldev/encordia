@@ -3500,13 +3500,13 @@ mod tests {
                     {
                         "id": "one", "source": "omp", "model": "m1", "effort": "low",
                         "interactive": false, "gate": true, "skills": [], "needs": [],
-                        "for_each": null, "input": null, "prompt": "Do it.", "deliverable": null,
+                        "for_each": null, "parallel": false, "input": null, "prompt": "Do it.", "deliverable": null,
                         "permissions": "default", "deliverables_from": [],
                     },
                     {
                         "id": "two", "source": "claude-code", "model": "m2", "effort": "xhigh",
                         "interactive": true, "gate": false, "skills": ["grilling"],
-                        "needs": ["one"], "for_each": "one", "input": "The thing to do",
+                        "needs": ["one"], "for_each": "one", "parallel": false, "input": "The thing to do",
                         "prompt": "Do more.",
                         "deliverable": "Done.", "permissions": "all",
                         "deliverables_from": [],

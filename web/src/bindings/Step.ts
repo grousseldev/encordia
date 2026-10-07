@@ -9,6 +9,12 @@ import type { StepSource } from "./StepSource";
  */
 export type Step = { id: string, source: StepSource, model: string, effort: Effort, interactive: boolean, gate: boolean, skills: Array<string>, needs: Array<string>, for_each: string | null, 
 /**
+ * A repeated step whose items run at the same time (ADR 0013, spec
+ * #138). Only allowed with `for_each`; `false` when the key is absent,
+ * so a Workflow frozen before 6d reads unchanged.
+ */
+parallel: boolean, 
+/**
  * The question the user answers at launch (ADR 0011), `null` when the
  * step asks for none. The text the user gives is the step row's
  * `input`; it reaches the prompt in place of `{{input}}` or in its own

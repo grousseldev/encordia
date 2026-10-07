@@ -1,5 +1,5 @@
 // The badges of a step node in the step graphs: how the step runs
-// (interactive, gate, for_each) and, on a Workflow's graph, that the user
+// (interactive, gate, for_each, parallel) and, on a Workflow's graph, that the user
 // took it over (spec #109).
 
 import type { StepNodeData } from '../lib/layout'
@@ -23,6 +23,7 @@ export function StepNodeBadges({ data }: { data: StepNodeData }) {
       {data.forEach !== null && (
         <Badge title={`Runs once for each item of ${data.forEach}`}>{`× ${data.forEach}`}</Badge>
       )}
+      {data.parallel && <Badge title="The items of this step run at the same time">parallel</Badge>}
       {data.takenOver === true && (
         <Badge title="You took this step over: its session was resumed in a Terminal">
           taken over
