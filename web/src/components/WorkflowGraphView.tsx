@@ -15,7 +15,7 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { itemNodeId, workflowToGraph } from '../lib/graph'
 import { stepClickPath } from '../lib/stepActions'
 import type { StepPanelTab } from '../lib/stepPanelTab'
-import { useLastReply } from '../lib/useLastReply'
+import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 import { useMainTimeline } from '../lib/useMainTimeline'
 import { useStepLayout } from '../lib/useStepLayout'
 import { FlowGraph } from './FlowGraph'
@@ -75,7 +75,7 @@ export function WorkflowGraphView({
   const acting = selectedItem === null || selectedRow?.current_item === selectedItem.id
   // The preview of what "Step done" would take, for a step (or its current
   // item) waiting for the user only. Its queries are refreshed by `live.ts`.
-  const preview = useLastReply(
+  const preview = useDeliverablePreview(
     selectedRow?.session?.source ?? '',
     acting && selectedRow?.waiting_for === 'user' ? (selectedRow.session?.session_id ?? null) : null,
   )

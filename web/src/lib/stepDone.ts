@@ -2,7 +2,7 @@
 // to the Workflow page, the step (and its item, for a repeated step)
 // selected, where the deliverable shows. A
 // refusal (409: the step is not waiting for the user, the session has no
-// Reply yet…) keeps the user on the Terminal page with the server's message.
+// marked deliverable yet…) keeps the user on the Terminal page with the server's message.
 
 import { markStepDone, type StepDoneResult, type StepRef } from './api'
 import { workflowStepPath } from './format'

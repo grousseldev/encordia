@@ -14,7 +14,7 @@ import { WorkflowStepPanel } from './WorkflowStepPanel'
 
 const gate = { pending: false, error: null, onApprove: () => {}, onRefuse: () => {} }
 const actions: StepActionsProps = {
-  preview: { status: 'ready', reply: 'The last reply.' },
+  preview: { status: 'ready', deliverable: 'The marked deliverable.' },
   pending: false,
   error: null,
   onDone: () => {},
@@ -212,18 +212,29 @@ describe('WorkflowStepPanel', () => {
       expect(markup).toContain('href="/terminals/t%201"')
     })
 
-    it('shows the last reply, collapsible, above Step done', () => {
+    it("shows the server's deliverable, collapsible, above Step done", () => {
       const markup = render(workflowStepRow({ ...waitingUser }))
 
-      expect(markup).toContain('Deliverable (last reply)')
-      expect(markup).toContain('The last reply.')
-      expect(markup.indexOf('The last reply.')).toBeLessThan(markup.indexOf('>Step done<'))
+      expect(markup).toContain('<summary class="cursor-pointer text-neutral-600">Deliverable</summary>')
+      expect(markup).not.toContain('last reply')
+      expect(markup).toContain('The marked deliverable.')
+      expect(markup.indexOf('The marked deliverable.')).toBeLessThan(markup.indexOf('>Step done<'))
     })
 
-    it('shows no last-reply preview when the step does not wait for the user', () => {
+    it('says so, with a hint to ask the agent, when the session has no deliverable yet', () => {
+      const markup = render(workflowStepRow({ ...waitingUser }), {
+        preview: { status: 'ready', deliverable: null },
+      })
+
+      expect(markup).toContain('No deliverable yet')
+      expect(markup).toContain('Ask the agent for its deliverable')
+      expect(offered(markup)).toContain('Step done')
+    })
+
+    it('shows no preview when the step does not wait for the user', () => {
       const markup = render(workflowStepRow({ status: 'waiting', waiting_for: 'gate' }))
 
-      expect(markup).not.toContain('Deliverable (last reply)')
+      expect(markup).not.toContain('<summary class="cursor-pointer text-neutral-600">')
     })
 
     it("shows the server's message next to the buttons and disables them while a request is on its way", () => {
@@ -476,12 +487,12 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
 
     const current = renderItem(row, 't2')
     expect(offered(current)).toEqual(['Open terminal', 'Take over', 'Step done'])
-    expect(current).toContain('The last reply.')
+    expect(current).toContain('The marked deliverable.')
 
     for (const other of ['t1', 't3']) {
       const markup = renderItem(row, other)
       expect(offered(markup), other).toEqual([])
-      expect(markup, other).not.toContain('Deliverable (last reply)')
+      expect(markup, other).not.toContain('The marked deliverable.')
       expect(markup, other).not.toContain('Terminal</h3>')
     }
   })

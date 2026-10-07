@@ -3,19 +3,19 @@
 // terminal" when its Terminal runs, "Reopen terminal" and "Step done" when it
 // waits for the user, "Take over" and "Retry" when the server says they can
 // be, spec #123). "Step done" comes with the collapsible preview of the
-// session's last Reply, what it would take as the deliverable. The requests
+// session's deliverable as the server computed it. The requests
 // and the preview's query belong to the page around it; the server's message
 // for a refusal is shown next to the buttons.
 
 import { Link } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { terminalPath } from '../lib/format'
-import type { LastReply } from '../lib/useLastReply'
+import type { DeliverablePreview } from '../lib/useDeliverablePreview'
 import { DeliverableText } from './StepTerminalPanel'
 
 export interface StepActionsProps {
-  /** The session's last Reply; read only for a step waiting for the user. */
-  preview: LastReply
+  /** The session's deliverable; read only for a step waiting for the user. */
+  preview: DeliverablePreview
   /** A request is on its way. */
   pending: boolean
   /** The server's message for the last request it refused, if any. */
@@ -50,7 +50,7 @@ export function StepActions({
       <h3 className="font-medium">Terminal</h3>
       {waitingForUser && (
         <details className="mt-2">
-          <summary className="cursor-pointer text-neutral-600">Deliverable (last reply)</summary>
+          <summary className="cursor-pointer text-neutral-600">Deliverable</summary>
           <DeliverableText preview={preview} />
         </details>
       )}

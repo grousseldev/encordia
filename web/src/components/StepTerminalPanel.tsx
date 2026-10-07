@@ -1,22 +1,22 @@
 // The step section of a step's Terminal control screen (milestone 6b, spec
 // #109), at the top of its side panel: "Workflow <name> · step <id>[ ·
 // item <item>]" (spec #123) linking back to the step (or item) on the
-// Workflow page, the session's last Reply shown in
-// full (what "Step done" would take as the deliverable) and the "Step done"
-// button. The request and the preview's query belong to the page around it
+// Workflow page, the session's deliverable as the server computed it, shown
+// in full (what "Step done" would hand on) and the "Step done" button. The request and the preview's query belong to the page around it
 // (`TerminalPage`); the server's message for a refusal is shown under the
 // button. The button is not guarded against a click while the agent is
-// mid-turn (ADR 0009): the deliverable shown is the guard.
+// mid-turn (ADR 0009), nor by the preview: the server is the only judge of
+// the deliverable (ADR 0012) and its refusal is shown under the button.
 
 import { Link } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import { workflowLabel, workflowStepPath } from '../lib/format'
-import type { LastReply } from '../lib/useLastReply'
+import type { DeliverablePreview } from '../lib/useDeliverablePreview'
 import { MarkdownText } from './MarkdownText'
 
 export interface StepTerminalPanelProps {
   workflow: SessionWorkflow
-  preview: LastReply
+  preview: DeliverablePreview
   /** "Step done" is on its way. */
   pending: boolean
   /** The server's message for the last "Step done" it refused, if any. */
@@ -39,7 +39,7 @@ export function StepTerminalPanel({
       >
         {workflowLabel(workflow)}
       </Link>
-      <h2 className="mt-3 shrink-0 font-medium">Deliverable (last reply)</h2>
+      <h2 className="mt-3 shrink-0 font-medium">Deliverable</h2>
       <div className="min-h-0 flex-1 overflow-auto">
         <DeliverableText preview={preview} />
       </div>
@@ -60,17 +60,24 @@ export function StepTerminalPanel({
   )
 }
 
-/** The session's last Reply as the deliverable "Step done" would take,
- * rendered as Markdown. */
-export function DeliverableText({ preview }: { preview: LastReply }) {
+/** The session's deliverable as the server computed it, rendered as
+ * Markdown; without one, a hint on how to get it. */
+export function DeliverableText({ preview }: { preview: DeliverablePreview }) {
   if (preview.status === 'loading') return <p className="mt-1 text-neutral-500">Loading…</p>
   if (preview.status === 'error') {
-    return <p className="mt-1 text-red-600">Could not read the session's last reply.</p>
+    return <p className="mt-1 text-red-600">Could not read the session's deliverable.</p>
   }
-  if (preview.reply === null) return <p className="mt-1 text-neutral-500">No reply yet.</p>
+  if (preview.deliverable === null) {
+    return (
+      <div className="mt-1 text-neutral-500">
+        <p>No deliverable yet.</p>
+        <p>Ask the agent for its deliverable.</p>
+      </div>
+    )
+  }
   return (
     <MarkdownText
-      text={preview.reply}
+      text={preview.deliverable}
       className="mt-1 rounded border border-neutral-200 bg-white p-2"
     />
   )

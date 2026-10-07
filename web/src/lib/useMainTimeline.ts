@@ -1,7 +1,6 @@
 // The Timeline of a session's main agent (the one with no parent): the
-// session detail names it, the agent endpoint gives its entries. Shared by
-// the deliverable preview (`useLastReply`) and the Session tab of the
-// Workflow page's step panel. Both queries sit under the session's detail
+// session detail names it, the agent endpoint gives its entries. Used by the
+// Session tab of the Workflow page's step panel. Both queries sit under the session's detail
 // key (`sessionKeys`), so `live.ts` refreshes them on a `session-change`
 // naming the session, on a resync and on a reconnection as long as the
 // session is on screen.
