@@ -420,7 +420,7 @@ pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
 /// `</deliverable>` line after it closes: no closing line, or a content
 /// blank once trimmed, is no deliverable. The content is the lines between
 /// the tags, verbatim, without the blank lines at its start and end.
-pub fn marked_deliverable(reply: &str) -> Option<String> {
+fn marked_deliverable(reply: &str) -> Option<String> {
     let lines: Vec<&str> = reply.lines().collect();
     let open = lines
         .iter()
@@ -451,6 +451,16 @@ pub fn deliverable(replies: &[String]) -> Option<String> {
         .iter()
         .rev()
         .find_map(|reply| marked_deliverable(reply))
+}
+
+/// How many of the main agent's Replies are Marked replies: a deliverable
+/// is extracted from them, so an unclosed or blank one does not count. The
+/// gate rule compares it before and after a resume.
+pub fn marked_reply_count(replies: &[String]) -> usize {
+    replies
+        .iter()
+        .filter(|reply| marked_deliverable(reply).is_some())
+        .count()
 }
 
 /// The deliverable of one item of a repeated step.
