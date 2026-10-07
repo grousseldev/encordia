@@ -1876,7 +1876,7 @@ fn stop_in(tx: &Transaction, workflow_id: i64, reason: StopReason, now: &str) ->
 
 /// What the user's Resume of a stopped Workflow writes (spec #123), in one
 /// transaction ([`resume_workflow`]): the stop reason and end date are
-/// cleared, each `stopped` step or current item takes the state its
+/// cleared, each `stopped` step or item takes the state its
 /// [`ResumedUnit`] says, each repeated step that was `stopped` takes its
 /// derived status. `workflow_ends` is set when nothing is left that can go
 /// on (every unit failed again at once, nothing else can start): the
@@ -2677,7 +2677,7 @@ mod reads {
     /// One row of `workflow_steps`. For a step that repeats over another
     /// (`items` not empty), `status` is the derived status of its items and
     /// `deliverable` the concatenation of theirs once all are done; the
-    /// session, failure and takeover of the step are its current item's.
+    /// session, failure and takeover of the step are none: they are its items'.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct StoredWorkflowStep {
         pub step_id: String,

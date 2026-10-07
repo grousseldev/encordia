@@ -1370,17 +1370,18 @@ struct WorkflowDetail {
 /// engine opens one; `can_retry` is the pure rule of
 /// [`execution::can_retry`].
 ///
-/// For a step that repeats over another (spec #123), `status` is derived
-/// from its items and `deliverable` is their concatenation once all are
-/// done; `items` is `null` until they are frozen, then every item in run
-/// order; `current_item` is the one running, waiting, failed or stopped;
-/// and `waiting_for`, `can_take_over`, `session`, `failure`,
-/// `taken_over_at` and `terminal` are those of the current item (`null` or
-/// `false` without one). `earlier_sessions` are the sessions the step ran
-/// before its current one. `input` is the text the user gave the step at
-/// launch, frozen with the Workflow (`null` for a step that declares no
-/// `input`): the one the step's own `Step.input` question asked for. Items
-/// do not repeat it.
+/// A step that repeats over another (spec #123) has no session, Terminal or
+/// action of its own, only its items do (`items` is `null` until they are
+/// frozen, then every item in run order): its `waiting_for`, `session`,
+/// `taken_over_at` and `terminal` are `null`, `can_take_over` and `can_retry`
+/// `false` and `earlier_sessions` empty (the items carry theirs; its own
+/// `failure` is only set when its items could not be frozen). Its `status`
+/// is derived from its items
+/// ([`execution::repeated_step_status`]) and its `deliverable` is their
+/// concatenation once all are done. `input` is the text the user gave the
+/// step at launch, frozen with the Workflow (`null` for a step that
+/// declares no `input`): the one the step's own `Step.input` question asked
+/// for. Items do not repeat it.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowStepRow {
@@ -1398,7 +1399,6 @@ struct WorkflowStepRow {
     taken_over_at: Option<DateTime<Utc>>,
     terminal: Option<WorkflowStepTerminal>,
     items: Option<Vec<WorkflowItemRow>>,
-    current_item: Option<String>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
@@ -1518,40 +1518,6 @@ fn step_terminal(
         })
 }
 
-/// What the actions on a step address: the step itself, or for a repeated
-/// step with frozen items its current item.
-struct ActingUnit {
-    item_id: Option<String>,
-    status: StepStatus,
-    session_id: Option<String>,
-    failure: Option<String>,
-    taken_over_at: Option<DateTime<Utc>>,
-}
-
-/// The unit the actions on `row` address; `None` for a repeated step with
-/// no current item.
-fn acting_unit(row: &archive::StoredWorkflowStep) -> Option<ActingUnit> {
-    if row.items.is_empty() {
-        return Some(ActingUnit {
-            item_id: None,
-            status: row.status,
-            session_id: row.session_id.clone(),
-            failure: row.failure.clone(),
-            taken_over_at: row.taken_over_at,
-        });
-    }
-    row.items
-        .iter()
-        .find(|item| execution::is_current(item.status))
-        .map(|item| ActingUnit {
-            item_id: Some(item.item_id.clone()),
-            status: item.status,
-            session_id: item.session_id.clone(),
-            failure: item.failure.clone(),
-            taken_over_at: item.taken_over_at,
-        })
-}
-
 fn workflow_session(source: &str, session_id: String) -> WorkflowSession {
     WorkflowSession {
         source: source.to_string(),
@@ -1653,40 +1619,42 @@ fn workflow_detail_json(
             .steps
             .into_iter()
             .map(|(step, row)| {
-                let acting = acting_unit(&row);
-                let terminal = acting.as_ref().and_then(|unit| {
-                    step_terminal(terminals, stored.id, &step.id, unit.item_id.as_deref())
-                });
+                // A repeated step has no session, Terminal or action of its
+                // own: they live on its items.
+                let own = step.for_each.is_none();
+                let taken_over = row.taken_over_at.is_some();
                 WorkflowStepRow {
-                    waiting_for: acting.as_ref().and_then(|unit| {
-                        execution::waiting_for(&step, unit.status, unit.taken_over_at.is_some())
-                    }),
-                    can_take_over: acting.as_ref().is_some_and(|unit| {
-                        execution::can_take_over(
+                    waiting_for: execution::waiting_for(&step, row.status, taken_over)
+                        .filter(|_| own),
+                    can_take_over: own
+                        && execution::can_take_over(
                             &step,
-                            unit.status,
-                            unit.taken_over_at.is_some(),
-                            unit.session_id.is_some(),
+                            row.status,
+                            taken_over,
+                            row.session_id.is_some(),
                             stored.stop_reason,
-                        )
-                    }),
-                    can_retry: execution::can_retry(row.status, stored.stop_reason),
-                    session: acting
-                        .as_ref()
-                        .and_then(|unit| unit.session_id.clone())
+                        ),
+                    can_retry: own && execution::can_retry(row.status, stored.stop_reason),
+                    session: row
+                        .session_id
+                        .clone()
+                        .filter(|_| own)
                         .map(|session_id| workflow_session(&row.source, session_id)),
-                    failure: acting.as_ref().and_then(|unit| unit.failure.clone()),
-                    taken_over_at: acting.as_ref().and_then(|unit| unit.taken_over_at),
-                    current_item: acting.and_then(|unit| unit.item_id),
+                    failure: row.failure.clone(),
+                    taken_over_at: row.taken_over_at.filter(|_| own),
+                    terminal: step_terminal(terminals, stored.id, &step.id, None),
                     items: items_json(stored, &step, &row, terminals),
-                    earlier_sessions: earlier_sessions_json(&row.source, &row.earlier_sessions),
+                    earlier_sessions: if own {
+                        earlier_sessions_json(&row.source, &row.earlier_sessions)
+                    } else {
+                        Vec::new()
+                    },
                     step,
                     status: row.status,
                     deliverable: row.deliverable,
                     input: row.input,
                     started_at: row.started_at,
                     ended_at: row.ended_at,
-                    terminal,
                 }
             })
             .collect(),
@@ -1989,16 +1957,19 @@ enum StepTarget {
     UnknownWorkflow,
     UnknownStep,
     UnknownItem,
+    /// A route on the step itself, whereas the step repeats: only its items
+    /// take actions.
+    Repeats,
     /// The step or item exists; what it waits for (`None` unless `waiting`).
     Unit(Option<WaitingFor>),
 }
 
 /// What every route on one step or item starts with: `404` for a
 /// Workflow, step or item the Archive does not know (an item of a step
-/// that does not repeat, or whose items are not frozen yet, is unknown).
-/// `Ok` is the Workflow's id and what the step or item waits for (a
-/// repeated step addressed without an item: what its current item waits
-/// for), `Err` the response to send (boxed, as clippy asks).
+/// that does not repeat, or whose items are not frozen yet, is unknown),
+/// `409` for a step route on a step that repeats (`step "<id>" repeats: act
+/// on one of its items`). `Ok` is the Workflow's id and what the step or
+/// item waits for, `Err` the response to send (boxed, as clippy asks).
 async fn find_unit(
     state: &AppState,
     workflow_segment: &str,
@@ -2023,9 +1994,12 @@ async fn find_unit(
             return Ok(StepTarget::UnknownStep);
         };
         Ok(match wanted_item {
-            None => StepTarget::Unit(acting_unit(row).and_then(|unit| {
-                execution::waiting_for(step, unit.status, unit.taken_over_at.is_some())
-            })),
+            None if step.for_each.is_some() => StepTarget::Repeats,
+            None => StepTarget::Unit(execution::waiting_for(
+                step,
+                row.status,
+                row.taken_over_at.is_some(),
+            )),
             Some(item_id) => match row.items.iter().find(|item| item.item_id == item_id) {
                 None => StepTarget::UnknownItem,
                 Some(item) => StepTarget::Unit(execution::waiting_for(
@@ -2042,6 +2016,13 @@ async fn find_unit(
         Ok(StepTarget::UnknownStep) => Err(unknown("unknown step")),
         Ok(StepTarget::UnknownItem) => Err(unknown("unknown item")),
         Ok(StepTarget::UnknownWorkflow) => Err(unknown("unknown workflow")),
+        Ok(StepTarget::Repeats) => Err(Box::new(
+            (
+                StatusCode::CONFLICT,
+                format!("step \"{step_id}\" repeats: act on one of its items"),
+            )
+                .into_response(),
+        )),
         Err(response) => Err(response),
     }
 }

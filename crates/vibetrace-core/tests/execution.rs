@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
     StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, deliverable, item_order, marked_reply_count, next_item, repeated_deliverable,
+    can_take_over, deliverable, item_order, marked_reply_count, ready_items, repeated_deliverable,
     repeated_step_status, resume_action, retry_refusal, startable_steps, takeover_refusal,
     waiting_for, workflow_status,
 };
@@ -514,61 +514,167 @@ fn item_order_never_loses_an_item_even_on_a_list_check_items_would_refuse() {
 }
 
 #[test]
-fn the_next_item_is_the_first_pending_one_in_run_order_unless_one_is_current() {
+fn the_items_ready_to_start_are_the_pending_ones_whose_needs_are_done_in_run_order() {
     let items = [item("a", &["c"]), item("b", &[]), item("c", &[])];
     // Statuses follow the items' order in the list: a, b, c. Run order: b, c, a.
+    // (name, statuses, one at a time, in parallel)
     let cases = [
-        ("nothing started", [Pending, Pending, Pending], Some("b")),
-        ("b done", [Pending, Done, Pending], Some("c")),
-        ("b and c done", [Pending, Done, Done], Some("a")),
-        ("all done", [Done, Done, Done], None),
-        ("one running", [Pending, Running, Pending], None),
-        ("one waiting", [Pending, Done, Waiting], None),
         (
-            "one failed: the independent ones stay pending",
-            [Pending, Failed, Pending],
-            None,
+            "nothing started: a needs c",
+            [Pending, Pending, Pending],
+            vec!["b"],
+            vec!["b", "c"],
         ),
-        ("one stopped", [Pending, Done, Stopped], None),
+        ("b done", [Pending, Done, Pending], vec!["c"], vec!["c"]),
         (
-            "done out of run order is skipped",
+            "c done: both b and a are ready",
             [Pending, Pending, Done],
-            Some("b"),
+            vec!["b"],
+            vec!["b", "a"],
+        ),
+        ("b and c done", [Pending, Done, Done], vec!["a"], vec!["a"]),
+        ("all done", [Done, Done, Done], vec![], vec![]),
+        (
+            "one running",
+            [Pending, Running, Pending],
+            vec![],
+            vec!["c"],
+        ),
+        ("one waiting", [Pending, Done, Waiting], vec![], vec![]),
+        ("one stopped", [Pending, Done, Stopped], vec![], vec![]),
+        (
+            "a failed item does not count as active: the independent one is ready",
+            [Pending, Failed, Pending],
+            vec!["c"],
+            vec!["c"],
+        ),
+        (
+            "an item that needs the failed one is not ready",
+            [Pending, Pending, Failed],
+            vec!["b"],
+            vec!["b"],
+        ),
+        (
+            "nothing independent is left after the failure",
+            [Pending, Done, Failed],
+            vec![],
+            vec![],
         ),
     ];
-    for (name, statuses, expected) in cases {
+    for (name, statuses, one_at_a_time, in_parallel) in cases {
         assert_eq!(
-            next_item(&items, &statuses),
-            expected.map(str::to_string),
-            "{name}"
+            ready_items(&items, &statuses, false),
+            ids(&one_at_a_time),
+            "one at a time: {name}"
+        );
+        assert_eq!(
+            ready_items(&items, &statuses, true),
+            ids(&in_parallel),
+            "in parallel: {name}"
         );
     }
 }
 
 #[test]
 fn a_repeated_step_follows_its_items() {
+    let free = [item("a", &[]), item("b", &[]), item("c", &[])];
+    let chain = [item("a", &[]), item("b", &["a"]), item("c", &["b"])];
     let cases = [
-        ("no item", vec![], Pending),
-        ("none started", vec![Pending, Pending], Pending),
-        ("all done", vec![Done, Done, Done], Done),
-        ("between two items", vec![Done, Pending, Pending], Running),
-        ("one running", vec![Done, Running, Pending], Running),
+        ("no item", &[][..], vec![], Pending),
+        (
+            "none started: the first can start",
+            &free[..],
+            vec![Pending, Pending, Pending],
+            Running,
+        ),
+        ("all done", &free[..], vec![Done, Done, Done], Done),
+        (
+            "between two items",
+            &free[..],
+            vec![Done, Pending, Pending],
+            Running,
+        ),
+        (
+            "one running",
+            &free[..],
+            vec![Done, Running, Pending],
+            Running,
+        ),
         (
             "one waiting for its gate or the user",
+            &free[..],
             vec![Done, Waiting, Pending],
             Waiting,
         ),
-        ("one failed", vec![Done, Failed, Pending], Failed),
-        ("one stopped", vec![Done, Stopped, Pending], Stopped),
         (
-            "the first one running",
-            vec![Running, Pending, Pending],
+            "waiting comes before running",
+            &free[..],
+            vec![Running, Waiting, Pending],
+            Waiting,
+        ),
+        (
+            "waiting comes before failed",
+            &free[..],
+            vec![Failed, Waiting, Done],
+            Waiting,
+        ),
+        (
+            "a failed item with an independent one left: still running",
+            &free[..],
+            vec![Done, Failed, Pending],
             Running,
         ),
-        ("the last one failed", vec![Done, Done, Failed], Failed),
+        (
+            "a failed item and a running one",
+            &free[..],
+            vec![Failed, Running, Done],
+            Running,
+        ),
+        (
+            "a failed item and nothing left to start",
+            &free[..],
+            vec![Done, Failed, Done],
+            Failed,
+        ),
+        (
+            "the items that need the failed one cannot start",
+            &chain[..],
+            vec![Done, Failed, Pending],
+            Failed,
+        ),
+        (
+            "the last one failed",
+            &chain[..],
+            vec![Done, Done, Failed],
+            Failed,
+        ),
+        (
+            "stopped, the items that need it cannot start",
+            &chain[..],
+            vec![Done, Stopped, Pending],
+            Stopped,
+        ),
+        (
+            "stopped comes before failed",
+            &free[..],
+            vec![Stopped, Failed, Done],
+            Stopped,
+        ),
+        (
+            "a running item comes before stopped and failed",
+            &free[..],
+            vec![Stopped, Failed, Running],
+            Running,
+        ),
+        (
+            "an item that can never start",
+            &[item("a", &["ghost"])][..],
+            vec![Pending],
+            Pending,
+        ),
     ];
-    for (name, statuses, expected) in cases {
-        assert_eq!(repeated_step_status(&statuses), expected, "{name}");
+    for (name, items, statuses, expected) in cases {
+        assert_eq!(repeated_step_status(items, &statuses), expected, "{name}");
     }
 }
 
@@ -599,14 +705,6 @@ fn a_step_is_retried_only_when_failed_in_a_workflow_without_a_stop_reason() {
             "{status:?}, {stop:?}"
         );
     }
-}
-
-#[test]
-fn a_repeated_step_with_a_failed_item_can_be_retried() {
-    let derived = repeated_step_status(&[Done, Failed, Pending]);
-    assert!(can_retry(derived, None));
-    let derived = repeated_step_status(&[Done, Running, Pending]);
-    assert!(!can_retry(derived, None));
 }
 
 #[test]
