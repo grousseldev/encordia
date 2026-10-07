@@ -283,6 +283,8 @@ split_tui_args() {
 #   session       switch to a new session (switch_session)
 #   args          add a Reply saying the flags this Source was started with
 #                 (a resume shows there which ones it got)
+#   cwd           add a Reply saying the working directory it runs in
+#                 (`cwd:<path>`: where a resume of an Item worktree ran)
 # Any other line is ignored. Marker FAKE_IGNORE_HUP: neither SIGHUP nor the
 # end of its terminal ends the fake, only SIGKILL does.
 read_commands() {
@@ -296,6 +298,7 @@ read_commands() {
       "reply_marked "*) add_reply "$(wrap "${line#reply_marked }")" ;;
       session) switch_session ;;
       args) add_reply "args:$flags" ;;
+      cwd) add_reply "cwd:$PWD" ;;
     esac
   done
   if has_marker FAKE_IGNORE_HUP; then

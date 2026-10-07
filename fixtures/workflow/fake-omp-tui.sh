@@ -15,7 +15,7 @@
 # working directory then the session file), then reads what is typed until
 # it is killed or the terminal closes (read_commands in common.sh: `exit
 # <code>`, `reply <text>`, `reply_marked <text>`, `reply_file <path>`,
-# `session`, `args`). Markers in the first line of the prompt: FAKE_NO_REPLY
+# `session`, `args`, `cwd`). Markers in the first line of the prompt: FAKE_NO_REPLY
 # (the file holds the user turn only), FAKE_UNMARKED (its first Reply is not
 # a Marked reply), FAKE_NO_STATE (no state file at first), FAKE_IGNORE_HUP
 # (see read_commands). It records its pid (record_pid).

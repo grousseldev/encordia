@@ -8804,9 +8804,15 @@ impl Setup {
 
     /// Runs `git <args>` in the repository: its stdout.
     fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.repo, args)
+    }
+
+    /// Runs `git <args>` in the working tree `dir` (the repository or one of
+    /// its worktrees): its stdout.
+    fn git_in(&self, dir: &Path, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .args(args)
-            .current_dir(&self.repo)
+            .current_dir(dir)
             .output()
             .unwrap();
         assert!(
@@ -9704,4 +9710,274 @@ async fn an_approve_whose_merge_conflicts_answers_204_and_fails_the_item() {
         .unwrap();
     assert!(failure.starts_with("merge conflict"), "{failure}");
     assert_eq!(setup.merge_subjects().len(), 1);
+}
+
+// --- Recover a parallel item: Take over, Step done and Retry in a worktree
+// (ticket #171, spec #138).
+
+impl Setup {
+    /// Runs a parallel step whose item `t2` conflicts with the merge of
+    /// `t1` (both rewrite README) and fails on it; `t3`, which needs `t2`,
+    /// stays pending. The Workflow is over when it returns, so the engine no
+    /// longer holds it. Returns its id.
+    async fn run_failed_on_a_conflict(&self) -> i64 {
+        let release = self.release_path("go");
+        let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+            ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=README:two")),
+            ("t3", &["t2"], "do t3"),
+        ]);
+        let id = self.run_parallel_items(&block, "").await;
+        self.wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+        std::fs::write(&release, "").unwrap();
+        let failed = self.finished(id).await;
+        assert_eq!(failed["status"], "failed", "{failed:#}");
+        assert_eq!(
+            item_statuses(&failed, "implement"),
+            ["done", "failed", "pending"]
+        );
+        let t2 = item_row(&failed, "implement", "t2");
+        assert!(
+            t2["failure"]
+                .as_str()
+                .unwrap()
+                .starts_with("merge conflict"),
+            "{t2:#}"
+        );
+        assert_eq!(t2["can_take_over"], true, "{t2:#}");
+        id
+    }
+
+    /// Takes over item `t2` of `implement` and returns its Terminal's id.
+    async fn take_over_t2(&self, id: i64) -> String {
+        let (status, body) = self.takeover_item(id, "implement", "t2").await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        self.item_running_in(id, "t2", &terminal).await;
+        terminal
+    }
+
+    /// What the user does in the worktree `worktree` of a conflicting item:
+    /// merges the Workflow's branch into it, keeping the item's side of
+    /// every conflict.
+    fn resolve_conflict_in(&self, worktree: &Path) {
+        let branch = self.git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        self.git_in(
+            worktree,
+            &["merge", "--no-edit", "-X", "ours", branch.trim()],
+        );
+    }
+}
+
+#[tokio::test]
+async fn takeover_of_an_item_failed_on_a_conflict_resumes_its_session_in_its_worktree_and_step_done_merges_and_approves_it()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup.run_failed_on_a_conflict().await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+    let failed = setup.detail(id).await;
+    let session = item_session_id(&failed, "implement", "t2");
+
+    let terminal = setup.take_over_t2(id).await;
+
+    // The item's own session, resumed where the item works, not in the
+    // Workflow's directory.
+    setup.type_line(&terminal, "cwd");
+    let replies = setup.replies("omp", &session, 2).await;
+    assert_eq!(
+        replies.last().unwrap(),
+        &format!("cwd:{}", worktree.display())
+    );
+    // The user fixes the conflict in the worktree, then ends the item: its
+    // end is its approval and merges it.
+    setup.resolve_conflict_in(&worktree);
+    setup.say_and_end(id, "t2", &terminal, "the fixed t2").await;
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["deliverable"], "the fixed t2");
+    assert!(t2["taken_over_at"].is_string(), "{t2:#}");
+    assert_eq!(
+        setup.merge_subjects(),
+        [
+            "Merge item t1 of step implement (vibetrace workflow parallel run)",
+            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "two\n"
+    );
+    // The worktree and the branch are gone, t3 ran after the merge.
+    assert!(!worktree.exists());
+    assert_eq!(setup.worktree_paths().len(), 1);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    setup
+        .wait_for(id, "the Terminal to be closed", |detail| {
+            item_row(detail, "implement", "t2")["terminal"].is_null()
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn step_done_on_an_item_that_cannot_be_merged_answers_409_with_the_reason_and_the_item_keeps_waiting()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup.run_failed_on_a_conflict().await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+    let terminal = setup.take_over_t2(id).await;
+    setup.type_line(&terminal, "reply_marked the fixed t2");
+    setup.session_file_holds("the fixed t2").await;
+    let head = setup.git(&["rev-parse", "HEAD"]);
+    let still_waiting = |detail: &Value| {
+        let t2 = item_row(detail, "implement", "t2");
+        assert_eq!(t2["status"], "waiting", "{t2:#}");
+        assert_eq!(t2["waiting_for"], "user", "{t2:#}");
+        assert_eq!(t2["terminal"]["id"], terminal.as_str(), "{t2:#}");
+        assert_eq!(t2["terminal"]["state"], "running", "{t2:#}");
+    };
+
+    // Still conflicting: the files are named, the repository is as it was.
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.starts_with("merge conflict"), "{body}");
+    assert!(body.contains("README"), "{body}");
+    still_waiting(&setup.detail(id).await);
+    assert_eq!(setup.git(&["rev-parse", "HEAD"]), head);
+    assert!(!setup.repo.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        setup.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+
+    // Fixed, but the user left a file behind in the worktree.
+    setup.resolve_conflict_in(&worktree);
+    std::fs::write(worktree.join("scratch.txt"), "notes\n").unwrap();
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.starts_with("uncommitted changes in the item's worktree"),
+        "{body}"
+    );
+    assert!(body.contains("scratch.txt"), "{body}");
+    still_waiting(&setup.detail(id).await);
+
+    // Committed, but the Workflow's directory has an edit of the user's.
+    std::fs::remove_file(worktree.join("scratch.txt")).unwrap();
+    std::fs::write(setup.repo.join("README"), "edited by the user\n").unwrap();
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.starts_with("the workflow's directory has uncommitted changes"),
+        "{body}"
+    );
+    assert!(body.contains("README"), "{body}");
+    still_waiting(&setup.detail(id).await);
+    assert_eq!(setup.git(&["rev-parse", "HEAD"]), head);
+
+    // Once the directory is clean again, the same item ends.
+    setup.git(&["checkout", "--", "README"]);
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
+}
+
+#[tokio::test]
+async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_from_the_current_base_and_leaves_the_other_items_alone()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (fail, release) = setup.fail_until("t2");
+    let hold = setup.release_path("hold");
+    // t2 commits a.txt, then exits non-zero until released. t1 is merged
+    // meanwhile, so t2's new base differs from its first one. t4 runs on.
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=b.txt:one"),
+        (
+            "t2",
+            &[],
+            &format!("do t2 FAKE_COMMIT=a.txt:old FAKE_LIST_FILES {fail}"),
+        ),
+        ("t3", &["t2"], "do t3"),
+        (
+            "t4",
+            &[],
+            &format!("do t4 FAKE_WAIT_UNTIL={}", hold.display()),
+        ),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let before = setup
+        .wait_for(id, "t1 done, t2 failed and t4 running", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+                && maybe_item(detail, "implement", "t2")["status"] == "failed"
+                && maybe_item(detail, "implement", "t4")["status"] == "running"
+        })
+        .await;
+    let first = item_session_id(&before, "implement", "t2");
+    let t4_before = item_row(&before, "implement", "t4").clone();
+    let branch = format!("vibetrace/{id}/t2");
+    let old_commit = setup.git(&["rev-parse", &branch]);
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+    // The failed attempt left a file in its worktree: Retry throws it away.
+    std::fs::write(worktree.join("scratch.txt"), "notes\n").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry_item(id, "implement", "t2").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup
+        .wait_for(id, "t2 and t3 to be done", |detail| {
+            maybe_item(detail, "implement", "t2")["status"] == "done"
+                && maybe_item(detail, "implement", "t3")["status"] == "done"
+        })
+        .await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done", "running"]
+    );
+    // A new session, in a worktree started from the base that holds t1.
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_ne!(item_session_id(&detail, "implement", "t2"), first);
+    assert_eq!(
+        earlier_of(t2),
+        [(first, "retry".to_string(), Some("exit code 3".to_string()))]
+    );
+    let files = t2["deliverable"].as_str().unwrap();
+    assert!(files.contains("b.txt"), "{files}");
+    // The failed attempt's commit is on no branch any more, its leftovers
+    // are gone, and the new attempt was merged.
+    assert_eq!(setup.git(&["branch", "--contains", old_commit.trim()]), "");
+    assert!(!setup.repo.join("scratch.txt").exists());
+    assert_eq!(
+        setup.merge_subjects(),
+        [
+            "Merge item t1 of step implement (vibetrace workflow parallel run)",
+            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+        ]
+    );
+    assert!(setup.repo.join("a.txt").is_file());
+    assert!(!worktree.exists());
+    // The running item is untouched: same session, same worktree.
+    assert_eq!(item_row(&detail, "implement", "t4"), &t4_before);
+    assert!(setup.worktrees.join(id.to_string()).join("t4").is_dir());
+    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t4")]);
+
+    std::fs::write(&hold, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
 }

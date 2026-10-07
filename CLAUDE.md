@@ -394,11 +394,28 @@ milestones and their status: `docs/roadmap.md`.
   aborts the merge and fails the item with git's message. A failed item
   leaves its dependants `pending` and the independent items go on; an
   Approve whose merge fails still answers `204`. A Refuse resumes
-  the item's session in its worktree. Items of a step that is not parallel
-  get no worktree and no instruction. An interactive parallel step still
-  runs its items one at a time in the Workflow's directory; the limit,
-  Take over, Retry, Stop and Resume of a worktree come in later tickets of
-  spec #138. The directories the Run
+  the item's session in its worktree. The way out of a merge failure is
+  the one of a failed step (ADR 0013, ticket #171): Take over resumes the
+  item's session, never a fork, in its own worktree, where the user fixes
+  things (commits, resolves the conflict); "Step done" then merges the
+  branch again and counts as the item's approval (the worktree and the
+  branch are removed, what needs the item starts). When that merge finds a
+  problem (uncommitted changes in the item's worktree or in the Workflow's
+  directory, a conflict) "Step done" answers `409` with the reason (the
+  conflicting files named), the repository is left as it was and the item
+  keeps `waiting` in its Terminal. Retry of a `failed` item of a parallel
+  step removes its worktree with `--force` and deletes its branch with
+  `-D` (the failed attempt's commits are on no branch any more: Take over
+  is the way to keep them; a worktree or branch already gone is no error),
+  then starts a new session, built from the prompt, in a new worktree
+  started from the current `HEAD` of the Workflow's directory, recorded on
+  the item; the done items and the items still running are untouched. A
+  git failure while removing answers `500` and starts nothing. Items of a
+  step that is not parallel get no worktree and no instruction. An
+  interactive parallel step still runs its items one at a time in the
+  Workflow's directory; the limit, Stop and Resume of a worktree, and a
+  worktree that is gone (Take over and Retry refused `422` naming it), come
+  in later tickets of spec #138. The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include
   anything under the worktree root.
   A launch, a Retry and a Resume of a Workflow whose template has a
