@@ -7,7 +7,7 @@ Keep the commits small.
 
 Read and follow the skill at `.agents/skills/tdd/SKILL.md`.
 
-When the user ends this step, the last reply of this session is its deliverable, handed to the steps that come next.
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one when the user ends this step is handed to the steps that come next.
 The list of commits made.
 
 ## Deliverables of previous steps
