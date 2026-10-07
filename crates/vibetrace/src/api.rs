@@ -1946,12 +1946,12 @@ async fn find_step(
 }
 
 /// `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: the user ends
-/// a step waiting for them ("Step done"): the last Reply of its session,
+/// a step waiting for them ("Step done"): the last Marked reply of its session,
 /// read now, is its deliverable; the step is `done`, the steps that need it
 /// start, then its Terminal is closed. `204` once it is done; `409` with a
 /// message when the step is not waiting for the user, when another "Step
 /// done" of it is in progress, or when it has no deliverable yet (no
-/// session, a session the Archive lacks, no Reply, or, for a step another
+/// session, a session the Archive lacks, no Marked reply, or, for a step another
 /// repeats over, an invalid items block: the step stays `waiting` and the
 /// message lists every error); `500` when the Archive cannot be indexed or
 /// read (the step stays `waiting`); `404` for an unknown Workflow or step.

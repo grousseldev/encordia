@@ -14,10 +14,11 @@
 # exist. Either way it writes its state file ($FAKE_STATE/<tty>, the
 # working directory then the session file), then reads what is typed until
 # it is killed or the terminal closes (read_commands in common.sh: `exit
-# <code>`, `reply <text>`, `session`, `args`). Markers in the first line of the
-# prompt: FAKE_NO_REPLY (the file holds the user turn only), FAKE_NO_STATE
-# (no state file at first), FAKE_IGNORE_HUP (see read_commands). It records
-# its pid (record_pid).
+# <code>`, `reply <text>`, `reply_marked <text>`, `reply_file <path>`,
+# `session`, `args`). Markers in the first line of the prompt: FAKE_NO_REPLY
+# (the file holds the user turn only), FAKE_UNMARKED (its first Reply is not
+# a Marked reply), FAKE_NO_STATE (no state file at first), FAKE_IGNORE_HUP
+# (see read_commands). It records its pid (record_pid).
 FAKE_NAME=fake-omp-tui
 . "${0%/*}/common.sh"
 
@@ -95,7 +96,7 @@ switch_session() {
   switches=$((switches + 1))
   new_file "01fa0000-0000-7000-8000-$(printf '%012d' $(($$ * 100 + switches)))"
   add_user "(new session)"
-  add_reply "new session $session_id"
+  add_reply "$(wrap "new session $session_id")"
   write_state
 }
 

@@ -1056,11 +1056,31 @@ fn at(value: &Value) -> chrono::DateTime<chrono::Utc> {
     .with_timezone(&chrono::Utc)
 }
 
+/// Why a step or item whose session has no Marked reply fails.
+const NO_MARKED_REPLY: &str =
+    "no deliverable: the session has no reply between `<deliverable>` and `</deliverable>`";
+
+/// Why a step whose resumed session added no Marked reply fails.
+const NO_NEW_MARKED_REPLY: &str = "no deliverable: the session has no new marked reply";
+
+/// What the `409` of a Step done without a Marked reply tells the user.
+const ASK_FOR_DELIVERABLE: &str =
+    "ask the agent for its deliverable between a line `<deliverable>` and a line `</deliverable>`";
+
+/// Whether `text` has a line holding only a deliverable tag.
+fn has_tag_line(text: &str) -> bool {
+    text.lines()
+        .any(|line| matches!(line.trim(), "<deliverable>" | "</deliverable>"))
+}
+
+/// The stored deliverable of step `id`, which holds no tag.
 fn deliverable(detail: &Value, id: &str) -> String {
-    row(detail, id)["deliverable"]
+    let text = row(detail, id)["deliverable"]
         .as_str()
         .unwrap_or_else(|| panic!("step {id} has no deliverable: {detail}"))
-        .to_string()
+        .to_string();
+    assert!(!has_tag_line(&text), "step {id} keeps the tags: {text}");
+    text
 }
 
 impl Setup {
@@ -1444,7 +1464,7 @@ async fn a_session_without_a_reply_fails_its_step_on_each_source() {
     for failed in ["omp", "claude"] {
         let step = row(&detail, failed);
         assert_eq!(step["status"], "failed", "{failed}");
-        assert_eq!(step["failure"], "the session has no Reply", "{failed}");
+        assert_eq!(step["failure"], NO_MARKED_REPLY, "{failed}");
         assert_eq!(step["deliverable"], Value::Null);
         // Its session is known and archived: only the Reply is missing.
         assert!(step["session"]["session_id"].as_str().is_some());
@@ -1800,28 +1820,31 @@ async fn a_refused_gate_whose_resume_fails_fails_the_step_and_leaves_its_depende
 }
 
 #[tokio::test]
-async fn a_refused_gate_whose_resume_adds_no_reply_fails_the_step_instead_of_asking_again() {
+async fn a_refused_gate_whose_resume_adds_no_marked_reply_fails_the_step_instead_of_asking_again() {
     for source in ["omp", "claude-code"] {
-        let setup = Setup::faked().await;
-        let id = setup
-            .run(&[
-                step_with("draft", source, "Write.", "gate: true"),
-                step_with("after", "omp", "Polish.", "needs: [draft]"),
-            ])
-            .await;
-        setup.waiting(id, "draft").await;
+        // No Reply at all, or a Reply that gives no deliverable.
+        for comment in ["FAKE_NO_REPLY redo", "FAKE_UNMARKED redo"] {
+            let setup = Setup::faked().await;
+            let id = setup
+                .run(&[
+                    step_with("draft", source, "Write.", "gate: true"),
+                    step_with("after", "omp", "Polish.", "needs: [draft]"),
+                ])
+                .await;
+            setup.waiting(id, "draft").await;
 
-        // The resume exits 0 and appends the comment, but no Reply.
-        let (status, body) = setup.refuse(id, "draft", "FAKE_NO_REPLY redo").await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            // The resume exits 0 and appends the comment, but no Marked reply.
+            let (status, body) = setup.refuse(id, "draft", comment).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
-        let detail = setup.finished(id).await;
-        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
-        let step = row(&detail, "draft");
-        assert_eq!(step["status"], "failed", "{source}");
-        assert_eq!(step["failure"], "the session has no new Reply", "{source}");
-        // The refused deliverable is never handed on.
-        assert_eq!(row(&detail, "after")["status"], "pending");
+            let detail = setup.finished(id).await;
+            assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+            let step = row(&detail, "draft");
+            assert_eq!(step["status"], "failed", "{source}: {comment}");
+            assert_eq!(step["failure"], NO_NEW_MARKED_REPLY, "{source}: {comment}");
+            // The refused deliverable is never handed on.
+            assert_eq!(row(&detail, "after")["status"], "pending");
+        }
     }
 }
 
@@ -2758,7 +2781,10 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         } else {
             format!("args: --session-id {session} --model m-talk --effort low\ncwd:")
         };
-        assert!(reply.starts_with(&flags), "{source}: {reply}");
+        assert!(
+            reply.starts_with(&format!("<deliverable>\n{flags}")),
+            "{source}: {reply}"
+        );
 
         // Not a Launched session, but still the step's session.
         let (status, archived) = setup
@@ -3054,7 +3080,7 @@ async fn step_done_hands_the_last_reply_on_closes_the_terminal_and_the_workflow_
 
         // The user talks on; the click comes as soon as the Source wrote its
         // Reply, so the index it reads is the click's own, not the watch's.
-        setup.type_line(&terminal_id, "reply the agreed plan");
+        setup.type_line(&terminal_id, "reply_marked the agreed plan");
         setup.session_file_holds("the agreed plan").await;
         let (status, body) = setup.done(id, "talk").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -3104,7 +3130,7 @@ async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then
         let (status, body) = setup.done(id, "talk").await;
 
         assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
-        assert!(body.contains("Reply"), "{source}: {body}");
+        assert!(body.contains(ASK_FOR_DELIVERABLE), "{source}: {body}");
         let still = setup.detail(id).await;
         let talk = row(&still, "talk");
         assert_eq!(talk["status"], "waiting", "{source}");
@@ -3112,7 +3138,7 @@ async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then
         assert_eq!(talk["terminal"]["state"], "running", "{source}");
 
         // The user goes on talking: the agent answers, the step can end.
-        setup.type_line(&terminal_id, "reply now there is one");
+        setup.type_line(&terminal_id, "reply_marked now there is one");
         setup.session_file_holds("now there is one").await;
         let (status, body) = setup.done(id, "talk").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -3120,6 +3146,89 @@ async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then
         assert_eq!(
             row(&detail, "talk")["deliverable"],
             "now there is one",
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn step_done_hands_on_the_last_marked_reply_even_when_unmarked_replies_follow_it() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step("talk", source, "Talk it over.", ""),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+
+        // The agent gives its deliverable, then the talk goes on: a Reply
+        // that is no deliverable must not overwrite it.
+        setup.type_line(&terminal_id, "reply_marked the agreed plan");
+        setup.type_line(&terminal_id, "reply anything else to add?");
+        setup.session_file_holds("anything else to add?").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(
+            row(&detail, "talk")["deliverable"],
+            "the agreed plan",
+            "{source}"
+        );
+        assert!(
+            deliverable(&detail, "last").contains("### talk\n\nthe agreed plan"),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn step_done_on_a_session_that_never_marked_a_reply_answers_409_telling_how_and_ends_once_it_did()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        // Its first Reply is there, but gives no deliverable.
+        let id = setup
+            .run(&[tui_step("talk", source, "FAKE_UNMARKED talk", "")])
+            .await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal_id = terminal_id(&detail, "talk");
+        setup.replies(source, &session_id(&detail, "talk"), 1).await;
+
+        let (status, body) = setup.done(id, "talk").await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert!(body.contains(ASK_FOR_DELIVERABLE), "{source}: {body}");
+        let still = setup.detail(id).await;
+        let talk = row(&still, "talk");
+        assert_eq!(talk["status"], "waiting", "{source}");
+        assert_eq!(talk["terminal"]["id"], terminal_id.as_str(), "{source}");
+
+        // A reply that opens the tag and never closes it is no deliverable.
+        setup
+            .say_raw_file(
+                &terminal_id,
+                "unclosed",
+                "<deliverable>\nMARK4 never closed\n",
+                "MARK4",
+            )
+            .await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+
+        // The user asks the agent for its deliverable: the step can end.
+        setup.type_line(&terminal_id, "reply_marked now it is marked");
+        setup.session_file_holds("now it is marked").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(
+            row(&detail, "talk")["deliverable"],
+            "now it is marked",
             "{source}"
         );
     }
@@ -3538,7 +3647,7 @@ async fn reopen_after_the_terminal_was_closed_starts_a_new_one_announces_it_and_
         setup.running_in(id, "talk", &reopened).await;
 
         // The user talks on in the reopened Terminal and ends the step.
-        setup.type_line(&reopened, "reply the plan after the reopen");
+        setup.type_line(&reopened, "reply_marked the plan after the reopen");
         setup.session_file_holds("the plan after the reopen").await;
         let (status, body) = setup.done(id, "talk").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -4178,7 +4287,7 @@ async fn takeover_of_a_failed_step_revives_the_workflow_resumes_its_session_with
 
         // The user finishes the draft by hand: Step done ends the step and
         // starts its dependant.
-        setup.type_line(&terminal, "reply the finished draft");
+        setup.type_line(&terminal, "reply_marked the finished draft");
         setup.session_file_holds("the finished draft").await;
         let (status, body) = setup.done(id, "draft").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -4201,6 +4310,68 @@ async fn takeover_of_a_failed_step_revives_the_workflow_resumes_its_session_with
             .await;
         assert!(detail["ended_at"].is_string(), "{source}");
         assert_eq!(setup.terminal_count().await, 0, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn an_autonomous_step_without_a_marked_reply_fails_with_no_deliverable_and_retry_and_takeover_apply()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("draft", source, "FAKE_UNMARKED Write.", ""),
+                step_with("last", "omp", "Finish.", "needs: [draft]"),
+            ])
+            .await;
+        let failed = setup.finished(id).await;
+        assert_eq!(failed["status"], "failed", "{source}: {failed:#}");
+        let draft = row(&failed, "draft");
+        assert_eq!(draft["failure"], NO_MARKED_REPLY, "{source}");
+        assert_eq!(draft["deliverable"], Value::Null, "{source}");
+        assert_eq!(draft["can_retry"], true, "{source}");
+        assert_eq!(draft["can_take_over"], true, "{source}");
+        assert_eq!(row(&failed, "last")["status"], "pending", "{source}");
+
+        // Retry runs it again in a new session (it fails the same way: the
+        // marker is in its prompt).
+        let (status, body) = setup.retry(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let again = setup.finished(id).await;
+        let draft = row(&again, "draft");
+        assert_eq!(draft["failure"], NO_MARKED_REPLY, "{source}: {again:#}");
+        assert_eq!(
+            draft["earlier_sessions"].as_array().unwrap().len(),
+            1,
+            "{source}"
+        );
+
+        // Takeover resumes the session; with no Marked reply anywhere,
+        // Step done answers 409 and the step stays waiting.
+        let (status, body) = setup.takeover(id, "draft").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.running_in(id, "draft", &terminal).await;
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        assert!(body.contains(ASK_FOR_DELIVERABLE), "{source}: {body}");
+        assert_eq!(
+            row(&setup.detail(id).await, "draft")["status"],
+            "waiting",
+            "{source}"
+        );
+
+        // The user asks the agent for its deliverable: it is accepted.
+        setup.type_line(&terminal, "reply_marked the finished draft");
+        setup.session_file_holds("the finished draft").await;
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let detail = setup.finished(id).await;
+        assert_eq!(
+            row(&detail, "draft")["deliverable"],
+            "the finished draft",
+            "{source}"
+        );
     }
 }
 
@@ -4328,7 +4499,7 @@ async fn takeover_of_a_workflow_the_engine_no_longer_holds_resolves_the_skills_o
     setup.running_in(id, "draft", &terminal).await;
 
     // The pending step starts with the skill resolved at the Takeover.
-    setup.type_line(&terminal, "reply the finished draft");
+    setup.type_line(&terminal, "reply_marked the finished draft");
     setup.session_file_holds("the finished draft").await;
     let (status, body) = setup.done(id, "draft").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -4641,6 +4812,7 @@ async fn a_repeated_step_runs_one_session_per_item_in_the_order_their_needs_allo
         // directory, the step's prompt, the upstream deliverable, and last
         // the item's own section, no other item's.
         let text = row["deliverable"].as_str().unwrap();
+        assert!(!has_tag_line(text), "{text}");
         assert!(
             text.starts_with("args: -p --mode json --model m-implement --thinking low\n"),
             "{text}"
@@ -4774,19 +4946,57 @@ async fn a_failed_item_fails_the_step_and_leaves_the_other_items_pending() {
 }
 
 #[tokio::test]
-async fn an_item_without_a_reply_fails_the_step_like_a_step_without_one() {
+async fn an_item_without_a_marked_reply_fails_the_step_like_a_step_without_one() {
+    // No Reply at all, or a Reply that gives no deliverable.
+    for marker in ["FAKE_NO_REPLY", "FAKE_UNMARKED"] {
+        let setup = Setup::faked().await;
+        let block = items_block(&[
+            ("t1", &[], &format!("do t1 {marker}")),
+            ("t2", &[], "do t2"),
+        ]);
+        let id = setup.run_items(&block, "").await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "failed", "{marker}: {detail:#}");
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["failed", "pending"],
+            "{marker}"
+        );
+        let t1 = item_row(&detail, "implement", "t1");
+        assert_eq!(t1["failure"], NO_MARKED_REPLY, "{marker}");
+        assert_eq!(t1["deliverable"], Value::Null, "{marker}");
+    }
+}
+
+#[tokio::test]
+async fn an_items_block_outside_the_deliverable_tags_fails_the_upstream_step() {
     let setup = Setup::faked().await;
-    let block = items_block(&[("t1", &[], "do t1 FAKE_NO_REPLY"), ("t2", &[], "do t2")]);
-    let id = setup.run_items(&block, "").await;
+    let block = items_block(&[("t1", &[], "do t1")]);
+    let marker = setup.reply_marker("outside", &block);
+    let id = setup
+        .run(&[
+            step_with(
+                "tickets",
+                "omp",
+                &format!("do tickets FAKE_ITEMS_OUTSIDE {marker}"),
+                "",
+            ),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+        ])
+        .await;
 
     let detail = setup.finished(id).await;
 
     assert_eq!(detail["status"], "failed", "{detail:#}");
-    assert_eq!(item_statuses(&detail, "implement"), ["failed", "pending"]);
-    assert_eq!(
-        item_row(&detail, "implement", "t1")["failure"],
-        "the session has no Reply"
-    );
+    let tickets = row(&detail, "tickets");
+    assert_eq!(tickets["status"], "failed");
+    let failure = tickets["failure"].as_str().unwrap();
+    assert!(failure.starts_with("invalid items block: "), "{failure}");
+    // What is kept is what the tags hold, not the block outside them.
+    assert_eq!(tickets["deliverable"], "The list is below.");
+    assert_eq!(row(&detail, "implement")["items"], Value::Null);
 }
 
 #[tokio::test]
@@ -5304,15 +5514,24 @@ impl Setup {
     /// Types `text` as a Reply into Terminal `terminal_id`, waits until the
     /// Source wrote it and ends the step's current item with "Step done".
     async fn say_and_end(&self, id: i64, terminal_id: &str, text: &str) {
-        self.type_line(terminal_id, &format!("reply {text}"));
+        self.type_line(terminal_id, &format!("reply_marked {text}"));
         self.session_file_holds(text).await;
         let (status, body) = self.done(id, "implement").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
-    /// Types a Reply holding `text`, which may span lines, into Terminal
-    /// `terminal_id` and waits until the Source wrote the word `mark`.
+    /// Types a Marked reply holding `text`, which may span lines, into
+    /// Terminal `terminal_id` and waits until the Source wrote the word
+    /// `mark`.
     async fn say_file(&self, terminal_id: &str, name: &str, text: &str, mark: &str) {
+        let marked = format!("<deliverable>\n{text}</deliverable>\n");
+        self.say_raw_file(terminal_id, name, &marked, mark).await;
+    }
+
+    /// Types a Reply that is exactly the contents `text` of a file, which
+    /// may span lines, into Terminal `terminal_id` and waits until the
+    /// Source wrote the word `mark`.
+    async fn say_raw_file(&self, terminal_id: &str, name: &str, text: &str, mark: &str) {
         let dir = self.repo.parent().unwrap().join("replies");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
@@ -5366,12 +5585,12 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
             "{reply}"
         );
         assert!(
-            reply.ends_with("\n\n## Item t1\n\ndo t1\nend"),
+            reply.ends_with("\n\n## Item t1\n\ndo t1\nend\n</deliverable>"),
             "{source}: {reply}"
         );
         assert_eq!(reply.matches("## Item ").count(), 1, "{reply}");
         // The Source's own interface: no print flags.
-        assert!(!reply.starts_with("args: -p"), "{source}: {reply}");
+        assert!(!reply.contains("args: -p"), "{source}: {reply}");
         // The session carries the link too.
         let (_, archived) = setup
             .get(&format!("/api/sessions/{source}/{first_session}"))
@@ -5425,7 +5644,7 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
             replies
                 .last()
                 .unwrap()
-                .ends_with("\n\n## Item t2\n\ndo t2\nend"),
+                .ends_with("\n\n## Item t2\n\ndo t2\nend\n</deliverable>"),
             "{source}: {replies:?}"
         );
 
@@ -5472,7 +5691,7 @@ async fn step_done_on_an_interactive_upstream_step_with_an_invalid_items_block_a
     let session = session_id(&detail, "tickets");
     // Its last Reply says there is no list yet: no items block.
     setup.replies("omp", &session, 1).await;
-    setup.type_line(&terminal, "reply no list to give yet");
+    setup.type_line(&terminal, "reply_marked no list to give yet");
     setup.session_file_holds("no list to give yet").await;
 
     let (status, body) = setup.done(id, "tickets").await;
@@ -5506,6 +5725,22 @@ async fn step_done_on_an_interactive_upstream_step_with_an_invalid_items_block_a
     assert_eq!(row(&detail, "tickets")["terminal"]["id"], terminal.as_str());
     assert_eq!(row(&detail, "implement")["items"], Value::Null);
     assert_eq!(setup.terminal_count().await, 1);
+
+    // A valid block outside the tags is no block: the last Marked reply is
+    // the one that says where the list is.
+    let outside = format!(
+        "<deliverable>\nThe list is below.\n</deliverable>\n{}",
+        items_block(&[("t1", &[], "do t1 MARK3")])
+    );
+    setup
+        .say_raw_file(&terminal, "outside", &outside, "MARK3")
+        .await;
+    let (status, body) = setup.done(id, "tickets").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("items"), "{body}");
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "tickets")["status"], "waiting");
+    assert_eq!(row(&detail, "implement")["items"], Value::Null);
 
     // A valid block ends it: the items are frozen, the repeated step runs.
     let block = items_block(&[("t1", &[], "do t1 MARK2"), ("t2", &["t1"], "do t2")]);
@@ -6174,7 +6409,7 @@ async fn retry_of_an_interactive_step_whose_terminal_could_not_start_opens_it_an
     assert_eq!(earlier_of(talk), []);
     // The Terminal runs the step's prompt, and ending it starts `after`.
     let terminal = terminal_id(&detail, "talk");
-    setup.type_line(&terminal, "reply the talk is over");
+    setup.type_line(&terminal, "reply_marked the talk is over");
     setup.session_file_holds("the talk is over").await;
     let (status, body) = setup.done(id, "talk").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -6794,7 +7029,7 @@ async fn resume_of_an_interactive_step_reopens_its_terminal_on_its_session_and_s
             "{source}"
         );
 
-        setup.type_line(&reopened, "reply the talk is over");
+        setup.type_line(&reopened, "reply_marked the talk is over");
         setup.session_file_holds("the talk is over").await;
         let (status, body) = setup.done(id, "talk").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -6851,7 +7086,7 @@ async fn resume_of_a_taken_over_step_reopens_its_terminal_and_keeps_its_takeover
         let (status, _) = setup.approve(id, "draft").await;
         assert_eq!(status, StatusCode::CONFLICT, "{source}");
         let terminal = terminal_id(&resumed, "draft");
-        setup.type_line(&terminal, "reply the finished draft");
+        setup.type_line(&terminal, "reply_marked the finished draft");
         setup.session_file_holds("the finished draft").await;
         let (status, body) = setup.done(id, "draft").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
@@ -7373,13 +7608,10 @@ async fn a_gate_refused_after_a_resume_resumes_the_session_and_asks_again_and_a_
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{comment}: {body}");
         if fails {
-            // The resume added no Reply: the old one is not handed back.
+            // The resume added no Marked reply: the old one is not handed back.
             let detail = setup.finished(id).await;
             assert_eq!(row(&detail, "draft")["status"], "failed", "{detail:#}");
-            assert_eq!(
-                row(&detail, "draft")["failure"],
-                "the session has no new Reply"
-            );
+            assert_eq!(row(&detail, "draft")["failure"], NO_NEW_MARKED_REPLY);
         } else {
             let detail = setup
                 .wait_for(id, "the gate to be asked again", |detail| {
@@ -7738,12 +7970,13 @@ async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_sta
 const IDEA: &str = "Add a dark mode\n\n- tables too\n  - and charts ";
 
 /// The prompt a fake Source echoed in its Reply: everything after
-/// `prompt:`.
+/// `prompt:`, up to the closing tag of the Marked reply, if any.
 fn echoed_prompt(reply: &str) -> &str {
-    reply
+    let prompt = reply
         .split_once("\nprompt:\n")
         .unwrap_or_else(|| panic!("no prompt in {reply:?}"))
-        .1
+        .1;
+    prompt.strip_suffix("\n</deliverable>").unwrap_or(prompt)
 }
 
 impl Setup {
@@ -7864,7 +8097,7 @@ async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_its_text() {
             "{source}: {reply}"
         );
         assert!(
-            reply.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend")),
+            reply.ends_with(&format!("\n\n## Input\n\n{IDEA}\nend\n</deliverable>")),
             "{source}: {reply}"
         );
         let terminal = terminal_id(&detail, "talk");
@@ -7887,7 +8120,7 @@ impl Setup {
     /// Types `text` as a Reply into Terminal `terminal_id`, waits until the
     /// Source wrote it and ends step `step` with "Step done".
     async fn say_and_end_step(&self, id: i64, step: &str, terminal_id: &str, text: &str) {
-        self.type_line(terminal_id, &format!("reply {text}"));
+        self.type_line(terminal_id, &format!("reply_marked {text}"));
         self.session_file_holds(text).await;
         let (status, body) = self.done(id, step).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -7970,7 +8203,9 @@ async fn an_interactive_items_terminal_opens_on_a_prompt_that_holds_the_steps_te
                 "{source} {item}: {reply}"
             );
             assert!(
-                reply.ends_with(&format!("\n\n## Item {item}\n\ndo {item}\nend")),
+                reply.ends_with(&format!(
+                    "\n\n## Item {item}\n\ndo {item}\nend\n</deliverable>"
+                )),
                 "{source} {item}: {reply}"
             );
             let terminal = terminal_id(&detail, "implement");
