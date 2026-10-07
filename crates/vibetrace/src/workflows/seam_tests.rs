@@ -22,6 +22,7 @@ use tower::ServiceExt;
 use vibetrace_core::source::SourceAdapter;
 
 use crate::api::{self, AppState};
+use crate::git::Git;
 use crate::terminal::{TerminalConfig, Terminals};
 use crate::workflows::{WorkflowConfig, Workflows};
 use crate::{Source, archive, watch as source_watch, writer};
@@ -188,6 +189,8 @@ struct Setup {
     /// The task running [`api::serve`]: it ends once the signal was
     /// handled and every Workflow stopped.
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// The directory `serve`'s `git` is looked up in.
+    git_bin: PathBuf,
     /// Kept alive: the watch indexes the fakes' session files.
     _watcher: Watch,
     /// Where hanging fakes record their pids.
@@ -297,6 +300,13 @@ impl Setup {
         std::fs::create_dir_all(&omp_root).unwrap();
         let bin = temp_root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        // The only directory `serve`'s `git` is looked up in: a link to the
+        // developer's real `git`, which a test removes to take it off the PATH.
+        let git_bin = temp_root.join("git-bin");
+        std::fs::create_dir_all(&git_bin).unwrap();
+        if let Some(real_git) = crate::terminal::find_program("git", std::env::var_os("PATH")) {
+            std::os::unix::fs::symlink(real_git, git_bin.join("git")).unwrap();
+        }
         let pids = temp_root.join("pids");
         let claude_state = home.join(".claude").join("sessions");
         let omp_state = home.join(".omp").join("agent").join("terminal-sessions");
@@ -333,6 +343,7 @@ impl Setup {
             omp_program,
             index_delay: Duration::from_millis(500),
             kill_grace,
+            git: Git::new(Some(git_bin.clone().into_os_string())),
         };
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
@@ -387,6 +398,7 @@ impl Setup {
             db_path,
             repo,
             project_id,
+            git_bin,
             router,
             shutdown: shutdown_tx,
             serving,
@@ -8751,4 +8763,229 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
     setup
         .session_file_holds("## Input\\n\\nAdd a dark mode")
         .await;
+}
+
+// --- Parallel steps need git (ticket #167, spec #138): the launch, Retry and
+// Resume checks.
+
+/// A template with a parallel step: `spec`, then `each` once per item of
+/// its deliverable, in parallel.
+fn parallel_template() -> Vec<String> {
+    vec![
+        step("spec", ""),
+        step("each", "for_each: spec\nparallel: true"),
+    ]
+}
+
+impl Setup {
+    /// Makes the repository a real, empty git repository (it is just an
+    /// empty `.git` directory until then).
+    fn git_init(&self) {
+        std::fs::remove_dir_all(self.repo.join(".git")).unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&self.repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// `git` is no longer on the `PATH` `serve` was given.
+    fn take_git_off_the_path(&self) {
+        std::fs::remove_file(self.git_bin.join("git")).unwrap();
+    }
+
+    /// Declares a project that is a plain directory (no repository) holding
+    /// the template `flow`; returns its id and its root.
+    fn declare_plain_project(&self, steps: &[String]) -> (i64, PathBuf) {
+        let root = self.repo.parent().unwrap().join("plain");
+        let templates = root.join(".vibetrace/workflows");
+        std::fs::create_dir_all(&templates).unwrap();
+        std::fs::write(templates.join("flow.yaml"), template_of(steps)).unwrap();
+        let mut conn = archive::open(&self.db_path).unwrap();
+        (archive::declare_project(&mut conn, &root).unwrap().id, root)
+    }
+
+    /// Launches `flow` in the plain project `project`.
+    async fn launch_plain(&self, project: i64, root: &Path) -> (StatusCode, String) {
+        self.launch_in(
+            &project.to_string(),
+            json!({ "cwd": root.to_str().unwrap() }),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_launch_with_a_parallel_step_answers_422_when_git_is_not_on_the_path_and_creates_nothing()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    setup.write_template("flow", &template_of(&parallel_template()));
+    setup.take_git_off_the_path();
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("`git` was not found"), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_launch_with_a_parallel_step_answers_422_when_the_directory_is_not_a_git_working_tree() {
+    // The repository is an empty `.git` directory: no repository to git.
+    let setup = Setup::faked().await;
+    setup.write_template("flow", &template_of(&parallel_template()));
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(
+        text.contains(&format!(
+            "directory {} is not a git working tree",
+            setup.repo.display()
+        )),
+        "{text}"
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_launch_with_a_parallel_step_answers_422_when_the_project_has_no_repository() {
+    let setup = Setup::faked().await;
+    let (project, root) = setup.declare_plain_project(&parallel_template());
+
+    let (status, text) = setup.launch_plain(project, &root).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("no git repository"), "{text}");
+    let (_, listed) = setup
+        .get(&format!("/api/projects/{project}/workflows"))
+        .await;
+    assert_eq!(listed, json!([]));
+}
+
+#[tokio::test]
+async fn a_launch_with_a_parallel_step_in_a_git_repository_with_git_on_the_path_answers_201() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    setup.write_template("flow", &template_of(&parallel_template()));
+
+    let id = setup.launch_ok(json!({})).await;
+
+    let detail = setup.detail(id).await;
+    assert_eq!(row(&detail, "each")["step"]["parallel"], true, "{detail:#}");
+}
+
+#[tokio::test]
+async fn a_template_without_a_parallel_step_launches_whatever_git_says() {
+    // No `git` on the PATH, a directory that is not a working tree (the
+    // empty `.git`) and a project with no repository at all.
+    let setup = Setup::faked().await;
+    setup.take_git_off_the_path();
+    let steps = [
+        step("spec", ""),
+        step("each", "for_each: spec"),
+        step("plain", "needs: [spec]"),
+    ];
+    setup.write_template("flow", &template_of(&steps));
+    let (project, root) = setup.declare_plain_project(&steps);
+
+    let (status, text) = setup.launch(json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let (status, text) = setup.launch_plain(project, &root).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+}
+
+impl Setup {
+    /// Puts `git` back on the `PATH` `serve` was given.
+    fn put_git_back_on_the_path(&self) {
+        let real_git = crate::terminal::find_program("git", std::env::var_os("PATH")).unwrap();
+        std::os::unix::fs::symlink(real_git, self.git_bin.join("git")).unwrap();
+    }
+
+    /// The three things a machine can lose after a launch, one after the
+    /// other, each with the message it must answer: `git` off the `PATH`,
+    /// the repository gone, the repository broken (an empty `.git`).
+    /// `ask` is the request that must be refused each time, with the
+    /// Workflow's `detail` unchanged; the machine is put back at the end.
+    async fn refused_for_each_git_check<F, Fut>(&self, detail: &Value, ask: F)
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = (StatusCode, String)>,
+    {
+        let id = detail["id"].as_i64().unwrap();
+        let refused = |(status, body): (StatusCode, String), message: &str| {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            assert!(body.contains(message), "{body}");
+        };
+
+        self.take_git_off_the_path();
+        refused(ask().await, "`git` was not found");
+        assert_eq!(&self.detail(id).await, detail);
+        self.put_git_back_on_the_path();
+
+        std::fs::remove_dir_all(self.repo.join(".git")).unwrap();
+        refused(ask().await, "no git repository");
+        assert_eq!(&self.detail(id).await, detail);
+
+        std::fs::create_dir(self.repo.join(".git")).unwrap();
+        refused(ask().await, "is not a git working tree");
+        assert_eq!(&self.detail(id).await, detail);
+
+        self.git_init();
+    }
+
+    /// The first step of [`parallel_template`], replying with `items`, then
+    /// the parallel step; `marker` is added to the prompt of the first.
+    async fn run_parallel(&self, items: &[(&str, &[&str], &str)], marker: &str) -> i64 {
+        let reply = self.reply_marker("items", &items_block(items));
+        self.run(&[
+            step_with("spec", "omp", &format!("do spec {reply} {marker}"), ""),
+            step_with("each", "omp", "do each", "for_each: spec\nparallel: true"),
+        ])
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_retry_of_a_workflow_with_a_parallel_step_answers_the_same_422s_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (marker, release) = setup.fail_until("spec");
+    let id = setup.run_parallel(&[("t1", &[], "do t1")], &marker).await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    std::fs::write(&release, "").unwrap();
+
+    setup
+        .refused_for_each_git_check(&failed, || setup.retry(id, "spec"))
+        .await;
+
+    let (status, body) = setup.retry(id, "spec").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn a_resume_of_a_workflow_with_a_parallel_step_answers_the_same_422s_and_changes_nothing() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (marker, release) = setup.wait_until("spec");
+    let id = setup.run_parallel(&[("t1", &[], "do t1")], &marker).await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.stopped(id).await;
+    std::fs::write(&release, "").unwrap();
+
+    setup
+        .refused_for_each_git_check(&stopped, || setup.resume(id))
+        .await;
+
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
 }

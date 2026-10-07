@@ -3,6 +3,7 @@
 mod api;
 mod archive;
 mod front;
+mod git;
 mod prices;
 mod project;
 mod render;
