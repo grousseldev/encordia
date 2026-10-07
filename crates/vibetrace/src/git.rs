@@ -123,6 +123,32 @@ impl Git {
         Ok(())
     }
 
+    /// Removes the worktree `path` of the repository `dir` belongs to even
+    /// when it holds uncommitted changes (`--force`), then forgets the
+    /// worktrees whose directory is gone, so that one the user deleted by
+    /// hand is no obstacle either.
+    pub fn remove_worktree_force(&self, dir: &Path, path: &Path) -> Result<()> {
+        if path.exists() {
+            self.run(dir, &["worktree", "remove", "--force", path_arg(path)?])?;
+        }
+        self.run(dir, &["worktree", "prune"])?;
+        Ok(())
+    }
+
+    /// Deletes `branch` even when it is not merged (`-D`): its commits are
+    /// on no branch any more. Nothing to do when it does not exist.
+    pub fn delete_branch_force(&self, dir: &Path, branch: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        if self
+            .run(dir, &["rev-parse", "--verify", "--quiet", &reference])
+            .is_err()
+        {
+            return Ok(());
+        }
+        self.run(dir, &["branch", "-D", branch])?;
+        Ok(())
+    }
+
     fn program(&self) -> Option<PathBuf> {
         find_program("git", self.path.clone())
     }

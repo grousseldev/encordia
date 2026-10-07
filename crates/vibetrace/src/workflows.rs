@@ -240,6 +240,12 @@ pub enum DoneOutcome {
     /// message lists every error): it goes on waiting, the user asks its
     /// agent to fix the block.
     InvalidItems(String),
+    /// The item of a parallel step cannot be merged: why (uncommitted
+    /// changes in its worktree or in the Workflow's directory, a conflict
+    /// and its files, git's message). It goes on waiting in its Terminal:
+    /// it is not failed, which would lose the session's place, and the
+    /// repository is left as it was.
+    NotMerged(String),
     /// The Archive could not be indexed or read: why. The step goes on
     /// waiting.
     Failed(String),
@@ -297,7 +303,9 @@ pub enum RetryOutcome {
     /// step lacks its git ([`parallel_refusal`]): the message names it.
     /// Nothing changed.
     CannotStart(String),
-    /// The Archive could not be read: why. Nothing changed.
+    /// The Archive could not be read, or git could not remove the failed
+    /// attempt's worktree of an item of a parallel step: why. Nothing was
+    /// started.
     Failed(String),
 }
 
@@ -1463,6 +1471,33 @@ impl Manager {
         self.after_done(workflow_id, unit);
     }
 
+    /// Throws away the worktree of the item `unit` and its branch, whatever
+    /// they hold (`git worktree remove --force`, `git branch -D`): the
+    /// failed attempt's commits are on no branch any more, Take over is how
+    /// to keep them. A worktree or branch already gone is no error. The
+    /// item no longer has a worktree, until it starts again. `Err` is
+    /// git's message.
+    fn discard_worktree(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<(), String> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Ok(());
+        };
+        let Some(worktree) = active.worktrees.get(unit) else {
+            return Ok(());
+        };
+        let git = &self.config.git;
+        git.remove_worktree_force(&active.cwd, Path::new(&worktree.path))
+            .and_then(|()| git.delete_branch_force(&active.cwd, &worktree.branch))
+            .map_err(|err| format!("{err:#}"))?;
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.worktrees.remove(unit);
+        }
+        Ok(())
+    }
+
     /// What a new session of a step or item starts with: its step, the
     /// directory it runs in and its prompt ([`execution::build_prompt`]).
     /// `None` for an unknown unit.
@@ -1959,10 +1994,12 @@ impl Manager {
 
     /// The session of the step or item the user ends was read. With a
     /// Marked reply it is `done` (its end is its approval), what needs it
-    /// starts, then its Terminal is closed, if it still has one. Without
-    /// one, with an upstream step's invalid items block, or when the
-    /// Archive failed, it stays `waiting`; so it does when it was stopped
-    /// meanwhile, which `done` never undoes.
+    /// starts, then its Terminal is closed, if it still has one. An item of
+    /// a parallel step is merged first ([`Manager::merge_item`]), and its
+    /// worktree removed once it is `done`. Without a Marked reply, with an
+    /// upstream step's invalid items block, with an item that cannot be
+    /// merged, or when the Archive failed, it stays `waiting`; so it does
+    /// when it was stopped meanwhile, which `done` never undoes.
     fn done_read(
         &mut self,
         workflow_id: i64,
@@ -2000,6 +2037,13 @@ impl Manager {
         {
             return DoneOutcome::InvalidItems(items_failure(&errors));
         }
+        if let Err(reason) = self.merge_item(workflow_id, unit) {
+            return DoneOutcome::NotMerged(reason);
+        }
+        let active = self
+            .active
+            .get_mut(&workflow_id)
+            .expect("a step waiting for the user has its Workflow");
         let project_id = active.project_id;
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
@@ -2015,6 +2059,7 @@ impl Manager {
                 ..Change::default()
             },
         );
+        self.remove_worktree(workflow_id, unit);
         self.after_done(workflow_id, unit);
         if let Some(terminal_id) = terminal {
             self.terminals.close_blocking(&terminal_id);
@@ -2175,9 +2220,11 @@ impl Manager {
     /// Source of the steps that may start (this one and the `pending`
     /// ones, or with items left to run) among `indexed`, and their skills,
     /// resolved again from the project's root, then the git a parallel
-    /// step needs ([`parallel_refusal`]). Then the step or item is
-    /// started as at launch: its next write is the Retry's (the failed
-    /// session becomes an earlier one, the failure and end date are
+    /// step needs ([`parallel_refusal`]). Then the worktree of a failed item
+    /// of a parallel step is thrown away ([`Manager::discard_worktree`]) and
+    /// the step or item is started as at launch (an item gets a new
+    /// worktree from the current `HEAD`): its next write is the Retry's (the
+    /// failed session becomes an earlier one, the failure and end date are
     /// cleared), whether it runs, waits in its Terminal or fails again at
     /// once.
     fn retry_held(
@@ -2242,6 +2289,12 @@ impl Manager {
             Path::new(&root),
         ) {
             return RetryOutcome::CannotStart(message);
+        }
+        // The failed attempt's worktree and branch go, its commits with
+        // them: the new session gets a worktree of its own, started from
+        // the directory's current `HEAD` ([`Manager::start_unit`]).
+        if let Err(reason) = self.discard_worktree(workflow_id, &unit) {
+            return RetryOutcome::Failed(reason);
         }
 
         let active = self
