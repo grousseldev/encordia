@@ -678,7 +678,7 @@ struct ActiveWorkflow {
     deliverables: HashMap<Unit, String>,
     /// How many Marked replies the main agent of each session had when its
     /// deliverable was read: a resume must add one.
-    marked: HashMap<Unit, usize>,
+    marked_replies: HashMap<Unit, usize>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -1028,7 +1028,7 @@ impl Manager {
                 repeated: HashMap::new(),
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
-                marked: HashMap::new(),
+                marked_replies: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -1389,7 +1389,7 @@ impl Manager {
         let Some(session_id) = active.sessions.get(unit).cloned() else {
             return self.fail(workflow_id, unit, "no session id printed");
         };
-        let marked_before = active.marked.get(unit).copied().unwrap_or(0);
+        let marked_replies_before = active.marked_replies.get(unit).copied().unwrap_or(0);
         let adapter = source_of(active.step(unit).expect("a known step").source).adapter();
         let requests = self.requests.clone();
         let epoch = active.epoch;
@@ -1402,7 +1402,7 @@ impl Manager {
                 &db_path,
                 &writer,
                 adapter,
-                (&session_id, marked_before),
+                (&session_id, marked_replies_before),
                 delay,
             );
             let _ = requests.send(Request::Delivered {
@@ -1430,7 +1430,10 @@ impl Manager {
         if !self.is_running(workflow_id, unit) {
             return;
         }
-        let Deliverable { text, marked } = match result {
+        let Deliverable {
+            text,
+            marked_replies,
+        } = match result {
             Ok(deliverable) => deliverable,
             Err(failure) => return self.fail(workflow_id, unit, &failure.into_reason()),
         };
@@ -1444,7 +1447,7 @@ impl Manager {
             None
         };
         active.deliverables.insert(unit.clone(), text.clone());
-        active.marked.insert(unit.clone(), marked);
+        active.marked_replies.insert(unit.clone(), marked_replies);
         if let Some(errors) = invalid_items {
             return self.set_status(
                 workflow_id,
@@ -1631,7 +1634,10 @@ impl Manager {
         if !self.is_waiting_for_user(workflow_id, unit) {
             return DoneOutcome::NotWaiting;
         }
-        let Deliverable { text, marked } = match result {
+        let Deliverable {
+            text,
+            marked_replies,
+        } = match result {
             Ok(deliverable) => deliverable,
             Err(ReadFailure::Archive(reason)) => return DoneOutcome::Failed(reason),
             Err(failure @ ReadFailure::NotInArchive) => {
@@ -1658,7 +1664,7 @@ impl Manager {
         // the announce below is the only one.
         let terminal = active.terminals.remove(unit);
         active.deliverables.insert(unit.clone(), text.clone());
-        active.marked.insert(unit.clone(), marked);
+        active.marked_replies.insert(unit.clone(), marked_replies);
         self.set_status(
             workflow_id,
             unit,
@@ -1876,7 +1882,7 @@ impl Manager {
         active.skill_paths.extend(paths);
         active.sessions.remove(&unit);
         active.deliverables.remove(&unit);
-        active.marked.remove(&unit);
+        active.marked_replies.remove(&unit);
         active.taken_over.remove(&unit);
         active.retrying.insert(unit.clone());
         self.start_unit(workflow_id, unit);
@@ -2074,11 +2080,11 @@ impl Manager {
             ResumeAction::WaitForGate => {
                 // A refusal later must add a Marked reply to the ones this
                 // deliverable already had.
-                let marked = session_id
+                let marked_replies = session_id
                     .as_deref()
                     .map_or(0, |session| self.marked_count(step.source, session));
                 if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active.marked.insert(unit.clone(), marked);
+                    active.marked_replies.insert(unit.clone(), marked_replies);
                 }
                 Ok(())
             }
@@ -2134,7 +2140,7 @@ impl Manager {
                 active.sessions.insert(unit.clone(), session_id.clone());
             }
             active.deliverables.remove(unit);
-            active.marked.remove(unit);
+            active.marked_replies.remove(unit);
         }
         Ok(session_id)
     }
@@ -2199,7 +2205,7 @@ impl Manager {
             repeated: HashMap::new(),
             sessions: HashMap::new(),
             deliverables: HashMap::new(),
-            marked: HashMap::new(),
+            marked_replies: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
@@ -2589,7 +2595,7 @@ impl Change {
 /// Marked reply, and how many Marked replies its main agent had then.
 struct Deliverable {
     text: String,
-    marked: usize,
+    marked_replies: usize,
 }
 
 /// What the `409` of a Step done tells the user when the session has no
@@ -2817,7 +2823,7 @@ fn drain_stdout(
 /// The deliverable of the session `session_id` of `adapter`'s Source, once
 /// its process exited: the content of the last Marked reply of its main
 /// agent ([`execution::deliverable`]), which must come with more Marked
-/// replies than `marked_before` (the count when the step's previous
+/// replies than `marked_replies_before` (the count when the step's previous
 /// deliverable was read; `0` for a new session), so a resume that ended
 /// without giving a new deliverable never hands back the old one. The
 /// writer thread is asked to index that Source first, and again while the
@@ -2828,7 +2834,7 @@ fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
     adapter: &'static (dyn SourceAdapter + Sync),
-    (session_id, marked_before): (&str, usize),
+    (session_id, marked_replies_before): (&str, usize),
     delay: Duration,
 ) -> std::result::Result<Deliverable, ReadFailure> {
     let deadline = Instant::now() + delay;
@@ -2840,10 +2846,13 @@ fn read_deliverable(
             .map_err(|err| ReadFailure::Archive(format!("cannot read the session: {err:#}")))?;
         if let SessionReadOutcome::Found(session) = outcome {
             let replies = execution::main_replies(&session);
-            let marked = execution::marked_reply_count(&replies);
+            let marked_replies = execution::marked_reply_count(&replies);
             return match execution::deliverable(&replies) {
-                Some(text) if marked > marked_before => Ok(Deliverable { text, marked }),
-                _ if marked_before == 0 => Err(ReadFailure::NoMarkedReply),
+                Some(text) if marked_replies > marked_replies_before => Ok(Deliverable {
+                    text,
+                    marked_replies,
+                }),
+                _ if marked_replies_before == 0 => Err(ReadFailure::NoMarkedReply),
                 _ => Err(ReadFailure::NoNewMarkedReply),
             };
         }
