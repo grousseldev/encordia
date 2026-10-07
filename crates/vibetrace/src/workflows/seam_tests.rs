@@ -9981,3 +9981,199 @@ async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_fr
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
 }
+
+impl Setup {
+    /// Like [`Setup::run_interactive_items`] with `parallel: true` on
+    /// `implement`, the Workflow named `parallel run`.
+    async fn run_interactive_parallel_items(&self, source: &str, block: &str) -> i64 {
+        let marker = self.reply_marker("items", block);
+        self.write_template(
+            "flow",
+            &template_of(&[
+                step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+                tui_step(
+                    "implement",
+                    source,
+                    "do implement",
+                    "for_each: tickets\nparallel: true",
+                ),
+                step_with("review", "omp", "do review", "needs: [implement]"),
+            ]),
+        );
+        self.launch_ok(json!({ "name": "parallel run" })).await
+    }
+}
+
+// --- Interactive parallel step: one Terminal per active item (ticket #172,
+// spec #138).
+
+#[tokio::test]
+async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in_its_worktree_and_step_done_merges_only_its_item()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+            ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+        ]);
+        let id = setup.run_interactive_parallel_items(source, &block).await;
+
+        // Both items wait for the user at once, each in a Terminal of its
+        // own whose working directory is the item's worktree, on its branch.
+        let detail = setup
+            .wait_for(id, "both items to wait in their Terminals", |detail| {
+                ["t1", "t2"].iter().all(|item| {
+                    let row = maybe_item(detail, "implement", item);
+                    row["status"] == "waiting"
+                        && row["terminal"].is_object()
+                        && row["session"].is_object()
+                })
+            })
+            .await;
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["waiting", "waiting"],
+            "{source}"
+        );
+        let root = setup.worktrees.join(id.to_string());
+        let worktree = |item: &str| root.join(item).to_str().unwrap().to_string();
+        let terminal_of = |item: &str| item_terminal_id(&detail, "implement", item);
+        assert_ne!(terminal_of("t1"), terminal_of("t2"), "{source}");
+        assert_eq!(setup.terminal_count().await, 2, "{source}");
+        for item in ["t1", "t2"] {
+            let row = item_row(&detail, "implement", item);
+            assert_eq!(row["waiting_for"], "user", "{source}: {row:#}");
+            assert_eq!(row["terminal"]["state"], "running", "{source}: {row:#}");
+            assert_eq!(row["worktree"], worktree(item), "{source}: {row:#}");
+            assert_eq!(
+                row["branch"],
+                format!("vibetrace/{id}/{item}"),
+                "{source}: {row:#}"
+            );
+            let terminal = setup.terminal(&terminal_of(item)).await;
+            assert_eq!(terminal["cwd"], worktree(item), "{source}");
+            assert_eq!(
+                terminal["workflow"],
+                item_link(id, &detail, item),
+                "{source}"
+            );
+            // The session ran there and was told so.
+            let session = item_session_id(&detail, "implement", item);
+            let replies = setup.replies(source, &session, 1).await;
+            let reply = replies.last().unwrap();
+            assert!(
+                reply.contains(&format!("\ncwd:{}\n", worktree(item))),
+                "{source}: {reply}"
+            );
+            assert!(
+                reply.contains(&format!("`vibetrace/{id}/{item}`")),
+                "{source}: {reply}"
+            );
+        }
+
+        // Ending t1 merges its branch and leaves t2 as it was.
+        let t2_before = item_row(&detail, "implement", "t2").clone();
+        setup
+            .say_and_end(id, "t1", &terminal_of("t1"), "the work of t1")
+            .await;
+        let detail = setup
+            .wait_for(id, "t1 to be done and its Terminal closed", |detail| {
+                let t1 = maybe_item(detail, "implement", "t1");
+                t1["status"] == "done" && t1["terminal"].is_null()
+            })
+            .await;
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["done", "waiting"],
+            "{source}"
+        );
+        assert_eq!(
+            setup.merge_subjects(),
+            ["Merge item t1 of step implement (vibetrace workflow parallel run)"],
+            "{source}"
+        );
+        assert!(setup.repo.join("a.txt").is_file(), "{source}");
+        assert!(!setup.repo.join("b.txt").exists(), "{source}");
+        assert!(!root.join("t1").exists(), "{source}");
+        assert_eq!(
+            setup.vibetrace_branches(),
+            [format!("vibetrace/{id}/t2")],
+            "{source}"
+        );
+        assert_eq!(item_row(&detail, "implement", "t2"), &t2_before, "{source}");
+        assert_eq!(setup.terminal_count().await, 1, "{source}");
+
+        // Reopen terminal resumes t2's session in t2's worktree.
+        let session = item_session_id(&detail, "implement", "t2");
+        let exited = setup.exit_item_source(id, "t2", source).await;
+        assert_eq!(exited, terminal_of("t2"), "{source}");
+        let (status, body) = setup.reopen_item(id, "implement", "t2").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.item_running_in(id, "t2", &reopened).await;
+        assert_eq!(
+            setup.terminal(&reopened).await["cwd"],
+            worktree("t2"),
+            "{source}"
+        );
+        setup.type_line(&reopened, "cwd");
+        let replies = setup.replies(source, &session, 2).await;
+        assert_eq!(
+            replies.last().unwrap(),
+            &format!("cwd:{}", worktree("t2")),
+            "{source}"
+        );
+
+        // Ending t2 merges it, then the step after the repeated one runs.
+        setup
+            .say_and_end(id, "t2", &reopened, "the work of t2")
+            .await;
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["done", "done"],
+            "{source}"
+        );
+        assert_eq!(
+            setup.merge_subjects(),
+            [
+                "Merge item t1 of step implement (vibetrace workflow parallel run)",
+                "Merge item t2 of step implement (vibetrace workflow parallel run)",
+            ],
+            "{source}"
+        );
+        assert_eq!(setup.worktree_paths().len(), 1, "{source}");
+        assert_eq!(setup.vibetrace_branches(), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_parallel_item_whose_terminal_cannot_start_fails_with_the_reason_and_leaves_its_dependant_pending()
+ {
+    // Claude Code is missing, oh-my-pi is faked: the Source is the item's.
+    let setup = Setup::with_fakes(false, true).await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &["t1"], "do t2")]);
+    let id = setup
+        .run_interactive_parallel_items("claude-code", &block)
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "pending"]);
+    let t1 = item_row(&detail, "implement", "t1");
+    let failure = t1["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(MISSING_PROGRAM) && failure.contains("not found"),
+        "{failure}"
+    );
+    assert_eq!(t1["terminal"], Value::Null);
+    // Where it was to work is kept, like a failed autonomous item's.
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    assert_eq!(t1["worktree"], worktree.to_str().unwrap(), "{t1:#}");
+    assert_eq!(t1["branch"], format!("vibetrace/{id}/t1"), "{t1:#}");
+    assert_eq!(setup.terminal_count().await, 0);
+}

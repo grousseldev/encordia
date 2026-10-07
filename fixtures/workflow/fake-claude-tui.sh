@@ -18,7 +18,10 @@
 # `session`, `args`, `cwd`). Markers in the first line of the prompt: FAKE_NO_FILE
 # (a new session writes no session file), FAKE_NO_REPLY (its file holds the
 # user turn only), FAKE_UNMARKED (its first Reply is not a Marked reply),
-# FAKE_IGNORE_HUP (see read_commands).
+# FAKE_IGNORE_HUP (see read_commands), FAKE_COMMIT=<file>:<content> and
+# FAKE_DIRTY=<file>:<content> (a new session commits, or leaves
+# uncommitted, a file in its working directory: commit_if_asked and
+# dirty_if_asked in common.sh).
 # It records its pid (record_pid).
 FAKE_NAME=fake-claude-tui
 . "${0%/*}/common.sh"
@@ -102,6 +105,8 @@ if [ "$session_flag" = --resume ]; then
   [ -f "$file" ] || fail "no session to resume: $session_id"
   n=$(wc -l <"$file" | tr -d ' ')
 else
+  commit_if_asked
+  dirty_if_asked
   # FAKE_NO_FILE: no session file at all; FAKE_NO_REPLY: only the user turn.
   if ! has_marker FAKE_NO_FILE; then
     add_user "$prompt"

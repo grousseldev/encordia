@@ -63,7 +63,7 @@
 //! to go on, and when every item is
 //! done the step is `done` with the concatenation of their deliverables.
 //!
-//! The items of an autonomous parallel step (ADR 0013, spec #138) start all
+//! The items of a parallel step (ADR 0013, spec #138) start all
 //! at once, each in an Item worktree of its own that the manager creates
 //! with the user's `git` ([`crate::git`]) on a branch of its own: the item's
 //! process runs there and its prompt says so. When the item is `done` the
@@ -832,9 +832,9 @@ impl ActiveWorkflow {
     }
 
     /// Whether the item `unit` runs in an Item worktree of its own: it
-    /// belongs to a parallel step (see [`items_in_parallel`]).
+    /// belongs to a parallel step.
     fn runs_in_worktree(&self, unit: &Unit) -> bool {
-        unit.item_id.is_some() && self.step(unit).is_some_and(items_in_parallel)
+        unit.item_id.is_some() && self.step(unit).is_some_and(|step| step.parallel)
     }
 
     /// The status of a unit: its step's, or its item's.
@@ -1242,7 +1242,7 @@ impl Manager {
 
     /// Starts the items of the repeated step `step_id` that are ready
     /// ([`execution::ready_items`]): the `pending` items whose needs are
-    /// done, all of them for a parallel step ([`items_in_parallel`]), else
+    /// done, all of them for a parallel step, else
     /// the first one, none while one is running, waiting or stopped (a
     /// `failed` one does not hold the others back). A step whose items were
     /// never frozen `failed`.
@@ -1256,7 +1256,7 @@ impl Manager {
         };
         let parallel = active
             .index_of(step_id)
-            .is_some_and(|index| items_in_parallel(&active.steps[index]));
+            .is_some_and(|index| active.steps[index].parallel);
         let ready = execution::ready_items(&repeated.items, &repeated.statuses, parallel);
         for item_id in ready {
             // An item that cannot start fails, which starts the items that
@@ -1291,7 +1291,7 @@ impl Manager {
             return;
         };
         if step.interactive {
-            return self.open_terminal(workflow_id, &unit, &step, prompt);
+            return self.open_terminal(workflow_id, &unit, &step, prompt, worktree);
         }
         match self.spawn(workflow_id, &unit, &step, &cwd, &Run::New { prompt }) {
             Ok((session_id, process)) => {
@@ -1541,15 +1541,28 @@ impl Manager {
     }
 
     /// Opens a Terminal running the Source's own interface on `prompt` for
-    /// an interactive step or item, in the Workflow's directory, then sets
-    /// it `waiting` for the user. Its session comes with the Terminal's
-    /// [`StepEvent`]s: at once for Claude Code, with the Source's state
-    /// file for oh-my-pi. A Terminal that cannot start (program not found,
-    /// directory gone, PTY) `failed` it.
-    fn open_terminal(&mut self, workflow_id: i64, unit: &Unit, step: &Step, prompt: String) {
+    /// an interactive step or item, in the directory it runs in (the Item
+    /// worktree of an item of a parallel step, else the Workflow's), then
+    /// sets it `waiting` for the user, recording the `worktree` it was
+    /// given. Its session comes with the Terminal's [`StepEvent`]s: at once
+    /// for Claude Code, with the Source's state file for oh-my-pi. A Terminal
+    /// that cannot start (program not found, directory gone, PTY) `failed`
+    /// it, the worktree kept.
+    fn open_terminal(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+        step: &Step,
+        prompt: String,
+        worktree: Option<ItemWorktree>,
+    ) {
+        let change = Change {
+            worktree,
+            ..Change::default()
+        };
         match self.launch_terminal(workflow_id, unit, step, prompt) {
-            Ok(()) => self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default()),
-            Err(reason) => self.fail(workflow_id, unit, &reason),
+            Ok(()) => self.set_status(workflow_id, unit, StepStatus::Waiting, change),
+            Err(reason) => self.fail_with(workflow_id, unit, &reason, change),
         }
     }
 
@@ -3338,14 +3351,6 @@ fn ask_writer<T>(
 /// HH:MM>`, at `now` in local time.
 pub fn default_name(template: &str, now: DateTime<Local>) -> String {
     format!("{template} {}", now.format("%Y-%m-%d %H:%M"))
-}
-
-/// Whether the items of the repeated step `step` run at once, each in its
-/// own Item worktree (ADR 0013). An interactive parallel step still runs its
-/// items one at a time, in the Workflow's directory, until it opens one
-/// Terminal per active item (ticket #172).
-fn items_in_parallel(step: &Step) -> bool {
-    step.parallel && !step.interactive
 }
 
 fn source_of(source: StepSource) -> Source {
