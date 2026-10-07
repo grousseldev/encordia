@@ -668,9 +668,7 @@ describe('the session of the item on screen on the Workflow page', () => {
         id: 5,
         steps: [
           workflowStepRow({
-            step: { id: 'implement' },
-            current_item: 't2',
-            session: { source: 'omp', session_id: 's2' },
+            step: { id: 'implement', for_each: 'tickets' },
             items: [
               workflowItemRow({ id: 't1', session: { source: 'omp', session_id: 's1' } }),
               workflowItemRow({ id: 't2', session: { source: 'omp', session_id: 's2' } }),
@@ -694,10 +692,30 @@ describe('the session of the item on screen on the Workflow page', () => {
     expect(open('nope')).toBeNull()
   })
 
-  it("falls back to the step's session for a step shown without an item", () => {
+  it("is the step's own session for a step that does not repeat", () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(workflowKeys.detail(5), {
+      found: true,
+      workflow: workflowDetail({
+        id: 5,
+        steps: [workflowStepRow({ step: { id: 'spec' }, session: { source: 'omp', session_id: 's9' } })],
+      }),
+    })
+
+    expect(openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'spec' })).toEqual({
+      source: 'omp',
+      sessionId: 's9',
+    })
+  })
+
+  it('is none for a repeated step shown without an item: its sessions are its items\'', () => {
+    const queryClient = withRepeatedStep()
+    const row = queryClient.getQueryData<{ workflow: { steps: { session: unknown }[] } }>(workflowKeys.detail(5))
+    if (row) row.workflow.steps[0].session = { source: 'omp', session_id: 'of-step' }
+
     expect(
-      openSessionOnScreen(withRepeatedStep(), null, null, { workflowId: 5, stepId: 'implement' }),
-    ).toEqual({ source: 'omp', sessionId: 's2' })
+      openSessionOnScreen(queryClient, null, null, { workflowId: 5, stepId: 'implement' }),
+    ).toBeNull()
   })
 
   it('reads the item from the query string', () => {

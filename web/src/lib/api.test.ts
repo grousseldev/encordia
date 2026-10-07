@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import {
+  decideGate,
   declareProject,
   fetchAgentTimeline,
   fetchProjectDetail,
@@ -63,7 +64,7 @@ describe('a 401 from any API call', () => {
     ['launchWorkflow', () => launchWorkflow({ projectId: 12, template: 'feature', cwd: '/x' })],
     ['stopWorkflow', () => stopWorkflow(7)],
     ['resumeWorkflow', () => resumeWorkflow(7)],
-    ['retryStep', () => retryStep({ workflowId: 7, stepId: 'spec' })],
+    ['retryStep', () => retryStep({ workflowId: 7, stepId: 'spec', itemId: null })],
   ]
 
   it.each(calls)(
@@ -365,7 +366,7 @@ describe('retryStep', () => {
   it('posts the retry of the step and reports it done on a 204', async () => {
     const stub = stubFetch(new Response(null, { status: 204 }))
 
-    const result = await retryStep({ workflowId: 7, stepId: 'spec/1' })
+    const result = await retryStep({ workflowId: 7, stepId: 'spec/1', itemId: null })
 
     const [url, init] = stub.mock.calls[0]
     expect(url).toBe('/api/workflows/7/steps/spec%2F1/retry')
@@ -376,7 +377,7 @@ describe('retryStep', () => {
   it.each([404, 409, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('resume the workflow first', { status }))
 
-    expect(await retryStep({ workflowId: 7, stepId: 'spec' })).toEqual({
+    expect(await retryStep({ workflowId: 7, stepId: 'spec', itemId: null })).toEqual({
       ok: false,
       message: 'resume the workflow first',
     })
@@ -385,7 +386,7 @@ describe('retryStep', () => {
   it('fails on any other status', async () => {
     stubFetch(new Response('boom', { status: 500 }))
 
-    await expect(retryStep({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
+    await expect(retryStep({ workflowId: 7, stepId: 'spec', itemId: null })).rejects.toThrow('500')
   })
 })
 
@@ -423,7 +424,7 @@ describe('markStepDone', () => {
   it('posts the end of the step and reports it done on a 204', async () => {
     const stub = stubFetch(new Response(null, { status: 204 }))
 
-    const result = await markStepDone({ workflowId: 7, stepId: 'spec/1' })
+    const result = await markStepDone({ workflowId: 7, stepId: 'spec/1', itemId: null })
 
     const [url, init] = stub.mock.calls[0]
     expect(url).toBe('/api/workflows/7/steps/spec%2F1/done')
@@ -434,7 +435,7 @@ describe('markStepDone', () => {
   it.each([404, 409])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('the session has no reply yet', { status }))
 
-    expect(await markStepDone({ workflowId: 7, stepId: 'spec' })).toEqual({
+    expect(await markStepDone({ workflowId: 7, stepId: 'spec', itemId: null })).toEqual({
       ok: false,
       message: 'the session has no reply yet',
     })
@@ -443,7 +444,7 @@ describe('markStepDone', () => {
   it('fails on any other status', async () => {
     stubFetch(new Response('boom', { status: 500 }))
 
-    await expect(markStepDone({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
+    await expect(markStepDone({ workflowId: 7, stepId: 'spec', itemId: null })).rejects.toThrow('500')
   })
 })
 
@@ -459,7 +460,7 @@ describe.each([
       }),
     )
 
-    const result = await call({ workflowId: 7, stepId: 'spec/1' })
+    const result = await call({ workflowId: 7, stepId: 'spec/1', itemId: null })
 
     const [url, init] = stub.mock.calls[0]
     expect(url).toBe(`/api/workflows/7/steps/spec%2F1/${action}`)
@@ -470,7 +471,7 @@ describe.each([
   it.each(refused)("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('the step is not waiting for the user', { status }))
 
-    expect(await call({ workflowId: 7, stepId: 'spec' })).toEqual({
+    expect(await call({ workflowId: 7, stepId: 'spec', itemId: null })).toEqual({
       ok: false,
       message: 'the step is not waiting for the user',
     })
@@ -479,6 +480,65 @@ describe.each([
   it('fails on any other status', async () => {
     stubFetch(new Response('boom', { status: 500 }))
 
-    await expect(call({ workflowId: 7, stepId: 'spec' })).rejects.toThrow('500')
+    await expect(call({ workflowId: 7, stepId: 'spec', itemId: null })).rejects.toThrow('500')
+  })
+})
+
+describe('an action on an item of a repeated step', () => {
+  const item = { workflowId: 7, stepId: 'implement', itemId: 't/1' }
+  const base = '/api/workflows/7/steps/implement/items/t%2F1'
+
+  it('posts the gate decision to the item route', async () => {
+    const approve = stubFetch(new Response(null, { status: 204 }))
+    expect(await decideGate({ ...item, comment: null })).toEqual({ ok: true })
+    expect(approve.mock.calls[0][0]).toBe(`${base}/approve`)
+
+    const refuse = stubFetch(new Response(null, { status: 204 }))
+    await decideGate({ ...item, comment: 'Add a test.' })
+    expect(refuse.mock.calls[0][0]).toBe(`${base}/refuse`)
+    expect(refuse.mock.calls[0][1].body).toBe('{"comment":"Add a test."}')
+  })
+
+  it.each([
+    ['Step done', markStepDone, 'done', new Response(null, { status: 204 })],
+    ['Retry', retryStep, 'retry', new Response(null, { status: 204 })],
+  ] as const)('posts %s to the item route', async (_name, call, action, response) => {
+    const stub = stubFetch(response)
+
+    expect(await call(item)).toEqual({ ok: true })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe(`${base}/${action}`)
+    expect(init.method).toBe('POST')
+  })
+
+  it.each([
+    ['Reopen terminal', reopenStepTerminal, 'reopen'],
+    ['Take over', takeOverStep, 'takeover'],
+  ] as const)('posts %s to the item route', async (_name, call, action) => {
+    const stub = stubFetch(
+      new Response(JSON.stringify({ terminal_id: 't9' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    expect(await call(item)).toEqual({ ok: true, terminalId: 't9' })
+
+    expect(stub.mock.calls[0][0]).toBe(`${base}/${action}`)
+  })
+
+  it("returns the server's message when the item route refuses", async () => {
+    stubFetch(new Response('worktree is gone', { status: 422 }))
+
+    expect(await takeOverStep(item)).toEqual({ ok: false, message: 'worktree is gone' })
+  })
+
+  it('keeps the step route for a step that does not repeat', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    await markStepDone({ workflowId: 7, stepId: 'spec', itemId: null })
+
+    expect(stub.mock.calls[0][0]).toBe('/api/workflows/7/steps/spec/done')
   })
 })

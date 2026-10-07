@@ -1,7 +1,8 @@
 // The requests behind the step panel's Terminal actions (spec #109): "Step
-// done", "Reopen terminal", "Take over" and "Retry". Reopen and Take over take the
-// user to the Terminal page; Step done and Retry keep them on the step. The Workflow
-// is refetched whatever the server said: a `409` means the step moved on,
+// done", "Reopen terminal", "Take over" and "Retry". Each names its step and,
+// for an item of a repeated step, the item (spec #138): the request goes to
+// the item route. Reopen and Take over take the user to the Terminal page;
+// Step done and Retry keep them on the step. The Workflow is refetched whatever the server said: a `409` means the step moved on,
 // and the detail shows where. A refusal's message is kept until `reset`.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -15,10 +16,10 @@ export interface StepActionRequests {
   /** The server's message for the last request it refused, or a generic one
    * when the request itself failed. */
   error: string | null
-  done: (stepId: string) => void
-  reopen: (stepId: string) => void
-  takeOver: (stepId: string) => void
-  retry: (stepId: string) => void
+  done: (stepId: string, itemId: string | null) => void
+  reopen: (stepId: string, itemId: string | null) => void
+  takeOver: (stepId: string, itemId: string | null) => void
+  retry: (stepId: string, itemId: string | null) => void
   /** Forgets the last error (another step opens). */
   reset: () => void
 }
@@ -32,8 +33,16 @@ export function useStepActions(workflowId: number): StepActionRequests {
   // One mutation for the four actions: a step offers one request at a time,
   // and the last one's outcome is the only message worth showing.
   const request = useMutation({
-    mutationFn: async ({ action, stepId }: { action: Action; stepId: string }) => {
-      const step = { workflowId, stepId }
+    mutationFn: async ({
+      action,
+      stepId,
+      itemId,
+    }: {
+      action: Action
+      stepId: string
+      itemId: string | null
+    }) => {
+      const step = { workflowId, stepId, itemId }
       if (action === 'done') return completeStep(step, (path) => navigate(path))
       if (action === 'retry') return retryStep(step)
       const result = await (action === 'reopen' ? reopenStepTerminal(step) : takeOverStep(step))
@@ -50,10 +59,10 @@ export function useStepActions(workflowId: number): StepActionRequests {
   return {
     pending: request.isPending,
     error,
-    done: (stepId) => request.mutate({ action: 'done', stepId }),
-    reopen: (stepId) => request.mutate({ action: 'reopen', stepId }),
-    takeOver: (stepId) => request.mutate({ action: 'takeOver', stepId }),
-    retry: (stepId) => request.mutate({ action: 'retry', stepId }),
+    done: (stepId, itemId) => request.mutate({ action: 'done', stepId, itemId }),
+    reopen: (stepId, itemId) => request.mutate({ action: 'reopen', stepId, itemId }),
+    takeOver: (stepId, itemId) => request.mutate({ action: 'takeOver', stepId, itemId }),
+    retry: (stepId, itemId) => request.mutate({ action: 'retry', stepId, itemId }),
     reset: request.reset,
   }
 }

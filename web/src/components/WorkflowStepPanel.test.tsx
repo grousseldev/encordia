@@ -332,7 +332,6 @@ describe('WorkflowStepPanel, earlier sessions', () => {
   it("lists an item's own earlier sessions, not the step's", () => {
     const row = workflowStepRow({
       step: { id: 'implement', for_each: 'tickets' },
-      current_item: 't2',
       earlier_sessions: [earlier({ session: { source: 'omp', session_id: 'of-step' } })],
       items: [
         workflowItemRow({
@@ -349,15 +348,13 @@ describe('WorkflowStepPanel, earlier sessions', () => {
     expect(renderRow(row, 't2')).not.toContain('Earlier sessions')
   })
 
-  it('offers Retry on the failed current item only', () => {
+  it('offers Retry on the item whose own row says it can be retried', () => {
     const row = workflowStepRow({
       step: { id: 'implement', for_each: 'tickets' },
       status: 'failed',
-      can_retry: true,
-      current_item: 't2',
       items: [
         workflowItemRow({ id: 't1', status: 'done' }),
-        workflowItemRow({ id: 't2', status: 'failed', failure: 'exit code 1' }),
+        workflowItemRow({ id: 't2', status: 'failed', failure: 'exit code 1', can_retry: true }),
         workflowItemRow({ id: 't3' }),
       ],
     })
@@ -382,6 +379,7 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     workflowItemRow({
       id: 't2',
       status: 'waiting',
+      waiting_for: 'gate',
       prompt: 'Do ticket 2.',
       session: { source: 'omp', session_id: 'sess-2' },
     }),
@@ -391,9 +389,6 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     workflowStepRow({
       step: { id: 'implement', for_each: 'tickets', gate: true },
       status: 'waiting',
-      waiting_for: 'gate',
-      current_item: 't2',
-      session: { source: 'omp', session_id: 'sess-2' },
       items,
       ...overrides,
     })
@@ -478,32 +473,93 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(markup).toContain('No deliverable yet')
   })
 
-  it("offers the gate and the step's actions on the current item only", () => {
-    const row = repeated({
-      waiting_for: 'user',
-      terminal: { id: 't9', state: 'running' },
-      can_take_over: true,
+  describe('its own gate and actions', () => {
+    const running = { id: 't9', state: 'running' } as const
+    const gated = (id: string) =>
+      workflowItemRow({ id, status: 'waiting', waiting_for: 'gate', session: { source: 'omp', session_id: `s-${id}` } })
+
+    it("offers each item's actions from its own row, whichever item is the first or last", () => {
+      const row = repeated({
+        items: [
+          workflowItemRow({ id: 't1', status: 'failed', can_retry: true, can_take_over: true }),
+          workflowItemRow({ id: 't2', status: 'waiting', waiting_for: 'user', terminal: running }),
+          workflowItemRow({ id: 't3', status: 'waiting', waiting_for: 'user', terminal: { id: 't8', state: 'exited' } }),
+          workflowItemRow({ id: 't4', status: 'done' }),
+        ],
+      })
+
+      expect(offered(renderItem(row, 't1'))).toEqual(['Retry', 'Take over'])
+      const second = renderItem(row, 't2')
+      expect(offered(second)).toEqual(['Open terminal', 'Step done'])
+      expect(second).toContain('href="/terminals/t9"')
+      expect(second).toContain('The marked deliverable.')
+      expect(offered(renderItem(row, 't3'))).toEqual(['Reopen terminal', 'Step done'])
+      expect(offered(renderItem(row, 't4'))).toEqual([])
+      expect(renderItem(row, 't4')).not.toContain('Terminal</h3>')
     })
 
-    const current = renderItem(row, 't2')
-    expect(offered(current)).toEqual(['Open terminal', 'Take over', 'Step done'])
-    expect(current).toContain('The marked deliverable.')
+    it('asks the gate of every item waiting for it, at the same time', () => {
+      const row = repeated({ items: [gated('t1'), gated('t2'), workflowItemRow({ id: 't3' })] })
 
-    for (const other of ['t1', 't3']) {
-      const markup = renderItem(row, other)
-      expect(offered(markup), other).toEqual([])
-      expect(markup, other).not.toContain('The marked deliverable.')
-      expect(markup, other).not.toContain('Terminal</h3>')
-    }
-  })
+      for (const waiting of ['t1', 't2']) {
+        const markup = renderItem(row, waiting)
+        expect(markup, waiting).toContain('Approve')
+        expect(markup, waiting).toContain('Refuse with a comment')
+      }
+      expect(renderItem(row, 't3')).not.toContain('Approve')
+    })
 
-  it('asks the gate of the current item only', () => {
-    const row = repeated()
+    it('reads nothing of the repeated step\'s own row: its gate and actions are its items\'', () => {
+      const row = repeated({
+        status: 'waiting',
+        waiting_for: 'gate',
+        can_take_over: true,
+        can_retry: true,
+        terminal: running,
+        session: { source: 'omp', session_id: 'of-step' },
+        current_item: 't2',
+        items: [workflowItemRow({ id: 't1' }), workflowItemRow({ id: 't2', status: 'waiting' })],
+      })
 
-    expect(renderItem(row, 't2')).toContain('Approve')
-    expect(renderItem(row, 't2')).toContain('Refuse with a comment')
-    expect(renderItem(row, 't1')).not.toContain('Approve')
-    expect(renderItem(row, 't3')).not.toContain('Refuse')
+      for (const id of ['t1', 't2']) {
+        const markup = renderItem(row, id)
+        expect(offered(markup), id).toEqual([])
+        expect(markup, id).not.toContain('Refuse')
+        expect(markup, id).not.toContain('of-step')
+      }
+      // Shown without an item, the repeated step offers no gate or action either.
+      const step = renderToStaticMarkup(
+        <MemoryRouter>
+          <WorkflowStepPanel row={row} gate={gate} actions={actions} />
+        </MemoryRouter>,
+      )
+      expect(offered(step)).toEqual([])
+      expect(step).not.toContain('Refuse')
+      expect(step).toContain('No session yet')
+    })
+
+    it("shows the server's message and disables the buttons while a request is on its way", () => {
+      const row = repeated({
+        items: [workflowItemRow({ id: 't1', status: 'waiting', waiting_for: 'user', can_take_over: true })],
+      })
+
+      const refused = renderItem(row, 't1', { error: 'a Terminal already runs this session' })
+      expect(refused).toContain('a Terminal already runs this session')
+      expect(refused).toContain('role="alert"')
+      expect(renderItem(row, 't1', { pending: true })).toMatch(/<button[^>]*disabled[^>]*>Step done<\/button>/)
+    })
+
+    it("shows a gate's deliverable only for the item shown, with a gate of its own", () => {
+      const row = repeated({
+        items: [
+          { ...gated('t1'), deliverable: 'First report.' },
+          { ...gated('t2'), deliverable: 'Second report.' },
+        ],
+      })
+
+      expect(renderItem(row, 't1')).toContain('First report.')
+      expect(renderItem(row, 't1')).not.toContain('Second report.')
+    })
   })
 
   it("shows the step's own panel for an item the step does not have", () => {
@@ -513,7 +569,7 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(markup).not.toContain('Prompt')
   })
 
-  it('keeps the step panel for a step shown without an item', () => {
+  it('shows the step panel, without its items\' gates, for a step shown without an item', () => {
     const markup = renderToStaticMarkup(
       <MemoryRouter>
         <WorkflowStepPanel row={repeated()} gate={gate} actions={actions} />
@@ -521,7 +577,6 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     )
 
     expect(markup).toContain('>implement<')
-    expect(markup).toContain('Approve')
     expect(markup).not.toContain('Prompt')
   })
 })
@@ -607,8 +662,6 @@ describe('WorkflowStepPanel, Overview and Session tabs', () => {
     const row = workflowStepRow({
       step: { id: 'implement', for_each: 'tickets' },
       status: 'running',
-      current_item: 't1',
-      session: { source: 'omp', session_id: 'item-session' },
       items: [
         workflowItemRow({
           id: 't1',
@@ -692,12 +745,10 @@ describe('WorkflowStepPanel, Usage tab', () => {
     expect(markup).not.toContain('<details')
   })
 
-  it("shows the displayed item's session of a repeated step, the current item's without one", () => {
+  it("shows the displayed item's session of a repeated step, none without an item", () => {
     const row = workflowStepRow({
       step: { id: 'implement', for_each: 'tickets' },
       status: 'running',
-      current_item: 't2',
-      session: { source: 'omp', session_id: 'sess-2' },
       items: [
         workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 'sess-1' } }),
         workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 'sess-2' } }),
@@ -706,35 +757,34 @@ describe('WorkflowStepPanel, Usage tab', () => {
 
     expect(fieldValue(renderUsage(row, itemSessions, 't1'), 'Cost')).toBe('~$0.1000')
     expect(fieldValue(renderUsage(row, itemSessions, 't2'), 'Cost')).toBe('~$2.0000')
-    expect(fieldValue(renderUsage(row, itemSessions, null), 'Cost')).toBe('~$2.0000')
+    expect(renderUsage(row, itemSessions, null)).toContain('No session yet.')
   })
 
   describe('Elapsed', () => {
-    /** A repeated step whose current item `t2` waits in its Terminal. */
+    /** A repeated step whose item `t2` waits in its Terminal. */
     function waitingInTerminal(state: 'running' | 'exited'): WorkflowStepRow {
       return workflowStepRow({
         step: { id: 'implement', for_each: 'tickets' },
         status: 'waiting',
-        waiting_for: 'user',
-        current_item: 't2',
-        session: { source: 'omp', session_id: 'sess-2' },
-        terminal: { id: 'term', state },
         items: [
           workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 'sess-1' } }),
-          workflowItemRow({ id: 't2', status: 'waiting', session: { source: 'omp', session_id: 'sess-2' } }),
+          workflowItemRow({
+            id: 't2',
+            status: 'waiting',
+            waiting_for: 'user',
+            terminal: { id: 'term', state },
+            session: { source: 'omp', session_id: 'sess-2' },
+          }),
         ],
       })
     }
 
     // The sessions started on 2026-01-01: up to now is far more than an hour.
-    it('counts up to now while the step runs or its current item waits in a running Terminal', () => {
+    it('counts up to now while the step runs or an item waits in a running Terminal', () => {
       const running = workflowStepRow({ status: 'running', session: { source: 'omp', session_id: 'sess-1' } })
 
       expect(fieldValue(renderUsage(running, itemSessions), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
       expect(fieldValue(renderUsage(waitingInTerminal('running'), itemSessions, 't2'), 'Elapsed')).toMatch(
-        /^\d+h\d{2}m$/,
-      )
-      expect(fieldValue(renderUsage(waitingInTerminal('running'), itemSessions, null), 'Elapsed')).toMatch(
         /^\d+h\d{2}m$/,
       )
     })

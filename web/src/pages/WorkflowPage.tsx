@@ -152,8 +152,10 @@ export function WorkflowPage() {
         gate={{
           pending: decide.isPending,
           error: decisionError,
-          onApprove: (stepId) => decide.mutate({ workflowId: detail.id, stepId, comment: null }),
-          onRefuse: (stepId, comment) => decide.mutate({ workflowId: detail.id, stepId, comment }),
+          onApprove: (stepId, itemId) =>
+            decide.mutate({ workflowId: detail.id, stepId, itemId, comment: null }),
+          onRefuse: (stepId, itemId, comment) =>
+            decide.mutate({ workflowId: detail.id, stepId, itemId, comment }),
         }}
         actions={{
           pending: stepActions.pending,

@@ -104,9 +104,8 @@ function StepSection({ terminal, workflow }: { terminal: TerminalRow; workflow: 
   const done = useMutation({
     mutationFn: () =>
       completeStep(
-        { workflowId: workflow.id, stepId: workflow.step_id },
+        { workflowId: workflow.id, stepId: workflow.step_id, itemId: workflow.item_id },
         (path) => navigate(path),
-        workflow.item_id,
       ),
   })
 
