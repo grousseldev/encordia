@@ -220,7 +220,7 @@ fn paths(paths: &[&str]) -> Vec<String> {
 #[test]
 fn prompt_without_skills_nor_deliverable_description() {
     let step = last_step("deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
 }
 
 #[test]
@@ -230,13 +230,13 @@ fn prompt_with_skills() {
         ".agents/skills/grilling/SKILL.md",
         ".claude/skills/tdd/SKILL.md",
     ]);
-    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None, None, None));
 }
 
 #[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
 }
 
 #[test]
@@ -246,7 +246,15 @@ fn prompt_with_several_deliverables_in_the_given_order() {
         previous("spec", "The spec.\n\nWith two paragraphs."),
         previous("tickets", "- ticket 1\n- ticket 2"),
     ];
-    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, false, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        None,
+        None,
+        None
+    ));
 }
 
 #[test]
@@ -261,6 +269,7 @@ fn prompt_with_everything() {
         &skills,
         &deliverables,
         false,
+        None,
         None,
         None
     ));
@@ -280,7 +289,7 @@ fn prompt_of_an_interactive_step_announces_the_deliverable_tags() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
 }
 
 #[test]
@@ -295,6 +304,7 @@ fn prompt_of_an_interactive_step_with_everything() {
         &skills,
         &deliverables,
         false,
+        None,
         None,
         None
     ));
@@ -807,13 +817,21 @@ fn stopped_from_is_stored_under_its_status_name_and_nothing_else_parses() {
 fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
     let step = last_step("deliverable: One item per ticket.\ndeliverables_from: [spec]");
     let deliverables = [previous("spec", "The spec.")];
-    insta::assert_snapshot!(build_prompt(&step, &[], &deliverables, true, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        true,
+        None,
+        None,
+        None
+    ));
 }
 
 #[test]
 fn prompt_of_an_interactive_step_repeated_over_says_the_items_block_goes_inside_the_deliverable() {
     let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None, None, None));
 }
 
 #[test]
@@ -834,7 +852,28 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
         &deliverables,
         false,
         Some(&item),
+        None,
         None
+    ));
+}
+
+#[test]
+fn prompt_of_an_item_of_a_parallel_step_has_the_worktree_instruction_just_before_its_own_section() {
+    let step = last_step("deliverable: The list of commits made.\ndeliverables_from: [tickets]");
+    let deliverables = [previous("tickets", "- t1\n- t2")];
+    let item = Item {
+        id: "t2".to_string(),
+        needs: ids(&["t1"]),
+        prompt: "Implement ticket #2.".to_string(),
+    };
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &deliverables,
+        false,
+        Some(&item),
+        None,
+        Some("vibetrace/7/t2")
     ));
 }
 
@@ -877,7 +916,8 @@ fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
         &[],
         false,
         None,
-        Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept")
+        Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept"),
+        None
     ));
 }
 
@@ -896,7 +936,8 @@ fn input_section_comes_before_the_previous_deliverables_and_the_item() {
         &deliverables,
         false,
         Some(&item),
-        Some("Be quick.")
+        Some("Be quick."),
+        None
     ));
 }
 
@@ -910,7 +951,8 @@ fn input_section_comes_after_the_items_format_of_an_upstream_step() {
         &deliverables,
         true,
         None,
-        Some("Small tickets.")
+        Some("Small tickets."),
+        None
     ));
 }
 
@@ -927,7 +969,8 @@ fn input_section_of_an_interactive_step_comes_after_its_notes() {
         &[],
         true,
         None,
-        Some("Add a dark mode.")
+        Some("Add a dark mode."),
+        None
     ));
 }
 
@@ -944,7 +987,8 @@ fn every_placeholder_is_replaced_and_no_input_section_is_added() {
         &deliverables,
         false,
         None,
-        Some("a dark mode")
+        Some("a dark mode"),
+        None
     ));
 }
 
@@ -960,7 +1004,8 @@ fn spaced_placeholders_are_replaced_and_other_names_are_left_as_written() {
         &[],
         false,
         None,
-        Some("a dark mode")
+        Some("a dark mode"),
+        None
     ));
 }
 
@@ -973,7 +1018,8 @@ fn the_inserted_text_is_not_scanned_again() {
         &[],
         false,
         None,
-        Some("use {{input}} literally")
+        Some("use {{input}} literally"),
+        None
     ));
 }
 
@@ -986,7 +1032,8 @@ fn the_text_of_the_input_section_is_not_scanned_either() {
         &[],
         false,
         None,
-        Some("use {{input}} literally")
+        Some("use {{input}} literally"),
+        None
     ));
 }
 
@@ -1005,7 +1052,8 @@ fn a_placeholder_in_a_previous_deliverable_or_an_item_prompt_is_not_replaced() {
         &deliverables,
         false,
         Some(&item),
-        Some("a dark mode")
+        Some("a dark mode"),
+        None
     ));
 }
 
@@ -1019,14 +1067,15 @@ fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
         &deliverables,
         false,
         None,
-        Some("a dark mode")
+        Some("a dark mode"),
+        None
     ));
 }
 
 #[test]
 fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
     let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
+    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
 }
 
 fn replies(texts: &[&str]) -> Vec<String> {

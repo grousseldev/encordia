@@ -18,7 +18,7 @@ use serde_saphyr::{MessageFormatter, Spanned, UserMessageFormatter};
 use thiserror::Error;
 
 mod items;
-pub use items::{ITEMS_FORMAT_INSTRUCTION, Item, check_items};
+pub use items::{ITEMS_FORMAT_INSTRUCTION, Item, check_items, worktree_instruction};
 
 /// A validated template: what `.vibetrace/workflows/<name>.yaml` says.
 #[derive(Debug, Clone, PartialEq, Eq)]

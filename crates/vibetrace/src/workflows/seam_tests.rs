@@ -191,6 +191,8 @@ struct Setup {
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     /// The directory `serve`'s `git` is looked up in.
     git_bin: PathBuf,
+    /// The directory item worktrees are created under.
+    worktrees: PathBuf,
     /// Kept alive: the watch indexes the fakes' session files.
     _watcher: Watch,
     /// Where hanging fakes record their pids.
@@ -338,12 +340,14 @@ impl Setup {
             "fake-omp-tui.sh",
             (&omp_root, &omp_state),
         );
+        let worktrees = temp_root.join("worktrees");
         let config = WorkflowConfig {
             claude_program,
             omp_program,
             index_delay: Duration::from_millis(500),
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
+            worktree_root: worktrees.clone(),
         };
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
@@ -399,6 +403,7 @@ impl Setup {
             repo,
             project_id,
             git_bin,
+            worktrees,
             router,
             shutdown: shutdown_tx,
             serving,
@@ -8778,16 +8783,33 @@ fn parallel_template() -> Vec<String> {
 }
 
 impl Setup {
-    /// Makes the repository a real, empty git repository (it is just an
-    /// empty `.git` directory until then).
+    /// Makes the repository a real git repository (it is just an empty
+    /// `.git` directory until then), with its own identity and one commit
+    /// (`README`) so that it has a `HEAD` items can start from.
     fn git_init(&self) {
         std::fs::remove_dir_all(self.repo.join(".git")).unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "--quiet"])
+        self.git(&["init", "--quiet"]);
+        self.git(&["config", "user.name", "Test"]);
+        self.git(&["config", "user.email", "test@example.com"]);
+        self.git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(self.repo.join("README"), "readme\n").unwrap();
+        self.git(&["add", "README"]);
+        self.git(&["commit", "--quiet", "-m", "initial"]);
+    }
+
+    /// Runs `git <args>` in the repository: its stdout.
+    fn git(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
             .current_dir(&self.repo)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
     }
 
     /// `git` is no longer on the `PATH` `serve` was given.
@@ -8988,4 +9010,439 @@ async fn a_resume_of_a_workflow_with_a_parallel_step_answers_the_same_422s_and_c
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+// --- Parallel items run in their own git worktree and are merged when done
+// (ticket #168, spec #138).
+
+impl Setup {
+    /// Runs `tickets` (replying with `block`), then `implement`, a parallel
+    /// step with `repeated_extra` lines after its prompt, once per item,
+    /// then `review`. The Workflow is named `parallel run`.
+    async fn run_parallel_items(&self, block: &str, repeated_extra: &str) -> i64 {
+        let marker = self.reply_marker("items", block);
+        self.write_template(
+            "flow",
+            &template_of(&[
+                step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+                step_with(
+                    "implement",
+                    "omp",
+                    "do implement",
+                    &format!("for_each: tickets\nparallel: true\n{repeated_extra}"),
+                ),
+                step_with("review", "claude-code", "do review", "needs: [implement]"),
+            ]),
+        );
+        self.launch_ok(json!({ "name": "parallel run" })).await
+    }
+
+    /// A path no one wrote yet: a fake whose prompt has
+    /// `FAKE_WAIT_UNTIL=<path>` runs until the test writes it.
+    fn release_path(&self, name: &str) -> PathBuf {
+        self.repo.parent().unwrap().join(format!("release-{name}"))
+    }
+
+    /// The worktrees git lists for the repository, the main one included.
+    fn worktree_paths(&self) -> Vec<String> {
+        self.git(&["worktree", "list", "--porcelain"])
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The branch checked out in the worktree at `path`.
+    fn branch_of_worktree(&self, path: &str) -> Option<String> {
+        let listing = self.git(&["worktree", "list", "--porcelain"]);
+        let block = listing
+            .split("\n\n")
+            .find(|block| block.lines().next() == Some(&format!("worktree {path}")))?;
+        block
+            .lines()
+            .find_map(|line| line.strip_prefix("branch refs/heads/"))
+            .map(str::to_string)
+    }
+
+    /// The local branches whose name starts with `vibetrace/`.
+    fn vibetrace_branches(&self) -> Vec<String> {
+        self.git(&[
+            "branch",
+            "--list",
+            "vibetrace/*",
+            "--format=%(refname:short)",
+        ])
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+}
+
+#[tokio::test]
+async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktree_and_are_merged_when_done()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    // t3 needs t1 and t2: it starts once both are merged, so its base holds
+    // their files. t4 commits nothing and comes last: it has no marker, as
+    // the step after the repeated one would take the markers of the last
+    // item echoed in its deliverable for its own.
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+        (
+            "t3",
+            &["t1", "t2"],
+            "do t3 FAKE_COMMIT=c.txt:three FAKE_LIST_FILES",
+        ),
+        ("t4", &["t3"], "do t4"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+
+    // Both independent items run at once, t3 waits for them, each item
+    // in a worktree of its own under the worktree root, on its own branch.
+    let running = setup
+        .wait_for(id, "t1 and t2 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+    assert_eq!(
+        item_statuses(&running, "implement"),
+        ["running", "running", "pending", "pending"]
+    );
+    let root = setup.worktrees.join(id.to_string());
+    let mut worktrees = setup.worktree_paths();
+    worktrees.sort();
+    let main = setup.repo.to_str().unwrap().to_string();
+    let expected = |item: &str| root.join(item).to_str().unwrap().to_string();
+    let mut want = vec![main.clone(), expected("t1"), expected("t2")];
+    want.sort();
+    assert_eq!(worktrees, want);
+    for item in ["t1", "t2"] {
+        assert_eq!(
+            setup.branch_of_worktree(&expected(item)),
+            Some(format!("vibetrace/{id}/{item}"))
+        );
+    }
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done", "done"]
+    );
+    for item in ["t1", "t2", "t3", "t4"] {
+        // The session ran in its worktree and was told so, just before its
+        // own section.
+        let text = item_row(&detail, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains(&format!("\ncwd:{}\n", expected(item))),
+            "{text}"
+        );
+        let branch = format!("`vibetrace/{id}/{item}`");
+        let told = text.find(&branch).unwrap_or_else(|| panic!("{text}"));
+        let section = text.find(&format!("## Item {item}")).unwrap();
+        assert!(told < section, "{text}");
+        assert_eq!(text.matches("## Item ").count(), 1, "{text}");
+    }
+    // t3's base held what t1 and t2 committed.
+    let t3 = item_row(&detail, "implement", "t3")["deliverable"]
+        .as_str()
+        .unwrap();
+    let files = t3.rsplit("files: ").next().unwrap();
+    for file in ["README", "a.txt", "b.txt", "c.txt"] {
+        assert!(files.split_whitespace().any(|f| f == file), "{files}");
+    }
+
+    // The Workflow's directory has one `--no-ff` merge per item with a
+    // commit (t4 has none), t3's after the two it needed, and no worktree or
+    // `vibetrace/` branch is left.
+    let merges = setup.git(&[
+        "log",
+        "--merges",
+        "--first-parent",
+        "--format=%s",
+        "--reverse",
+    ]);
+    let merges: Vec<&str> = merges.lines().collect();
+    assert_eq!(merges.len(), 3, "{merges:?}");
+    assert_eq!(
+        merges[2],
+        "Merge item t3 of step implement (vibetrace workflow parallel run)"
+    );
+    let mut first_two = merges[..2].to_vec();
+    first_two.sort();
+    assert_eq!(
+        first_two,
+        [
+            "Merge item t1 of step implement (vibetrace workflow parallel run)",
+            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+        ]
+    );
+    for file in ["a.txt", "b.txt", "c.txt"] {
+        assert!(setup.repo.join(file).is_file(), "{file}");
+    }
+    assert_eq!(setup.worktree_paths(), [main]);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert!(!root.join("t1").exists() && !root.join("t4").exists());
+
+    // The step after the repeated one received every item's deliverable in
+    // run order.
+    let expected_deliverable = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|item| {
+            let text = item_row(&detail, "implement", item)["deliverable"]
+                .as_str()
+                .unwrap();
+            format!("#### {item}\n\n{text}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert!(
+        deliverable(&detail, "review")
+            .contains(&format!("### implement\n\n{expected_deliverable}"))
+    );
+}
+
+#[tokio::test]
+async fn a_gated_parallel_item_is_merged_on_its_approve_not_before_and_a_refuse_resumes_it_in_its_worktree()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+        ("t2", &["t1"], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    let waiting = setup
+        .wait_for(id, "the gate of t1", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+        })
+        .await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    let old = item_row(&waiting, "implement", "t1")["deliverable"].clone();
+
+    // At its gate the item is not merged yet: its commit is on its branch
+    // only, its worktree is still there.
+    assert!(!setup.repo.join("a.txt").exists());
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+    assert!(worktree.is_dir());
+    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t1")]);
+
+    // A Refuse resumes its session in its own worktree.
+    let (status, body) = setup
+        .refuse_item(id, "implement", "t1", "make it shorter")
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let second = setup
+        .wait_for(id, "the reworked deliverable of t1", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["waiting_for"] == "gate" && t1["deliverable"] != old
+        })
+        .await;
+    let text = item_row(&second, "implement", "t1")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains(&format!("\ncwd:{}\n", worktree.display())),
+        "{text}"
+    );
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+
+    // Approving merges it, then removes its worktree and branch; t2, which
+    // needs it, starts once it is merged and its base holds a.txt.
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let merged = setup
+        .wait_for(id, "the gate of t2", |detail| {
+            maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(item_statuses(&merged, "implement"), ["done", "waiting"]);
+    assert_eq!(
+        setup.merge_subjects(),
+        ["Merge item t1 of step implement (vibetrace workflow parallel run)"]
+    );
+    assert!(setup.repo.join("a.txt").is_file());
+    assert!(!worktree.exists());
+    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    // t2 committed nothing: no merge for it, and nothing left behind.
+    assert_eq!(setup.merge_subjects().len(), 1);
+    assert_eq!(setup.worktree_paths().len(), 1);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_item_whose_worktree_cannot_be_created_fails_with_gits_message_and_the_independent_item_goes_on()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    // The first Workflow of the Archive has the id 1: a leftover directory
+    // and a branch in the way of t1's worktree, t2 is free.
+    let leftover = setup.worktrees.join("1").join("t1");
+    std::fs::create_dir_all(&leftover).unwrap();
+    std::fs::write(leftover.join("stray"), "").unwrap();
+    let id = setup.run_parallel_items(&block, "").await;
+    assert_eq!(id, 1);
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "done"]);
+    let failure = item_row(&detail, "implement", "t1")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.contains("already exists"), "{failure}");
+    assert_eq!(item_row(&detail, "implement", "t1")["session"], Value::Null);
+    assert!(leftover.join("stray").is_file());
+
+    // An existing branch fails the item the same way.
+    let setup = Setup::faked().await;
+    setup.git_init();
+    setup.git(&["branch", "vibetrace/1/t1"]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let detail = setup.finished(id).await;
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "done"]);
+    let failure = item_row(&detail, "implement", "t1")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.contains("already exists"), "{failure}");
+}
+
+#[tokio::test]
+async fn the_items_of_a_step_that_is_not_parallel_run_in_the_workflows_directory_with_no_worktree_and_no_instruction()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_items(&block, "").await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    for item in ["t1", "t2"] {
+        let text = item_row(&detail, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains(&format!("\ncwd:{}\n", setup.repo.display())),
+            "{text}"
+        );
+        assert!(!text.contains("worktree"), "{text}");
+    }
+    assert!(!setup.worktrees.exists());
+    assert_eq!(setup.worktree_paths().len(), 1);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+}
+
+impl Setup {
+    /// The subjects of the merge commits of the repository, oldest first.
+    fn merge_subjects(&self) -> Vec<String> {
+        self.git(&[
+            "log",
+            "--merges",
+            "--first-parent",
+            "--format=%s",
+            "--reverse",
+        ])
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+}
+
+impl Setup {
+    /// The worktree and branch the Archive holds for item `item` of step
+    /// `step`, as `(path, branch)`.
+    fn stored_worktree(&self, id: i64, step: &str, item: &str) -> Option<(String, String)> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        let stored = archive::read_workflow(&conn, id).unwrap().unwrap();
+        let step = stored.steps.iter().find(|row| row.step_id == step).unwrap();
+        let item = step.items.iter().find(|row| row.item_id == item).unwrap();
+        item.worktree
+            .as_ref()
+            .map(|worktree| (worktree.path.clone(), worktree.branch.clone()))
+    }
+}
+
+#[tokio::test]
+async fn an_item_worktree_is_recorded_in_the_archive_and_never_offered_nor_accepted_as_a_directory()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    setup
+        .wait_for(id, "the gates of t1 and t2", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+
+    // The Archive keeps where the item works, from its start on.
+    assert_eq!(
+        setup.stored_worktree(id, "implement", "t1"),
+        Some((
+            worktree.to_str().unwrap().to_string(),
+            format!("vibetrace/{id}/t1")
+        ))
+    );
+
+    // Its session ran there and is attached to the project as a session of
+    // a worktree, yet the directory list of the Run dialog does not offer it.
+    let uri = format!("/api/projects/{}", setup.project_id);
+    let (status, project) = setup
+        .wait_for_project(&uri, |project| {
+            project["sessions"].as_array().is_some_and(|sessions| {
+                sessions
+                    .iter()
+                    .any(|row| row["project"]["worktree"] == "t1")
+            })
+        })
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(project["worktrees"], json!([]), "{project:#}");
+
+    // A launch there is refused like any directory that is neither the
+    // project's root nor one of its worktrees.
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let (status, text) = setup
+        .launch(json!({ "cwd": worktree.to_str().unwrap() }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+}
+
+impl Setup {
+    /// Polls `GET uri` until `ready` holds for its body (20 seconds at most).
+    async fn wait_for_project(
+        &self,
+        uri: &str,
+        ready: impl Fn(&Value) -> bool,
+    ) -> (StatusCode, Value) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (status, body) = self.get(uri).await;
+            if ready(&body) {
+                return (status, body);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {uri}: {body:#}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
 }

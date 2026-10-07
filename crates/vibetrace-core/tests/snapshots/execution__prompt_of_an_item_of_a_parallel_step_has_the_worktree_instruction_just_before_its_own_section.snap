@@ -1,0 +1,24 @@
+---
+source: crates/vibetrace-core/tests/execution.rs
+expression: "build_prompt(&step, &[], &deliverables, false, Some(&item), None,\nSome(\"vibetrace/7/t2\"))"
+---
+Implement the tickets.
+Keep the commits small.
+
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+The list of commits made.
+
+## Deliverables of previous steps
+
+### tickets
+
+- t1
+- t2
+
+## Worktree
+
+You work in your own git worktree, on the branch `vibetrace/7/t2`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. vibetrace merges the branch into the workflow's directory once this item is done.
+
+## Item t2
+
+Implement ticket #2.

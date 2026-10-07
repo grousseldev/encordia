@@ -11,7 +11,9 @@
 use serde::Serialize;
 
 use crate::model::{Session, TimelineEntry};
-use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders};
+use crate::workflow::{
+    ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders, worktree_instruction,
+};
 
 /// Where one step of a Workflow stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -261,7 +263,8 @@ pub struct PreviousDeliverable {
 /// `{{input}}`, an `## Input` section
 /// with the text verbatim; the deliverables of previous steps, one heading
 /// per step, in the order given; for an `item`, a last `## Item <id>`
-/// section with the item's prompt verbatim.
+/// section with the item's prompt verbatim, preceded, when the item runs in
+/// its own worktree (`branch`, ADR 0013), by the worktree instruction.
 pub fn build_prompt(
     step: &Step,
     skill_paths: &[String],
@@ -269,6 +272,7 @@ pub fn build_prompt(
     upstream: bool,
     item: Option<&Item>,
     input: Option<&str>,
+    branch: Option<&str>,
 ) -> String {
     let placeholders = input_placeholders(&step.prompt);
     let mut prompt = match input {
@@ -333,6 +337,11 @@ pub fn build_prompt(
             prompt.push_str("\n\n");
             prompt.push_str(&previous.text);
         }
+    }
+
+    if let Some(branch) = branch {
+        end_paragraph(&mut prompt);
+        prompt.push_str(&worktree_instruction(branch));
     }
 
     if let Some(item) = item {
