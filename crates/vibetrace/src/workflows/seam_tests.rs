@@ -4927,7 +4927,9 @@ async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step(
         setup.write_skill(skill);
     }
 
-    let (status, body) = setup.launch(json!({ "template": "feature-impl" })).await;
+    let (status, body) = setup
+        .launch(json!({ "template": "feature-impl", "inputs": { "tickets": "123" } }))
+        .await;
 
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let detail = setup.detail(json_of(&body)["id"].as_i64().unwrap()).await;
