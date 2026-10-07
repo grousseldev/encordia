@@ -250,13 +250,14 @@ pub struct PreviousDeliverable {
 /// one pass (the text is not scanned again; nothing else is, ADR 0011);
 /// one line per skill telling to read and follow it
 /// (`skill_paths`: the paths of their `SKILL.md`, relative to the
-/// repository root, in the step's order); a note that the session's final
-/// message is its deliverable (for an interactive step: that the last reply
-/// when the user ends the step is), then the step's `deliverable`
-/// description; for a step another step repeats over (`upstream`), the
-/// items format instruction (for an interactive one, also that the last
-/// reply when the user ends the step must hold the block); when `input`
-/// holds a text and the `prompt` has no `{{input}}`, an `## Input` section
+/// repository root, in the step's order); a note to give the session's
+/// deliverable in one reply, between a line `<deliverable>` and a line
+/// `</deliverable>`, the last reply holding one being handed on (for an
+/// interactive step: the last one when the user ends the step), then the
+/// step's `deliverable` description; for a step another step repeats over
+/// (`upstream`), the items format instruction and that the items block goes
+/// inside the deliverable; when `input` holds a text and the `prompt` has no
+/// `{{input}}`, an `## Input` section
 /// with the text verbatim; the deliverables of previous steps, one heading
 /// per step, in the order given; for an `item`, a last `## Item <id>`
 /// section with the item's prompt verbatim.
