@@ -423,12 +423,13 @@ pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
 /// the tags, verbatim, without the blank lines at its start and end.
 fn marked_deliverable(reply: &str) -> Option<String> {
     let lines: Vec<&str> = reply.lines().collect();
+    let is_tag = |line: &str, tag: &str| line.trim_matches([' ', '\t']) == tag;
     let open = lines
         .iter()
-        .position(|line| line.trim() == "<deliverable>")?;
+        .position(|line| is_tag(line, "<deliverable>"))?;
     let close = lines
         .iter()
-        .rposition(|line| line.trim() == "</deliverable>")?;
+        .rposition(|line| is_tag(line, "</deliverable>"))?;
     if close <= open {
         return None;
     }
