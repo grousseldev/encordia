@@ -412,6 +412,47 @@ pub fn repeated_step_status(statuses: &[StepStatus]) -> StepStatus {
     }
 }
 
+/// The content a Reply gives as its deliverable, `None` when it holds none
+/// (the Reply is then not a Marked reply).
+///
+/// A tag counts only alone on its line (spaces and tabs around it ignored),
+/// in exact lowercase. The first `<deliverable>` line opens and the last
+/// `</deliverable>` line after it closes: no closing line, or a content
+/// blank once trimmed, is no deliverable. The content is the lines between
+/// the tags, verbatim, without the blank lines at its start and end.
+pub fn marked_deliverable(reply: &str) -> Option<String> {
+    let lines: Vec<&str> = reply.lines().collect();
+    let open = lines
+        .iter()
+        .position(|line| line.trim() == "<deliverable>")?;
+    let close = lines
+        .iter()
+        .rposition(|line| line.trim() == "</deliverable>")?;
+    if close <= open {
+        return None;
+    }
+    let mut content = &lines[open + 1..close];
+    while content.first().is_some_and(|line| line.trim().is_empty()) {
+        content = &content[1..];
+    }
+    while content.last().is_some_and(|line| line.trim().is_empty()) {
+        content = &content[..content.len() - 1];
+    }
+    if content.is_empty() {
+        return None;
+    }
+    Some(content.join("\n"))
+}
+
+/// The deliverable of a session: the content of the last Marked reply among
+/// the main agent's Replies, in order.
+pub fn deliverable(replies: &[String]) -> Option<String> {
+    replies
+        .iter()
+        .rev()
+        .find_map(|reply| marked_deliverable(reply))
+}
+
 /// The deliverable of one item of a repeated step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemDeliverable {

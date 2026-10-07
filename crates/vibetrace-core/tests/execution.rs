@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
     StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, item_order, next_item, repeated_deliverable, repeated_step_status,
-    resume_action, retry_refusal, startable_steps, takeover_refusal, waiting_for, workflow_status,
+    can_take_over, deliverable, item_order, marked_deliverable, next_item, repeated_deliverable,
+    repeated_step_status, resume_action, retry_refusal, startable_steps, takeover_refusal,
+    waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -928,4 +929,136 @@ fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
 fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
     let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: []");
     insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None));
+}
+
+fn replies(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| text.to_string()).collect()
+}
+
+#[test]
+fn the_deliverable_is_what_a_reply_holds_between_the_tags() {
+    let replies = replies(&["Here is the plan.\n<deliverable>\nThe plan.\n</deliverable>\nBye."]);
+    assert_eq!(deliverable(&replies), Some("The plan.".to_string()));
+}
+
+#[test]
+fn without_a_marked_reply_there_is_no_deliverable() {
+    assert_eq!(deliverable(&replies(&["Just chatting.", "More."])), None);
+    assert_eq!(deliverable(&[]), None);
+}
+
+#[test]
+fn a_tag_counts_only_alone_on_its_line_spaces_and_tabs_ignored() {
+    let replies = replies(&["  <deliverable>\t\nThe plan.\n\t</deliverable>  "]);
+    assert_eq!(deliverable(&replies), Some("The plan.".to_string()));
+
+    let inline = replies_of_inline();
+    assert_eq!(deliverable(&inline), None);
+}
+
+fn replies_of_inline() -> Vec<String> {
+    replies(&[
+        "Wrap it in <deliverable> and </deliverable> please.",
+        "<deliverable>The plan.</deliverable>",
+        "see <deliverable>\nThe plan.\n</deliverable> here",
+    ])
+}
+
+#[test]
+fn the_tags_are_matched_in_exact_lowercase_only() {
+    let replies = replies(&[
+        "<Deliverable>\nThe plan.\n</Deliverable>",
+        "<DELIVERABLE>\nThe plan.\n</DELIVERABLE>",
+        "```deliverable\nThe plan.\n```",
+    ]);
+    assert_eq!(deliverable(&replies), None);
+}
+
+#[test]
+fn the_content_keeps_its_indentation_without_its_edge_blank_lines() {
+    let replies =
+        replies(&["<deliverable>\n\n  \n# Plan\n\n    indented\n- item\n\n \t\n</deliverable>"]);
+    assert_eq!(
+        deliverable(&replies),
+        Some("# Plan\n\n    indented\n- item".to_string())
+    );
+}
+
+#[test]
+fn the_first_opening_and_the_last_closing_after_it_delimit_the_content() {
+    let replies = replies(&[
+        "<deliverable>\nTo close a deliverable, write:\n</deliverable>\nthen go on.\n</deliverable>\nAfter.",
+    ]);
+    assert_eq!(
+        deliverable(&replies),
+        Some("To close a deliverable, write:\n</deliverable>\nthen go on.".to_string())
+    );
+
+    let twice = self::replies(&[
+        "<deliverable>\nOne.\n</deliverable>\n<deliverable>\nTwo.\n</deliverable>",
+    ]);
+    assert_eq!(
+        deliverable(&twice),
+        Some("One.\n</deliverable>\n<deliverable>\nTwo.".to_string())
+    );
+}
+
+#[test]
+fn an_opening_without_a_closing_after_it_holds_no_deliverable() {
+    let replies = replies(&["</deliverable>\n<deliverable>\nCut off"]);
+    assert_eq!(deliverable(&replies), None);
+}
+
+#[test]
+fn a_blank_content_holds_no_deliverable() {
+    let replies = replies(&[
+        "<deliverable>\n\n \t\n</deliverable>",
+        "<deliverable>\n</deliverable>",
+    ]);
+    assert_eq!(deliverable(&replies), None);
+}
+
+#[test]
+fn an_unclosed_or_blank_reply_falls_back_on_the_previous_marked_reply() {
+    let replies = replies(&[
+        "<deliverable>\nFirst.\n</deliverable>",
+        "<deliverable>\nCut off",
+        "<deliverable>\n\n</deliverable>",
+    ]);
+    assert_eq!(deliverable(&replies), Some("First.".to_string()));
+}
+
+#[test]
+fn a_marked_reply_followed_by_unmarked_replies_stays_the_deliverable() {
+    let replies = replies(&[
+        "<deliverable>\nThe plan.\n</deliverable>",
+        "Anything else?",
+        "Still there.",
+    ]);
+    assert_eq!(deliverable(&replies), Some("The plan.".to_string()));
+}
+
+#[test]
+fn a_newer_marked_reply_replaces_an_older_one() {
+    let replies = replies(&[
+        "<deliverable>\nDraft.\n</deliverable>",
+        "chatter",
+        "<deliverable>\nFinal.\n</deliverable>",
+    ]);
+    assert_eq!(deliverable(&replies), Some("Final.".to_string()));
+}
+
+#[test]
+fn marked_deliverable_extracts_one_reply_so_that_marked_replies_can_be_counted() {
+    let replies = replies(&[
+        "<deliverable>\nA.\n</deliverable>",
+        "chatter",
+        "<deliverable>\nunclosed",
+        "<deliverable>\nB.\n</deliverable>",
+    ]);
+    let marked = replies
+        .iter()
+        .filter(|reply| marked_deliverable(reply).is_some())
+        .count();
+    assert_eq!(marked, 2);
 }
