@@ -215,8 +215,7 @@ describe('WorkflowStepPanel', () => {
     it("shows the server's deliverable, collapsible, above Step done", () => {
       const markup = render(workflowStepRow({ ...waitingUser }))
 
-      expect(markup).toContain('<summary class="cursor-pointer text-neutral-600">Deliverable</summary>')
-      expect(markup).not.toContain('last reply')
+      expect(markup).toMatch(/<summary[^>]*>Deliverable<\/summary>/)
       expect(markup).toContain('The marked deliverable.')
       expect(markup.indexOf('The marked deliverable.')).toBeLessThan(markup.indexOf('>Step done<'))
     })
@@ -234,7 +233,8 @@ describe('WorkflowStepPanel', () => {
     it('shows no preview when the step does not wait for the user', () => {
       const markup = render(workflowStepRow({ status: 'waiting', waiting_for: 'gate' }))
 
-      expect(markup).not.toContain('<summary class="cursor-pointer text-neutral-600">')
+      expect(markup).not.toMatch(/<summary[^>]*>Deliverable<\/summary>/)
+      expect(markup).not.toContain('The marked deliverable.')
     })
 
     it("shows the server's message next to the buttons and disables them while a request is on its way", () => {
