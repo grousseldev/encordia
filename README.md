@@ -377,7 +377,8 @@ and ended with **Step done** lets the remaining items run on their own.
 once its `needs` are done, but instead of a background process it opens the
 Source's own interface in a **Terminal** of `serve`, in the Workflow's
 directory, with the step's prompt as the first message (the same prompt as
-an autonomous step, plus a note on the final reply). The step and the
+an autonomous step; its deliverable note adds "when the user ends this
+step"). The step and the
 Workflow are then `waiting` for you: the step row shows its Terminal
 (`terminal: {id, state}`) and `waiting_for: user`. Approve and Refuse do not
 apply to it. If the Source's process ends (you quit it, it crashes), the
