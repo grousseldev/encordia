@@ -2277,7 +2277,7 @@ async fn session_detail(
     // extra read (ADR 0012).
     let deliverable = workflow
         .as_ref()
-        .and_then(|_| execution::deliverable(&workflows::replies(&session)));
+        .and_then(|_| execution::deliverable(&execution::main_replies(&session)));
     // The session detail is refetched on every change of the open
     // session and stays small on purpose: a client fetches an agent's
     // full Timeline from the new per-agent endpoint instead (spec #54).

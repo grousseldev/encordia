@@ -5040,7 +5040,9 @@ async fn the_items_are_frozen_when_the_upstream_step_is_done_whatever_its_sessio
         let indexed = matches!(
             &outcome,
             archive::SessionReadOutcome::Found(found)
-                if super::replies(found).last().is_some_and(|reply| reply.contains("REWRITTEN"))
+                if vibetrace_core::execution::main_replies(found)
+                    .last()
+                    .is_some_and(|reply| reply.contains("REWRITTEN"))
         );
         if indexed {
             break;
