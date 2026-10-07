@@ -498,7 +498,7 @@ export async function resumeWorkflow(workflowId: number): Promise<ResumeResult> 
 export type RetryResult = { ok: true } | { ok: false; message: string }
 
 /** A `404` (the Workflow or step is gone) or `409` (the step is not
- * waiting for the user, or its session has no Reply yet, say) is the
+ * waiting for the user, or its session has no Marked reply yet, say) is the
  * user's to read, not a failure: its plain-text message is shown next to
  * the Step done button. */
 export type StepDoneResult = { ok: true } | { ok: false; message: string }
