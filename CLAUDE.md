@@ -227,7 +227,10 @@ milestones and their status: `docs/roadmap.md`.
   frozen yet. Each item row carries `waiting_for`, `can_take_over`
   (`execution::can_take_over`), `can_retry` (`execution::can_retry`) and
   `terminal` (`{id, state} | null`), computed for the item, next to its
-  `session`, `failure`, `taken_over_at` and `earlier_sessions`.
+  `session`, `failure`, `taken_over_at` and `earlier_sessions`, and its
+  `worktree` (absolute path) and `branch` (`string | null`: where an item of
+  a parallel step works, `null` for any other item and until it starts; the
+  item panel shows them when set).
   `POST /api/workflows/{id}/steps/{step_id}/retry` runs a `failed` step
   again (an interactive one whose Terminal could not start included; for a
   repeated step, its failed item, the done items kept) in a new session

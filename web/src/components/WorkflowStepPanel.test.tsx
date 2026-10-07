@@ -473,6 +473,33 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(markup).toContain('No deliverable yet')
   })
 
+  it("shows where a parallel item works: its branch and its worktree path, as plain text", () => {
+    const row = repeated({
+      items: [
+        workflowItemRow({
+          id: 't1',
+          status: 'failed',
+          branch: 'vibetrace/7/t1',
+          worktree: '/data/vibetrace/worktrees/7/<t1>',
+        }),
+      ],
+    })
+
+    const markup = renderItem(row, 't1')
+
+    expect(markup).toContain('Branch')
+    expect(markup).toContain('vibetrace/7/t1')
+    expect(markup).toContain('Worktree')
+    expect(markup).toContain('/data/vibetrace/worktrees/7/&lt;t1&gt;')
+  })
+
+  it('shows neither branch nor worktree for an item that has none', () => {
+    const markup = renderItem(repeated(), 't3')
+
+    expect(markup).not.toContain('Branch')
+    expect(markup).not.toContain('Worktree')
+  })
+
   describe('its own gate and actions', () => {
     const running = { id: 't9', state: 'running' } as const
     const gated = (id: string) =>

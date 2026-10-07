@@ -4819,6 +4819,11 @@ async fn a_repeated_step_runs_one_session_per_item_in_the_order_their_needs_allo
     assert_eq!(step["items"][1]["needs"], json!(["t2"]));
     assert_eq!(step["items"][1]["prompt"], "do t1");
     assert_eq!(step["session"], Value::Null);
+    // A step that is not parallel gives its items no worktree or branch.
+    for item in &step["items"].as_array().unwrap().clone() {
+        assert!(item.get("worktree").is_some_and(Value::is_null), "{item:#}");
+        assert!(item.get("branch").is_some_and(Value::is_null), "{item:#}");
+    }
     assert_eq!(row(&running, "review")["status"], "pending");
 
     let detail = setup.finished(id).await;
@@ -9126,6 +9131,18 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
             setup.branch_of_worktree(&expected(item)),
             Some(format!("vibetrace/{id}/{item}"))
         );
+    }
+    // The item rows say where each item works, the user's way to open it
+    // when a merge fails; an item that has not started has neither.
+    for item in ["t1", "t2"] {
+        let row = item_row(&running, "implement", item);
+        assert_eq!(row["worktree"], expected(item), "{row:#}");
+        assert_eq!(row["branch"], format!("vibetrace/{id}/{item}"), "{row:#}");
+    }
+    for item in ["t3", "t4"] {
+        let row = item_row(&running, "implement", item);
+        assert!(row.get("worktree").is_some_and(Value::is_null), "{row:#}");
+        assert!(row.get("branch").is_some_and(Value::is_null), "{row:#}");
     }
 
     std::fs::write(&release, "").unwrap();

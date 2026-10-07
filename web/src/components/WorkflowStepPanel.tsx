@@ -68,6 +68,9 @@ interface Unit {
   deliverable: string | null
   /** The item's prompt; `null` for a step. */
   prompt: string | null
+  /** Where a parallel item works; `null` for a step and for an item without. */
+  worktree: string | null
+  branch: string | null
   /** The sessions it ran before its current one. */
   earlierSessions: WorkflowEarlierSession[]
   /** Whose gate and actions the panel offers: the step's, or the item's own;
@@ -90,6 +93,8 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       failure: row.failure,
       deliverable: row.deliverable,
       prompt: null,
+      worktree: null,
+      branch: null,
       earlierSessions: row.earlier_sessions,
       acting,
     }
@@ -105,6 +110,8 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     failure: item.failure,
     deliverable: item.deliverable,
     prompt: item.prompt,
+    worktree: item.worktree,
+    branch: item.branch,
     earlierSessions: item.earlier_sessions,
     acting,
   }
@@ -195,6 +202,16 @@ function Overview({
             </Link>
           )}
         </Field>
+        {unit.branch !== null && (
+          <Field label="Branch">
+            <span className="font-mono text-xs">{unit.branch}</span>
+          </Field>
+        )}
+        {unit.worktree !== null && (
+          <Field label="Worktree">
+            <span className="font-mono text-xs">{unit.worktree}</span>
+          </Field>
+        )}
       </div>
       {row.input !== null && (
         // The text the user gave at launch: shown in full, never rendered.
