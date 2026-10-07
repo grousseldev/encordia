@@ -18,7 +18,10 @@
 # `session`, `args`, `cwd`). Markers in the first line of the prompt: FAKE_NO_REPLY
 # (the file holds the user turn only), FAKE_UNMARKED (its first Reply is not
 # a Marked reply), FAKE_NO_STATE (no state file at first), FAKE_IGNORE_HUP
-# (see read_commands). It records its pid (record_pid).
+# (see read_commands), FAKE_COMMIT=<file>:<content> and
+# FAKE_DIRTY=<file>:<content> (a new session commits, or leaves
+# uncommitted, a file in its working directory: commit_if_asked and
+# dirty_if_asked in common.sh). It records its pid (record_pid).
 FAKE_NAME=fake-omp-tui
 . "${0%/*}/common.sh"
 
@@ -109,6 +112,8 @@ if [ -n "$resume_id" ]; then
   session_id=$resume_id
   n=$(wc -l <"$file" | tr -d ' ')
 else
+  commit_if_asked
+  dirty_if_asked
   new_file "01fa0000-0000-7000-8000-$(printf '%012d' $$)"
   add_user "$prompt"
   # FAKE_NO_REPLY: only the user turn.

@@ -412,10 +412,17 @@ milestones and their status: `docs/roadmap.md`.
   the item; the done items and the items still running are untouched. A
   git failure while removing answers `500` and starts nothing. Items of a
   step that is not parallel get no worktree and no instruction. An
-  interactive parallel step still runs its items one at a time in the
-  Workflow's directory; the limit, Stop and Resume of a worktree, and a
-  worktree that is gone (Take over and Retry refused `422` naming it), come
-  in later tickets of spec #138. The directories the Run
+  interactive parallel step (ADR 0013, ticket #172) opens one step Terminal
+  per active item, as many at once as items are ready: each runs the
+  Source's own interface on the item's prompt (the worktree instruction
+  included) with the item's worktree as working directory, and the item
+  is `waiting_for: "user"` with its own `terminal`. "Step done" of one item
+  merges it (with the refusals above) and leaves the others untouched;
+  Reopen terminal and a `/clear` follow the item's session, resumed in the
+  item's worktree; a Terminal that cannot start fails the item with the
+  reason, its worktree kept and recorded. The limit, Stop and Resume of a
+  worktree, and a worktree that is gone (Take over and Retry refused `422`
+  naming it), come in later tickets of spec #138. The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include
   anything under the worktree root.
   A launch, a Retry and a Resume of a Workflow whose template has a
