@@ -2324,7 +2324,9 @@ async fn retry_unit(
 /// Workflow, step or item the Archive does not know, `400` for a blank
 /// refusal comment (`refusal` is `Some(comment)`), `409` for a step or
 /// item that waits for the user (Approve and Refuse apply to a gate only),
-/// then the engine decides: `204`, or `409` when it is not `waiting`.
+/// then the engine decides: `204`, `409` when it is not `waiting`, or `422`
+/// naming the worktree of an item whose Refuse would resume its session
+/// there while the directory is gone.
 async fn decide_gate(
     state: &AppState,
     workflow_segment: &str,
@@ -2355,6 +2357,11 @@ async fn decide_gate(
         Ok(workflows::GateOutcome::NotWaiting) => (
             StatusCode::CONFLICT,
             "the step is not waiting for a decision",
+        )
+            .into_response(),
+        Ok(workflows::GateOutcome::DirectoryGone(dir)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("directory {} does not exist", dir.display()),
         )
             .into_response(),
         Err(err) => internal_error(err),
@@ -2408,10 +2415,11 @@ async fn stop_workflow(
 /// once that is recorded (a program missing from `serve`'s `PATH` or a
 /// directory gone then fails its step, as at launch); `409` with a message
 /// when the Workflow is not stopped or its stop is still ending its
-/// processes; `422` naming a directory that is gone, a Source this `serve`
-/// does not index or a skill that is gone, for the steps that may run;
-/// `500` when the Archive cannot be read or written; `404` for an unknown
-/// Workflow. Every refusal changes nothing.
+/// processes; `422` naming a directory that is gone (the Workflow's, or the
+/// worktree of an item that waited for its gate or the user), a Source this
+/// `serve` does not index or a skill that is gone, for the steps that may
+/// run; `500` when the Archive cannot be read or written; `404` for an
+/// unknown Workflow. Every refusal changes nothing.
 async fn resume_workflow(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,

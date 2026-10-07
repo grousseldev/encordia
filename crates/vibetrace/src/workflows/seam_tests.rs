@@ -10431,3 +10431,397 @@ async fn steps_parallel_through_needs_and_items_of_a_one_at_a_time_step_are_not_
         assert_eq!(setup.finished(id).await["status"], "done");
     }
 }
+
+// --- Stop and Resume of parallel items, and a worktree that is gone (ticket
+// #174, spec #138).
+
+impl Setup {
+    /// The Workflow once item `item` of `implement` runs a session that is
+    /// not `not_session` (it has been named: oh-my-pi prints its id late).
+    async fn item_runs_a_session_other_than(
+        &self,
+        id: i64,
+        item: &str,
+        not_session: &str,
+    ) -> Value {
+        self.wait_for(id, "the item to run a new session", |detail| {
+            let row = maybe_item(detail, "implement", item);
+            row["status"] == "running"
+                && row["session"]["session_id"]
+                    .as_str()
+                    .is_some_and(|session| session != not_session)
+        })
+        .await
+    }
+
+    /// Commits `file` holding `content` in the working tree `dir`.
+    fn commit_in(&self, dir: &Path, file: &str, content: &str) {
+        std::fs::write(dir.join(file), content).unwrap();
+        self.git_in(dir, &["add", file]);
+        self.git_in(dir, &["commit", "--quiet", "-m", &format!("add {file}")]);
+    }
+}
+
+#[tokio::test]
+async fn stop_keeps_the_worktrees_and_resume_runs_a_killed_item_in_a_new_worktree_through_the_limit()
+ {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!(
+                "do t1 {} FAKE_COMMIT=a.txt:one FAKE_LIST_FILES",
+                hold(&release)
+            ),
+        ),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let running = setup
+        .wait_for(id, "t1 to run with its session", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["session"].is_object()
+        })
+        .await;
+    let killed = item_session_id(&running, "implement", "t1");
+    let pids = setup.hanging(1).await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    let branch = format!("vibetrace/{id}/t1");
+    // The attempt the Stop kills had committed some work.
+    setup.commit_in(&worktree, "wip.txt", "wip\n");
+    let old_commit = setup.git(&["rev-parse", &branch]).trim().to_string();
+
+    let (status, body) = setup.stop(id).await;
+
+    // The process is gone; the worktree and its branch stay for the Resume.
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.stopped(id).await;
+    assert_eq!(item_statuses(&stopped, "implement"), ["stopped", "pending"]);
+    for pid in pids {
+        setup.wait_gone(pid).await;
+    }
+    assert!(worktree.join("wip.txt").is_file());
+    assert_eq!(setup.worktree_paths().len(), 2);
+    assert_eq!(setup.vibetrace_branches(), [branch.as_str()]);
+    let t1 = item_row(&stopped, "implement", "t1");
+    assert_eq!(t1["worktree"], worktree.to_str().unwrap());
+    assert_eq!(t1["branch"], branch.as_str());
+
+    // The Workflow's directory moves on while it is stopped.
+    setup.commit_in(&setup.repo, "base.txt", "base\n");
+
+    let (status, body) = setup.resume(id).await;
+
+    // The killed item runs again in a new session, in a new worktree started
+    // from the current `HEAD`: the old commit is on no branch any more. The
+    // item that was never started waits for a place, the one t1 takes.
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .item_runs_a_session_other_than(id, "t1", &killed)
+        .await;
+    settle().await;
+    let resumed = setup.detail(id).await;
+    assert_eq!(item_statuses(&resumed, "implement"), ["running", "pending"]);
+    let t1 = item_row(&resumed, "implement", "t1");
+    assert_eq!(t1["worktree"], worktree.to_str().unwrap());
+    assert_eq!(t1["branch"], branch.as_str());
+    assert_eq!(
+        earlier_of(t1),
+        [(killed.clone(), "resume".to_string(), None)]
+    );
+    assert!(!worktree.join("wip.txt").exists());
+    assert!(worktree.join("base.txt").is_file());
+    assert_ne!(setup.git(&["rev-parse", &branch]).trim(), old_commit);
+    assert_eq!(setup.git(&["branch", "--contains", &old_commit]), "");
+    assert_eq!(setup.worktree_paths().len(), 2);
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "done"]);
+    let files = item_row(&detail, "implement", "t1")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert!(
+        files.contains("base.txt") && files.contains("a.txt"),
+        "{files}"
+    );
+    assert!(!files.contains("wip.txt"), "{files}");
+    assert_eq!(
+        setup.merge_subjects(),
+        ["Merge item t1 of step implement (vibetrace workflow parallel run)"]
+    );
+    assert_eq!(setup.worktree_paths().len(), 1);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn resume_puts_a_gate_waiting_item_back_at_its_gate_in_its_kept_worktree() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    let waiting = setup
+        .wait_for(id, "both gates", |detail| {
+            ["t1", "t2"]
+                .iter()
+                .all(|item| maybe_item(detail, "implement", item)["waiting_for"] == "gate")
+        })
+        .await;
+    let before = [
+        item_row(&waiting, "implement", "t1").clone(),
+        item_row(&waiting, "implement", "t2").clone(),
+    ];
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.stopped(id).await;
+    assert_eq!(item_statuses(&stopped, "implement"), ["stopped", "stopped"]);
+    // Nothing is merged or removed by the Stop.
+    assert_eq!(setup.worktree_paths().len(), 3);
+    assert_eq!(setup.vibetrace_branches().len(), 2);
+    assert_eq!(setup.merge_subjects(), Vec::<String>::new());
+
+    let (status, body) = setup.resume(id).await;
+
+    // Both wait for their gate again, as they were: same sessions, same
+    // deliverables, same worktrees.
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup.detail(id).await;
+    assert_eq!(item_statuses(&resumed, "implement"), ["waiting", "waiting"]);
+    for (item, before) in ["t1", "t2"].iter().zip(&before) {
+        let row = item_row(&resumed, "implement", item);
+        assert_eq!(row["waiting_for"], "gate", "{row:#}");
+        for field in ["session", "deliverable", "worktree", "branch"] {
+            assert_eq!(row[field], before[field], "{item} {field}");
+        }
+        assert!(earlier_of(row).is_empty(), "{row:#}");
+    }
+    assert_eq!(setup.worktree_paths().len(), 3);
+
+    // A Refuse resumes t1's session in its kept worktree; Approve merges.
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    let old = before[0]["deliverable"].clone();
+    let (status, body) = setup
+        .refuse_item(id, "implement", "t1", "make it shorter")
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let second = setup
+        .wait_for(id, "the reworked deliverable of t1", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["waiting_for"] == "gate" && t1["deliverable"] != old
+        })
+        .await;
+    let text = item_row(&second, "implement", "t1")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.contains(&format!("\ncwd:{}\n", worktree.display())),
+        "{text}"
+    );
+    for item in ["t1", "t2"] {
+        let (status, body) = setup.approve_item(id, "implement", item).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    // t2 committed nothing: only t1 was merged.
+    assert_eq!(setup.merge_subjects().len(), 1);
+    assert_eq!(setup.worktree_paths().len(), 1);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn stop_closes_the_terminals_of_parallel_items_and_resume_reopens_them_in_their_worktrees() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+            ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+        ]);
+        let id = setup.run_interactive_parallel_items(source, &block).await;
+        let mut sessions = Vec::new();
+        for item in ["t1", "t2"] {
+            let detail = setup.waiting_on_item(id, item).await;
+            let session = item_session_id(&detail, "implement", item);
+            setup.replies(source, &session, 1).await;
+            sessions.push(session);
+        }
+        assert_eq!(setup.terminal_count().await, 2, "{source}");
+
+        let (status, body) = setup.stop(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        assert_eq!(setup.terminal_count().await, 0, "{source}");
+        assert_eq!(setup.worktree_paths().len(), 3, "{source}");
+        assert_eq!(setup.vibetrace_branches().len(), 2, "{source}");
+
+        let (status, body) = setup.resume(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let resumed = setup
+            .wait_for(id, "both Terminals to run", |detail| {
+                ["t1", "t2"].iter().all(|item| {
+                    maybe_item(detail, "implement", item)["terminal"]["state"] == "running"
+                })
+            })
+            .await;
+        for (item, session) in ["t1", "t2"].iter().zip(&sessions) {
+            assert_eq!(
+                &item_session_id(&resumed, "implement", item),
+                session,
+                "{source}"
+            );
+            let terminal = item_terminal_id(&resumed, "implement", item);
+            let worktree = setup.worktrees.join(id.to_string()).join(item);
+            assert_eq!(
+                setup.terminal(&terminal).await["cwd"],
+                worktree.to_str().unwrap(),
+                "{source}"
+            );
+        }
+        for item in ["t1", "t2"] {
+            let terminal = item_terminal_id(&resumed, "implement", item);
+            setup
+                .say_and_end(id, item, &terminal, &format!("the work of {item}"))
+                .await;
+        }
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(setup.merge_subjects().len(), 2, "{source}");
+        assert_eq!(setup.worktree_paths().len(), 1, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn refuse_take_over_and_resume_answer_422_naming_a_gate_waiting_items_worktree_that_is_gone()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+        ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    setup
+        .wait_for(id, "both gates", |detail| {
+            ["t1", "t2"]
+                .iter()
+                .all(|item| maybe_item(detail, "implement", item)["waiting_for"] == "gate")
+        })
+        .await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    std::fs::remove_dir_all(&worktree).unwrap();
+    let gone = format!("directory {} does not exist", worktree.display());
+    let before = setup.detail(id).await;
+
+    // The session would run somewhere else than where its work is.
+    let (status, body) = setup.refuse_item(id, "implement", "t1", "redo it").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains(&gone), "{body}");
+    let (status, body) = setup.takeover_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains(&gone), "{body}");
+    assert_eq!(setup.detail(id).await, before);
+    assert_eq!(setup.terminal_count().await, 0);
+
+    // The other item's worktree is there: its Refuse resumes it.
+    let (status, body) = setup.refuse_item(id, "implement", "t2", "redo it").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // A Resume that would put the item back at its gate is refused whole.
+    setup
+        .wait_for(id, "t2 at its gate again", |detail| {
+            maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let stopped = setup.stopped(id).await;
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains(&gone), "{body}");
+    assert_eq!(setup.detail(id).await, stopped);
+}
+
+#[tokio::test]
+async fn reopen_terminal_and_resume_answer_422_naming_an_interactive_items_worktree_that_is_gone() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+        let id = setup.run_interactive_parallel_items(source, &block).await;
+        setup.exit_item_source(id, "t1", source).await;
+        let worktree = setup.worktrees.join(id.to_string()).join("t1");
+        std::fs::remove_dir_all(&worktree).unwrap();
+        let gone = format!("directory {} does not exist", worktree.display());
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.reopen_item(id, "implement", "t1").await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{source}: {body}");
+        assert!(body.contains(&gone), "{source}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{source}");
+
+        let (status, body) = setup.stop(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        let stopped = setup.stopped(id).await;
+        let (status, body) = setup.resume(id).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{source}: {body}");
+        assert!(body.contains(&gone), "{source}: {body}");
+        assert_eq!(setup.detail(id).await, stopped, "{source}");
+        assert_eq!(setup.terminal_count().await, 0, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn resume_runs_a_killed_item_in_a_new_worktree_even_when_its_old_one_is_gone() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    // `t2` comes last: the review step reads the marker of the last item.
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!(
+                "do t1 {} FAKE_COMMIT=a.txt:one FAKE_LIST_FILES",
+                hold(&release)
+            ),
+        ),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let running = setup
+        .wait_for(id, "t1 to run with its session", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["session"].is_object()
+        })
+        .await;
+    setup.item_is(id, "t2", "done").await;
+    let killed = item_session_id(&running, "implement", "t1");
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.stopped(id).await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    std::fs::remove_dir_all(&worktree).unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .item_runs_a_session_other_than(id, "t1", &killed)
+        .await;
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(setup.merge_subjects().len(), 1);
+    assert!(setup.repo.join("a.txt").is_file());
+    assert_eq!(setup.worktree_paths().len(), 1);
+}

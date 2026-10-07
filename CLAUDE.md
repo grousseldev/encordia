@@ -433,9 +433,23 @@ milestones and their status: `docs/roadmap.md`.
   `needs` and the items of a one-at-a-time step are not limited, and the
   user's own actions (Refuse, Take over, Retry, Reopen terminal, Resume)
   are never queued nor refused: the place they take only delays the next
-  automatic start. The Stop and Resume of a
-  worktree, and a worktree that is gone (Take over and Retry refused `422`
-  naming it), come in later tickets of spec #138. The directories the Run
+  automatic start. A Stop (and `serve`'s shutdown) kills the processes
+  and closes the Terminals of every step and item and keeps the worktrees
+  and branches of the items (ADR 0013, ticket #174). A Resume puts each
+  stopped item of a parallel step back where it was: one that waited for
+  its gate waits again in its kept worktree, one that waited for the user
+  gets its Terminal reopened on its session in that worktree, and one
+  whose process the Stop killed runs again in a new session in a **new**
+  worktree (`Manager::renew_worktree`: the old one removed with
+  `--force`, even when it is already gone, its branch with `-D`, a new one
+  created from the current `HEAD`, at the same path and on the same branch
+  name); the `pending` items whose needs are done start through the global
+  limit, so a Resume never bypasses it. Refuse, Reopen terminal and Take
+  over of an item, and Resume of a Workflow, answer `422` naming the
+  directory (`directory <path> does not exist`) when the recorded worktree
+  of an item that waited for its gate or the user is gone, and change
+  nothing: a session never resumes somewhere else than where its work is.
+  The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include
   anything under the worktree root.
   A launch, a Retry and a Resume of a Workflow whose template has a
