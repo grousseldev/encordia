@@ -127,11 +127,19 @@ What a step's session may do without asking the user, as its template says: the 
 _Avoid_: approval mode, permission mode (those are the Sources' own settings)
 
 **Item**:
-One unit of work a repeated step runs once for, listed by the step it repeats over in its deliverable's items block: an id, the items it needs and a prompt, nothing that changes what the session may do. Each item has its own session, status and deliverable, and its own approval when the step has a gate; the step's status follows its items. Items that do not need each other are independent, like steps.
+One unit of work a repeated step runs once for, listed by the step it repeats over in its deliverable's items block: an id, the items it needs and a prompt, nothing that changes what the session may do. Each item has its own session, status and deliverable, and its own approval when the step has a gate; the step's status follows its items. Items that do not need each other are independent, like steps: an item whose needed item failed stays pending, the others go on.
 _Avoid_: element, entry, iteration, sub-step, ticket (that is one possible kind of item)
 
+**Parallel step**:
+A repeated step whose template allows its independent items to run at the same time, each in its own item worktree, within the limit set for vibetrace's server. The other repeated steps run their items one at a time in the workflow's directory.
+_Avoid_: concurrent step, fan-out, batch
+
+**Item worktree**:
+The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory, so the items that need it start from its work.
+_Avoid_: sandbox, copy, checkout, clone
+
 **Retry**:
-Running a failed step again in a new session, from its prompt, the earlier session staying linked to the step. For a repeated step, the retry starts again from the failed item. As opposed to a takeover, which resumes the failed session itself.
+Running a failed step again in a new session, from its prompt, the earlier session staying linked to the step. For a repeated step, a retry runs one failed item again, the done items kept. As opposed to a takeover, which resumes the failed session itself.
 _Avoid_: rerun, restart, relaunch
 
 **Resume**:
