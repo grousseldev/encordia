@@ -282,19 +282,19 @@ fn main() -> Result<()> {
             // With `--watch`, start watching every selected Source's root
             // that exists *before* the full index below, so writes made
             // during the full index are queued and handled as the writer
-            // thread's first batch. `_debouncer` must stay alive for the
+            // thread's first batch. `_watching` must stay alive for the
             // whole run (dropping it stops watching), so it stays bound
-            // here until the writer thread is joined below. The debouncer
-            // holds the only sender of the writer's request channel once
+            // here until the writer thread is joined below. Watching holds
+            // the only senders of the writer's request channel once
             // `request_tx` is dropped: without `--watch` there is none,
             // so the channel is handed over already closed and the writer
             // thread runs the full index, then ends.
             let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
-            let (watched, watching, _debouncer) = if watch {
-                let (debouncer, watched) =
+            let (watched, watching, _watching) = if watch {
+                let (watching_guard, watched) =
                     watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
                 let watching = watching_line(&watched);
-                (watched, Some(watching), Some(debouncer))
+                (watched, Some(watching), Some(watching_guard))
             } else {
                 (Vec::new(), None, None)
             };
@@ -451,10 +451,10 @@ async fn run_serve(
     let full_index = full_index_sources(&sources, &home);
 
     // Watching starts before the full index below, like `index --watch`
-    // (see its own comment): `_debouncer` stays bound here for the whole
+    // (see its own comment): `_watching` stays bound here for the whole
     // run, dropped only when this function returns.
     let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
-    let (_debouncer, watched) =
+    let (_watching, watched) =
         watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
     let watching = watching_line(&watched);
 

@@ -104,7 +104,7 @@ fn write_fake(
 /// roots every [`POLL`], the same [`WriterRequest::Batch`] the watcher
 /// sends, without the file-system part. A few tests use the real watcher.
 struct Watch {
-    _debouncer: Option<source_watch::FsDebouncer>,
+    _watching: Option<source_watch::Watching>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -123,11 +123,11 @@ impl Watch {
     ) -> (Watch, Vec<source_watch::WatchedSource>) {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         if real {
-            let (debouncer, watched) =
+            let (watching, watched) =
                 source_watch::start_watching(adapters, home, requests.clone()).unwrap();
             return (
                 Watch {
-                    _debouncer: Some(debouncer),
+                    _watching: Some(watching),
                     stop,
                 },
                 watched,
@@ -161,7 +161,7 @@ impl Watch {
         });
         (
             Watch {
-                _debouncer: None,
+                _watching: None,
                 stop,
             },
             watched,

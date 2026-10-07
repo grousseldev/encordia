@@ -28,7 +28,7 @@ docs/               besoin fonctionnel, architecture
 | Tests | insta (snapshots sur les fixtures) | 0 ✅ |
 | Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle, une transaction par session. Depuis le jalon 2b (`vibetrace serve`), un thread écrivain unique + channels (`std::sync::mpsc`) est l'unique chemin d'écriture vers l'Archive, partagé par `index`, `index --watch` et `serve` ; chaque requête de l'API lit par sa propre connexion lecture seule, dans une transaction de lecture (un snapshot cohérent, WAL). Lignes brutes conservées pour pouvoir re-parser. Depuis le jalon 3 bis (ADR 0004), le magasin contient aussi des données utilisateur qu'aucune reconstruction ne touche (projets déclarés ou masqués, puis sessions lancées) : elles passent par le même thread écrivain, sous forme de requêtes (`WriterRequest`) à réponse par channel, jamais par une connexion d'écriture de l'API | 1, 3 bis |
 | Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2b |
-| Surveillance des fichiers | notify + notify-debouncer-full | 2a |
+| Surveillance des fichiers | notify + notify-debouncer-full, plus un lot qui nomme chaque racine surveillée toutes les 2 s (`watch::RESCAN_INTERVAL`) : FSEvents (macOS) ne signale aucune écriture faite par un fichier tenu ouvert avant sa fermeture, et oh-my-pi garde son fichier de session ouvert toute la session ; un passage sur des sessions inchangées ne fait que des `stat` | 2a |
 | Types partagés avec le front | ts-rs | 3 |
 | Front embarqué | rust-embed | 3 |
 | Distribution | cargo-dist (Homebrew, installateur shell) | release |

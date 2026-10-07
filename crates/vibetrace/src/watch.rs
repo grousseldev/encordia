@@ -7,7 +7,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -80,9 +83,29 @@ pub fn handle_batch(
     Ok(changes)
 }
 
-/// A real file-system watcher, alive for as long as watching should
-/// continue (dropping it stops watching).
-pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
+/// A real file-system watcher.
+type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
+
+/// How often every watched Source is re-indexed whatever the file-system
+/// watcher reported: FSEvents (macOS) reports no write made through a file
+/// held open until it is closed, and oh-my-pi keeps its session file open
+/// for the whole session. A pass over unchanged sessions only `stat`s
+/// their files.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Watching in progress, alive for as long as watching should continue
+/// (dropping it stops watching): the file-system watcher and the thread
+/// that re-indexes the watched Sources every [`RESCAN_INTERVAL`].
+pub struct Watching {
+    _debouncer: FsDebouncer,
+    stop_rescan: Arc<AtomicBool>,
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.stop_rescan.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Starts watching every `adapters` Source whose default root under
 /// `home` exists: for each, canonicalizes the root (macOS reports
@@ -90,13 +113,14 @@ pub type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 /// it recursively. Access events (a file opened or closed without
 /// writing, reported by inotify on Linux) are filtered out before a
 /// batch is sent, so re-indexing the roots never triggers a new batch
-/// every second forever.
+/// every second forever. On top of the file-system events, a batch naming
+/// every watched root is sent every [`RESCAN_INTERVAL`].
 ///
 /// Debounced path batches are sent to `requests` as
 /// [`WriterRequest::Batch`] (the writer thread's one input channel, see
-/// `crate::writer`). Returns the debouncer
-/// itself (it must stay alive for the whole watch: dropping it stops
-/// watching), and the [`WatchedSource`]s actually watched. A missing
+/// `crate::writer`). Returns the [`Watching`] guard (it must stay alive
+/// for the whole watch: dropping it stops watching), and the
+/// [`WatchedSource`]s actually watched. A missing
 /// root is silently skipped (nothing to watch there); no selected
 /// Source having a session directory to watch at all is the error
 /// `index --watch` gives. Shared by `index --watch` and `serve`.
@@ -104,7 +128,8 @@ pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
     home: &Path,
     requests: Sender<WriterRequest>,
-) -> Result<(FsDebouncer, Vec<WatchedSource>)> {
+) -> Result<(Watching, Vec<WatchedSource>)> {
+    let batches = requests.clone();
     let mut debouncer = new_debouncer(
         Duration::from_secs(1),
         None,
@@ -116,7 +141,7 @@ pub fn start_watching(
                     .flat_map(|event| event.paths.iter().cloned())
                     .collect();
                 if !paths.is_empty() {
-                    let _ = requests.send(WriterRequest::Batch(paths));
+                    let _ = batches.send(WriterRequest::Batch(paths));
                 }
             }
             Err(errors) => {
@@ -148,7 +173,27 @@ pub fn start_watching(
     if watched.is_empty() {
         bail!("no selected Source has a session directory to watch");
     }
-    Ok((debouncer, watched))
+
+    let stop_rescan = Arc::new(AtomicBool::new(false));
+    let roots: Vec<PathBuf> = watched.iter().map(|source| source.root.clone()).collect();
+    let stop = Arc::clone(&stop_rescan);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(RESCAN_INTERVAL);
+            if stop.load(Ordering::Relaxed)
+                || requests.send(WriterRequest::Batch(roots.clone())).is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok((
+        Watching {
+            _debouncer: debouncer,
+            stop_rescan,
+        },
+        watched,
+    ))
 }
 
 #[cfg(test)]
@@ -372,7 +417,7 @@ mod tests {
         let bucket = root.join("some-bucket");
         std::fs::create_dir_all(&bucket).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
-        let (_debouncer, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
+        let (_watching, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
         assert_eq!(watched.len(), 1);
         assert_eq!(watched[0].root, root);
 
@@ -390,6 +435,42 @@ mod tests {
                 Err(err) => panic!("the watcher never reported {}: {err}", session.display()),
             }
         }
+    }
+
+    #[test]
+    fn a_write_to_a_session_file_held_open_is_reported() {
+        // oh-my-pi keeps its session file open for the whole session, and
+        // FSEvents (macOS) reports nothing of the writes made through it
+        // until the file is closed.
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let root = OmpAdapter.default_root(&home);
+        let session = root.join("some-bucket").join("some-session.jsonl");
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        let mut held = std::fs::File::create(&session).unwrap();
+        let (requests, batches) = std::sync::mpsc::channel();
+        let (_watching, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
+        // Whatever creating the file made the watcher report.
+        std::thread::sleep(Duration::from_secs(3));
+        while batches.try_recv().is_ok() {}
+
+        std::io::Write::write_all(&mut held, b"{}\n").unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            match batches.recv_timeout(wait) {
+                Ok(WriterRequest::Batch(paths)) if paths.iter().any(|p| watched[0].matches(p)) => {
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) => panic!(
+                    "the write to {} was never reported: {err}",
+                    session.display()
+                ),
+            }
+        }
+        drop(held);
     }
 
     #[test]

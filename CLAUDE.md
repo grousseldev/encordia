@@ -34,7 +34,9 @@ milestones and their status: `docs/roadmap.md`.
   sessions into the local SQLite Archive (both sources by default, unlike the
   other commands; default archive path is the system data dir). `--watch`
   keeps indexing after the full index, printing each Session change until
-  Ctrl-C.
+  Ctrl-C (file-system events, plus a rescan of every watched root every
+  2 s: FSEvents reports no write to a file held open, as oh-my-pi holds
+  its session file).
 - `cargo run -- serve [--port 4317] [--source omp|claude-code] [--db <path>] [--prices prices.json]`:
   full index then watch (like `index --watch`, both sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C:
