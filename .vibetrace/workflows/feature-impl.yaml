@@ -56,6 +56,7 @@ steps:
   - id: implement
     needs: [branch]
     for_each: tickets
+    parallel: true
     source: omp
     model: claude-sonnet-5-5
     effort: high
@@ -64,8 +65,8 @@ steps:
     permissions: all
     gate: true
     prompt: |
-      Implement the ticket of the Item section on the feature branch,
-      following the implement skill and the tdd skill. Red first: write the failing test at the seam
+      Implement the ticket of the Item section, following the implement
+      skill and the tdd skill. Red first: write the failing test at the seam
       chosen in the spec, run it and show the failure. Green: the minimal
       code that passes, respecting the CLAUDE.md Rust rules. Then run cargo
       fmt, cargo clippy --all-targets -- -D warnings and cargo test (and

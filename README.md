@@ -203,6 +203,7 @@ steps:                          # required, not empty, in the order you want the
     deliverables_from: [spec, tickets, branch]   # optional: whose deliverables the prompt gets
     permissions: edits          # optional: default | edits | all
     for_each: tickets           # optional: once per item of that step's deliverable; implies a need on that step
+    parallel: true              # optional: the items run at the same time, each in its own git worktree (needs for_each)
     source: claude-code
     model: claude-sonnet-5-5
     effort: high
@@ -229,6 +230,13 @@ be listed in `needs` (it may be), and it counts as a direct need everywhere,
 so a step that repeats over `tickets` gets its deliverable by default and a
 cycle through it is reported.
 
+`parallel: true|false` (ADR 0013; `false` when absent) is allowed only on a
+step with `for_each`, interactive ones included: the items of that step
+then run at the same time, each in its own git worktree (see Parallel steps
+below). On any other step, whatever its value, it is an error on the
+`parallel` line, and so is a value that is not a boolean. This repository's
+`feature-impl.yaml` marks its `implement` step `parallel: true`.
+
 `input: <question>` makes the step ask the user for a text when the Workflow
 is launched (ADR 0011). It is a non-empty string, allowed on any step (a
 repeated step shares its text between its items). Where the step's `prompt`
@@ -251,7 +259,8 @@ malformed or duplicate step id or template name, a duplicate entry in
 `needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each` naming a
 step that itself has a `for_each` (add a step that needs it and lists the
 items), an empty `input` or one that is not a string (a list, a mapping),
-a `{{input}}` in the prompt of a step that has no `input`, a `gate: true` on an `interactive` step
+a `{{input}}` in the prompt of a step that has no `input`, a `parallel` on a
+step with no `for_each` (or one that is not a boolean), a `gate: true` on an `interactive` step
 (ending an interactive step approves it, so it has no gate), a dependency
 cycle (the steps in it are named), a skill the repository does not have, an
 unsupported `version` (reported alone) and a YAML syntax error. Nothing
@@ -312,7 +321,8 @@ runs the template).
 
 A **Workflow** is one execution of a Template, run by `serve` (ADR 0008).
 This version runs **autonomous** and **interactive** steps, steps that
-**repeat** over a list of items, and can **retry** a failed step and
+**repeat** over a list of items (one at a time, or at once in git worktrees
+for a **parallel** step), and can **retry** a failed step and
 **resume** a stopped Workflow (this repository's own `feature-impl.yaml`
 launches).
 
@@ -354,7 +364,8 @@ the step is `done`, its items are frozen with the Workflow: the repeated
 step runs the list that was approved, whatever the session writes later.
 
 The repeated step starts when its needs are done and runs its items one at
-a time (they share the Workflow's directory), in an order their `needs`
+a time (they share the Workflow's directory; a parallel step, below, does
+otherwise), in an order their `needs`
 allow (list order breaks ties), each exactly like a step (its Source,
 model, effort, permissions and skills). An item's prompt is the step's,
 with the deliverables of the step's `deliverables_from` (never the other
@@ -377,6 +388,94 @@ and **Retry** go through the item (`.../steps/{step}/items/{item}/...`),
 and the step routes answer `409` (`step "<id>" repeats: act on one of its
 items`). A failed item taken over and ended with **Step done** lets the
 items that needed it run.
+
+**Parallel steps.** A `for_each` step marked `parallel: true` (ADR 0013)
+runs its independent items at the same time, each in its own **item
+worktree**, instead of one by one in the Workflow's directory. It needs
+`git` in the `PATH` of `serve`, a git repository and a Workflow directory
+that is a git working tree: a launch, a Retry or a Resume of a template
+with a parallel step answers `422` otherwise, with a message for each of
+these three, and vibetrace never falls back to running the items one at a
+time. When an item becomes ready, vibetrace creates, with your `git` (one
+value per argument, never a shell), the worktree `<data dir>/vibetrace/worktrees/<workflow id>/<item id>`
+(the data directory is the Archive's) on a new branch
+`vibetrace/<workflow id>/<item id>` started from the `HEAD` of the
+Workflow's directory (a detached one included), and the item's session runs
+there; a worktree or branch that cannot be created (a leftover directory,
+an existing branch) fails the item with git's message. The item's prompt
+gets, just before its `## Item <id>` section, an instruction: it works in
+its own worktree and branch, must commit all its work, must not switch
+branch nor push, and vibetrace merges the branch.
+
+`serve --max-parallel-items <N>` (an integer, at least 1, default 3; a lower
+value or a non-integer is refused at startup) caps the items of parallel
+steps that are active at once, all Workflows together: an item `running` or
+`waiting` for you takes a place, one waiting for its gate, done, failed or
+stopped holds none. The ready items of parallel steps wait in one queue for
+the whole `serve`, first ready first served (the run order of a step's items
+breaks ties), and each freed place starts the head. Steps that are parallel
+through `needs` and the items of a step that is not parallel are not
+limited, and your own actions (Refuse, Take over, Retry, Reopen terminal,
+Resume) are never queued nor refused: the place they take only delays the
+next automatic start.
+
+When an item becomes `done` (its process exits for a step without a gate,
+its gate is approved, or **Step done** ends it), vibetrace merges its branch
+into the Workflow's directory with `git merge --no-ff` (message `Merge item
+<item id> of step <step id> (vibetrace workflow <name>)`; nothing is merged
+for a branch with no new commit), removes the worktree and deletes the
+branch (a removal that fails is logged, the item stays `done`), then starts
+what needs the item. The git operations of a Workflow never overlap.
+vibetrace never stashes, commits or forces anything for you, so an item that
+cannot be merged cleanly **fails**: when its session ends with uncommitted
+changes in its worktree (anything `git status --porcelain` reports,
+untracked files not ignored included) it fails before its gate with
+`uncommitted changes in the item's worktree: <files>`, its deliverable kept
+but not handed on; the worktree is checked again when the item is done, and
+then, for an item with a commit to merge, the Workflow's directory is
+checked for tracked uncommitted changes (`the workflow's directory has
+uncommitted changes: <files>`). A merge that conflicts is aborted (`git
+merge --abort`) and fails the item with `merge conflict: <files>`, the
+Workflow's directory left as it was and the worktree kept; any other git
+error during the merge (no identity, a hook, an untracked file the merge
+would overwrite) aborts it and fails the item with git's message. A failed
+item leaves the items that need it `pending` and the independent ones go on.
+
+The way out is the one of any failed item. **Refuse** resumes the item's
+session in its worktree. **Take over** resumes it, never a fork, in its own
+worktree, where you fix things (commit, resolve the conflict); **Step done**
+then merges the branch again and counts as the item's approval (the
+worktree and the branch are removed, what needs the item starts). When that
+merge finds a problem, "Step done" answers `409` with the reason (the
+conflicting files named), the repository is left as it was and the item
+keeps waiting in its Terminal. **Retry** of a failed item removes its
+worktree with `--force` and deletes its branch with `-D` (the failed
+attempt's commits are on no branch any more: Take over is the way to keep
+them), then starts a new session, built from the prompt, in a new worktree
+started from the current `HEAD` of the Workflow's directory; the done items
+and the running ones are untouched, and a git failure while removing
+answers `500` and starts nothing.
+
+An interactive parallel step opens one Terminal per active item, as many
+at once as items are ready, each in the item's worktree (Reopen terminal and
+a `/clear` follow the item's session, resumed there); **Step done** merges
+that item and leaves the others untouched. **Stop**, and the end of
+`serve`, kill the processes and close the Terminals of every step and
+item and keep the worktrees and branches. **Resume** puts each stopped item
+back where it was: one that waited for its gate waits again in its kept
+worktree, one that waited for you gets its Terminal back on its session in
+that worktree, and one whose process the stop killed runs again in a new
+session in a **new** worktree (the old one removed with `--force`, even
+when it is already gone, its branch with `-D`, a new one created from the
+current `HEAD` at the same path and branch name); the `pending` items whose
+needs are done start through the limit, so a Resume never bypasses it.
+Refuse, Reopen terminal and Take over of an item, and Resume of a Workflow,
+answer `422` (`directory <path> does not exist`) when the recorded worktree
+of an item that waited for its gate or for you is gone, and change nothing:
+a session never resumes somewhere else than where its work is. Items of a
+step that is not parallel get no worktree and no instruction, and the
+directories the Run dialog offers never include anything under the
+worktree root.
 
 **Interactive steps.** An `interactive: true` step starts like any other
 once its `needs` are done, but instead of a background process it opens the
@@ -444,8 +543,9 @@ Workflow in the Archive, with the template's text and the input texts
 Workflow; a different text means a new Workflow), starts every step whose
 `needs` are done and opens the Workflow's page. A refusal (a blank text,
 named by its step, for instance) shows under the form and creates nothing.
-Several Workflows can run at once. Every step, parallel ones included, runs
-in that one directory.
+Several Workflows can run at once. Every step runs in that one directory,
+except the items of a parallel step, which each run in their own worktree
+(see Parallel steps).
 
 **What a step runs.** Each step is its own session (ADR 0006), started as
 a non-interactive process of its Source, in the Workflow's directory, with
@@ -498,7 +598,9 @@ format instruction and "The items block goes inside the deliverable."; then, whe
 the text (the first `##` section, so the text is never sent twice); then, if
 the step receives any, `## Deliverables of previous steps` with one
 `### <step id>` heading per step of `deliverables_from`, in that order,
-holding that step's deliverable; for an item of a repeated step, a last
+holding that step's deliverable; for an item of a parallel step, the
+worktree instruction (its own worktree and branch, commit all its work, no
+branch switch, no push, vibetrace merges it); for an item of a repeated step, a last
 `## Item <id>` section with the item's prompt. The frozen input is in every
 prompt built for the step: its first run, each item, a Retry, a Resume that
 runs a killed step again and the Terminal an interactive step opens on its
@@ -596,8 +698,8 @@ included, is marked stopped with the reason `serve` before any request is
 served: no step Terminal survives a restart, and **Resume** puts the
 Workflow back in progress.
 
-**Storage.** Workflows live in the Archive (schema version 7, migrated in
-place from version 6 without losing a row): `workflows` (id, project,
+**Storage.** Workflows live in the Archive (schema version 8, migrated in
+place from version 7 without losing a row): `workflows` (id, project,
 template name and frozen text, name, directory, start and end dates, stop
 reason), `workflow_steps` (one row per step: Source, status, deliverable,
 failure reason, dates, the date the step was taken over, empty until a step
@@ -605,7 +707,9 @@ is, and what it was doing when its Workflow was stopped, `running` or
 `waiting`, empty before a stop, and the text the user gave the step at
 launch when its template asks for one), `workflow_items` (one row per frozen item
 of a repeated step: its position in the block, needs, prompt, and the same
-status, deliverable, failure, dates and stop note as a step) and
+status, deliverable, failure, dates and stop note as a step, and, for an
+item of a parallel step, the absolute path of its worktree and its branch,
+empty for any other item) and
 `workflow_sessions` (one row per session a step or item ran; the current
 one is the row not replaced yet, an earlier one carries the date it was
 replaced, `retry` or `resume`, and the failure a Retry replaced). Like
@@ -614,9 +718,15 @@ indexing never read, rebuild or delete them. The session of a step is an
 ordinary archived session, not a launched one (no Terminal ran it); its
 rows carry a `workflow` field (see Endpoints), earlier sessions included.
 
-**Known limits.** Parallel steps share one directory, so they can collide
-on the same files, and the items of a repeated step run one at a time
-(items in parallel, each in its own worktree, are milestone 6d). A `serve`
+**Known limits.** Steps that do not need each other share one directory, so
+they can collide on the same files, and the items of a repeated step that
+is not parallel run one at a time in it; only the items of a parallel step
+get their own worktree. A fresh worktree has none of the repository's
+untracked files (build outputs, dependencies, local settings), so each item
+builds from scratch unless its prompt says otherwise; an item's session can
+no longer be resumed outside its Workflow once its worktree is removed (the
+Sources file sessions by working directory), and a stopped Workflow that is
+never resumed leaves its worktrees on disk. A `serve`
 started with `--source <one>` only indexes that Source, so it refuses to
 launch a template with a step on the other one (`422`, naming that Source
 and its steps): run Workflows with the default (both Sources).
@@ -638,6 +748,9 @@ cargo run -- serve
 
 # Same options as `index`/`inspect`: port, source, archive file, price table
 cargo run -- serve --port 4400 --source claude-code --db /tmp/vibetrace-test.db --prices prices.json
+
+# Cap the items of parallel steps active at once, all Workflows together (default 3, at least 1)
+cargo run -- serve --max-parallel-items 2
 ```
 
 It binds `127.0.0.1` only (never your network), then prints the archive
@@ -687,7 +800,7 @@ that does not validate; when there is none, it says templates go in
 graph laid out left to right (a step's dependants on its right, unlike the
 top-down Agent graph), one node per step showing its
 id, Source, model, effort, skills and badges (interactive, gate, `× <step>`
-on a `for_each` step, naming the step it repeats), one edge per `needs`
+on a `for_each` step, naming the step it repeats, and `parallel`), one edge per `needs`
 entry (a `for_each` step has the one from the step it repeats over),
 so parallel steps sit one above the other. Clicking a step opens a side panel
 (`?step=<id>` in the address) with its fields, its prompt and its
@@ -738,7 +851,9 @@ shows it in full, as plain text, under **Input** in its Overview (nothing is
 shown for a step that asks for none). Clicking an item opens its
 own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
 full (plain text), its step's input when the step asks for one, its session,
-failure, deliverable and earlier sessions;
+failure, deliverable and earlier sessions and, for an item of a parallel step
+that has started, its **Branch** and **Worktree** (the branch name and the
+absolute path of its worktree);
 the gate and the actions above appear on the panel of each item, from the
 item's own row. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
@@ -1185,7 +1300,10 @@ answers `403`, a missing or wrong token `401`):
   invalid (the body lists its errors, one per line with its line number),
   a step runs on a Source this `serve` does
   not index (`--source`; the body names the Source and its steps) or one
-  of its skills is gone (the body names the step and the skill). A Source
+  of its skills is gone (the body names the step and the skill), or the
+  template has a parallel step and `git` is not on `serve`'s `PATH`, the
+  project has no git repository or the directory is not a git working tree
+  (each with its own message, in that order). A Source
   program missing from `PATH` is not a launch error: the step fails.
   Messages are plain text.
 - `GET /api/projects/{project_id}/workflows`: the project's Workflows,
@@ -1229,8 +1347,10 @@ answers `403`, a missing or wrong token `401`):
   `null` until the items are frozen (and for a step that does not repeat),
   then one row per item in run order, `{id, needs, prompt, status,
   waiting_for, can_take_over, can_retry, session, deliverable, failure,
-  started_at, ended_at, taken_over_at, terminal, earlier_sessions}`: what
-  the item's actions need, computed for the item. The repeated step itself
+  started_at, ended_at, taken_over_at, terminal, earlier_sessions, worktree,
+  branch}`: what the item's actions need, computed for the item (`worktree` is
+  the absolute path and `branch` the branch where an item of a parallel step
+  works, `null` for any other item and until it starts). The repeated step itself
   has no current item and no action: its `status` is derived from its
   items (`waiting` if one waits, else `running` if one runs or a pending one
   has its needs done, else `stopped`, else `failed`, else `done` when all
@@ -1294,7 +1414,8 @@ answers `403`, a missing or wrong token `401`):
             "session": { "source": "omp", "session_id": "01a0d8f2-0000-7000-8000-0a0b0c0d0e0f" },
             "started_at": "2026-09-30T09:40:10Z", "ended_at": "2026-09-30T09:52:31Z",
             "waiting_for": null, "can_take_over": false, "can_retry": false,
-            "taken_over_at": null, "terminal": null, "earlier_sessions": []
+            "taken_over_at": null, "terminal": null, "earlier_sessions": [],
+            "worktree": null, "branch": null
           },
           {
             "id": "t102", "needs": ["t101"], "prompt": "Implement ticket #102.",
@@ -1302,7 +1423,8 @@ answers `403`, a missing or wrong token `401`):
             "session": { "source": "omp", "session_id": "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f" },
             "started_at": "2026-09-30T09:52:31Z", "ended_at": null,
             "waiting_for": "gate", "can_take_over": true, "can_retry": false,
-            "taken_over_at": null, "terminal": null, "earlier_sessions": []
+            "taken_over_at": null, "terminal": null, "earlier_sessions": [],
+            "worktree": null, "branch": null
           }
         ]
       }
@@ -1320,7 +1442,10 @@ answers `403`, a missing or wrong token `401`):
   codes as the step routes, decided by that item's own status, takeover and
   session; `404` for an unknown Workflow, step or item, or a step whose
   items are not frozen yet. A repeated step has no action of its own: all
-  six step routes answer `409` on it.
+  six step routes answer `409` on it. For an item of a parallel step, Refuse,
+  Reopen terminal and Take over answer `422` naming the directory when its
+  recorded worktree is gone, and "Step done" answers `409` with the reason
+  when the merge finds a problem (see Parallel steps in Workflows above).
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
@@ -1369,15 +1494,16 @@ answers `403`, a missing or wrong token `401`):
   message when the step is not `failed` or its Workflow is stopped ("resume
   the workflow first"); `422` when the directory is gone, a Source of the
   step or of a `pending` step is not indexed by this `serve`, or a skill of
-  one of them is gone (named in the message); `500` when the Archive cannot
-  be read; `404` for an unknown Workflow or step. A refusal changes
+  one of them is gone (named in the message), or when the template has a
+  parallel step that cannot get its worktrees (as at launch); `500` when the Archive cannot
+  be read, or git fails removing the worktree of a failed parallel item; `404` for an unknown Workflow or step. A refusal changes
   nothing; a failed Workflow comes back to life (its status `running`, no
   end date).
 - `POST /api/workflows/{workflow_id}/resume`: puts a `stopped` Workflow
   back in progress (see Workflows above). `204`; `409` with a plain-text
   message when it is not stopped, or its Stop is still ending its
   processes; `422` as for retry, for the steps that are neither `done` nor
-  `failed`; `500` when the Archive cannot be read or written; `404` for an
+  `failed` (the parallel-step check and the recorded worktree of a stopped item that waited for its gate or for you included); `500` when the Archive cannot be read or written; `404` for an
   unknown id. A refusal changes nothing.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes and
@@ -1460,12 +1586,12 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows, in three features, all in this version: 6a autonomous
+6. Running workflows, in four features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
-   step and resume of a stopped workflow. Items in parallel, each in its own
-   worktree, are next (6d).
+   step and resume of a stopped workflow; 6d items in parallel, each in its
+   own git worktree that vibetrace merges, and actions addressed to an item.
 
 Later: the cost of each step, re-run a subagent with an edited prompt,
 control a running agent.
