@@ -24,7 +24,7 @@ use vibetrace_core::source::SourceAdapter;
 use crate::api::{self, AppState};
 use crate::git::Git;
 use crate::terminal::{TerminalConfig, Terminals};
-use crate::workflows::{WorkflowConfig, Workflows};
+use crate::workflows::{DEFAULT_MAX_PARALLEL_ITEMS, WorkflowConfig, Workflows};
 use crate::{Source, archive, watch as source_watch, writer};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -247,6 +247,7 @@ impl Setup {
             seed,
             Duration::from_millis(300),
             false,
+            DEFAULT_MAX_PARALLEL_ITEMS,
         )
         .await
     }
@@ -262,6 +263,7 @@ impl Setup {
             |_, _| {},
             Duration::from_millis(300),
             true,
+            DEFAULT_MAX_PARALLEL_ITEMS,
         )
         .await
     }
@@ -277,6 +279,23 @@ impl Setup {
             |_, _| {},
             kill_grace,
             false,
+            DEFAULT_MAX_PARALLEL_ITEMS,
+        )
+        .await
+    }
+
+    /// Both Sources are fake programs and at most `max_parallel_items`
+    /// items of parallel steps are active at once (`serve
+    /// --max-parallel-items`).
+    async fn faked_limited(max_parallel_items: usize) -> Setup {
+        Setup::start_with(
+            true,
+            true,
+            Source::value_variants(),
+            |_, _| {},
+            Duration::from_millis(300),
+            false,
+            max_parallel_items,
         )
         .await
     }
@@ -288,6 +307,7 @@ impl Setup {
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
         kill_grace: Duration,
         real_watch: bool,
+        max_parallel_items: usize,
     ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
@@ -348,6 +368,7 @@ impl Setup {
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
             worktree_root: worktrees.clone(),
+            max_parallel_items,
         };
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
@@ -10176,4 +10197,237 @@ async fn an_interactive_parallel_item_whose_terminal_cannot_start_fails_with_the
     assert_eq!(t1["worktree"], worktree.to_str().unwrap(), "{t1:#}");
     assert_eq!(t1["branch"], format!("vibetrace/{id}/t1"), "{t1:#}");
     assert_eq!(setup.terminal_count().await, 0);
+}
+
+// --- Global limit on parallel items: `serve --max-parallel-items` (ticket
+// #173, spec #138).
+
+/// The marker that makes a fake hold its session until the test writes `path`.
+fn hold(path: &Path) -> String {
+    format!("FAKE_WAIT_UNTIL={}", path.display())
+}
+
+/// Lets the engine do what it would do on its own: a test that asserts an
+/// item has NOT started waits this long first.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(800)).await;
+}
+
+impl Setup {
+    /// The Workflow once item `item` of `implement` is `status`.
+    async fn item_is(&self, id: i64, item: &str, status: &str) -> Value {
+        self.wait_for(id, &format!("item {item} to be {status}"), |detail| {
+            maybe_item(detail, "implement", item)["status"] == status
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn with_a_limit_of_two_three_independent_items_run_two_at_once_and_the_third_starts_when_one_ends()
+ {
+    let setup = Setup::faked_limited(2).await;
+    setup.git_init();
+    let (r1, r2, r3) = (
+        setup.release_path("t1"),
+        setup.release_path("t2"),
+        setup.release_path("t3"),
+    );
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {}", hold(&r1))),
+        ("t2", &[], &format!("do t2 {}", hold(&r2))),
+        ("t3", &[], &format!("do t3 {}", hold(&r3))),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+
+    setup.item_is(id, "t1", "running").await;
+    setup.item_is(id, "t2", "running").await;
+    settle().await;
+    let detail = setup.detail(id).await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["running", "running", "pending"]
+    );
+    assert_eq!(setup.worktree_paths().len(), 3, "main + two items");
+
+    // One ends: the freed place starts the third.
+    std::fs::write(&r2, "").unwrap();
+    let detail = setup.item_is(id, "t3", "running").await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["running", "done", "running"]
+    );
+
+    std::fs::write(&r1, "").unwrap();
+    std::fs::write(&r3, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn an_item_waiting_for_its_gate_frees_its_place() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+
+    // With one place, t2 can only start once t1 waits for its gate.
+    let detail = setup
+        .wait_for(id, "both items to wait for their gate", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(item_statuses(&detail, "implement"), ["waiting", "waiting"]);
+
+    for item in ["t1", "t2"] {
+        let (status, body) = setup.approve_item(id, "implement", item).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn two_workflows_share_the_limit_and_the_item_ready_first_is_served_first() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let (a1, a2) = (setup.release_path("x1"), setup.release_path("x2"));
+    let first = items_block(&[
+        ("x1", &[], &format!("do x1 {}", hold(&a1))),
+        ("x2", &[], &format!("do x2 {}", hold(&a2))),
+    ]);
+    let a = setup.run_parallel_items(&first, "").await;
+    setup.item_is(a, "x1", "running").await;
+
+    // The second Workflow's item is ready after A's x2: it queues behind it.
+    let second = items_block(&[("y1", &[], "do y1")]);
+    let b = setup.run_parallel_items(&second, "").await;
+    setup.item_is(b, "y1", "pending").await;
+    settle().await;
+    assert_eq!(
+        item_statuses(&setup.detail(a).await, "implement"),
+        ["running", "pending"]
+    );
+    assert_eq!(
+        item_statuses(&setup.detail(b).await, "implement"),
+        ["pending"]
+    );
+
+    std::fs::write(&a1, "").unwrap();
+    setup.item_is(a, "x2", "running").await;
+    settle().await;
+    assert_eq!(
+        item_statuses(&setup.detail(b).await, "implement"),
+        ["pending"]
+    );
+
+    std::fs::write(&a2, "").unwrap();
+    let detail = setup.finished(b).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(setup.finished(a).await["status"], "done");
+}
+
+#[tokio::test]
+async fn a_user_action_is_never_refused_by_the_limit_and_the_place_it_takes_delays_the_next_start()
+{
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let release = setup.release_path("t2");
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], &format!("do t2 {}", hold(&release))),
+        ("t3", &[], "do t3"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    // t1 waits for its gate, t2 takes the only place, t3 queues.
+    setup
+        .wait_for(id, "t1 at its gate and t2 running", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+
+    // Taking t1 over needs a second place: it is neither refused nor queued.
+    let (status, body) = setup.takeover_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.item_running_in(id, "t1", &terminal).await;
+
+    // t2 reaches its gate and frees its place, but t1's Terminal holds one:
+    // t3 keeps waiting.
+    std::fs::write(&release, "").unwrap();
+    setup
+        .wait_for(id, "t2 at its gate", |detail| {
+            maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    settle().await;
+    let detail = setup.detail(id).await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["waiting", "waiting", "pending"]
+    );
+
+    // Ending t1 frees its place: t3 starts.
+    setup.say_and_end(id, "t1", &terminal, "t1 fixed").await;
+    setup.item_is(id, "t3", "waiting").await;
+    for item in ["t2", "t3"] {
+        let (status, body) = setup.approve_item(id, "implement", item).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn steps_parallel_through_needs_and_items_of_a_one_at_a_time_step_are_not_limited() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let (p1, s1, s2, s3, q1) = (
+        setup.release_path("p1"),
+        setup.release_path("s1"),
+        setup.release_path("s2"),
+        setup.release_path("s3"),
+        setup.release_path("q1"),
+    );
+
+    // The only place is taken by an item of a parallel step.
+    let parallel = items_block(&[("p1", &[], &format!("do p1 {}", hold(&p1)))]);
+    let p = setup.run_parallel_items(&parallel, "").await;
+    setup.item_is(p, "p1", "running").await;
+
+    // Three steps that do not need each other all run.
+    let steps: Vec<String> = [("s1", &s1), ("s2", &s2), ("s3", &s3)]
+        .iter()
+        .map(|(id, release)| step_with(id, "omp", &format!("do {id} {}", hold(release)), ""))
+        .collect();
+    let s = setup.run(&steps).await;
+    setup
+        .wait_for(s, "the three steps to run", |detail| {
+            ["s1", "s2", "s3"]
+                .iter()
+                .all(|id| row(detail, id)["status"] == "running")
+        })
+        .await;
+
+    // The item of a step that is not parallel runs too.
+    let block = items_block(&[("q1", &[], &format!("do q1 {}", hold(&q1)))]);
+    let marker = setup.reply_marker("items-q", &block);
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+        ]),
+    );
+    let q = setup.launch_ok(json!({})).await;
+    setup.item_is(q, "q1", "running").await;
+
+    for release in [&p1, &s1, &s2, &s3, &q1] {
+        std::fs::write(release, "").unwrap();
+    }
+    for id in [p, s, q] {
+        assert_eq!(setup.finished(id).await["status"], "done");
+    }
 }

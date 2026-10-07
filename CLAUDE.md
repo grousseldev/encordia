@@ -37,7 +37,7 @@ milestones and their status: `docs/roadmap.md`.
   Ctrl-C (file-system events, plus a rescan of every watched root every
   2 s: FSEvents reports no write to a file held open, as oh-my-pi holds
   its session file).
-- `cargo run -- serve [--port 4317] [--source omp|claude-code] [--db <path>] [--prices prices.json]`:
+- `cargo run -- serve [--port 4317] [--source omp|claude-code] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
   full index then watch (like `index --watch`, both sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C:
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
@@ -420,7 +420,20 @@ milestones and their status: `docs/roadmap.md`.
   merges it (with the refusals above) and leaves the others untouched;
   Reopen terminal and a `/clear` follow the item's session, resumed in the
   item's worktree; a Terminal that cannot start fails the item with the
-  reason, its worktree kept and recorded. The limit, Stop and Resume of a
+  reason, its worktree kept and recorded. `serve --max-parallel-items <N>`
+  (integer, at least 1, default 3, a lower value or a non-integer refused
+  by the command line at startup; ticket #173) caps the items of parallel
+  steps that are active at once, all Workflows together: an item `running`
+  or `waiting` for the user takes a place, one waiting for its gate, done,
+  failed or stopped holds none. The ready items of parallel steps enter one
+  queue for the whole `serve` (`Manager::queue`), first ready first
+  served, the run order of a step's items breaking ties; each freed place
+  (`Manager::fill_places`, run after every status change and a Stop)
+  starts the head, announced as `workflow-change`. Steps parallel through
+  `needs` and the items of a one-at-a-time step are not limited, and the
+  user's own actions (Refuse, Take over, Retry, Reopen terminal, Resume)
+  are never queued nor refused: the place they take only delays the next
+  automatic start. The Stop and Resume of a
   worktree, and a worktree that is gone (Take over and Retry refused `422`
   naming it), come in later tickets of spec #138. The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include

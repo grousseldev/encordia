@@ -118,6 +118,10 @@ const CHANGES_CAPACITY: usize = 64;
 /// exited, by default.
 const INDEX_DELAY: Duration = Duration::from_secs(10);
 
+/// How many items of parallel steps are active at once when `serve` is not
+/// told otherwise.
+pub const DEFAULT_MAX_PARALLEL_ITEMS: usize = 3;
+
 /// How often the Archive is read again while a session is awaited.
 const INDEX_POLL: Duration = Duration::from_millis(50);
 
@@ -140,7 +144,8 @@ const MAX_FIRST_LINE: u64 = 64 * 1024;
 /// session to show up in the Archive once its process exited, how
 /// long a stopped step's processes get to end on `SIGTERM` before `SIGKILL`,
 /// the `git` a parallel step needs (the `PATH` it is looked up in) and the
-/// directory item worktrees are created under (ADR 0013).
+/// directory item worktrees are created under (ADR 0013), and how many items
+/// of parallel steps may be active at once.
 #[derive(Debug, Clone)]
 pub struct WorkflowConfig {
     pub claude_program: String,
@@ -151,6 +156,9 @@ pub struct WorkflowConfig {
     /// `<data dir>/vibetrace/worktrees` in `serve`: an item's worktree is
     /// `<worktree_root>/<workflow id>/<item id>`.
     pub worktree_root: PathBuf,
+    /// How many items of parallel steps may be `running` or waiting for the
+    /// user at once, all Workflows together (`serve --max-parallel-items`).
+    pub max_parallel_items: usize,
 }
 
 impl WorkflowConfig {
@@ -164,6 +172,7 @@ impl WorkflowConfig {
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
             worktree_root,
+            max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
         }
     }
 }
@@ -181,6 +190,7 @@ impl WorkflowConfig {
             kill_grace: Duration::from_millis(200),
             git: Git::new(None),
             worktree_root: PathBuf::from("/nonexistent/worktrees"),
+            max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
         }
     }
 }
@@ -481,6 +491,8 @@ impl Workflows {
             active: HashMap::new(),
             stopping: HashSet::new(),
             epochs: 0,
+            queue: Vec::new(),
+            placing: false,
         };
         thread::spawn(move || manager.run(inbox));
         {
@@ -837,6 +849,32 @@ impl ActiveWorkflow {
         unit.item_id.is_some() && self.step(unit).is_some_and(|step| step.parallel)
     }
 
+    /// How many items of its parallel steps are active: an item `running`
+    /// or waiting for the user takes a place, one waiting for its gate,
+    /// done, failed, stopped or `pending` holds none.
+    fn places_taken(&self) -> usize {
+        let mut taken = 0;
+        for (step_id, repeated) in &self.repeated {
+            let Some(step) = self.index_of(step_id).map(|index| &self.steps[index]) else {
+                continue;
+            };
+            if !step.parallel {
+                continue;
+            }
+            for (item, status) in repeated.items.iter().zip(&repeated.statuses) {
+                let user = execution::waiting_for(
+                    step,
+                    *status,
+                    self.taken_over.contains(&Unit::item(step_id, &item.id)),
+                ) == Some(WaitingFor::User);
+                if *status == StepStatus::Running || user {
+                    taken += 1;
+                }
+            }
+        }
+        taken
+    }
+
     /// The status of a unit: its step's, or its item's.
     fn status_of(&self, unit: &Unit) -> Option<StepStatus> {
         let index = self.index_of(&unit.step_id)?;
@@ -915,6 +953,11 @@ struct Manager {
     stopping: HashSet<i64>,
     /// The last [`ActiveWorkflow::epoch`] given.
     epochs: u64,
+    /// The items of parallel steps that are ready and wait for a place, in
+    /// the order they became ready, all Workflows together.
+    queue: Vec<(i64, Unit)>,
+    /// Whether [`Manager::fill_places`] is running.
+    placing: bool,
 }
 
 impl Manager {
@@ -988,6 +1031,8 @@ impl Manager {
                     match self.stop(workflow_id, StopReason::User) {
                         Some(stopped) => {
                             self.stopping.insert(workflow_id);
+                            // The Workflow's places are free.
+                            self.fill_places();
                             let requests = self.requests.clone();
                             self.end_then(stopped, move || {
                                 // Sent before the answer: a Resume asked
@@ -1116,6 +1161,7 @@ impl Manager {
             eprintln!("warning: cannot record the stop of workflow {workflow_id}: {err:#}");
         }
         self.announce(workflow_id, active.project_id);
+        self.queue.retain(|(queued, _)| *queued != workflow_id);
         Some(Ended {
             processes,
             terminals: active.terminals.into_values().collect(),
@@ -1240,6 +1286,45 @@ impl Manager {
         }
     }
 
+    /// Starts the head of the queue of items of parallel steps for each
+    /// place that is free ([`ActiveWorkflow::places_taken`], all Workflows
+    /// together, against `max_parallel_items`). An entry whose item is no
+    /// longer ready (its Workflow stopped, say) is dropped. Starting an item
+    /// changes statuses, which asks for places again: the call that is
+    /// running does the work.
+    fn fill_places(&mut self) {
+        if self.placing {
+            return;
+        }
+        self.placing = true;
+        while !self.queue.is_empty() && self.places_taken() < self.config.max_parallel_items {
+            let (workflow_id, unit) = self.queue.remove(0);
+            if self.is_ready_item(workflow_id, &unit) {
+                self.start_unit(workflow_id, unit);
+            }
+        }
+        self.placing = false;
+    }
+
+    /// The places taken by the items of parallel steps, all Workflows
+    /// together.
+    fn places_taken(&self) -> usize {
+        self.active.values().map(ActiveWorkflow::places_taken).sum()
+    }
+
+    /// Whether the item `unit` is `pending` with its needs done.
+    fn is_ready_item(&self, workflow_id: i64, unit: &Unit) -> bool {
+        let Some(item_id) = &unit.item_id else {
+            return false;
+        };
+        self.active
+            .get(&workflow_id)
+            .and_then(|active| active.repeated.get(&unit.step_id))
+            .is_some_and(|repeated| {
+                execution::ready_items(&repeated.items, &repeated.statuses, true).contains(item_id)
+            })
+    }
+
     /// Starts the items of the repeated step `step_id` that are ready
     /// ([`execution::ready_items`]): the `pending` items whose needs are
     /// done, all of them for a parallel step, else
@@ -1258,6 +1343,17 @@ impl Manager {
             .index_of(step_id)
             .is_some_and(|index| active.steps[index].parallel);
         let ready = execution::ready_items(&repeated.items, &repeated.statuses, parallel);
+        if parallel {
+            // Items of parallel steps wait for a place, together with those
+            // of the other Workflows, first ready first served.
+            for item_id in ready {
+                let entry = (workflow_id, Unit::item(step_id, &item_id));
+                if !self.queue.contains(&entry) {
+                    self.queue.push(entry);
+                }
+            }
+            return self.fill_places();
+        }
         for item_id in ready {
             // An item that cannot start fails, which starts the items that
             // were left ready by itself: this one may have started already.
@@ -2473,17 +2569,11 @@ impl Manager {
             return ResumeOutcome::Resumed;
         }
         let active = &self.active[&workflow_id];
-        let between_items: Vec<String> = active
-            .repeated
-            .keys()
-            .filter(|step_id| {
-                active
-                    .index_of(step_id)
-                    .is_some_and(|index| active.statuses[index] == StepStatus::Running)
-            })
-            .cloned()
-            .collect();
-        for step_id in between_items {
+        // Every repeated step: a parallel one may have `pending` items that
+        // wait for a place while others wait for their gate. A step with
+        // nothing ready starts nothing.
+        let repeated: Vec<String> = active.repeated.keys().cloned().collect();
+        for step_id in repeated {
             self.start_next_item(workflow_id, &step_id);
         }
         self.start_ready_steps(workflow_id);
@@ -3013,6 +3103,8 @@ impl Manager {
         if over {
             self.active.remove(&workflow_id);
         }
+        // This change may have freed a place.
+        self.fill_places();
     }
 
     fn announce(&self, workflow_id: i64, project_id: i64) {
