@@ -5227,7 +5227,7 @@ async fn a_gated_repeated_step_asks_one_gate_per_item_and_the_next_item_waits_fo
     assert_eq!(item_statuses(&still, "implement"), ["waiting", "pending"]);
     assert_eq!(item_row(&still, "implement", "t2")["session"], Value::Null);
 
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     // t1 is done, t2 ran and now waits for its own gate.
@@ -5246,7 +5246,7 @@ async fn a_gated_repeated_step_asks_one_gate_per_item_and_the_next_item_waits_fo
     );
 
     // Approving the last item completes the step and starts what needs it.
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let detail = setup.finished(id).await;
 
@@ -5292,7 +5292,9 @@ async fn refusing_an_items_gate_resumes_its_session_with_the_comment_and_asks_ag
     let session = item_row(&first, "implement", "t1")["session"].clone();
     let session_id = session["session_id"].as_str().unwrap().to_string();
 
-    let (status, body) = setup.refuse(id, "implement", "make it shorter").await;
+    let (status, body) = setup
+        .refuse_item(id, "implement", "t1", "make it shorter")
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let second = setup
@@ -5325,7 +5327,7 @@ async fn refusing_an_items_gate_resumes_its_session_with_the_comment_and_asks_ag
     assert_eq!(item_row(&second, "implement", "t2")["session"], Value::Null);
 
     // Approving takes the reworked deliverable, not the refused one.
-    let (status, _) = setup.approve(id, "implement").await;
+    let (status, _) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     setup
         .wait_for(id, "the gate of t2", |detail| {
@@ -5333,7 +5335,7 @@ async fn refusing_an_items_gate_resumes_its_session_with_the_comment_and_asks_ag
             step["current_item"] == "t2" && step["waiting_for"] == "gate"
         })
         .await;
-    let (status, _) = setup.approve(id, "implement").await;
+    let (status, _) = setup.approve_item(id, "implement", "t2").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
@@ -5356,7 +5358,9 @@ async fn a_refused_item_whose_resume_fails_fails_the_step_and_leaves_the_next_it
         })
         .await;
 
-    let (status, body) = setup.refuse(id, "implement", "FAKE_EXIT_3 redo").await;
+    let (status, body) = setup
+        .refuse_item(id, "implement", "t1", "FAKE_EXIT_3 redo")
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let detail = setup.finished(id).await;
@@ -5367,51 +5371,292 @@ async fn a_refused_item_whose_resume_fails_fails_the_step_and_leaves_the_next_it
     assert_eq!(implement["failure"], "exit code 3");
     assert_eq!(item_statuses(&detail, "implement"), ["failed", "pending"]);
     assert_eq!(row(&detail, "review")["status"], "pending");
-    let (status, _) = setup.approve(id, "implement").await;
+    let (status, _) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
-async fn deciding_a_repeated_step_answers_409_unless_its_current_item_waits_for_a_gate_and_404_for_an_unknown_step()
- {
+async fn deciding_an_item_answers_409_unless_it_waits_for_a_gate_and_404_for_an_unknown_item() {
     let setup = Setup::faked().await;
     let block = items_block(&[("t1", &[], "do t1 FAKE_SLEEP")]);
     let id = setup.run_items_with(&block, "", "gate: true").await;
 
-    // Before the items are frozen the repeated step has no current item.
-    let (status, body) = setup.approve(id, "implement").await;
-    assert_eq!(status, StatusCode::CONFLICT, "approve, no items: {body}");
     // While the item runs.
     setup
         .wait_for(id, "t1 to run", |detail| {
-            row(detail, "implement")["current_item"] == "t1"
-                && row(detail, "implement")["status"] == "running"
+            row(detail, "implement")["items"][0]["status"] == "running"
         })
         .await;
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::CONFLICT, "approve, running: {body}");
-    let (status, body) = setup.refuse(id, "implement", "comment").await;
+    let (status, body) = setup.refuse_item(id, "implement", "t1", "comment").await;
     assert_eq!(status, StatusCode::CONFLICT, "refuse, running: {body}");
-    // An item is not a step: only the step is addressed.
+    // An item is not a step, and the Workflow must exist.
     let (status, body) = setup.approve(id, "t1").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, body) = setup.approve(id + 100, "implement").await;
+    let (status, body) = setup.approve_item(id + 100, "implement", "t1").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     setup
         .wait_for(id, "the gate of t1", |detail| {
-            row(detail, "implement")["waiting_for"] == "gate"
+            item_row(detail, "implement", "t1")["waiting_for"] == "gate"
         })
         .await;
-    let (status, _) = setup.approve(id, "implement").await;
+    let (status, _) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let detail = setup.finished(id).await;
     assert_eq!(detail["status"], "done", "{detail:#}");
     // Done: decided once.
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::CONFLICT, "approve, done: {body}");
-    let (status, body) = setup.refuse(id, "implement", "comment").await;
+    let (status, body) = setup.refuse_item(id, "implement", "t1", "comment").await;
     assert_eq!(status, StatusCode::CONFLICT, "refuse, done: {body}");
+}
+
+// --- Item routes (ticket #163, spec #138): actions addressed to an item.
+
+impl Setup {
+    /// `POST /api/workflows/{id}/steps/{step}/items/{item}/{action}`.
+    async fn item_action(
+        &self,
+        id: i64,
+        step: &str,
+        item: &str,
+        action: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/workflows/{id}/steps/{step}/items/{item}/{action}"),
+            body,
+        )
+        .await
+    }
+
+    async fn approve_item(&self, id: i64, step: &str, item: &str) -> (StatusCode, String) {
+        self.item_action(id, step, item, "approve", None).await
+    }
+
+    async fn refuse_item(
+        &self,
+        id: i64,
+        step: &str,
+        item: &str,
+        comment: &str,
+    ) -> (StatusCode, String) {
+        let body = Some(json!({ "comment": comment }));
+        self.item_action(id, step, item, "refuse", body).await
+    }
+
+    async fn done_item(&self, id: i64, step: &str, item: &str) -> (StatusCode, String) {
+        self.item_action(id, step, item, "done", None).await
+    }
+
+    async fn reopen_item(&self, id: i64, step: &str, item: &str) -> (StatusCode, String) {
+        self.item_action(id, step, item, "reopen", None).await
+    }
+
+    async fn takeover_item(&self, id: i64, step: &str, item: &str) -> (StatusCode, String) {
+        self.item_action(id, step, item, "takeover", None).await
+    }
+
+    async fn retry_item(&self, id: i64, step: &str, item: &str) -> (StatusCode, String) {
+        self.item_action(id, step, item, "retry", None).await
+    }
+}
+
+#[tokio::test]
+async fn the_item_routes_decide_by_the_items_own_state_and_answer_404_for_what_does_not_exist() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup
+        .run_items_with(&block, "gate: true", "gate: true")
+        .await;
+    setup.waiting(id, "tickets").await;
+
+    // The items are not frozen yet: no item to address.
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "approve, not frozen: {body}");
+    let (status, body) = setup.retry_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "retry, not frozen: {body}");
+
+    let (status, body) = setup.approve(id, "tickets").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let first = setup
+        .wait_for(id, "the gate of t1", |detail| {
+            item_row(detail, "implement", "t1")["waiting_for"] == "gate"
+        })
+        .await;
+
+    // Each item row carries what its actions need: t1 waits for its gate,
+    // the others offer nothing.
+    let t1 = item_row(&first, "implement", "t1");
+    assert_eq!(t1["waiting_for"], "gate");
+    assert_eq!(t1["can_take_over"], true);
+    assert_eq!(t1["can_retry"], false);
+    assert_eq!(t1["terminal"], Value::Null);
+    let t2 = item_row(&first, "implement", "t2");
+    assert_eq!(t2["status"], "pending");
+    assert_eq!(t2["waiting_for"], Value::Null);
+    assert_eq!(t2["can_take_over"], false);
+    assert_eq!(t2["can_retry"], false);
+    assert_eq!(t2["terminal"], Value::Null);
+
+    // The item's own status decides, not which item is the step's current.
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "approve a pending item: {body}"
+    );
+    let (status, body) = setup.refuse_item(id, "implement", "t2", "comment").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "refuse a pending item: {body}"
+    );
+    let (status, body) = setup.done_item(id, "implement", "t1").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "done, waiting for a gate: {body}"
+    );
+    let (status, body) = setup.reopen_item(id, "implement", "t1").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "reopen, waiting for a gate: {body}"
+    );
+    let (status, body) = setup.retry_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "retry, not failed: {body}");
+    let (status, body) = setup.takeover_item(id, "implement", "t2").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "takeover a pending item: {body}"
+    );
+    let (status, body) = setup.refuse_item(id, "implement", "t1", "  ").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "blank comment: {body}");
+
+    // An unknown item, step or Workflow, and a step that does not repeat.
+    let (status, body) = setup.approve_item(id, "implement", "t9").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown item: {body}");
+    let (status, body) = setup.approve_item(id, "nope", "t1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown step: {body}");
+    let (status, body) = setup.approve_item(id, "tickets", "t1").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a step with no items: {body}"
+    );
+    let (status, body) = setup.approve_item(id + 100, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown workflow: {body}");
+    let (status, body) = setup.item_action(id, "implement", "t1", "nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown action: {body}");
+
+    // Approving t1 by its route: t1 is done, t2 asks its own gate.
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let second = setup
+        .wait_for(id, "the gate of t2", |detail| {
+            item_row(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(item_statuses(&second, "implement"), ["done", "waiting"]);
+    let t1 = item_row(&second, "implement", "t1");
+    assert_eq!(t1["waiting_for"], Value::Null);
+    assert_eq!(t1["can_take_over"], false);
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "approve a done item: {body}");
+
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
+async fn the_item_routes_take_over_and_reopen_the_item_they_name_not_the_steps_current_one() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], "do t2 FAKE_EXIT_LATE"),
+        ("t3", &[], "do t3"),
+    ]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                "omp",
+                "do implement",
+                "for_each: tickets\npermissions: edits",
+            ),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(
+        item_statuses(&failed, "implement"),
+        ["done", "failed", "pending"]
+    );
+
+    // t2 failed with a session: it offers Take over and Retry; the done and
+    // pending items offer nothing.
+    let t2 = item_row(&failed, "implement", "t2");
+    assert_eq!(t2["waiting_for"], Value::Null);
+    assert_eq!(t2["can_take_over"], true);
+    assert_eq!(t2["can_retry"], true);
+    assert_eq!(t2["terminal"], Value::Null);
+    for item in ["t1", "t3"] {
+        let row = item_row(&failed, "implement", item);
+        assert_eq!(row["can_take_over"], false, "{item}");
+        assert_eq!(row["can_retry"], false, "{item}");
+    }
+    let (status, body) = setup.takeover_item(id, "implement", "t3").await;
+    assert_eq!(status, StatusCode::CONFLICT, "takeover t3: {body}");
+    let (status, body) = setup.retry_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "retry t1: {body}");
+
+    let (status, body) = setup.takeover_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    let detail = setup
+        .wait_for(id, "t2's Terminal to run", |detail| {
+            item_row(detail, "implement", "t2")["terminal"]["id"] == terminal.as_str()
+        })
+        .await;
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["status"], "waiting");
+    assert_eq!(t2["waiting_for"], "user");
+    assert_eq!(t2["can_take_over"], false);
+    assert_eq!(t2["can_retry"], false);
+    assert_eq!(t2["terminal"]["state"], "running");
+    assert_eq!(
+        item_row(&detail, "implement", "t1")["terminal"],
+        Value::Null
+    );
+
+    // Reopen answers the Terminal that still runs; t1 is done, nothing to reopen.
+    let (status, body) = setup.reopen_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["terminal_id"], terminal.as_str());
+    let (status, body) = setup.reopen_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "reopen t1: {body}");
+    let (status, body) = setup.done_item(id, "implement", "t3").await;
+    assert_eq!(status, StatusCode::CONFLICT, "done t3: {body}");
+
+    // Step done on t2 ends it; t3 then runs on its own.
+    setup.type_line(&terminal, "reply_marked the finished t2");
+    setup.session_file_holds("the finished t2").await;
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
 }
 
 #[tokio::test]
@@ -5515,11 +5760,11 @@ impl Setup {
     }
 
     /// Types `text` as a Reply into Terminal `terminal_id`, waits until the
-    /// Source wrote it and ends the step's current item with "Step done".
-    async fn say_and_end(&self, id: i64, terminal_id: &str, text: &str) {
+    /// Source wrote it and ends item `item` of `implement` with "Step done".
+    async fn say_and_end(&self, id: i64, item: &str, terminal_id: &str, text: &str) {
         self.type_line(terminal_id, &format!("reply_marked {text}"));
         self.session_file_holds(text).await;
-        let (status, body) = self.done(id, "implement").await;
+        let (status, body) = self.done_item(id, "implement", item).await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
@@ -5609,7 +5854,7 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
         // Step done ends the item: its last Marked reply is its deliverable, its
         // Terminal is closed, the next item's one opens.
         setup
-            .say_and_end(id, &first_terminal, "the work of t1")
+            .say_and_end(id, "t1", &first_terminal, "the work of t1")
             .await;
         let second = setup.waiting_on_item(id, "t2").await;
 
@@ -5653,7 +5898,7 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
 
         // Ending the last item ends the step, which starts what needs it.
         setup
-            .say_and_end(id, &second_terminal, "the work of t2")
+            .say_and_end(id, "t2", &second_terminal, "the work of t2")
             .await;
         let detail = setup.finished(id).await;
 
@@ -5824,7 +6069,7 @@ async fn reopen_terminal_resumes_the_session_of_the_current_item_and_step_done_t
         let exited = setup.exit_source(id, "implement", source).await;
         let session = session_id(&setup.detail(id).await, "implement");
 
-        let (status, body) = setup.reopen(id, "implement").await;
+        let (status, body) = setup.reopen_item(id, "implement", "t1").await;
 
         assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
         let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
@@ -5857,12 +6102,14 @@ async fn reopen_terminal_resumes_the_session_of_the_current_item_and_step_done_t
             "{source}"
         );
         // A second reopen starts nothing.
-        let (status, body) = setup.reopen(id, "implement").await;
+        let (status, body) = setup.reopen_item(id, "implement", "t1").await;
         assert_eq!(status, StatusCode::OK, "{source}: {body}");
         assert_eq!(json_of(&body)["terminal_id"], reopened.as_str(), "{source}");
 
         // The reopened item is ended like any: the next item's Terminal opens.
-        setup.say_and_end(id, &reopened, "the work of t1").await;
+        setup
+            .say_and_end(id, "t1", &reopened, "the work of t1")
+            .await;
         let detail = setup.waiting_on_item(id, "t2").await;
         assert_eq!(
             item_statuses(&detail, "implement"),
@@ -5877,7 +6124,7 @@ async fn reopen_terminal_resumes_the_session_of_the_current_item_and_step_done_t
                 row(detail, "implement")["terminal"]["state"] == "exited"
             })
             .await;
-        let (status, body) = setup.reopen(id, "implement").await;
+        let (status, body) = setup.reopen_item(id, "implement", "t2").await;
         assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
         let again = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
         let detail = setup.running_in(id, "implement", &again).await;
@@ -5930,7 +6177,7 @@ async fn takeover_of_a_failed_item_resumes_its_session_and_step_done_lets_the_re
         assert_eq!(implement["can_take_over"], true, "{source}");
         let session = session_id(&failed, "implement");
 
-        let (status, body) = setup.takeover(id, "implement").await;
+        let (status, body) = setup.takeover_item(id, "implement", "t2").await;
 
         assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
         let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
@@ -5975,13 +6222,15 @@ async fn takeover_of_a_failed_item_resumes_its_session_and_step_done_lets_the_re
             "{source}"
         );
         // Taken over once; the item awaits the user's words, not a gate.
-        let (status, _) = setup.takeover(id, "implement").await;
+        let (status, _) = setup.takeover_item(id, "implement", "t2").await;
         assert_eq!(status, StatusCode::CONFLICT, "{source}");
-        let (status, _) = setup.approve(id, "implement").await;
+        let (status, _) = setup.approve_item(id, "implement", "t2").await;
         assert_eq!(status, StatusCode::CONFLICT, "{source}");
 
         // Step done ends t2; t3 then runs on its own, and the step is done.
-        setup.say_and_end(id, &terminal, "the finished t2").await;
+        setup
+            .say_and_end(id, "t2", &terminal, "the finished t2")
+            .await;
         let detail = setup.finished(id).await;
 
         assert_eq!(detail["status"], "done", "{source}: {detail:#}");
@@ -6056,7 +6305,7 @@ async fn after_a_clear_the_item_follows_the_new_session_and_step_done_reads_that
         );
         setup.replies(source, &second, 1).await;
 
-        let (status, body) = setup.done(id, "implement").await;
+        let (status, body) = setup.done_item(id, "implement", "t1").await;
 
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
         let detail = setup.finished(id).await;
@@ -6097,7 +6346,9 @@ async fn resuming_the_current_session_of_an_item_waiting_for_the_user_answers_40
         assert!(!setup.is_launched(source, &session).await, "{source}");
 
         // Once the item is ended, its session resumes as a Launched session.
-        setup.say_and_end(id, &terminal, "the work of t1").await;
+        setup
+            .say_and_end(id, "t1", &terminal, "the work of t1")
+            .await;
         setup.waiting_on_item(id, "t2").await;
         let (status, body) = setup.resume_session(source, &session).await;
         assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
@@ -6445,7 +6696,7 @@ async fn retry_of_a_failed_item_runs_it_again_in_a_new_session_keeps_the_done_it
         .to_string();
     std::fs::write(&release, "").unwrap();
 
-    let (status, body) = setup.retry(id, "implement").await;
+    let (status, body) = setup.retry_item(id, "implement", "t2").await;
 
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let detail = setup.finished(id).await;
@@ -7253,7 +7504,7 @@ async fn resume_of_a_gated_repeated_step_waits_for_the_items_gate_again_and_the_
     assert!(earlier_of(item).is_empty());
     assert_eq!(item["ended_at"], Value::Null);
 
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     setup
         .wait_for(id, "the gate of t2", |detail| {
@@ -7261,7 +7512,7 @@ async fn resume_of_a_gated_repeated_step_waits_for_the_items_gate_again_and_the_
             step["current_item"] == "t2" && step["waiting_for"] == "gate"
         })
         .await;
-    let (status, body) = setup.approve(id, "implement").await;
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let done = setup.finished(id).await;
     assert_eq!(done["status"], "done", "{done:#}");
@@ -7303,7 +7554,9 @@ async fn resume_of_an_interactive_item_reopens_its_terminal_linked_to_the_item()
             "{source}"
         );
         // Ended like any item, it lets the next one open.
-        setup.say_and_end(id, &terminal, "the work of t1").await;
+        setup
+            .say_and_end(id, "t1", &terminal, "the work of t1")
+            .await;
         let next = setup.waiting_on_item(id, "t2").await;
         assert_eq!(
             item_statuses(&next, "implement"),
@@ -8213,7 +8466,7 @@ async fn an_interactive_items_terminal_opens_on_a_prompt_that_holds_the_steps_te
             );
             let terminal = terminal_id(&detail, "implement");
             setup
-                .say_and_end(id, &terminal, &format!("the work of {item}"))
+                .say_and_end(id, item, &terminal, &format!("the work of {item}"))
                 .await;
         }
     }
