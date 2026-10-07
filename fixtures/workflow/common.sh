@@ -232,6 +232,17 @@ commit_if_asked() {
     fail "cannot commit $commit_file"
 }
 
+# dirty_if_asked: marker FAKE_DIRTY=<file>:<content> writes <content> (no
+# spaces) to <file> in the working directory and leaves it uncommitted (a
+# new file stays untracked, an existing one modified), as an item that did
+# not commit all its work: how a test makes a merge fail. It runs after
+# commit_if_asked, so an item may commit one file and leave another.
+dirty_if_asked() {
+  marker_value FAKE_DIRTY
+  [ -n "$marker_val" ] || return 0
+  printf '%s\n' "${marker_val#*:}" >"${marker_val%%:*}"
+}
+
 # record_pid: an interactive fake records its pid as a file named after it
 # in $FAKE_PIDS (as hang_if_asked does), so the tests look it up to see it
 # gone once its Terminal is closed.

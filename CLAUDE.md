@@ -377,13 +377,28 @@ milestones and their status: `docs/roadmap.md`.
   merge for a branch with no new commit), then removes the worktree and
   deletes the branch (a removal that fails is logged, the item stays
   `done`), then starts what needs the item: git runs on the manager thread,
-  so the git operations of a Workflow never overlap. A merge that fails
-  aborts the merge and fails the item with git's message. A Refuse resumes
+  so the git operations of a Workflow never overlap. vibetrace never
+  stashes, commits or forces anything for the user, so an item that cannot
+  be merged cleanly fails (ADR 0013, ticket #170): when its session ends
+  with uncommitted changes in its worktree (anything `git status
+  --porcelain` reports, untracked files not ignored included) it fails
+  before its gate with `uncommitted changes in the item's worktree: <files>`,
+  its deliverable kept, shown but not handed on; the worktree is checked
+  again when the item is done (an Approve included), then, for an item with
+  a commit to merge, the Workflow's directory is checked for tracked
+  uncommitted changes (`the workflow's directory has uncommitted changes:
+  <files>`). A merge that conflicts is aborted (`git merge --abort`) and
+  fails the item with `merge conflict: <files>`, the Workflow's directory
+  left as it was and the worktree kept; any other git error during the
+  merge (no identity, a hook, an untracked file the merge would overwrite)
+  aborts the merge and fails the item with git's message. A failed item
+  leaves its dependants `pending` and the independent items go on; an
+  Approve whose merge fails still answers `204`. A Refuse resumes
   the item's session in its worktree. Items of a step that is not parallel
   get no worktree and no instruction. An interactive parallel step still
-  runs its items one at a time in the Workflow's directory; the limit, the
-  merge failures' own messages, Take over, Retry, Stop and Resume of a
-  worktree come in later tickets of spec #138. The directories the Run
+  runs its items one at a time in the Workflow's directory; the limit,
+  Take over, Retry, Stop and Resume of a worktree come in later tickets of
+  spec #138. The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include
   anything under the worktree root.
   A launch, a Retry and a Resume of a Workflow whose template has a
