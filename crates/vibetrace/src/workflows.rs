@@ -84,7 +84,6 @@ use vibetrace_core::execution::{
     self, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
     StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus,
 };
-use vibetrace_core::model::{Session, TimelineEntry};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
@@ -2148,7 +2147,7 @@ impl Manager {
             .and_then(|conn| archive::read_session(&conn, adapter, session_id));
         match outcome {
             Ok(SessionReadOutcome::Found(session)) => {
-                execution::marked_reply_count(&replies(&session))
+                execution::marked_reply_count(&execution::main_replies(&session))
             }
             _ => 0,
         }
@@ -2840,7 +2839,7 @@ fn read_deliverable(
             .and_then(|conn| archive::read_session(&conn, adapter, session_id))
             .map_err(|err| ReadFailure::Archive(format!("cannot read the session: {err:#}")))?;
         if let SessionReadOutcome::Found(session) = outcome {
-            let replies = replies(&session);
+            let replies = execution::main_replies(&session);
             let marked = execution::marked_reply_count(&replies);
             return match execution::deliverable(&replies) {
                 Some(text) if marked > marked_before => Ok(Deliverable { text, marked }),
@@ -2869,22 +2868,6 @@ fn ask_writer<T>(
     answer
         .recv()
         .map_err(|_| anyhow!("the writer thread dropped the request"))?
-}
-
-/// The non-blank Replies of the session's main agent, in order: what the
-/// deliverable rule reads, for the engine and for the session detail.
-pub fn replies(session: &Session) -> Vec<String> {
-    let Some(agent) = session.main_agent() else {
-        return Vec::new();
-    };
-    agent
-        .timeline
-        .iter()
-        .filter_map(|entry| match entry {
-            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The name of a Workflow launched without one: `<template> <YYYY-MM-DD

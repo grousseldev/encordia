@@ -10,6 +10,7 @@
 
 use serde::Serialize;
 
+use crate::model::{Session, TimelineEntry};
 use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders};
 
 /// Where one step of a Workflow stands.
@@ -451,6 +452,23 @@ pub fn deliverable(replies: &[String]) -> Option<String> {
         .iter()
         .rev()
         .find_map(|reply| marked_deliverable(reply))
+}
+
+/// The non-blank Replies of the session's main agent, in order: what
+/// [`deliverable`] and [`marked_reply_count`] read, for the engine and for
+/// the session detail. Subagents' Replies never count.
+pub fn main_replies(session: &Session) -> Vec<String> {
+    let Some(agent) = session.main_agent() else {
+        return Vec::new();
+    };
+    agent
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Reply { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many of the main agent's Replies are Marked replies: a deliverable
