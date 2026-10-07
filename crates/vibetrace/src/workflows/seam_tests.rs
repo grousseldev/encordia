@@ -5269,6 +5269,8 @@ async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step(
     for skill in ["to-tickets", "implement", "tdd", "code-review"] {
         setup.write_skill(skill);
     }
+    // `implement` is parallel: launching needs a real git repository.
+    setup.git_init();
 
     let (status, body) = setup
         .launch(json!({ "template": "feature-impl", "inputs": { "tickets": "123" } }))
@@ -5277,6 +5279,7 @@ async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step(
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let detail = setup.detail(json_of(&body)["id"].as_i64().unwrap()).await;
     assert_eq!(row(&detail, "implement")["step"]["for_each"], "tickets");
+    assert_eq!(row(&detail, "implement")["step"]["parallel"], true);
     assert_eq!(row(&detail, "implement")["items"], Value::Null);
 }
 
