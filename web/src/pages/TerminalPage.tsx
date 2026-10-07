@@ -4,8 +4,8 @@
 // the current session's page (where its Agent graph lives) and the previous
 // sessions, then the live "Usage" of the current session. A Terminal that
 // runs a Workflow step (spec #109) puts its step at the top of the panel:
-// the link back to the step, the session's last Reply in full (the
-// deliverable) and "Step done". A Terminal the API answers `404` for (a
+// the link back to the step, the session's deliverable in full (as the
+// server computes it) and "Step done". A Terminal the API answers `404` for (a
 // stale link after a restart of `serve` or a Close) shows "Terminal not
 // found".
 
@@ -21,7 +21,7 @@ import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
 import { completeStep } from '../lib/stepDone'
 import { sourceLabel, terminalStateLabel } from '../lib/terminal'
-import { useLastReply } from '../lib/useLastReply'
+import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
@@ -100,7 +100,7 @@ export function TerminalPage() {
  * the "Step done" request, so a plain Terminal never runs either. */
 function StepSection({ terminal, workflow }: { terminal: TerminalRow; workflow: SessionWorkflow }) {
   const navigate = useNavigate()
-  const preview = useLastReply(terminal.source, terminal.current_session)
+  const preview = useDeliverablePreview(terminal.source, terminal.current_session)
   const done = useMutation({
     mutationFn: () =>
       completeStep(

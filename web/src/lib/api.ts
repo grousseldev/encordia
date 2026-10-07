@@ -510,7 +510,7 @@ export interface StepRef {
 }
 
 /** `POST /api/workflows/{id}/steps/{step_id}/done`: `204` once the engine
- * took the session's last Reply as the step's deliverable. */
+ * took the session's last Marked reply as the step's deliverable. */
 export async function markStepDone({ workflowId, stepId }: StepRef): Promise<StepDoneResult> {
   const url = `/api/workflows/${workflowId}/steps/${encodeURIComponent(stepId)}/done`
   const response = await apiFetch(url, { method: 'POST' })
