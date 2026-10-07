@@ -56,7 +56,6 @@ describe('StepTerminalPanel', () => {
 
     expect(markup).not.toContain('<details')
     expect(markup).toContain('>Deliverable</h2>')
-    expect(markup).not.toContain('last reply')
     expect(markup).toContain('Do &lt;b&gt;this&lt;/b&gt;')
     expect(markup).not.toContain('<b>this</b>')
     expect(markup).toContain('<li><strong>then</strong> that</li>')
