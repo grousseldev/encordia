@@ -3064,7 +3064,7 @@ impl Setup {
 }
 
 #[tokio::test]
-async fn step_done_hands_the_last_reply_on_closes_the_terminal_and_the_workflow_goes_on() {
+async fn step_done_hands_the_last_marked_reply_on_closes_the_terminal_and_the_workflow_goes_on() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
         let id = setup
@@ -3113,7 +3113,7 @@ async fn step_done_hands_the_last_reply_on_closes_the_terminal_and_the_workflow_
 }
 
 #[tokio::test]
-async fn step_done_without_a_reply_answers_409_and_the_step_goes_on_waiting_then_ends_with_a_later_reply()
+async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiting_then_ends_with_a_later_marked_reply()
  {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
@@ -4376,7 +4376,7 @@ async fn an_autonomous_step_without_a_marked_reply_fails_with_no_deliverable_and
 }
 
 #[tokio::test]
-async fn takeover_of_a_gate_waiting_step_refuses_approve_and_step_done_approves_it_even_without_a_new_reply()
+async fn takeover_of_a_gate_waiting_step_refuses_approve_and_step_done_approves_it_even_without_a_new_marked_reply()
  {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
@@ -4407,8 +4407,9 @@ async fn takeover_of_a_gate_waiting_step_refuses_approve_and_step_done_approves_
         assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
         assert_eq!(row(&setup.detail(id).await, "last")["status"], "pending");
 
-        // Step done with no new Reply: the last one is the deliverable, and
-        // it is also the approval (no second one is needed).
+        // Step done with no new Marked reply: the last one, written before
+        // the Takeover, is the deliverable, and it is also the approval (no
+        // second one is needed).
         let (status, body) = setup.done(id, "draft").await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
         let detail = setup.finished(id).await;
@@ -5603,7 +5604,7 @@ async fn an_interactive_repeated_step_opens_one_terminal_per_item_and_step_done_
         assert_eq!(archived["launched"], false, "{source}");
         let pid = setup.hanging(1).await[0];
 
-        // Step done ends the item: its last Reply is its deliverable, its
+        // Step done ends the item: its last Marked reply is its deliverable, its
         // Terminal is closed, the next item's one opens.
         setup
             .say_and_end(id, &first_terminal, "the work of t1")
