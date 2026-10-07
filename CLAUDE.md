@@ -208,6 +208,16 @@ milestones and their status: `docs/roadmap.md`.
   `can_take_over`, `session`, `failure`, `taken_over_at` and `terminal` are
   those of its current item (`null`/`false` without one); `deliverable` is
   the concatenation once the step is `done`, else `null`.
+  Actions can name an item (ticket #163, spec #138): `POST
+  /api/workflows/{id}/steps/{step_id}/items/{item_id}/{approve|refuse|done|
+  reopen|takeover|retry}` answer the same codes and bodies as the step
+  routes, decided by that item's own status, takeover and session instead
+  of the step's current item; `404` for an unknown Workflow, step or item,
+  or a step whose items are not frozen yet. Each item row carries
+  `waiting_for`, `can_take_over` (`execution::can_take_over`), `can_retry`
+  (`execution::can_retry`) and `terminal` (`{id, state} | null`), computed
+  for the item, next to its `session`, `failure`, `taken_over_at` and
+  `earlier_sessions`. The step routes and `current_item` stay.
   `POST /api/workflows/{id}/steps/{step_id}/retry` runs a `failed` step
   again (an interactive one whose Terminal could not start included; for a
   repeated step, its failed item, the done items kept) in a new session

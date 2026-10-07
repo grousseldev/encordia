@@ -332,12 +332,14 @@ enum Request {
     Approve {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         reply: oneshot::Sender<GateOutcome>,
     },
     /// From the API: the user refuses it, with a comment for the session.
     Refuse {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         comment: String,
         reply: oneshot::Sender<GateOutcome>,
     },
@@ -359,6 +361,7 @@ enum Request {
     StepDone {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         reply: oneshot::Sender<DoneOutcome>,
     },
     /// From a helper thread: what reading the session of a step or item the
@@ -376,12 +379,14 @@ enum Request {
     Reopen {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         reply: oneshot::Sender<ReopenOutcome>,
     },
     /// From the API: the user takes over a failed or gate-waiting step.
     Takeover {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         reply: oneshot::Sender<TakeoverOutcome>,
     },
     /// From the API: the user retries a failed step or item. `indexed` is
@@ -389,6 +394,7 @@ enum Request {
     Retry {
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         indexed: Vec<Source>,
         reply: oneshot::Sender<RetryOutcome>,
     },
@@ -466,27 +472,36 @@ impl Workflows {
         answer.await.map_err(|_| manager_gone())?
     }
 
-    /// Approves the deliverable of the `waiting` step `step_id`: the step
-    /// is `done` and the steps that need it start.
-    pub async fn approve(&self, workflow_id: i64, step_id: &str) -> Result<GateOutcome> {
+    /// Approves the deliverable of the `waiting` step `step_id` (item
+    /// `item_id` of a repeated step, the current item without one): it is
+    /// `done` and what needs it starts.
+    pub async fn approve(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<GateOutcome> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Approve {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 reply,
             })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
 
-    /// Refuses the deliverable of the `waiting` step `step_id`: its session
-    /// is resumed with `comment`, the step is `running` again and gated
-    /// once more with the new deliverable.
+    /// Refuses the deliverable of the `waiting` step `step_id` (or its item
+    /// `item_id`, as for [`Workflows::approve`]): its session is resumed
+    /// with `comment`, it is `running` again and gated once more with the
+    /// new deliverable.
     pub async fn refuse(
         &self,
         workflow_id: i64,
         step_id: &str,
+        item_id: Option<&str>,
         comment: &str,
     ) -> Result<GateOutcome> {
         let (reply, answer) = oneshot::channel();
@@ -494,6 +509,7 @@ impl Workflows {
             .send(Request::Refuse {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 comment: comment.to_string(),
                 reply,
             })
@@ -524,66 +540,88 @@ impl Workflows {
         }
     }
 
-    /// Ends the interactive step `step_id`, `waiting` for the user ("Step
-    /// done"): reads the last Marked reply of its session, now, as its
-    /// deliverable. The step is `done`, the steps that need it start, then
-    /// its Terminal is closed. Returns once that is done, or why it was
-    /// not.
-    pub async fn step_done(&self, workflow_id: i64, step_id: &str) -> Result<DoneOutcome> {
+    /// Ends the interactive step `step_id` (or its item `item_id`, as for
+    /// [`Workflows::approve`]), `waiting` for the user ("Step done"): reads
+    /// the last Marked reply of its session, now, as its deliverable. It is
+    /// `done`, what needs it starts, then its Terminal is closed. Returns
+    /// once that is done, or why it was not.
+    pub async fn step_done(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<DoneOutcome> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::StepDone {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 reply,
             })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
 
-    /// Reopens the Terminal of the interactive step `step_id`, `waiting`
-    /// for the user: its session is resumed with the step's flags and no
-    /// prompt in a new Terminal, unless a Terminal still runs it (then
-    /// that one is the answer and nothing starts).
-    pub async fn reopen(&self, workflow_id: i64, step_id: &str) -> Result<ReopenOutcome> {
+    /// Reopens the Terminal of the interactive step `step_id` (or its item
+    /// `item_id`, as for [`Workflows::approve`]), `waiting` for the user:
+    /// its session is resumed with the step's flags and no prompt in a new
+    /// Terminal, unless a Terminal still runs it (then that one is the
+    /// answer and nothing starts).
+    pub async fn reopen(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<ReopenOutcome> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Reopen {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 reply,
             })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
 
-    /// Takes over the autonomous step `step_id`, `failed` with a session or
-    /// `waiting` for its gate: its session is resumed with the step's
-    /// flags and no prompt in a new Terminal, and the step is `waiting`
-    /// for the user. A Workflow the engine no longer holds is loaded back
-    /// from the Archive first.
-    pub async fn takeover(&self, workflow_id: i64, step_id: &str) -> Result<TakeoverOutcome> {
+    /// Takes over the autonomous step `step_id` (or its item `item_id`, as
+    /// for [`Workflows::approve`]), `failed` with a session or `waiting`
+    /// for its gate: its session is resumed with the step's flags and no
+    /// prompt in a new Terminal, and it is `waiting` for the user. A
+    /// Workflow the engine no longer holds is loaded back from the Archive
+    /// first.
+    pub async fn takeover(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<TakeoverOutcome> {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Takeover {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 reply,
             })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
 
-    /// Retries the `failed` step `step_id` (for a repeated step, its failed
-    /// item): its current session becomes an earlier one and it runs again
-    /// in a new session built from its prompt, never a resume. A Workflow
-    /// the engine no longer holds (failed) is loaded back from the Archive
-    /// first. `indexed` is what this `serve` indexes: a Source of the steps
-    /// that may start must be among them.
+    /// Retries the `failed` step `step_id` (or its item `item_id`, as for
+    /// [`Workflows::approve`]; a repeated step addressed without an item
+    /// retries its failed item): its current session becomes an earlier
+    /// one and it runs again in a new session built from its prompt, never
+    /// a resume. A Workflow the engine no longer holds (failed) is loaded
+    /// back from the Archive first. `indexed` is what this `serve`
+    /// indexes: a Source of the steps that may start must be among them.
     pub async fn retry(
         &self,
         workflow_id: i64,
         step_id: &str,
+        item_id: Option<&str>,
         indexed: Vec<Source>,
     ) -> Result<RetryOutcome> {
         let (reply, answer) = oneshot::channel();
@@ -591,6 +629,7 @@ impl Workflows {
             .send(Request::Retry {
                 workflow_id,
                 step_id: step_id.to_string(),
+                item_id: item_id.map(str::to_string),
                 indexed,
                 reply,
             })
@@ -765,6 +804,22 @@ impl ActiveWorkflow {
         Some(Unit::item(step_id, &repeated.items[position].id))
     }
 
+    /// The unit an action addresses: item `item_id` of repeated step
+    /// `step_id` when one is named (`None` for an item the step does not
+    /// have, or while its items are not frozen), else the step's
+    /// [`ActiveWorkflow::current_unit`].
+    fn addressed_unit(&self, step_id: &str, item_id: Option<&str>) -> Option<Unit> {
+        let Some(item_id) = item_id else {
+            return self.current_unit(step_id);
+        };
+        let repeated = self.repeated.get(step_id)?;
+        repeated
+            .items
+            .iter()
+            .find(|item| item.id == item_id)
+            .map(|item| Unit::item(step_id, &item.id))
+    }
+
     /// Whether another step repeats over step `step_id`: its deliverable
     /// must hold the items block.
     fn is_upstream(&self, step_id: &str) -> bool {
@@ -840,17 +895,24 @@ impl Manager {
                 Request::Approve {
                     workflow_id,
                     step_id,
+                    item_id,
                     reply,
                 } => {
-                    let _ = reply.send(self.approve(workflow_id, &step_id));
+                    let _ = reply.send(self.approve(workflow_id, &step_id, item_id.as_deref()));
                 }
                 Request::Refuse {
                     workflow_id,
                     step_id,
+                    item_id,
                     comment,
                     reply,
                 } => {
-                    let _ = reply.send(self.refuse(workflow_id, &step_id, &comment));
+                    let _ = reply.send(self.refuse(
+                        workflow_id,
+                        &step_id,
+                        item_id.as_deref(),
+                        &comment,
+                    ));
                 }
                 Request::Stop { workflow_id, reply } => {
                     match self.stop(workflow_id, StopReason::User) {
@@ -891,8 +953,9 @@ impl Manager {
                 Request::StepDone {
                     workflow_id,
                     step_id,
+                    item_id,
                     reply,
-                } => self.step_done(workflow_id, step_id, reply),
+                } => self.step_done(workflow_id, step_id, item_id, reply),
                 Request::DoneRead {
                     workflow_id,
                     epoch,
@@ -910,24 +973,28 @@ impl Manager {
                 Request::Reopen {
                     workflow_id,
                     step_id,
+                    item_id,
                     reply,
                 } => {
-                    let _ = reply.send(self.reopen(workflow_id, &step_id));
+                    let _ = reply.send(self.reopen(workflow_id, &step_id, item_id.as_deref()));
                 }
                 Request::Takeover {
                     workflow_id,
                     step_id,
+                    item_id,
                     reply,
                 } => {
-                    let _ = reply.send(self.takeover(workflow_id, &step_id));
+                    let _ = reply.send(self.takeover(workflow_id, &step_id, item_id.as_deref()));
                 }
                 Request::Retry {
                     workflow_id,
                     step_id,
+                    item_id,
                     indexed,
                     reply,
                 } => {
-                    let _ = reply.send(self.retry(workflow_id, &step_id, &indexed));
+                    let _ =
+                        reply.send(self.retry(workflow_id, &step_id, item_id.as_deref(), &indexed));
                 }
                 Request::Resume {
                     workflow_id,
@@ -1062,10 +1129,17 @@ impl Manager {
             .is_some_and(|active| active.status_of(unit) == Some(StepStatus::Running))
     }
 
-    /// The step or item the actions on step `step_id` address: see
-    /// [`ActiveWorkflow::current_unit`].
-    fn current_unit(&self, workflow_id: i64, step_id: &str) -> Option<Unit> {
-        self.active.get(&workflow_id)?.current_unit(step_id)
+    /// The step or item the actions on step `step_id` (and item `item_id`,
+    /// when named) address: see [`ActiveWorkflow::addressed_unit`].
+    fn addressed_unit(
+        &self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Option<Unit> {
+        self.active
+            .get(&workflow_id)?
+            .addressed_unit(step_id, item_id)
     }
 
     /// Starts every step of the Workflow that can start now.
@@ -1515,8 +1589,8 @@ impl Manager {
 
     /// The user approved the deliverable of a waiting step (for a repeated
     /// step, of its current item): it is `done`, what needs it may start.
-    fn approve(&mut self, workflow_id: i64, step_id: &str) -> GateOutcome {
-        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+    fn approve(&mut self, workflow_id: i64, step_id: &str, item_id: Option<&str>) -> GateOutcome {
+        let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
             return GateOutcome::NotWaiting;
         };
         if !self.is_waiting_for_gate(workflow_id, &unit) {
@@ -1530,8 +1604,14 @@ impl Manager {
     /// The user refused the deliverable of a waiting step (or current item):
     /// its session is resumed with `comment` and it is `running` again; a
     /// resume that cannot start `failed` it.
-    fn refuse(&mut self, workflow_id: i64, step_id: &str, comment: &str) -> GateOutcome {
-        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+    fn refuse(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+        comment: &str,
+    ) -> GateOutcome {
+        let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
             return GateOutcome::NotWaiting;
         };
         if !self.is_waiting_for_gate(workflow_id, &unit) {
@@ -1572,9 +1652,10 @@ impl Manager {
         &mut self,
         workflow_id: i64,
         step_id: String,
+        item_id: Option<String>,
         reply: oneshot::Sender<DoneOutcome>,
     ) {
-        let Some(unit) = self.current_unit(workflow_id, &step_id) else {
+        let Some(unit) = self.addressed_unit(workflow_id, &step_id, item_id.as_deref()) else {
             let _ = reply.send(DoneOutcome::NotWaiting);
             return;
         };
@@ -1688,8 +1769,8 @@ impl Manager {
     /// Terminal, if any, is closed ([`Terminals::resume_blocking`]). A
     /// Terminal that still runs the session is the answer and nothing
     /// starts. It stays `waiting`; the new Terminal is announced.
-    fn reopen(&mut self, workflow_id: i64, step_id: &str) -> ReopenOutcome {
-        let Some(unit) = self.current_unit(workflow_id, step_id) else {
+    fn reopen(&mut self, workflow_id: i64, step_id: &str, item_id: Option<&str>) -> ReopenOutcome {
+        let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
             return ReopenOutcome::NotWaiting;
         };
         if !self.is_waiting_for_user(workflow_id, &unit) {
@@ -1759,7 +1840,12 @@ impl Manager {
     /// loaded back from the Archive ([`Manager::reload`]) and held while
     /// the Takeover succeeds; one that is refused or fails to open leaves
     /// nothing behind.
-    fn takeover(&mut self, workflow_id: i64, step_id: &str) -> TakeoverOutcome {
+    fn takeover(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> TakeoverOutcome {
         let reloaded = !self.active.contains_key(&workflow_id);
         if reloaded {
             match self.reload(workflow_id) {
@@ -1769,7 +1855,7 @@ impl Manager {
                 Err(outcome) => return outcome,
             }
         }
-        let outcome = self.take_over(workflow_id, step_id, reloaded);
+        let outcome = self.take_over(workflow_id, step_id, item_id, reloaded);
         if reloaded && !matches!(outcome, TakeoverOutcome::Opened(_)) {
             self.active.remove(&workflow_id);
         }
@@ -1779,7 +1865,13 @@ impl Manager {
     /// The user retries a step. A Workflow the manager does not hold (a
     /// failed one) is loaded back from the Archive and held while the
     /// Retry starts; one that is refused leaves nothing behind.
-    fn retry(&mut self, workflow_id: i64, step_id: &str, indexed: &[Source]) -> RetryOutcome {
+    fn retry(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+        indexed: &[Source],
+    ) -> RetryOutcome {
         let held = self.active.contains_key(&workflow_id);
         if !held {
             match self.load_for_retry(workflow_id) {
@@ -1789,7 +1881,7 @@ impl Manager {
                 Err(outcome) => return outcome,
             }
         }
-        let outcome = self.retry_held(workflow_id, step_id, indexed);
+        let outcome = self.retry_held(workflow_id, step_id, item_id, indexed);
         if !held && !matches!(outcome, RetryOutcome::Started) {
             self.active.remove(&workflow_id);
         }
@@ -1827,18 +1919,26 @@ impl Manager {
     /// session becomes an earlier one, the failure and end date are
     /// cleared), whether it runs, waits in its Terminal or fails again at
     /// once.
-    fn retry_held(&mut self, workflow_id: i64, step_id: &str, indexed: &[Source]) -> RetryOutcome {
+    fn retry_held(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+        indexed: &[Source],
+    ) -> RetryOutcome {
         let active = &self.active[&workflow_id];
         let Some(index) = active.index_of(step_id) else {
             return RetryOutcome::Refused("unknown step".to_string());
         };
-        let status = active.statuses[index];
+        let Some(unit) = active.addressed_unit(step_id, item_id) else {
+            return RetryOutcome::Refused(retry_refusal_message(RetryRefusal::Status(
+                active.statuses[index],
+            )));
+        };
+        let status = active.status_of(&unit).expect("a known unit");
         if let Some(refusal) = execution::retry_refusal(status, None) {
             return RetryOutcome::Refused(retry_refusal_message(refusal));
         }
-        let Some(unit) = active.current_unit(step_id) else {
-            return RetryOutcome::Refused(retry_refusal_message(RetryRefusal::Status(status)));
-        };
         if !active.cwd.is_dir() {
             return RetryOutcome::CannotStart(format!(
                 "directory {} does not exist",
@@ -2274,12 +2374,18 @@ impl Manager {
     /// no Terminal running it. Then the session is resumed in a Terminal
     /// and, once it is open, the step or item is recorded `waiting` for the
     /// user.
-    fn take_over(&mut self, workflow_id: i64, step_id: &str, reloaded: bool) -> TakeoverOutcome {
+    fn take_over(
+        &mut self,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+        reloaded: bool,
+    ) -> TakeoverOutcome {
         let active = &self.active[&workflow_id];
         let Some(index) = active.index_of(step_id) else {
             return TakeoverOutcome::Refused("unknown step".to_string());
         };
-        let Some(unit) = active.current_unit(step_id) else {
+        let Some(unit) = active.addressed_unit(step_id, item_id) else {
             return TakeoverOutcome::Refused(refusal_message(TakeoverRefusal::Status(
                 active.statuses[index],
             )));

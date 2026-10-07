@@ -147,6 +147,30 @@ pub fn router(state: AppState) -> Router {
             "/api/workflows/{workflow_id}/steps/{step_id}/retry",
             post(retry_step),
         )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/approve",
+            post(approve_item),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/refuse",
+            post(refuse_item),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/done",
+            post(done_item),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/reopen",
+            post(reopen_item),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/takeover",
+            post(takeover_item),
+        )
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/retry",
+            post(retry_item),
+        )
         .route("/api/workflows/{workflow_id}/resume", post(resume_workflow))
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
@@ -1378,7 +1402,12 @@ struct WorkflowStepRow {
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
-/// One item of a repeated step, in a [`WorkflowStepRow`].
+/// One item of a repeated step, in a [`WorkflowStepRow`]. It carries what
+/// its own actions need (ticket #163), computed with the pure rules of
+/// [`execution`] applied to the item: `waiting_for` is `null` unless the
+/// item is `waiting`, `can_take_over` and `can_retry` are
+/// [`execution::can_take_over`] and [`execution::can_retry`], and
+/// `terminal` is the item's Terminal, `null` until the engine opens one.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowItemRow {
@@ -1386,12 +1415,16 @@ struct WorkflowItemRow {
     needs: Vec<String>,
     prompt: String,
     status: StepStatus,
+    waiting_for: Option<WaitingFor>,
+    can_take_over: bool,
+    can_retry: bool,
     session: Option<WorkflowSession>,
     deliverable: Option<String>,
     failure: Option<String>,
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
     taken_over_at: Option<DateTime<Utc>>,
+    terminal: Option<WorkflowStepTerminal>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
@@ -1543,8 +1576,14 @@ fn earlier_sessions_json(
 }
 
 /// The items of a repeated step in run order ([`execution::item_order`]);
-/// `None` until they are frozen.
-fn items_json(row: &archive::StoredWorkflowStep) -> Option<Vec<WorkflowItemRow>> {
+/// `None` until they are frozen. `terminals` are the step Terminals open
+/// now.
+fn items_json(
+    stored: &archive::StoredWorkflow,
+    step: &Step,
+    row: &archive::StoredWorkflowStep,
+    terminals: &[terminal::TerminalInfo],
+) -> Option<Vec<WorkflowItemRow>> {
     if row.items.is_empty() {
         return None;
     }
@@ -1560,21 +1599,34 @@ fn items_json(row: &archive::StoredWorkflowStep) -> Option<Vec<WorkflowItemRow>>
     let rows = execution::item_order(&items)
         .iter()
         .filter_map(|id| row.items.iter().find(|item| &item.item_id == id))
-        .map(|item| WorkflowItemRow {
-            id: item.item_id.clone(),
-            needs: item.needs.clone(),
-            prompt: item.prompt.clone(),
-            status: item.status,
-            session: item
-                .session_id
-                .clone()
-                .map(|session_id| workflow_session(&row.source, session_id)),
-            deliverable: item.deliverable.clone(),
-            failure: item.failure.clone(),
-            started_at: item.started_at,
-            ended_at: item.ended_at,
-            taken_over_at: item.taken_over_at,
-            earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
+        .map(|item| {
+            let taken_over = item.taken_over_at.is_some();
+            WorkflowItemRow {
+                id: item.item_id.clone(),
+                needs: item.needs.clone(),
+                prompt: item.prompt.clone(),
+                status: item.status,
+                waiting_for: execution::waiting_for(step, item.status, taken_over),
+                can_take_over: execution::can_take_over(
+                    step,
+                    item.status,
+                    taken_over,
+                    item.session_id.is_some(),
+                    stored.stop_reason,
+                ),
+                can_retry: execution::can_retry(item.status, stored.stop_reason),
+                session: item
+                    .session_id
+                    .clone()
+                    .map(|session_id| workflow_session(&row.source, session_id)),
+                deliverable: item.deliverable.clone(),
+                failure: item.failure.clone(),
+                started_at: item.started_at,
+                ended_at: item.ended_at,
+                taken_over_at: item.taken_over_at,
+                terminal: step_terminal(terminals, stored.id, &step.id, Some(&item.item_id)),
+                earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
+            }
         })
         .collect();
     Some(rows)
@@ -1626,7 +1678,7 @@ fn workflow_detail_json(
                     failure: acting.as_ref().and_then(|unit| unit.failure.clone()),
                     taken_over_at: acting.as_ref().and_then(|unit| unit.taken_over_at),
                     current_item: acting.and_then(|unit| unit.item_id),
-                    items: items_json(&row),
+                    items: items_json(stored, &step, &row, terminals),
                     earlier_sessions: earlier_sessions_json(&row.source, &row.earlier_sessions),
                     step,
                     status: row.status,
@@ -1886,7 +1938,18 @@ async fn approve_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    decide_gate(&state, &workflow_segment, &step_id, None).await
+    decide_gate(&state, &workflow_segment, &step_id, None, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/approve`:
+/// as [`approve_step`] for the item's own gate, decided by the item's
+/// status; `404` also for an unknown item or a step whose items are not
+/// frozen.
+async fn approve_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    decide_gate(&state, &workflow_segment, &step_id, Some(&item_id), None).await
 }
 
 /// `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse`
@@ -1900,24 +1963,47 @@ async fn refuse_step(
     Json(body): Json<RefuseStepBody>,
 ) -> Response {
     let comment = body.comment.trim();
-    decide_gate(&state, &workflow_segment, &step_id, Some(comment)).await
+    decide_gate(&state, &workflow_segment, &step_id, None, Some(comment)).await
 }
 
-/// What the Archive says of the step a step route targets.
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/refuse`
+/// `{"comment"}`: as [`refuse_step`] for the item's own gate.
+async fn refuse_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+    Json(body): Json<RefuseStepBody>,
+) -> Response {
+    let comment = body.comment.trim();
+    decide_gate(
+        &state,
+        &workflow_segment,
+        &step_id,
+        Some(&item_id),
+        Some(comment),
+    )
+    .await
+}
+
+/// What the Archive says of the step or item a route targets.
 enum StepTarget {
     UnknownWorkflow,
     UnknownStep,
-    /// The step exists; what it waits for (`None` unless `waiting`).
-    Step(Option<WaitingFor>),
+    UnknownItem,
+    /// The step or item exists; what it waits for (`None` unless `waiting`).
+    Unit(Option<WaitingFor>),
 }
 
-/// What every route on one step starts with: `404` for a Workflow or step
-/// the Archive does not know. `Ok` is the Workflow's id and what the step
-/// waits for, `Err` the response to send (boxed, as clippy asks).
-async fn find_step(
+/// What every route on one step or item starts with: `404` for a
+/// Workflow, step or item the Archive does not know (an item of a step
+/// that does not repeat, or whose items are not frozen yet, is unknown).
+/// `Ok` is the Workflow's id and what the step or item waits for (a
+/// repeated step addressed without an item: what its current item waits
+/// for), `Err` the response to send (boxed, as clippy asks).
+async fn find_unit(
     state: &AppState,
     workflow_segment: &str,
     step_id: &str,
+    item_id: Option<&str>,
 ) -> Result<(i64, Option<WaitingFor>), Box<Response>> {
     let unknown =
         |message: &'static str| Box::new((StatusCode::NOT_FOUND, message).into_response());
@@ -1926,25 +2012,35 @@ async fn find_step(
     };
     let db_path = Arc::clone(&state.db_path);
     let wanted = step_id.to_string();
+    let wanted_item = item_id.map(str::to_string);
     let target = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let Some(stored) = archive::read_workflow(&conn, id)? else {
             return Ok(StepTarget::UnknownWorkflow);
         };
         let view = workflows::view(&stored)?;
-        Ok(
-            match view.steps.iter().find(|(step, _)| step.id == wanted) {
-                None => StepTarget::UnknownStep,
-                Some((step, row)) => StepTarget::Step(acting_unit(row).and_then(|unit| {
-                    execution::waiting_for(step, unit.status, unit.taken_over_at.is_some())
-                })),
+        let Some((step, row)) = view.steps.iter().find(|(step, _)| step.id == wanted) else {
+            return Ok(StepTarget::UnknownStep);
+        };
+        Ok(match wanted_item {
+            None => StepTarget::Unit(acting_unit(row).and_then(|unit| {
+                execution::waiting_for(step, unit.status, unit.taken_over_at.is_some())
+            })),
+            Some(item_id) => match row.items.iter().find(|item| item.item_id == item_id) {
+                None => StepTarget::UnknownItem,
+                Some(item) => StepTarget::Unit(execution::waiting_for(
+                    step,
+                    item.status,
+                    item.taken_over_at.is_some(),
+                )),
             },
-        )
+        })
     })
     .await;
     match target {
-        Ok(StepTarget::Step(waiting_for)) => Ok((id, waiting_for)),
+        Ok(StepTarget::Unit(waiting_for)) => Ok((id, waiting_for)),
         Ok(StepTarget::UnknownStep) => Err(unknown("unknown step")),
+        Ok(StepTarget::UnknownItem) => Err(unknown("unknown item")),
         Ok(StepTarget::UnknownWorkflow) => Err(unknown("unknown workflow")),
         Err(response) => Err(response),
     }
@@ -1964,11 +2060,31 @@ async fn done_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match find_step(&state, &workflow_segment, &step_id).await {
+    end_unit(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/done`:
+/// as [`done_step`] for the item: its own session's last Marked reply is
+/// its deliverable; the answers are decided by the item's state.
+async fn done_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    end_unit(&state, &workflow_segment, &step_id, Some(&item_id)).await
+}
+
+/// What both "Step done" routes share.
+async fn end_unit(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    item_id: Option<&str>,
+) -> Response {
+    let id = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
-    match state.workflows.step_done(id, &step_id).await {
+    match state.workflows.step_done(id, step_id, item_id).await {
         Ok(workflows::DoneOutcome::Done) => StatusCode::NO_CONTENT.into_response(),
         Ok(workflows::DoneOutcome::NotWaiting) => {
             (StatusCode::CONFLICT, "the step is not waiting for the user").into_response()
@@ -2001,13 +2117,32 @@ async fn reopen_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match find_step(&state, &workflow_segment, &step_id).await {
+    reopen_unit(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/reopen`:
+/// as [`reopen_step`] for the item, whose Terminal it reopens.
+async fn reopen_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    reopen_unit(&state, &workflow_segment, &step_id, Some(&item_id)).await
+}
+
+/// What both "Reopen terminal" routes share.
+async fn reopen_unit(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    item_id: Option<&str>,
+) -> Response {
+    let id = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
     let opened =
         |status, terminal_id| (status, Json(LaunchedTerminal { terminal_id })).into_response();
-    match state.workflows.reopen(id, &step_id).await {
+    match state.workflows.reopen(id, step_id, item_id).await {
         Ok(workflows::ReopenOutcome::Opened(terminal_id)) => {
             opened(StatusCode::CREATED, terminal_id)
         }
@@ -2045,11 +2180,31 @@ async fn takeover_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match find_step(&state, &workflow_segment, &step_id).await {
+    takeover_unit(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/takeover`:
+/// as [`takeover_step`] for the item, decided by the item's status,
+/// takeover and session.
+async fn takeover_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    takeover_unit(&state, &workflow_segment, &step_id, Some(&item_id)).await
+}
+
+/// What both "Take over" routes share.
+async fn takeover_unit(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    item_id: Option<&str>,
+) -> Response {
+    let id = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
-    match state.workflows.takeover(id, &step_id).await {
+    match state.workflows.takeover(id, step_id, item_id).await {
         Ok(workflows::TakeoverOutcome::Opened(terminal_id)) => {
             (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
         }
@@ -2081,13 +2236,32 @@ async fn retry_step(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match find_step(&state, &workflow_segment, &step_id).await {
+    retry_unit(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `POST /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/retry`:
+/// as [`retry_step`] for the item, decided by the item's status.
+async fn retry_item(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    retry_unit(&state, &workflow_segment, &step_id, Some(&item_id)).await
+}
+
+/// What both "Retry" routes share.
+async fn retry_unit(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    item_id: Option<&str>,
+) -> Response {
+    let id = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
     match state
         .workflows
-        .retry(id, &step_id, state.sources.to_vec())
+        .retry(id, step_id, item_id, state.sources.to_vec())
         .await
     {
         Ok(workflows::RetryOutcome::Started) => StatusCode::NO_CONTENT.into_response(),
@@ -2102,18 +2276,19 @@ async fn retry_step(
     }
 }
 
-/// What both gate routes share: `404` for a Workflow or step the Archive
-/// does not know, `400` for a blank refusal comment (`refusal` is
-/// `Some(comment)`), `409` for a step that waits for the user (Approve and
-/// Refuse apply to a gate only), then the engine decides: `204`, or `409`
-/// when the step is not `waiting`.
+/// What the gate routes of a step and of an item share: `404` for a
+/// Workflow, step or item the Archive does not know, `400` for a blank
+/// refusal comment (`refusal` is `Some(comment)`), `409` for a step or
+/// item that waits for the user (Approve and Refuse apply to a gate only),
+/// then the engine decides: `204`, or `409` when it is not `waiting`.
 async fn decide_gate(
     state: &AppState,
     workflow_segment: &str,
     step_id: &str,
+    item_id: Option<&str>,
     refusal: Option<&str>,
 ) -> Response {
-    let (id, waiting_for) = match find_step(state, workflow_segment, step_id).await {
+    let (id, waiting_for) = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
@@ -2128,8 +2303,8 @@ async fn decide_gate(
             .into_response();
     }
     let outcome = match refusal {
-        Some(comment) => state.workflows.refuse(id, step_id, comment).await,
-        None => state.workflows.approve(id, step_id).await,
+        Some(comment) => state.workflows.refuse(id, step_id, item_id, comment).await,
+        None => state.workflows.approve(id, step_id, item_id).await,
     };
     match outcome {
         Ok(workflows::GateOutcome::Decided) => StatusCode::NO_CONTENT.into_response(),
