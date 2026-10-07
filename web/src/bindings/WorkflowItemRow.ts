@@ -12,5 +12,8 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * item is `waiting`, `can_take_over` and `can_retry` are
  * [`execution::can_take_over`] and [`execution::can_retry`], and
  * `terminal` is the item's Terminal, `null` until the engine opens one.
+ * `worktree` (absolute path) and `branch` say where an item of a parallel
+ * step works (ticket #169): both `null` for an item of a step that is not
+ * parallel and until the item starts.
  */
-export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, earlier_sessions: Array<WorkflowEarlierSession>, };
+export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };

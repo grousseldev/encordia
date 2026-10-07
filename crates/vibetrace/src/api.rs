@@ -1433,6 +1433,9 @@ struct WorkflowStepRow {
 /// item is `waiting`, `can_take_over` and `can_retry` are
 /// [`execution::can_take_over`] and [`execution::can_retry`], and
 /// `terminal` is the item's Terminal, `null` until the engine opens one.
+/// `worktree` (absolute path) and `branch` say where an item of a parallel
+/// step works (ticket #169): both `null` for an item of a step that is not
+/// parallel and until the item starts.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowItemRow {
@@ -1450,6 +1453,8 @@ struct WorkflowItemRow {
     ended_at: Option<DateTime<Utc>>,
     taken_over_at: Option<DateTime<Utc>>,
     terminal: Option<WorkflowStepTerminal>,
+    worktree: Option<String>,
+    branch: Option<String>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
@@ -1616,6 +1621,11 @@ fn items_json(
                 ended_at: item.ended_at,
                 taken_over_at: item.taken_over_at,
                 terminal: step_terminal(terminals, stored.id, &step.id, Some(&item.item_id)),
+                worktree: item.worktree.as_ref().map(|worktree| worktree.path.clone()),
+                branch: item
+                    .worktree
+                    .as_ref()
+                    .map(|worktree| worktree.branch.clone()),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
         })
