@@ -1,7 +1,7 @@
 //! The items block of a deliverable (ADR 0010): `check_items` on values.
 
 use vibetrace_core::workflow::{
-    ID_RULE, ITEMS_FORMAT_INSTRUCTION, Item, TemplateError, check_items,
+    ID_RULE, ITEMS_FORMAT_INSTRUCTION, Item, TemplateError, check_items, worktree_instruction,
 };
 
 /// A deliverable holding one `items` block with `content` (the text after
@@ -62,6 +62,13 @@ fn the_format_instruction_states_the_id_rule_the_checker_applies() {
 #[test]
 fn the_format_instruction_is_fixed() {
     insta::assert_snapshot!(ITEMS_FORMAT_INSTRUCTION);
+}
+
+#[test]
+fn the_worktree_instruction_names_the_branch_and_is_fixed() {
+    let text = worktree_instruction("vibetrace/7/t101");
+    assert!(text.contains("`vibetrace/7/t101`"), "{text}");
+    insta::assert_snapshot!(text);
 }
 
 #[test]

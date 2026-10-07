@@ -63,6 +63,15 @@
 //! to go on, and when every item is
 //! done the step is `done` with the concatenation of their deliverables.
 //!
+//! The items of an autonomous parallel step (ADR 0013, spec #138) start all
+//! at once, each in an Item worktree of its own that the manager creates
+//! with the user's `git` ([`crate::git`]) on a branch of its own: the item's
+//! process runs there and its prompt says so. When the item is `done` the
+//! manager merges its branch into the Workflow's directory (`--no-ff`),
+//! removes the worktree and deletes the branch, then starts what needs the
+//! item. Git runs on the manager thread, so a Workflow's git operations
+//! never overlap.
+//!
 //! The status of a Workflow is never stored: [`view`] derives it with the
 //! pure rules of `vibetrace_core::execution`, which the manager also uses
 //! to know what to start and when a Workflow is over.
@@ -90,8 +99,8 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, ItemUpdate, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome,
-    StepUpdate, StoredWorkflow, StoredWorkflowStep,
+    self, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit,
+    SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::Git;
 use crate::project;
@@ -130,7 +139,8 @@ const MAX_FIRST_LINE: u64 = 64 * 1024;
 /// `PATH` at each launch) or by path, how long the engine waits for a
 /// session to show up in the Archive once its process exited, how
 /// long a stopped step's processes get to end on `SIGTERM` before `SIGKILL`,
-/// and the `git` a parallel step needs (the `PATH` it is looked up in).
+/// the `git` a parallel step needs (the `PATH` it is looked up in) and the
+/// directory item worktrees are created under (ADR 0013).
 #[derive(Debug, Clone)]
 pub struct WorkflowConfig {
     pub claude_program: String,
@@ -138,17 +148,22 @@ pub struct WorkflowConfig {
     pub index_delay: Duration,
     pub kill_grace: Duration,
     pub git: Git,
+    /// `<data dir>/vibetrace/worktrees` in `serve`: an item's worktree is
+    /// `<worktree_root>/<workflow id>/<item id>`.
+    pub worktree_root: PathBuf,
 }
 
-impl Default for WorkflowConfig {
-    /// The real programs (`claude`, `omp`).
-    fn default() -> WorkflowConfig {
+impl WorkflowConfig {
+    /// The real programs (`claude`, `omp`) and `git`, item worktrees under
+    /// `worktree_root`.
+    pub fn new(worktree_root: PathBuf) -> WorkflowConfig {
         WorkflowConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
+            worktree_root,
         }
     }
 }
@@ -165,6 +180,7 @@ impl WorkflowConfig {
             index_delay: Duration::from_millis(200),
             kill_grace: Duration::from_millis(200),
             git: Git::new(None),
+            worktree_root: PathBuf::from("/nonexistent/worktrees"),
         }
     }
 }
@@ -425,6 +441,9 @@ pub struct Workflows {
     /// The `git` of [`WorkflowConfig`], for the checks the API makes before
     /// a launch.
     git: Git,
+    /// The directory item worktrees are created under, for the API's
+    /// directory list.
+    worktree_root: PathBuf,
 }
 
 impl Workflows {
@@ -443,6 +462,7 @@ impl Workflows {
         let (requests, inbox) = mpsc::channel();
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let git = config.git.clone();
+        let worktree_root = config.worktree_root.clone();
         let manager = Manager {
             config,
             db_path,
@@ -470,7 +490,14 @@ impl Workflows {
             requests,
             changes,
             git,
+            worktree_root,
         }
+    }
+
+    /// The directory item worktrees are created under: a Workflow never
+    /// runs in one of them.
+    pub fn worktree_root(&self) -> &Path {
+        &self.worktree_root
     }
 
     /// Why a template with a parallel step cannot run in `cwd` for a
@@ -747,6 +774,9 @@ struct ActiveWorkflow {
     /// How many Marked replies the main agent of each session had when its
     /// deliverable was read: a resume must add one.
     marked_replies: HashMap<Unit, usize>,
+    /// The Item worktree and branch of each item of a parallel step that
+    /// has been started (kept once it is done: where it ran).
+    worktrees: HashMap<Unit, ItemWorktree>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -782,6 +812,21 @@ impl ActiveWorkflow {
         let item_id = unit.item_id.as_ref()?;
         let repeated = self.repeated.get(&unit.step_id)?;
         repeated.items.iter().find(|item| &item.id == item_id)
+    }
+
+    /// The directory a unit's sessions run in: the Item worktree of an
+    /// item of a parallel step, else the Workflow's directory.
+    fn cwd_of(&self, unit: &Unit) -> PathBuf {
+        match self.worktrees.get(unit) {
+            Some(worktree) => PathBuf::from(&worktree.path),
+            None => self.cwd.clone(),
+        }
+    }
+
+    /// Whether the item `unit` runs in an Item worktree of its own: it
+    /// belongs to a parallel step (see [`items_in_parallel`]).
+    fn runs_in_worktree(&self, unit: &Unit) -> bool {
+        unit.item_id.is_some() && self.step(unit).is_some_and(items_in_parallel)
     }
 
     /// The status of a unit: its step's, or its item's.
@@ -1113,6 +1158,7 @@ impl Manager {
                 sessions: HashMap::new(),
                 deliverables: HashMap::new(),
                 marked_replies: HashMap::new(),
+                worktrees: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -1187,10 +1233,11 @@ impl Manager {
     }
 
     /// Starts the items of the repeated step `step_id` that are ready
-    /// ([`execution::ready_items`]): the first `pending` item whose needs
-    /// are done, none while one is running, waiting or stopped (a `failed`
-    /// one does not hold the others back). A step whose items were never
-    /// frozen `failed`.
+    /// ([`execution::ready_items`]): the `pending` items whose needs are
+    /// done, all of them for a parallel step ([`items_in_parallel`]), else
+    /// the first one, none while one is running, waiting or stopped (a
+    /// `failed` one does not hold the others back). A step whose items were
+    /// never frozen `failed`.
     fn start_next_item(&mut self, workflow_id: i64, step_id: &str) {
         let Some(active) = self.active.get(&workflow_id) else {
             return;
@@ -1199,9 +1246,21 @@ impl Manager {
             let reason = format!("the items of step {step_id} are not frozen");
             return self.fail(workflow_id, &Unit::step(step_id), &reason);
         };
-        let ready = execution::ready_items(&repeated.items, &repeated.statuses, false);
+        let parallel = active
+            .index_of(step_id)
+            .is_some_and(|index| items_in_parallel(&active.steps[index]));
+        let ready = execution::ready_items(&repeated.items, &repeated.statuses, parallel);
         for item_id in ready {
-            self.start_unit(workflow_id, Unit::item(step_id, &item_id));
+            // An item that cannot start fails, which starts the items that
+            // were left ready by itself: this one may have started already.
+            let unit = Unit::item(step_id, &item_id);
+            let pending = self
+                .active
+                .get(&workflow_id)
+                .is_some_and(|active| active.status_of(&unit) == Some(StepStatus::Pending));
+            if pending {
+                self.start_unit(workflow_id, unit);
+            }
         }
     }
 
@@ -1209,7 +1268,17 @@ impl Manager {
     /// its Terminal (interactive). An autonomous one is then `running`
     /// (with its session when it is known already), an interactive one
     /// `waiting` for the user. One that cannot start is `failed` at once.
+    /// An item of a parallel step first gets its worktree
+    /// ([`Manager::create_worktree`]), recorded with its start, and runs
+    /// there.
     fn start_unit(&mut self, workflow_id: i64, unit: Unit) {
+        let worktree = match self.create_worktree(workflow_id, &unit) {
+            Ok(worktree) => worktree,
+            Err(reason) => return self.fail(workflow_id, &unit, &reason),
+        };
+        if let (Some(worktree), Some(active)) = (&worktree, self.active.get_mut(&workflow_id)) {
+            active.worktrees.insert(unit.clone(), worktree.clone());
+        }
         let Some((step, cwd, prompt)) = self.unit_prompt(workflow_id, &unit) else {
             return;
         };
@@ -1225,12 +1294,127 @@ impl Manager {
                     StepStatus::Running,
                     Change {
                         session_id,
+                        worktree,
                         ..Change::default()
                     },
                 );
             }
-            Err(reason) => self.fail(workflow_id, &unit, &reason),
+            Err(reason) => {
+                let change = Change {
+                    worktree,
+                    ..Change::default()
+                };
+                self.fail_with(workflow_id, &unit, &reason, change);
+            }
         }
+    }
+
+    /// Creates the Item worktree of `unit` when it is an item of a parallel
+    /// step (ADR 0013): `<worktree root>/<workflow id>/<item id>` on the new
+    /// branch `vibetrace/<workflow id>/<item id>`, started from the current
+    /// `HEAD` of the Workflow's directory, a detached one included. `Ok(None)`
+    /// for any other unit. `Err` is git's message when the worktree or the
+    /// branch cannot be created (a leftover directory, an existing branch).
+    /// Item ids hold a-z, 0-9 and `-` only: they are safe in a path and a
+    /// branch name. Git runs on the manager thread, so the git operations of
+    /// a Workflow never overlap.
+    fn create_worktree(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<Option<ItemWorktree>, String> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Ok(None);
+        };
+        let Some(item_id) = unit
+            .item_id
+            .as_deref()
+            .filter(|_| active.runs_in_worktree(unit))
+        else {
+            return Ok(None);
+        };
+        let path = self
+            .config
+            .worktree_root
+            .join(workflow_id.to_string())
+            .join(item_id);
+        let branch = format!("vibetrace/{workflow_id}/{item_id}");
+        let git = &self.config.git;
+        let head = git.head(&active.cwd).map_err(|err| format!("{err:#}"))?;
+        git.add_worktree(&active.cwd, &branch, &path, &head)
+            .map_err(|err| format!("{err:#}"))?;
+        Ok(Some(ItemWorktree {
+            path: path.to_string_lossy().into_owned(),
+            branch,
+        }))
+    }
+
+    /// Merges the branch of the done item `unit` of a parallel step into the
+    /// Workflow's directory with a merge commit (`--no-ff`), unless it holds
+    /// no commit: then there is nothing to merge. A merge that fails is
+    /// aborted. `Err` is the failure reason: git's message.
+    fn merge_item(&self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Err("the workflow is gone".to_string());
+        };
+        let Some(worktree) = active.worktrees.get(unit) else {
+            return Ok(());
+        };
+        let git = &self.config.git;
+        let new_commits = git
+            .has_new_commits(&active.cwd, &worktree.branch)
+            .map_err(|err| format!("{err:#}"))?;
+        if !new_commits {
+            return Ok(());
+        }
+        let message = format!(
+            "Merge item {} of step {} (vibetrace workflow {})",
+            unit.item_id.as_deref().unwrap_or_default(),
+            unit.step_id,
+            active.name
+        );
+        git.merge_no_ff(&active.cwd, &worktree.branch, &message)
+            .map_err(|err| {
+                // Best effort: there is no merge to abort when git refused
+                // to start one.
+                let _ = git.merge_abort(&active.cwd);
+                format!("{err:#}")
+            })
+    }
+
+    /// Removes the worktree of the merged item `unit` and deletes its
+    /// branch. One that fails is logged: the item stays `done`.
+    fn remove_worktree(&self, workflow_id: i64, unit: &Unit) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let Some(worktree) = active.worktrees.get(unit) else {
+            return;
+        };
+        let git = &self.config.git;
+        let removed = git
+            .remove_worktree(&active.cwd, Path::new(&worktree.path))
+            .and_then(|()| git.delete_branch(&active.cwd, &worktree.branch));
+        if let Err(err) = removed {
+            eprintln!(
+                "warning: cannot clean up the worktree of item {} of workflow {workflow_id}: {err:#}",
+                unit.item_id.as_deref().unwrap_or_default()
+            );
+        }
+    }
+
+    /// An item of a parallel step is done (its process exited for a step
+    /// without a gate, or its gate was approved): its branch is merged
+    /// first, then it is `done`, its worktree is removed and what needs it
+    /// starts. A merge that fails `failed` the item instead, its worktree
+    /// kept. Any other unit is just `done`.
+    fn complete(&mut self, workflow_id: i64, unit: &Unit, change: Change) {
+        if let Err(reason) = self.merge_item(workflow_id, unit) {
+            return self.fail_with(workflow_id, unit, &reason, change);
+        }
+        self.set_status(workflow_id, unit, StepStatus::Done, change);
+        self.remove_worktree(workflow_id, unit);
+        self.after_done(workflow_id, unit);
     }
 
     /// What a new session of a step or item starts with: its step, the
@@ -1259,8 +1443,20 @@ impl Manager {
             .collect();
         let upstream = active.is_upstream(&step.id);
         let input = active.inputs.get(&step.id).map(String::as_str);
-        let prompt = execution::build_prompt(&step, &skill_paths, &previous, upstream, item, input);
-        Some((step, active.cwd.clone(), prompt))
+        let branch = active
+            .worktrees
+            .get(unit)
+            .map(|worktree| worktree.branch.as_str());
+        let prompt = execution::build_prompt(
+            &step,
+            &skill_paths,
+            &previous,
+            upstream,
+            item,
+            input,
+            branch,
+        );
+        Some((step, active.cwd_of(unit), prompt))
     }
 
     /// Opens a Terminal running the Source's own interface on `prompt` for
@@ -1303,7 +1499,7 @@ impl Manager {
             .launch_step_blocking(
                 active.project_id,
                 source_of(step.source),
-                active.cwd.clone(),
+                active.cwd_of(unit),
                 launch,
             )
             .map_err(launch_failure)?;
@@ -1554,22 +1750,14 @@ impl Manager {
                 },
             );
         }
-        let status = if gated {
-            StepStatus::Waiting
-        } else {
-            StepStatus::Done
+        let change = Change {
+            deliverable: Some(text),
+            ..Change::default()
         };
-        self.set_status(
-            workflow_id,
-            unit,
-            status,
-            Change {
-                deliverable: Some(text),
-                ..Change::default()
-            },
-        );
-        if !gated {
-            self.after_done(workflow_id, unit);
+        if gated {
+            self.set_status(workflow_id, unit, StepStatus::Waiting, change);
+        } else {
+            self.complete(workflow_id, unit, change);
         }
     }
 
@@ -1616,8 +1804,7 @@ impl Manager {
         if !self.is_waiting_for_gate(workflow_id, &unit) {
             return GateOutcome::NotWaiting;
         }
-        self.set_status(workflow_id, &unit, StepStatus::Done, Change::default());
-        self.after_done(workflow_id, &unit);
+        self.complete(workflow_id, &unit, Change::default());
         GateOutcome::Decided
     }
 
@@ -1639,7 +1826,7 @@ impl Manager {
         }
         let active = &self.active[&workflow_id];
         let step = active.step(&unit).expect("a known step").clone();
-        let cwd = active.cwd.clone();
+        let cwd = active.cwd_of(&unit);
         let Some(session_id) = active.sessions.get(&unit).cloned() else {
             self.fail(workflow_id, &unit, "no session to resume");
             return GateOutcome::Decided;
@@ -1831,7 +2018,7 @@ impl Manager {
         let request = ResumeRequest {
             project_id: active.project_id,
             source: source_of(step.source),
-            cwd: active.cwd.clone(),
+            cwd: active.cwd_of(unit),
             session_id,
             model: None,
             name: None,
@@ -2344,6 +2531,7 @@ impl Manager {
             sessions: HashMap::new(),
             deliverables: HashMap::new(),
             marked_replies: HashMap::new(),
+            worktrees: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
@@ -2393,7 +2581,10 @@ impl Manager {
                         .insert(unit.clone(), deliverable.clone());
                 }
                 if item.taken_over_at.is_some() {
-                    active.taken_over.insert(unit);
+                    active.taken_over.insert(unit.clone());
+                }
+                if let Some(worktree) = &item.worktree {
+                    active.worktrees.insert(unit, worktree.clone());
                 }
             }
         }
@@ -2525,6 +2716,12 @@ impl Manager {
     /// Fails a step or item with `reason`. A failed item does not stop its
     /// repeated step: the items that do not need it go on.
     fn fail(&mut self, workflow_id: i64, unit: &Unit, reason: &str) {
+        self.fail_with(workflow_id, unit, reason, Change::default());
+    }
+
+    /// [`Manager::fail`], the failed unit also recording what `change` holds
+    /// (its deliverable, the worktree it was given).
+    fn fail_with(&mut self, workflow_id: i64, unit: &Unit, reason: &str, change: Change) {
         let failure = one_line(reason);
         self.set_status(
             workflow_id,
@@ -2532,7 +2729,7 @@ impl Manager {
             StepStatus::Failed,
             Change {
                 failure: Some(failure),
-                ..Change::default()
+                ..change
             },
         );
         if unit.item_id.is_some() {
@@ -2647,6 +2844,7 @@ impl Manager {
                     failure: change.failure.clone(),
                     taken_over: change.taken_over,
                     retried,
+                    worktree: change.worktree.clone(),
                 });
             }
         }
@@ -2729,6 +2927,8 @@ struct Change {
     failure: Option<String>,
     /// The change is the user's Takeover of the step.
     taken_over: bool,
+    /// The Item worktree an item of a parallel step was just given.
+    worktree: Option<ItemWorktree>,
 }
 
 impl Change {
@@ -3032,6 +3232,14 @@ fn ask_writer<T>(
 /// HH:MM>`, at `now` in local time.
 pub fn default_name(template: &str, now: DateTime<Local>) -> String {
     format!("{template} {}", now.format("%Y-%m-%d %H:%M"))
+}
+
+/// Whether the items of the repeated step `step` run at once, each in its
+/// own Item worktree (ADR 0013). An interactive parallel step still runs its
+/// items one at a time, in the Workflow's directory, until it opens one
+/// Terminal per active item (ticket #172).
+fn items_in_parallel(step: &Step) -> bool {
+    step.parallel && !step.interactive
 }
 
 fn source_of(source: StepSource) -> Source {

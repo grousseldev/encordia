@@ -287,6 +287,11 @@ milestones and their status: `docs/roadmap.md`.
   (`input`, `null` for a step that asks for none); the engine holds the
   texts per step and `active_from` reloads them. User data: indexing never
   reads, rebuilds or deletes it.
+  Archive schema v8 (one migration from v7 in one transaction, every row
+  kept): `workflow_items` gains `worktree` (absolute path) and `branch`,
+  null for the items of a step that is not parallel and for every migrated
+  item, written in the same write as the item's start. User data: indexing
+  never reads, rebuilds or deletes it.
   The deliverable of a step or an item (ADR 0012, spec #151) is the
   content of the last Marked reply of its current session's main agent: a
   Reply holding a line `<deliverable>` then a line `</deliverable>` (exact
@@ -348,8 +353,36 @@ milestones and their status: `docs/roadmap.md`.
   "x": "parallel" is only allowed on a step with "for_each"`); a
   non-boolean value is an error on its line. `Step.parallel` is in the
   bindings and a parallel step carries a "parallel" badge on the planned
-  graph and on the Workflow graph. The engine does not run it differently
-  yet.
+  graph and on the Workflow graph.
+  The items of an autonomous parallel step (ADR 0013, ticket #168) run at
+  once, each in its own Item worktree: when an item becomes ready the engine
+  creates, with `git::Git`, the worktree
+  `<data dir>/vibetrace/worktrees/<workflow id>/<item id>` (the root is
+  `WorkflowConfig::worktree_root`, a temporary directory in the seam) on the
+  branch `vibetrace/<workflow id>/<item id>`, started from the `HEAD` of the
+  Workflow's directory (a detached one included), and the item's session
+  runs there; a worktree or branch that cannot be created (a leftover
+  directory, an existing branch) fails the item with git's message. Its
+  prompt gets `workflow::worktree_instruction` (next to
+  `ITEMS_FORMAT_INSTRUCTION`: its own worktree and branch, commit all its
+  work, no branch switch, no push, vibetrace merges it) just before the final
+  `## Item <id>` section (`build_prompt` takes the item's branch, `None`
+  outside a parallel step). When the item becomes `done` (its process exits
+  for a step without a gate, or its gate is approved) the engine merges its
+  branch into the Workflow's directory with `git merge --no-ff` (message
+  `Merge item <item id> of step <step id> (vibetrace workflow <name>)`, no
+  merge for a branch with no new commit), then removes the worktree and
+  deletes the branch (a removal that fails is logged, the item stays
+  `done`), then starts what needs the item: git runs on the manager thread,
+  so the git operations of a Workflow never overlap. A merge that fails
+  aborts the merge and fails the item with git's message. A Refuse resumes
+  the item's session in its worktree. Items of a step that is not parallel
+  get no worktree and no instruction. An interactive parallel step still
+  runs its items one at a time in the Workflow's directory; the limit, the
+  merge failures' own messages, Take over, Retry, Stop and Resume of a
+  worktree come in later tickets of spec #138. The directories the Run
+  dialog offers (`project_worktrees`) and `cwd` accepts never include
+  anything under the worktree root.
   A launch, a Retry and a Resume of a Workflow whose template has a
   parallel step answer `422` before anything changes (ADR 0013, ticket
   #167): `git` is not on the `PATH` given to `serve` (looked up at each

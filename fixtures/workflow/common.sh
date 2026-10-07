@@ -135,9 +135,14 @@ mark() {
 
 # reply_text: what a fake Source's last Reply says: the flags it got (the
 # prompt is not among them), its working directory and the prompt, as a
-# Marked reply (see mark).
+# Marked reply (see mark). Marker FAKE_LIST_FILES adds the line `files:` and
+# the files git tracks in the working directory, after the prompt.
 reply_text() {
-  mark "$(printf 'args:%s\ncwd:%s\nprompt:\n%s\nend' "$flags" "$PWD" "$prompt")"
+  if has_marker FAKE_LIST_FILES; then
+    mark "$(printf 'args:%s\ncwd:%s\nprompt:\n%s\nend\nfiles: %s' "$flags" "$PWD" "$prompt" "$(git ls-files | tr '\n' ' ')")"
+  else
+    mark "$(printf 'args:%s\ncwd:%s\nprompt:\n%s\nend' "$flags" "$PWD" "$prompt")"
+  fi
 }
 
 # has_marker <marker>: whether the first line of the prompt, or the first
@@ -210,6 +215,21 @@ hang_if_asked() {
     sleep 0.05
     polls=$((polls + 1))
   done
+}
+
+# commit_if_asked: marker FAKE_COMMIT=<file>:<content> writes <content> (no
+# spaces) to <file> in the working directory and commits it, as an item
+# does in its worktree: how a test makes an item leave a commit, two items
+# choosing the same file with other contents to conflict. The repository's
+# own identity (the test sets one) signs the commit.
+commit_if_asked() {
+  marker_value FAKE_COMMIT
+  [ -n "$marker_val" ] || return 0
+  commit_file=${marker_val%%:*}
+  commit_content=${marker_val#*:}
+  printf '%s\n' "$commit_content" >"$commit_file"
+  git add -- "$commit_file" && git commit --quiet -m "fake: $commit_file" ||
+    fail "cannot commit $commit_file"
 }
 
 # record_pid: an interactive fake records its pid as a file named after it

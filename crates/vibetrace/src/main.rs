@@ -440,6 +440,10 @@ async fn run_serve(
     prices_path: Option<PathBuf>,
 ) -> Result<()> {
     let db_path = resolve_db_path(db)?;
+    let worktree_root = dirs::data_dir()
+        .context("no standard data directory on this system")?
+        .join("vibetrace")
+        .join("worktrees");
     let conn = archive::open(&db_path)?;
 
     let prices = match prices_path {
@@ -536,7 +540,7 @@ async fn run_serve(
         token: Arc::new(token),
         port: addr.port(),
         workflows: workflows::Workflows::start(
-            workflows::WorkflowConfig::default(),
+            workflows::WorkflowConfig::new(worktree_root),
             db_path,
             request_tx,
             terminals.clone(),

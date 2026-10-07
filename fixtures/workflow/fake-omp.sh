@@ -37,6 +37,10 @@
 #   FAKE_REPLY_FILE=<path>
 #                   the last Reply of a new session is the contents of that
 #                   file, not the echo (how a test writes an items block)
+#   FAKE_COMMIT=<file>:<content>
+#                   after hanging (if asked), commit <file> holding <content>
+#                   in the working directory (commit_if_asked in common.sh)
+#   FAKE_LIST_FILES add the files git tracks to the last Reply (reply_text)
 FAKE_NAME=fake-omp
 . "${0%/*}/common.sh"
 
@@ -89,6 +93,7 @@ echo '{"type":"agent_start"}'
 has_marker FAKE_NO_FILE && exit 0
 has_marker FAKE_SLEEP && sleep 1
 hang_if_asked
+commit_if_asked
 
 dir="$FAKE_ROOT/-fake-project"
 mkdir -p "$dir"

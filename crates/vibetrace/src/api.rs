@@ -647,11 +647,14 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
     match read_project_outcome(&state, key).await {
         Ok(archive::ProjectReadOutcome::Found { project, sessions }) => {
             let for_worktrees = sessions.clone();
-            let worktrees = match run_blocking(move || Ok(project_worktrees(&for_worktrees))).await
-            {
-                Ok(worktrees) => worktrees,
-                Err(response) => return *response,
-            };
+            let worktree_root = state.workflows.worktree_root().to_path_buf();
+            let worktrees =
+                match run_blocking(move || Ok(project_worktrees(&for_worktrees, &worktree_root)))
+                    .await
+                {
+                    Ok(worktrees) => worktrees,
+                    Err(response) => return *response,
+                };
             Json(ProjectDetail {
                 project: project.into(),
                 sessions: sessions.into_iter().map(SessionRow::from).collect(),
@@ -776,10 +779,16 @@ async fn template_detail(
 /// the project's sessions (ticket #75): for each session attached with a
 /// worktree name, the directory holding its worktree's `.git` file
 /// ([`project::worktree_dir`]), kept only while it still exists, one entry
-/// per path, sorted by name (then path). Reads the filesystem, so it runs
-/// in [`run_blocking`].
-fn project_worktrees(sessions: &[SessionSummary]) -> Vec<Worktree> {
+/// per path, sorted by name (then path). An Item worktree, anything under
+/// `item_worktrees` (ADR 0013), is never one: vibetrace removes it once its
+/// item is merged. Reads the filesystem, so it runs in [`run_blocking`].
+fn project_worktrees(
+    sessions: &[SessionSummary],
+    item_worktrees: &std::path::Path,
+) -> Vec<Worktree> {
     let mut worktrees: Vec<Worktree> = Vec::new();
+    // A Source records the physical directory it ran in.
+    let physical_root = std::fs::canonicalize(item_worktrees).ok();
     for session in sessions {
         let Some(name) = session
             .project
@@ -795,6 +804,13 @@ fn project_worktrees(sessions: &[SessionSummary]) -> Vec<Worktree> {
         else {
             continue;
         };
+        if dir.starts_with(item_worktrees)
+            || physical_root
+                .as_ref()
+                .is_some_and(|root| dir.starts_with(root))
+        {
+            continue;
+        }
         let path = dir.to_string_lossy().into_owned();
         if worktrees.iter().all(|known| known.path != path) {
             worktrees.push(Worktree { name, path });
@@ -811,8 +827,10 @@ async fn allowed_cwd(
     project: &archive::ProjectSummary,
     sessions: Vec<SessionSummary>,
     cwd: &str,
+    item_worktrees: &std::path::Path,
 ) -> Result<PathBuf, Box<Response>> {
-    let worktrees = run_blocking(move || Ok(project_worktrees(&sessions))).await?;
+    let item_worktrees = item_worktrees.to_path_buf();
+    let worktrees = run_blocking(move || Ok(project_worktrees(&sessions, &item_worktrees))).await?;
     let cwd = PathBuf::from(cwd);
     let allowed = project
         .root
@@ -1078,7 +1096,14 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             }
             Err(response) => return *response,
         };
-    let cwd = match allowed_cwd(&project, sessions, &body.cwd).await {
+    let cwd = match allowed_cwd(
+        &project,
+        sessions,
+        &body.cwd,
+        state.workflows.worktree_root(),
+    )
+    .await
+    {
         Ok(cwd) => cwd,
         Err(response) => return *response,
     };
@@ -1740,7 +1765,14 @@ async fn launch_workflow(
             }
             Err(response) => return *response,
         };
-    let cwd = match allowed_cwd(&project, sessions, &body.cwd).await {
+    let cwd = match allowed_cwd(
+        &project,
+        sessions,
+        &body.cwd,
+        state.workflows.worktree_root(),
+    )
+    .await
+    {
         Ok(cwd) => cwd,
         Err(response) => return *response,
     };

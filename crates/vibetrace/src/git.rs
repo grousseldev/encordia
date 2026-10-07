@@ -36,6 +36,55 @@ impl Git {
         Ok(output.trim() == "true")
     }
 
+    /// The commit `HEAD` of the working tree `dir` points at, a detached
+    /// `HEAD` included.
+    pub fn head(&self, dir: &Path) -> Result<String> {
+        Ok(self.run(dir, &["rev-parse", "HEAD"])?.trim().to_string())
+    }
+
+    /// Creates the worktree `path` of the repository `dir` belongs to, on
+    /// the new branch `branch` started from `commit`.
+    pub fn add_worktree(&self, dir: &Path, branch: &str, path: &Path, commit: &str) -> Result<()> {
+        let path = path_arg(path)?;
+        self.run(dir, &["worktree", "add", "-b", branch, path, commit])?;
+        Ok(())
+    }
+
+    /// Whether `branch` holds a commit the `HEAD` of `dir` lacks.
+    pub fn has_new_commits(&self, dir: &Path, branch: &str) -> Result<bool> {
+        let range = format!("HEAD..{branch}");
+        let count = self.run(dir, &["rev-list", "--count", &range])?;
+        Ok(count.trim() != "0")
+    }
+
+    /// Merges `branch` into the `HEAD` of `dir` with a merge commit
+    /// (`--no-ff`) whose message is `message`.
+    pub fn merge_no_ff(&self, dir: &Path, branch: &str, message: &str) -> Result<()> {
+        self.run(
+            dir,
+            &["merge", "--no-ff", "--no-edit", "-m", message, branch],
+        )?;
+        Ok(())
+    }
+
+    /// Aborts the merge in progress in `dir`, if there is one.
+    pub fn merge_abort(&self, dir: &Path) -> Result<()> {
+        self.run(dir, &["merge", "--abort"])?;
+        Ok(())
+    }
+
+    /// Removes the worktree `path` of the repository `dir` belongs to.
+    pub fn remove_worktree(&self, dir: &Path, path: &Path) -> Result<()> {
+        self.run(dir, &["worktree", "remove", path_arg(path)?])?;
+        Ok(())
+    }
+
+    /// Deletes `branch`, which must be merged.
+    pub fn delete_branch(&self, dir: &Path, branch: &str) -> Result<()> {
+        self.run(dir, &["branch", "-d", branch])?;
+        Ok(())
+    }
+
     fn program(&self) -> Option<PathBuf> {
         find_program("git", self.path.clone())
     }
@@ -56,4 +105,11 @@ impl Git {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
+}
+
+/// A path as a git argument: git takes text, so a path that is not valid
+/// UTF-8 is an error rather than a mangled argument.
+fn path_arg(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| anyhow!("{} is not valid UTF-8", path.display()))
 }

@@ -44,6 +44,18 @@ Example with two items, the second one needing the first:
     Implement ticket #102, "Run one session per item".
 ```"#;
 
+/// What the session of an item of a parallel step is told about where it
+/// works (ADR 0013): its own git worktree, on `branch`; it commits all its
+/// work there and never switches branch or pushes; vibetrace merges the
+/// branch into the Workflow's directory once the item is done. It lives next
+/// to [`ITEMS_FORMAT_INSTRUCTION`] so that what vibetrace asks of an item and
+/// what the engine does with its branch stay together.
+pub fn worktree_instruction(branch: &str) -> String {
+    format!(
+        "## Worktree\n\nYou work in your own git worktree, on the branch `{branch}`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. vibetrace merges the branch into the workflow's directory once this item is done."
+    )
+}
+
 /// Reads the items block of a deliverable. The deliverable must hold
 /// exactly one fenced block whose opening fence is three or more backticks
 /// with the info string `items` (spaces around it tolerated), closed by a
