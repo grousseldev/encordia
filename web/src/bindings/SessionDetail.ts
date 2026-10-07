@@ -29,6 +29,13 @@ name: string | null,
  */
 workflow: SessionWorkflow | null, 
 /**
+ * The marked deliverable of the session's main agent
+ * ([`execution::deliverable`], the engine's own rule): what "Step
+ * done" would hand on. `null` for a session of no Workflow and for
+ * one with no Marked reply.
+ */
+deliverable: string | null, 
+/**
  * Typed with optional values in TypeScript (spec #46): a front must
  * treat an agent missing from this map as an unknown cost.
  */

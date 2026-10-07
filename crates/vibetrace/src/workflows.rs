@@ -2878,8 +2878,9 @@ fn marked_count(replies: &[String]) -> usize {
         .count()
 }
 
-/// The non-blank Replies of the session's main agent, in order.
-fn replies(session: &Session) -> Vec<String> {
+/// The non-blank Replies of the session's main agent, in order: what the
+/// deliverable rule reads, for the engine and for the session detail.
+pub fn replies(session: &Session) -> Vec<String> {
     let Some(agent) = session.main_agent() else {
         return Vec::new();
     };

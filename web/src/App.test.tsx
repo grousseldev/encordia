@@ -27,6 +27,7 @@ function sessionDetail(
     launched: false,
     name: null,
     workflow: null,
+    deliverable: null,
     ...extra,
     agent_costs: {},
     total_cost: { kind: 'recorded', usd: 0 },
