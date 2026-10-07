@@ -132,6 +132,15 @@ enum Command {
         /// costs are unknown).
         #[arg(long)]
         prices: Option<PathBuf>,
+        /// How many items of parallel steps may be active (running, or
+        /// waiting for the user) at once, all Workflows together: the
+        /// others wait for a place, first ready first served (at least 1).
+        #[arg(
+            long,
+            default_value_t = workflows::DEFAULT_MAX_PARALLEL_ITEMS as u32,
+            value_parser = clap::value_parser!(u32).range(1..)
+        )]
+        max_parallel_items: u32,
     },
     /// Copy every session found on disk into the local Archive, so it
     /// survives the Source's own cleanup. Unlike `sessions`/`inspect`,
@@ -265,12 +274,13 @@ fn main() -> Result<()> {
             source,
             db,
             prices,
+            max_parallel_items,
         } => {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .context("building the async runtime")?;
-            runtime.block_on(run_serve(port, source, db, prices))?;
+            runtime.block_on(run_serve(port, source, db, prices, max_parallel_items))?;
         }
         Command::Index { source, db, watch } => {
             let db_path = resolve_db_path(db)?;
@@ -438,6 +448,7 @@ async fn run_serve(
     source: Option<Source>,
     db: Option<PathBuf>,
     prices_path: Option<PathBuf>,
+    max_parallel_items: u32,
 ) -> Result<()> {
     let db_path = resolve_db_path(db)?;
     let worktree_root = dirs::data_dir()
@@ -540,7 +551,10 @@ async fn run_serve(
         token: Arc::new(token),
         port: addr.port(),
         workflows: workflows::Workflows::start(
-            workflows::WorkflowConfig::new(worktree_root),
+            workflows::WorkflowConfig {
+                max_parallel_items: max_parallel_items as usize,
+                ..workflows::WorkflowConfig::new(worktree_root)
+            },
             db_path,
             request_tx,
             terminals.clone(),
