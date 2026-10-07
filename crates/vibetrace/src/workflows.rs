@@ -212,7 +212,7 @@ pub struct LaunchWorkflow {
 }
 
 /// What deciding a gate did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateOutcome {
     /// The step was `waiting` for its gate: the decision is taken.
     Decided,
@@ -220,6 +220,10 @@ pub enum GateOutcome {
     /// decided, failed, stopped, waiting for the user in its Terminal, or
     /// its Workflow is over): nothing changed.
     NotWaiting,
+    /// A Refuse whose item's recorded worktree is gone: the directory.
+    /// Nothing changed, a session never resumes somewhere else than where
+    /// its work is.
+    DirectoryGone(PathBuf),
 }
 
 /// What stopping a Workflow did.
@@ -847,6 +851,15 @@ impl ActiveWorkflow {
     /// belongs to a parallel step.
     fn runs_in_worktree(&self, unit: &Unit) -> bool {
         unit.item_id.is_some() && self.step(unit).is_some_and(|step| step.parallel)
+    }
+
+    /// The Item worktree recorded for `unit` when its directory is gone: a
+    /// session of the item must never resume somewhere else than where its
+    /// work is. `None` for a unit with no worktree, or whose worktree is
+    /// there.
+    fn missing_worktree(&self, unit: &Unit) -> Option<PathBuf> {
+        let path = PathBuf::from(&self.worktrees.get(unit)?.path);
+        (!path.is_dir()).then_some(path)
     }
 
     /// How many items of its parallel steps are active: an item `running`
@@ -2022,6 +2035,9 @@ impl Manager {
             return GateOutcome::NotWaiting;
         }
         let active = &self.active[&workflow_id];
+        if let Some(path) = active.missing_worktree(&unit) {
+            return GateOutcome::DirectoryGone(path);
+        }
         let step = active.step(&unit).expect("a known step").clone();
         let cwd = active.cwd_of(&unit);
         let Some(session_id) = active.sessions.get(&unit).cloned() else {
@@ -2194,6 +2210,9 @@ impl Manager {
         let Some(session_id) = active.sessions.get(&unit).cloned() else {
             return ReopenOutcome::NoSession;
         };
+        if let Some(path) = active.missing_worktree(&unit) {
+            return ReopenOutcome::Failed(LaunchError::DirectoryMissing(path));
+        }
         let step = active.step(&unit).expect("a known step").clone();
         let project_id = active.project_id;
         match self.resume_in_terminal(workflow_id, &unit, step, session_id) {
@@ -2485,6 +2504,12 @@ impl Manager {
         ) {
             return ResumeOutcome::CannotStart(message);
         }
+        if let Some(path) = resume_worktree_gone(&active, &stored) {
+            return ResumeOutcome::CannotStart(format!(
+                "directory {} does not exist",
+                path.display()
+            ));
+        }
         self.hold(workflow_id, active);
         self.put_back(workflow_id, &stored)
     }
@@ -2622,11 +2647,14 @@ impl Manager {
                 }
                 Ok(())
             }
-            ResumeAction::RunAgain => self.run_again(workflow_id, &unit).map(|new_session| {
-                resumed.status = StepStatus::Running;
-                resumed.run_again = true;
-                resumed.session_id = new_session;
-            }),
+            ResumeAction::RunAgain => self
+                .renew_worktree(workflow_id, &unit)
+                .and_then(|()| self.run_again(workflow_id, &unit))
+                .map(|new_session| {
+                    resumed.status = StepStatus::Running;
+                    resumed.run_again = true;
+                    resumed.session_id = new_session;
+                }),
             ResumeAction::ReopenTerminal => self
                 .resume_in_terminal(
                     workflow_id,
@@ -2649,6 +2677,24 @@ impl Manager {
             active.put_status(&unit, resumed.status);
         }
         resumed
+    }
+
+    /// Gives the item `unit` of a parallel step, whose process a Stop
+    /// killed, a new worktree for its new session: the old one is thrown
+    /// away with its branch, whatever they hold
+    /// ([`Manager::discard_worktree`]), and a new one is created from the
+    /// current `HEAD` of the Workflow's directory
+    /// ([`Manager::create_worktree`]), at the same path and on the same
+    /// branch name, so the Archive's record of it stays true. Nothing to do
+    /// for any other unit. `Err` is git's message.
+    fn renew_worktree(&mut self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
+        self.discard_worktree(workflow_id, unit)?;
+        if let Some(worktree) = self.create_worktree(workflow_id, unit)?
+            && let Some(active) = self.active.get_mut(&workflow_id)
+        {
+            active.worktrees.insert(unit.clone(), worktree);
+        }
+        Ok(())
     }
 
     /// Runs a unit the stop killed again, from its prompt, in a new session
@@ -2836,6 +2882,9 @@ impl Manager {
             execution::takeover_refusal(&step, status, taken_over, session_id.is_some(), None)
         {
             return TakeoverOutcome::Refused(refusal_message(refusal));
+        }
+        if let Some(path) = active.missing_worktree(&unit) {
+            return TakeoverOutcome::Failed(LaunchError::DirectoryMissing(path));
         }
         let session_id = session_id.expect("the rule asks for a session");
         let project_id = active.project_id;
@@ -3530,6 +3579,38 @@ fn not_a_work_tree(cwd: &Path, why: &str) -> String {
         "directory {} is not a git working tree ({why}): a parallel step needs one to give each item its own worktree",
         cwd.display()
     )
+}
+
+/// The first Item worktree that is gone among the stopped items of a
+/// Workflow a Resume would put back in it (an item that waited for its
+/// gate, or for the user in a Terminal): vibetrace never resumes a session
+/// somewhere else than where its work is. An item whose process the stop
+/// killed gets a new worktree and needs no old one.
+fn resume_worktree_gone(active: &ActiveWorkflow, stored: &StoredWorkflow) -> Option<PathBuf> {
+    for row in &stored.steps {
+        for item in &row.items {
+            let unit = Unit::item(&row.step_id, &item.item_id);
+            let Some(step) = active.step(&unit) else {
+                continue;
+            };
+            if item.status != StepStatus::Stopped {
+                continue;
+            }
+            let action = execution::resume_action(
+                step,
+                item.stopped_from,
+                active.taken_over.contains(&unit),
+                active.sessions.contains_key(&unit),
+            );
+            if matches!(action, ResumeAction::RunAgain) {
+                continue;
+            }
+            if let Some(path) = active.missing_worktree(&unit) {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 /// Why the texts a launch gives are not the ones the template asks for,
