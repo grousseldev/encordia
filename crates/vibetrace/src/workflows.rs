@@ -3370,9 +3370,11 @@ impl Manager {
 
     /// Records the Diff base of `unit`, just before it starts: the git tree
     /// of its directory as it is now, kept in memory and written with its
-    /// start. A unit that already has one and runs in the Workflow's
-    /// directory (a Retry) keeps it, so what the failed attempt left there
-    /// stays the unit's change: its diff is live again on that base. A unit
+    /// start. A Retry in the Workflow's directory never takes one: a unit
+    /// that has a base keeps it, so what the failed attempt left there
+    /// stays the unit's change and its diff is live again on that base,
+    /// and one that has none (a Workflow from before schema v10, a base
+    /// that could not be written) keeps its recorded reason or none. A unit
     /// whose work was thrown away (an item in a worktree of its own) takes
     /// a new one. The diff only observes: a base that cannot be written
     /// records why and is logged, and the unit starts anyway.
@@ -3380,11 +3382,15 @@ impl Manager {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        let update = if active.diff_bases.contains_key(unit) && !active.runs_in_worktree(unit) {
+        let in_workflows_directory = !active.runs_in_worktree(unit);
+        let has_base = active.diff_bases.contains_key(unit);
+        let update = if in_workflows_directory && has_base {
             DiffUpdate {
                 clear: true,
                 ..DiffUpdate::default()
             }
+        } else if in_workflows_directory && active.retrying.contains(unit) {
+            return;
         } else {
             match self.take_diff_base(workflow_id, unit) {
                 Some(update) => update,
