@@ -17,6 +17,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -507,6 +508,9 @@ enum Request {
     SessionRecorded {
         terminal_id: String,
     },
+    /// From [`Quit`]: the last [`Terminals`] handle is gone, the manager
+    /// thread ends.
+    Quit,
 }
 
 /// The handle on the running Terminals: cheap to clone, every method talks
@@ -516,6 +520,18 @@ enum Request {
 pub struct Terminals {
     requests: Sender<Request>,
     changes: broadcast::Sender<TerminalChange>,
+    _quit: Arc<Quit>,
+}
+
+/// Ends the manager thread when the last [`Terminals`] handle is dropped:
+/// the manager and its helper threads hold senders to its own channel, so
+/// the channel never closes by itself.
+struct Quit(Sender<Request>);
+
+impl Drop for Quit {
+    fn drop(&mut self) {
+        let _ = self.0.send(Request::Quit);
+    }
 }
 
 impl Terminals {
@@ -545,7 +561,11 @@ impl Terminals {
                 thread::sleep(poll_interval);
             }
         });
-        Terminals { requests, changes }
+        Terminals {
+            _quit: Arc::new(Quit(requests.clone())),
+            requests,
+            changes,
+        }
     }
 
     /// Every open, exit, close and change of current session of a
@@ -977,6 +997,7 @@ impl Manager {
                         terminal.finish_if_exited(true);
                     }
                 }
+                Request::Quit => break,
                 Request::Poll => self.poll_state_files(),
                 Request::SessionRecorded { terminal_id } => {
                     if let Some(terminal) = self.terminals.get(&terminal_id) {
