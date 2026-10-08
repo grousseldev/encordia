@@ -409,10 +409,10 @@ export async function launchWorkflow({
   return { ok: true, workflowId: id }
 }
 
-/** A `400` (empty comment), `404` (the Workflow or step is gone) or `409`
- * (the step is no longer waiting: decided elsewhere, failed, stopped) is
- * the user's to read, not a failure: its plain-text message is shown in the
- * step panel. */
+/** A `400` (empty comment), `404` (the Workflow or step is gone), `409`
+ * (the step is no longer waiting: decided elsewhere, failed, stopped) or
+ * `422` (the item's worktree is gone) is the user's to read, not a
+ * failure: its plain-text message is shown in the step panel. */
 export type GateResult = { ok: true } | { ok: false; message: string }
 
 /** Which step to act on: a Workflow's id and the step's id, plus the item's
@@ -454,7 +454,7 @@ export async function decideGate({ comment, ...step }: GateDecision): Promise<Ga
           body: JSON.stringify({ comment }),
         },
   )
-  if ([400, 404, 409].includes(response.status)) {
+  if ([400, 404, 409, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }
   }
   if (!response.ok) {
