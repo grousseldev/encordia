@@ -2070,6 +2070,36 @@ fn unit_diff(
     }
 }
 
+/// The window of every unit of a Workflow, in the template's order then the
+/// run order: a step that does not repeat, or each item of a step that
+/// does (the repeated step itself runs nothing). What
+/// `execution::diff_overlaps` compares.
+fn unit_windows(view: &workflows::WorkflowView) -> Vec<execution::UnitWindow> {
+    let mut windows = Vec::new();
+    for (step, row) in &view.steps {
+        if step.for_each.is_none() {
+            windows.push(execution::UnitWindow {
+                step_id: step.id.clone(),
+                item_id: None,
+                parallel_item: false,
+                started_at: row.started_at,
+                ended_at: row.ended_at,
+            });
+            continue;
+        }
+        for item in &row.items {
+            windows.push(execution::UnitWindow {
+                step_id: step.id.clone(),
+                item_id: Some(item.item_id.clone()),
+                parallel_item: step.parallel,
+                started_at: item.started_at,
+                ended_at: item.ended_at,
+            });
+        }
+    }
+    windows
+}
+
 /// `GET /api/workflows/{workflow_id}/steps/{step_id}/diff`: the Step diff
 /// of a step that does not repeat (`StepDiff`): `frozen` from the text
 /// stored when its process exited, `live` (computed now from its Diff base)
@@ -2136,13 +2166,14 @@ async fn unit_diff_response(
             return Ok(None);
         };
         let dir = std::path::Path::new(&dir);
-        Ok(Some(unit_diff(
-            &workflows,
-            &columns,
-            status,
-            dir,
-            Vec::new(),
-        )))
+        let windows = unit_windows(&view);
+        let wanted = windows
+            .iter()
+            .find(|window| window.step_id == step_id && window.item_id == item_id);
+        let overlaps = wanted.map_or_else(Vec::new, |unit| {
+            execution::diff_overlaps(unit, &windows, Utc::now())
+        });
+        Ok(Some(unit_diff(&workflows, &columns, status, dir, overlaps)))
     })
     .await;
     match found {
