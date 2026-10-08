@@ -83,6 +83,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -402,6 +403,9 @@ enum Request {
     /// From `serve`'s shutdown: every Workflow is stopped with reason
     /// `serve`. Answered once their processes are gone.
     Shutdown { reply: oneshot::Sender<()> },
+    /// From [`Quit`]: the last [`Workflows`] handle is gone, the manager
+    /// thread ends.
+    Quit,
     /// From a step Terminal (through [`Terminals`]): what happened to it.
     StepEvent(StepEvent),
     /// From the API: the user ends a step waiting for them.
@@ -466,6 +470,18 @@ pub struct Workflows {
     /// The directory item worktrees are created under, for the API's
     /// directory list.
     worktree_root: PathBuf,
+    _quit: Arc<Quit>,
+}
+
+/// Ends the manager thread when the last [`Workflows`] handle is dropped:
+/// the manager and its helper threads hold senders to its own channel, so
+/// the channel never closes by itself.
+struct Quit(Sender<Request>);
+
+impl Drop for Quit {
+    fn drop(&mut self) {
+        let _ = self.0.send(Request::Quit);
+    }
 }
 
 impl Workflows {
@@ -511,6 +527,7 @@ impl Workflows {
             });
         }
         Workflows {
+            _quit: Arc::new(Quit(requests.clone())),
             requests,
             changes,
             git,
@@ -1086,6 +1103,7 @@ impl Manager {
                     ended.wait(&self.terminals, self.config.kill_grace);
                     let _ = reply.send(());
                 }
+                Request::Quit => break,
                 Request::StepEvent(event) => self.step_event(event),
                 Request::StepDone {
                     workflow_id,
