@@ -11721,3 +11721,378 @@ async fn resume_of_an_interactive_step_makes_its_diff_live_again() {
         "{live:#}"
     );
 }
+
+// --- The Step diff of an item of a repeated step (ticket #183, spec #177).
+
+impl Setup {
+    /// `GET /api/workflows/{id}/steps/{step}/items/{item}/diff`.
+    async fn item_diff(&self, id: i64, step: &str, item: &str) -> (StatusCode, Value) {
+        self.get(&format!(
+            "/api/workflows/{id}/steps/{step}/items/{item}/diff"
+        ))
+        .await
+    }
+
+    /// Runs `tickets` (oh-my-pi, replying with `reply`), then `implement`
+    /// once per item of its deliverable (on `source`, `repeated_extra` lines
+    /// after its prompt), and nothing after it: a step after it would
+    /// receive the items' prompts, markers included.
+    async fn run_items_only(&self, source: &str, reply: &str, repeated_extra: &str) -> i64 {
+        let marker = self.reply_marker("items", reply);
+        self.run(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                source,
+                "do implement",
+                &format!("for_each: tickets\n{repeated_extra}"),
+            ),
+        ])
+        .await
+    }
+
+    /// The item's diff, which must answer `200`.
+    async fn item_diff_of(&self, id: i64, step: &str, item: &str) -> Value {
+        let (status, diff) = self.item_diff(id, step, item).await;
+        assert_eq!(status, StatusCode::OK, "{diff:#}");
+        diff
+    }
+}
+
+#[tokio::test]
+async fn each_item_of_a_repeated_step_has_a_live_then_frozen_diff_on_its_own_base() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!("do t1 FAKE_COMMIT=a.txt:one {}", hold(&release)),
+        ),
+        ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+    ]);
+    let id = setup.run_items_only("omp", &block, "").await;
+    setup
+        .wait_for(id, "t1 to run with its session", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["session"].is_object()
+        })
+        .await;
+
+    // While t1 runs: live, and only what changed since t1 started.
+    std::fs::write(setup.repo.join("live.txt"), "now\n").unwrap();
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["live.txt"], "{live:#}");
+    // t2 has not started: no diff yet, and it says so.
+    let waiting = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(waiting["state"], "unavailable", "{waiting:#}");
+    assert!(
+        waiting["reason"].as_str().unwrap().contains("not started"),
+        "{waiting:#}"
+    );
+
+    // Every item is done: each froze what it left, from its own base, so
+    // t2's diff holds neither t1's commit nor t1's file.
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let t1 = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(t1["state"], "frozen", "{t1:#}");
+    assert_eq!(diff_paths(&t1), ["a.txt", "live.txt"], "{t1:#}");
+    let t2 = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(t2["state"], "frozen", "{t2:#}");
+    assert_eq!(diff_paths(&t2), ["b.txt"], "{t2:#}");
+
+    // Frozen: the Archive's text is read, whatever the directory does next.
+    std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+    assert_eq!(setup.item_diff_of(id, "implement", "t2").await, t2);
+}
+
+#[tokio::test]
+async fn the_item_diff_route_answers_404_for_an_unknown_workflow_step_or_item_and_for_items_not_frozen_yet()
+ {
+    let setup = Setup::faked().await;
+    let release = setup.release_path("tickets");
+    let marker = setup.reply_marker("items", &items_block(&[("t1", &[], "do t1")]));
+    // `tickets` holds, so `implement`'s items are not frozen yet.
+    let id = setup
+        .run(&[
+            step_with(
+                "tickets",
+                "omp",
+                &format!("do tickets {marker} {}", hold(&release)),
+                "",
+            ),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+            step("plain", ""),
+        ])
+        .await;
+    setup
+        .wait_for(id, "tickets to run", |detail| {
+            row(detail, "tickets")["status"] == "running"
+        })
+        .await;
+    let uris =
+        |step: &str, item: &str| format!("/api/workflows/{id}/steps/{step}/items/{item}/diff");
+    for uri in [
+        "/api/workflows/9999/steps/implement/items/t1/diff".to_string(),
+        "/api/workflows/abc/steps/implement/items/t1/diff".to_string(),
+        uris("nope", "t1"),
+        // The items are not frozen yet.
+        uris("implement", "t1"),
+        // A step that does not repeat has no items.
+        uris("plain", "t1"),
+    ] {
+        let (status, _) = setup.get(&uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+    let (status, _) = setup.item_diff(id, "implement", "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = setup.item_diff(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::OK);
+    // The step route on a repeated step is still `409`.
+    let (status, text) = setup
+        .send(
+            "GET",
+            &format!("/api/workflows/{id}/steps/implement/diff"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+}
+
+#[tokio::test]
+async fn a_refused_items_gate_makes_its_diff_live_again_on_the_same_base_then_frozen_again() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("rework");
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_items_only("omp", &block, "gate: true").await;
+    setup
+        .wait_for(id, "the gate of t1", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+        })
+        .await;
+    let at_gate = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(at_gate["state"], "frozen", "{at_gate:#}");
+    assert_eq!(diff_paths(&at_gate), ["a.txt"], "{at_gate:#}");
+
+    // Refused: the resumed session works, so the diff is live again, on the
+    // same base: the first attempt's change is still in it.
+    let comment = format!("rework FAKE_COMMIT=b.txt:two {}", hold(&release));
+    let (status, body) = setup.refuse_item(id, "implement", "t1", &comment).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "t1 to run again", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+        })
+        .await;
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["a.txt"], "{live:#}");
+
+    // Asked again: frozen again, the correction next to the first attempt.
+    std::fs::write(&release, "").unwrap();
+    setup
+        .wait_for(id, "the gate of t1 again", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+        })
+        .await;
+    let again = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(again["state"], "frozen", "{again:#}");
+    assert_eq!(diff_paths(&again), ["a.txt", "b.txt"], "{again:#}");
+
+    // Approve keeps the frozen text; t2 has a base of its own, taken once
+    // t1 was approved, so it holds nothing of t1's work.
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "the gate of t2", |detail| {
+            maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    assert_eq!(setup.item_diff_of(id, "implement", "t1").await, again);
+    let t2 = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(t2["state"], "frozen", "{t2:#}");
+    assert_eq!(t2["files"], json!([]), "{t2:#}");
+    let (status, body) = setup.approve_item(id, "implement", "t2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.finished(id).await;
+}
+
+#[tokio::test]
+async fn a_retry_of_a_failed_item_keeps_its_base_so_the_failed_attempts_leftovers_stay_in_its_diff()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (fail_marker, fixed) = setup.fail_until("t1");
+    let gate = setup.release_path("retry");
+    // The first attempt is not held; the second is, once the test says so.
+    std::fs::write(&gate, "").unwrap();
+    let block = items_block(&[(
+        "t1",
+        &[],
+        &format!(
+            "do t1 FAKE_DIRTY=left.txt:one {fail_marker} {}",
+            hold(&gate)
+        ),
+    )]);
+    let id = setup.run_items_only("omp", &block, "").await;
+    let failed = setup.finished(id).await;
+    assert_eq!(
+        item_row(&failed, "implement", "t1")["status"],
+        "failed",
+        "{failed:#}"
+    );
+    let frozen = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["left.txt"], "{frozen:#}");
+
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::write(&fixed, "").unwrap();
+    let (status, body) = setup.retry_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // The new attempt runs: live on the same base, the leftovers shown.
+    setup
+        .wait_for(id, "t1 to run again", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+        })
+        .await;
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["left.txt"], "{live:#}");
+
+    std::fs::write(&gate, "").unwrap();
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    let again = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(again["state"], "frozen", "{again:#}");
+    assert_eq!(diff_paths(&again), ["left.txt"], "{again:#}");
+}
+
+#[tokio::test]
+async fn a_takeover_of_a_failed_item_makes_its_diff_live_again_with_the_users_edits_and_step_done_freezes_it()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let block = items_block(&[("t1", &[], "FAKE_EXIT_LATE FAKE_COMMIT=a.txt:one Write.")]);
+        let id = setup.run_items_only(source, &block, "").await;
+        let failed = setup.finished(id).await;
+        assert_eq!(
+            item_row(&failed, "implement", "t1")["status"],
+            "failed",
+            "{source}: {failed:#}"
+        );
+        let frozen = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(frozen["state"], "frozen", "{source}: {frozen:#}");
+        assert_eq!(diff_paths(&frozen), ["a.txt"], "{source}: {frozen:#}");
+
+        let (status, body) = setup.takeover_item(id, "implement", "t1").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.item_running_in(id, "t1", &terminal).await;
+
+        // Live again, on the same base: the item's work and the user's own.
+        std::fs::write(setup.repo.join("mine.txt"), "by hand\n").unwrap();
+        let live = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(
+            diff_paths(&live),
+            ["a.txt", "mine.txt"],
+            "{source}: {live:#}"
+        );
+
+        // Step done freezes it, edits included.
+        setup.type_line(&terminal, "reply_marked the finished item");
+        setup.session_file_holds("the finished item").await;
+        let (status, body) = setup.done_item(id, "implement", "t1").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup.finished(id).await;
+        let ended = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(ended["state"], "frozen", "{source}: {ended:#}");
+        assert_eq!(
+            diff_paths(&ended),
+            ["a.txt", "mine.txt"],
+            "{source}: {ended:#}"
+        );
+        std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+        assert_eq!(
+            setup.item_diff_of(id, "implement", "t1").await,
+            ended,
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_freezes_the_diff_of_a_running_item_and_resume_makes_it_live_again_on_the_same_base() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {}", hold(&release))),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_items_only("omp", &block, "").await;
+    setup
+        .wait_for(id, "t1 to run with its session", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["session"].is_object()
+        })
+        .await;
+    std::fs::write(setup.repo.join("first.txt"), "first\n").unwrap();
+    assert_eq!(
+        setup.item_diff_of(id, "implement", "t1").await["state"],
+        "live"
+    );
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let frozen = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["first.txt"], "{frozen:#}");
+    // t2 never started: it has no diff and no base.
+    assert_eq!(
+        setup.item_diff_of(id, "implement", "t2").await["state"],
+        "unavailable"
+    );
+    std::fs::write(setup.repo.join("after-stop.txt"), "x\n").unwrap();
+    assert_eq!(setup.item_diff_of(id, "implement", "t1").await, frozen);
+
+    // Resume: live again on the same base, then frozen at its exit.
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    std::fs::write(setup.repo.join("second.txt"), "second\n").unwrap();
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(
+        diff_paths(&live),
+        ["after-stop.txt", "first.txt", "second.txt"],
+        "{live:#}"
+    );
+    std::fs::write(&release, "").unwrap();
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    let ended = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(ended["state"], "frozen", "{ended:#}");
+    assert_eq!(
+        diff_paths(&ended),
+        ["after-stop.txt", "first.txt", "second.txt"],
+        "{ended:#}"
+    );
+    // t2 took its own base when it started, after everything above.
+    let t2 = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(t2["state"], "frozen", "{t2:#}");
+    assert_eq!(t2["files"], json!([]), "{t2:#}");
+}
