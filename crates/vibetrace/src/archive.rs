@@ -67,7 +67,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -76,6 +76,7 @@ const MIGRATIONS: [&str; 8] = [
     MIGRATION_V6_SQL,
     MIGRATION_V7_SQL,
     MIGRATION_V8_SQL,
+    MIGRATION_V9_SQL,
 ];
 
 /// The Archive's schema version this build of vibetrace understands
@@ -418,6 +419,18 @@ ALTER TABLE workflow_steps ADD COLUMN input TEXT;
 const MIGRATION_V8_SQL: &str = "
 ALTER TABLE workflow_items ADD COLUMN worktree TEXT;
 ALTER TABLE workflow_items ADD COLUMN branch TEXT;
+";
+
+/// The v8 -> v9 step (spec #138, ADR 0013): how the done item of a parallel
+/// step was merged into the Workflow's directory. `merge_result` is
+/// `merged` (`merge_commit` is then the sha of its merge commit) or
+/// `nothing` (its branch had no commit); both NULL for any other item and
+/// for every migrated item. Written in the same write as the item's
+/// `done`. User data like the rest of `workflow_items`: indexing never
+/// reads, rebuilds or deletes it.
+const MIGRATION_V9_SQL: &str = "
+ALTER TABLE workflow_items ADD COLUMN merge_result TEXT;
+ALTER TABLE workflow_items ADD COLUMN merge_commit TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1489,9 +1502,10 @@ pub struct StepUpdate {
 }
 
 /// What an item of a repeated step learned when it moved to `status`, as
-/// [`StepUpdate`] says of a step: `session_id`, `deliverable`, `failure` and
-/// `worktree` are kept when `None`; `taken_over` is the user's Takeover of
-/// the item and `retried` the user's Retry of it ([`StepUpdate::retried`]).
+/// [`StepUpdate`] says of a step: `session_id`, `deliverable`, `failure`,
+/// `worktree` and `merge` are kept when `None`; `taken_over` is the user's
+/// Takeover of the item and `retried` the user's Retry of it
+/// ([`StepUpdate::retried`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemUpdate {
     pub item_id: String,
@@ -1504,6 +1518,9 @@ pub struct ItemUpdate {
     /// The item's worktree and branch, written in the same transaction as
     /// the change that starts the item there.
     pub worktree: Option<ItemWorktree>,
+    /// How the item was merged, written in the same transaction as its
+    /// `done`.
+    pub merge: Option<ItemMerge>,
 }
 
 /// Where an item of a parallel step works (ADR 0013): its Item worktree,
@@ -1512,6 +1529,37 @@ pub struct ItemUpdate {
 pub struct ItemWorktree {
     pub path: String,
     pub branch: String,
+}
+
+/// How the done item of a parallel step was merged into the Workflow's
+/// directory (ADR 0013).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemMerge {
+    /// By this merge commit (its sha).
+    Merged { commit: String },
+    /// Its branch held no commit: there was nothing to merge.
+    Nothing,
+}
+
+impl ItemMerge {
+    /// `merge_result` and `merge_commit`.
+    fn columns(&self) -> (&'static str, Option<&str>) {
+        match self {
+            ItemMerge::Merged { commit } => ("merged", Some(commit)),
+            ItemMerge::Nothing => ("nothing", None),
+        }
+    }
+
+    /// From `merge_result` and `merge_commit`; `None` for an item not
+    /// merged.
+    fn parse(result: Option<&str>, commit: Option<String>) -> Result<Option<ItemMerge>> {
+        match (result, commit) {
+            (None, _) => Ok(None),
+            (Some("merged"), Some(commit)) => Ok(Some(ItemMerge::Merged { commit })),
+            (Some("nothing"), _) => Ok(Some(ItemMerge::Nothing)),
+            (Some(other), _) => anyhow::bail!("unknown merge result {other:?}"),
+        }
+    }
 }
 
 /// The items a repeated step runs, in the order of their block, to freeze
@@ -1660,7 +1708,9 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                                       WHEN ?9 THEN COALESCE(taken_over_at, ?7)
                                       ELSE taken_over_at END,
                  worktree = COALESCE(?11, worktree),
-                 branch = COALESCE(?12, branch)
+                 branch = COALESCE(?12, branch),
+                 merge_result = COALESCE(?13, merge_result),
+                 merge_commit = COALESCE(?14, merge_commit)
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
                 update.workflow_id,
@@ -1675,6 +1725,8 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.retried,
                 item.worktree.as_ref().map(|worktree| &worktree.path),
                 item.worktree.as_ref().map(|worktree| &worktree.branch),
+                item.merge.as_ref().map(|merge| merge.columns().0),
+                item.merge.as_ref().and_then(|merge| merge.columns().1),
             ],
         )
         .context("recording the workflow item")?;
@@ -2756,6 +2808,9 @@ mod reads {
         /// Where the item of a parallel step works or worked; `None` for an
         /// item of a step that is not parallel.
         pub worktree: Option<super::ItemWorktree>,
+        /// How the done item of a parallel step was merged; `None` for any
+        /// other item.
+        pub merge: Option<super::ItemMerge>,
         pub earlier_sessions: Vec<StoredEarlierSession>,
     }
 
@@ -2956,7 +3011,7 @@ mod reads {
                            AND wse.item_id = wi.item_id AND wse.replaced_at IS NULL),
                         wi.status, wi.deliverable, wi.failure,
                         wi.started_at, wi.ended_at, wi.taken_over_at, wi.stopped_from,
-                        wi.worktree, wi.branch
+                        wi.worktree, wi.branch, wi.merge_result, wi.merge_commit
                  FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
                  ORDER BY wi.position",
             )
@@ -2977,6 +3032,8 @@ mod reads {
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, Option<String>>(11)?,
                     row.get::<_, Option<String>>(12)?,
+                    row.get::<_, Option<String>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
                 ))
             })
             .context("reading the workflow items")?
@@ -2998,8 +3055,14 @@ mod reads {
             stopped_from,
             worktree,
             branch,
+            merge_result,
+            merge_commit,
         ) in rows
         {
+            let merge = super::ItemMerge::parse(merge_result.as_deref(), merge_commit)
+                .with_context(|| {
+                    format!("item {item_id} of step {step_id} of workflow {workflow_id}")
+                })?;
             items.push(StoredWorkflowItem {
                 status: StepStatus::parse(&status).with_context(|| {
                     format!(
@@ -3024,6 +3087,7 @@ mod reads {
                 ended_at: parse_timestamp(ended.as_deref())?,
                 taken_over_at: parse_timestamp(taken.as_deref())?,
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
+                merge,
                 worktree: worktree
                     .zip(branch)
                     .map(|(path, branch)| super::ItemWorktree { path, branch }),
@@ -3185,7 +3249,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -3233,7 +3297,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -3290,7 +3354,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3336,7 +3400,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3391,7 +3455,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -5807,7 +5871,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert_eq!(
             workflow_session_rows(&conn),
             vec![
@@ -5939,7 +6003,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -6010,7 +6074,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let build = &workflow.steps[0];
         assert_eq!(build.input.as_deref(), Some("the text"));
@@ -6064,6 +6128,117 @@ mod tests {
         assert_eq!(items[0].status, StepStatus::Done);
         assert_eq!(items[0].worktree, Some(worktree));
         assert_eq!(items[1].worktree, None);
+    }
+
+    // --- Schema v9 (spec #138): `workflow_items.merge_result` and
+    // `workflow_items.merge_commit`.
+
+    #[test]
+    fn opening_a_v8_archive_adds_the_item_merge_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..8] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'my run', '/work/app', '2026-09-21T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'build', 'omp', 'running')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_items
+                     (workflow_id, step_id, item_id, position, needs, prompt, status, worktree, branch)
+                 VALUES (1, 'build', 'one', 0, '[]', 'Do one.', 'done', '/data/w/1/one', 'vibetrace/1/one'),
+                        (1, 'build', 'two', 1, '[]', 'Do two.', 'pending', NULL, NULL)",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+        let workflow = read_workflow(&conn, 1).unwrap().unwrap();
+        let items = &workflow.steps[0].items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].status, StepStatus::Done);
+        assert_eq!(
+            items[0].worktree,
+            Some(ItemWorktree {
+                path: "/data/w/1/one".to_string(),
+                branch: "vibetrace/1/one".to_string(),
+            })
+        );
+        assert_eq!(items[0].merge, None);
+        assert_eq!(items[1].merge, None);
+    }
+
+    #[test]
+    fn an_items_merge_is_written_with_its_done_and_kept_by_later_writes() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
+        let merged = ItemMerge::Merged {
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        };
+        let write = |conn: &mut Connection, item: &str, merge: Option<ItemMerge>, when: &str| {
+            let mut update = step_update(id, "implement", StepStatus::Running, None);
+            update.item = Some(ItemUpdate {
+                merge,
+                ..item_update(item, StepStatus::Done, None)
+            });
+            update_workflow_step(conn, &update, at(when)).unwrap();
+        };
+
+        write(
+            &mut conn,
+            "t1",
+            Some(merged.clone()),
+            "2026-09-20T09:02:00Z",
+        );
+        write(
+            &mut conn,
+            "t2",
+            Some(ItemMerge::Nothing),
+            "2026-09-20T09:03:00Z",
+        );
+        // A later write that says nothing of the merge keeps it.
+        write(&mut conn, "t1", None, "2026-09-20T09:04:00Z");
+
+        let workflow = read_workflow(&conn, id).unwrap().unwrap();
+        let items = &workflow.steps[1].items;
+        assert_eq!(items[0].merge, Some(merged));
+        assert_eq!(items[1].merge, Some(ItemMerge::Nothing));
     }
 
     #[test]
@@ -6495,6 +6670,7 @@ mod tests {
             taken_over: false,
             retried: false,
             worktree: None,
+            merge: None,
         }
     }
 

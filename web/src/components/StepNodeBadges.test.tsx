@@ -49,4 +49,19 @@ describe('StepNodeBadges', () => {
     )
     expect(renderToStaticMarkup(<StepNodeBadges data={node()} />)).not.toContain('taken over')
   })
+
+  it("says how an item node's item was merged, with the full commit in the title", () => {
+    const merged = renderToStaticMarkup(
+      <StepNodeBadges data={node({ merge: { state: 'merged', commit: 'abcdef1234567890' } })} />,
+    )
+    expect(merged).toContain('>merged<')
+    expect(merged).toContain('abcdef1234567890')
+
+    const nothing = renderToStaticMarkup(<StepNodeBadges data={node({ merge: { state: 'nothing' } })} />)
+    expect(nothing).toContain('>nothing to merge<')
+
+    for (const merge of [null, undefined]) {
+      expect(renderToStaticMarkup(<StepNodeBadges data={node({ merge })} />)).not.toContain('merge')
+    }
+  })
 })

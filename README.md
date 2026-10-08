@@ -426,6 +426,11 @@ into the Workflow's directory with `git merge --no-ff` (message `Merge item
 for a branch with no new commit), removes the worktree and deletes the
 branch (a removal that fails is logged, the item stays `done`), then starts
 what needs the item. The git operations of a Workflow never overlap.
+The item's panel then says how it was merged under **Merge** ("Merged as"
+and the short sha of its merge commit, the full one in the tooltip, or
+"Nothing to merge (no commit)"), its Branch and Worktree marked
+`(removed)`, and its node on the graph carries a **merged** or **nothing
+to merge** badge.
 vibetrace never stashes, commits or forces anything for you, so an item that
 cannot be merged cleanly **fails**: when its session ends with uncommitted
 changes in its worktree (anything `git status --porcelain` reports,
@@ -855,7 +860,7 @@ own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
 full (plain text), its step's input when the step asks for one, its session,
 failure, deliverable and earlier sessions and, for an item of a parallel step
 that has started, its **Branch** and **Worktree** (the branch name and the
-absolute path of its worktree);
+absolute path of its worktree) and, once it is done, its **Merge**;
 the gate and the actions above appear on the panel of each item, from the
 item's own row. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
@@ -1350,9 +1355,13 @@ answers `403`, a missing or wrong token `401`):
   then one row per item in run order, `{id, needs, prompt, status,
   waiting_for, can_take_over, can_retry, session, deliverable, failure,
   started_at, ended_at, taken_over_at, terminal, earlier_sessions, worktree,
-  branch}`: what the item's actions need, computed for the item (`worktree` is
-  the absolute path and `branch` the branch where an item of a parallel step
-  works, `null` for any other item and until it starts). The repeated step itself
+  branch, merge}`: what the item's actions need, computed for the item
+  (`worktree` is the absolute path and `branch` the branch where an item of a
+  parallel step works, `null` for any other item and until it starts; they
+  stay once the item is done and its worktree removed; `merge` is how a done
+  item of a parallel step was merged, `{"state": "merged", "commit":
+  "<sha>"}` or `{"state": "nothing"}` for a branch with no commit, `null`
+  for any other item). The repeated step itself
   has no current item and no action: its `status` is derived from its
   items (`waiting` if one waits, else `running` if one runs or a pending one
   has its needs done, else `stopped`, else `failed`, else `done` when all
@@ -1417,7 +1426,7 @@ answers `403`, a missing or wrong token `401`):
             "started_at": "2026-09-30T09:40:10Z", "ended_at": "2026-09-30T09:52:31Z",
             "waiting_for": null, "can_take_over": false, "can_retry": false,
             "taken_over_at": null, "terminal": null, "earlier_sessions": [],
-            "worktree": null, "branch": null
+            "worktree": null, "branch": null, "merge": null
           },
           {
             "id": "t102", "needs": ["t101"], "prompt": "Implement ticket #102.",
@@ -1426,7 +1435,7 @@ answers `403`, a missing or wrong token `401`):
             "started_at": "2026-09-30T09:52:31Z", "ended_at": null,
             "waiting_for": "gate", "can_take_over": true, "can_retry": false,
             "taken_over_at": null, "terminal": null, "earlier_sessions": [],
-            "worktree": null, "branch": null
+            "worktree": null, "branch": null, "merge": null
           }
         ]
       }

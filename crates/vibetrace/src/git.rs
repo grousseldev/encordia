@@ -13,8 +13,8 @@ use crate::terminal::find_program;
 /// What [`Git::merge_no_ff`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merge {
-    /// The branch is merged.
-    Merged,
+    /// The branch is merged by this merge commit (its sha).
+    Merged(String),
     /// The merge stopped on these conflicting files.
     Conflict(Vec<String>),
 }
@@ -85,15 +85,15 @@ impl Git {
     }
 
     /// Merges `branch` into the `HEAD` of `dir` with a merge commit
-    /// (`--no-ff`) whose message is `message`. A merge that stops on
-    /// conflicts is not an error: it is left in progress, for
+    /// (`--no-ff`) whose message is `message`: that commit's sha. A merge
+    /// that stops on conflicts is not an error: it is left in progress, for
     /// [`Git::merge_abort`], and its conflicting files are returned. Any
     /// other failure (no identity, a hook, an untracked file the merge would
     /// overwrite) is an error carrying git's message.
     pub fn merge_no_ff(&self, dir: &Path, branch: &str, message: &str) -> Result<Merge> {
         let args = ["merge", "--no-ff", "--no-edit", "-m", message, branch];
         let Err(err) = self.run(dir, &args) else {
-            return Ok(Merge::Merged);
+            return Ok(Merge::Merged(self.head(dir)?));
         };
         let unmerged = self
             .run(dir, &["diff", "--name-only", "--diff-filter=U"])
