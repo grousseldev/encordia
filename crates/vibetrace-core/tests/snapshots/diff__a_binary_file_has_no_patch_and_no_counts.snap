@@ -1,0 +1,18 @@
+---
+source: crates/vibetrace-core/tests/diff.rs
+expression: parse(text)
+---
+- path: logo.png
+  old_path: ~
+  status: modified
+  binary: true
+  additions: 0
+  deletions: 0
+  patch: ""
+- path: new.bin
+  old_path: ~
+  status: added
+  binary: true
+  additions: 0
+  deletions: 0
+  patch: ""

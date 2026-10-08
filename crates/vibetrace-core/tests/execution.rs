@@ -7,12 +7,14 @@
 
 use std::collections::HashSet;
 
+use chrono::{DateTime, TimeZone, Utc};
+use vibetrace_core::diff::DiffOverlap;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
-    StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, deliverable, item_order, marked_reply_count, other_active_item, ready_items,
-    repeated_deliverable, repeated_step_status, resume_action, retry_refusal, startable_steps,
-    takeover_refusal, waiting_for, workflow_status,
+    StoppedFrom, TakeoverRefusal, UnitWindow, WaitingFor, WorkflowStatus, build_prompt, can_retry,
+    can_take_over, deliverable, diff_overlaps, item_order, marked_reply_count, other_active_item,
+    ready_items, repeated_deliverable, repeated_step_status, resume_action, retry_refusal,
+    startable_steps, takeover_refusal, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -1254,4 +1256,171 @@ fn only_replies_a_deliverable_is_extracted_from_count_as_marked() {
         "<deliverable>\nB.\n</deliverable>",
     ]);
     assert_eq!(marked_reply_count(&replies), 2);
+}
+
+fn minute(minutes: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 1, 1, 10, minutes, 0).unwrap()
+}
+
+/// A unit of the Workflow's directory (an item or not) that ran from minute
+/// `from` to minute `to`, still open when `to` is `None`.
+fn window(step: &str, item: Option<&str>, from: u32, to: Option<u32>) -> UnitWindow {
+    UnitWindow {
+        step_id: step.to_string(),
+        item_id: item.map(String::from),
+        parallel_item: false,
+        started_at: Some(minute(from)),
+        ended_at: to.map(minute),
+    }
+}
+
+fn overlap(step: &str, item: Option<&str>) -> DiffOverlap {
+    DiffOverlap {
+        step_id: step.to_string(),
+        item_id: item.map(String::from),
+    }
+}
+
+#[test]
+fn units_whose_windows_intersect_overlap() {
+    let unit = window("b", None, 10, Some(20));
+    let others = [
+        window("a", None, 0, Some(12)),
+        window("c", None, 15, Some(30)),
+        window("d", None, 11, Some(19)),
+        window("e", None, 5, Some(40)),
+    ];
+    assert_eq!(
+        diff_overlaps(&unit, &others, minute(50)),
+        [
+            overlap("a", None),
+            overlap("c", None),
+            overlap("d", None),
+            overlap("e", None)
+        ]
+    );
+}
+
+#[test]
+fn units_whose_windows_are_disjoint_do_not_overlap() {
+    let unit = window("b", None, 10, Some(20));
+    let others = [
+        window("a", None, 0, Some(9)),
+        window("c", None, 21, Some(30)),
+    ];
+    assert_eq!(diff_overlaps(&unit, &others, minute(50)), []);
+}
+
+#[test]
+fn windows_that_only_touch_overlap() {
+    // Never miss a real overlap: a start on the other's end second counts.
+    let unit = window("b", None, 10, Some(20));
+    let others = [
+        window("a", None, 0, Some(10)),
+        window("c", None, 20, Some(30)),
+    ];
+    assert_eq!(
+        diff_overlaps(&unit, &others, minute(50)),
+        [overlap("a", None), overlap("c", None)]
+    );
+}
+
+#[test]
+fn an_open_window_lasts_until_now() {
+    let others = [window("a", None, 30, None)];
+    let before = window("b", None, 0, Some(20));
+    assert_eq!(diff_overlaps(&before, &others, minute(40)), []);
+    let during = window("b", None, 0, Some(35));
+    assert_eq!(
+        diff_overlaps(&during, &others, minute(40)),
+        [overlap("a", None)]
+    );
+
+    // The unit asked about may be the open one.
+    let open = window("b", None, 25, None);
+    let ended = [
+        window("a", None, 0, Some(20)),
+        window("c", None, 0, Some(28)),
+    ];
+    assert_eq!(
+        diff_overlaps(&open, &ended, minute(40)),
+        [overlap("c", None)]
+    );
+}
+
+#[test]
+fn an_item_of_a_parallel_step_overlaps_nothing_on_either_side() {
+    let parallel = |item: &str| UnitWindow {
+        parallel_item: true,
+        ..window("p", Some(item), 0, Some(30))
+    };
+    let step = window("s", None, 0, Some(30));
+    let item = parallel("one");
+    assert_eq!(
+        diff_overlaps(
+            &step,
+            &[item.clone(), window("t", None, 5, Some(6))],
+            minute(50)
+        ),
+        [overlap("t", None)]
+    );
+    assert_eq!(
+        diff_overlaps(&item, &[step, parallel("two")], minute(50)),
+        []
+    );
+}
+
+#[test]
+fn items_of_a_repeated_step_that_is_not_parallel_overlap_by_their_windows() {
+    let unit = window("r", Some("one"), 0, Some(10));
+    let others = [
+        window("r", Some("two"), 5, Some(15)),
+        window("r", Some("three"), 20, Some(25)),
+    ];
+    assert_eq!(
+        diff_overlaps(&unit, &others, minute(50)),
+        [overlap("r", Some("two"))]
+    );
+}
+
+#[test]
+fn a_unit_not_started_is_never_reported_and_gets_none() {
+    let not_started = UnitWindow {
+        started_at: None,
+        ended_at: None,
+        ..window("a", None, 0, None)
+    };
+    let started = window("b", None, 0, None);
+    assert_eq!(
+        diff_overlaps(&started, std::slice::from_ref(&not_started), minute(50)),
+        []
+    );
+    assert_eq!(diff_overlaps(&not_started, &[started], minute(50)), []);
+}
+
+#[test]
+fn the_unit_asked_about_is_not_its_own_overlap() {
+    let unit = window("a", Some("one"), 0, None);
+    assert_eq!(
+        diff_overlaps(&unit, std::slice::from_ref(&unit), minute(50)),
+        []
+    );
+}
+
+#[test]
+fn overlaps_keep_the_order_of_the_units_given() {
+    let unit = window("m", None, 0, Some(30));
+    let others = [
+        window("z", None, 1, Some(2)),
+        window("a", Some("two"), 1, Some(2)),
+        window("a", Some("one"), 1, Some(2)),
+    ];
+    assert_eq!(
+        diff_overlaps(&unit, &others, minute(50)),
+        [
+            overlap("z", None),
+            overlap("a", Some("two")),
+            overlap("a", Some("one"))
+        ]
+    );
 }
