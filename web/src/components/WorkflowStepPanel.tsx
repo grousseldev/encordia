@@ -34,7 +34,7 @@ import { formatTimestamp, sessionPath } from '../lib/format'
 import { ownUnit, runningStepTerminal, type OwnUnit } from '../lib/stepActions'
 import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
-import type { UnitDiff } from '../lib/useStepDiff'
+import type { LoadedStepDiff } from '../lib/useStepDiff'
 import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
 import { SessionUsage } from './SessionUsagePanel'
@@ -61,7 +61,7 @@ export interface WorkflowStepPanelProps {
   timeline?: MainTimeline
   /** The Diff tab's Step diff: the shown step's or item's, loaded by the
    * page while the tab is open. */
-  diff?: UnitDiff
+  diff?: LoadedStepDiff
 }
 
 /** What the panel shows of a step, or of one of its items. */

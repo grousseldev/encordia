@@ -10,7 +10,7 @@ import type { DiffOverlap } from '../bindings/DiffOverlap'
 import type { FileDiff } from '../bindings/FileDiff'
 import type { FileStatus } from '../bindings/FileStatus'
 import type { StepDiff } from '../bindings/StepDiff'
-import type { UnitDiff } from '../lib/useStepDiff'
+import type { LoadedStepDiff } from '../lib/useStepDiff'
 
 /** A file with more changed lines than this (a lockfile, a generated file)
  * starts collapsed. */
@@ -24,7 +24,7 @@ const GLYPHS: Record<FileStatus, { glyph: string; color: string }> = {
   renamed: { glyph: '→', color: 'text-blue-700' },
 }
 
-export function DiffTab({ diff }: { diff: UnitDiff }) {
+export function DiffTab({ diff }: { diff: LoadedStepDiff }) {
   switch (diff.status) {
     case 'loading':
       return <p className="mt-4 text-neutral-500">Loading the diff…</p>

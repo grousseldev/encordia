@@ -10,7 +10,7 @@ import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { sessionKeys } from '../lib/api'
 import type { StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
-import type { UnitDiff } from '../lib/useStepDiff'
+import type { LoadedStepDiff } from '../lib/useStepDiff'
 import {
   fieldValue,
   fileDiff,
@@ -885,7 +885,7 @@ describe('WorkflowStepPanel, Diff tab', () => {
     items: [workflowItemRow({ id: 't1', status: 'running' })],
   })
 
-  function renderDiff(diff: UnitDiff, unit: WorkflowStepRow = row, itemId: string | null = null) {
+  function renderDiff(diff: LoadedStepDiff, unit: WorkflowStepRow = row, itemId: string | null = null) {
     return renderToStaticMarkup(
       <MemoryRouter>
         <WorkflowStepPanel
@@ -900,7 +900,7 @@ describe('WorkflowStepPanel, Diff tab', () => {
       </MemoryRouter>,
     )
   }
-  function ready(diff: StepDiff, refreshing = false): UnitDiff {
+  function ready(diff: StepDiff, refreshing = false): LoadedStepDiff {
     return { status: 'ready', diff, refreshing, refresh: () => {} }
   }
   /** The glyph span of a file, by its tooltip. */
