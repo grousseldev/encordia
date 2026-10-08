@@ -11,7 +11,7 @@ import { fetchStepDiff, workflowKeys } from './api'
 
 /** `missing` when no unit is asked for (`unit` `null`), or the server no
  * longer knows the Workflow, step or item. `refresh` refetches. */
-export type UnitDiff =
+export type LoadedStepDiff =
   | { status: 'loading' }
   | { status: 'error' }
   | { status: 'missing' }
@@ -42,7 +42,7 @@ export function stepDiffQuery(
 /** `unit` is `null` when the caller does not want the diff loaded: the tab
  * is closed, or the shown step has no diff of its own (a repeated step
  * shown without an item). */
-export function useStepDiff(unit: DiffUnit | null): UnitDiff {
+export function useStepDiff(unit: DiffUnit | null): LoadedStepDiff {
   const query = useQuery(
     stepDiffQuery(unit?.workflowId ?? 0, unit?.stepId ?? '', unit?.itemId ?? null, unit !== null),
   )
