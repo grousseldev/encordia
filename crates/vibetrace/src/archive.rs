@@ -1549,12 +1549,16 @@ pub struct ItemUpdate {
 /// ADR 0014); each field replaces the stored column when given and keeps it
 /// when `None`. `base` is written with the unit's start, `diff` (the raw
 /// `git diff` text) with the change that freezes it, `unavailable` with
-/// whichever of the two could not be computed.
+/// whichever of the two could not be computed. `clear` makes the diff live
+/// again on the same base: the stored text and reason are dropped first,
+/// so the two fields above then replace them outright (a text or a reason
+/// given with `clear` is the new one, none leaves the column null).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffUpdate {
     pub base: Option<String>,
     pub diff: Option<String>,
     pub unavailable: Option<String>,
+    pub clear: bool,
 }
 
 /// The three diff columns of a step or item, as stored.
@@ -1660,8 +1664,9 @@ pub fn update_workflow_step(
                                       WHEN ?8 THEN COALESCE(taken_over_at, ?6)
                                       ELSE taken_over_at END,
                  diff_base = COALESCE(?11, diff_base),
-                 diff = COALESCE(?12, diff),
-                 diff_unavailable = COALESCE(?13, diff_unavailable)
+                 diff = CASE WHEN ?14 THEN ?12 ELSE COALESCE(?12, diff) END,
+                 diff_unavailable = CASE WHEN ?14 THEN ?13
+                                         ELSE COALESCE(?13, diff_unavailable) END
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
                 update.workflow_id,
@@ -1676,7 +1681,8 @@ pub fn update_workflow_step(
                 clears_end,
                 update.diff.base,
                 update.diff.diff,
-                update.diff.unavailable
+                update.diff.unavailable,
+                update.diff.clear
             ],
         )
         .context("recording the workflow step")?;
@@ -1760,8 +1766,9 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                  merge_result = COALESCE(?13, merge_result),
                  merge_commit = COALESCE(?14, merge_commit),
                  diff_base = COALESCE(?15, diff_base),
-                 diff = COALESCE(?16, diff),
-                 diff_unavailable = COALESCE(?17, diff_unavailable)
+                 diff = CASE WHEN ?18 THEN ?16 ELSE COALESCE(?16, diff) END,
+                 diff_unavailable = CASE WHEN ?18 THEN ?17
+                                         ELSE COALESCE(?17, diff_unavailable) END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
                 update.workflow_id,
@@ -1781,6 +1788,7 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.diff.base,
                 item.diff.diff,
                 item.diff.unavailable,
+                item.diff.clear,
             ],
         )
         .context("recording the workflow item")?;
@@ -6469,6 +6477,86 @@ mod tests {
         let stored = read_workflow(&conn, id).unwrap().unwrap();
         assert_eq!(stored.steps[0].diff_base.as_deref(), Some("1111"));
         assert_eq!(stored.steps[1].items[0].diff_base, None);
+    }
+
+    #[test]
+    fn a_clear_puts_the_diff_live_again_keeping_the_base_for_a_step_and_for_an_item() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
+        let frozen = DiffUpdate {
+            base: Some("1111".to_string()),
+            diff: Some("diff --git a/x b/x\n".to_string()),
+            unavailable: Some("old reason".to_string()),
+            clear: false,
+        };
+        let mut gate = step_update(id, "implement", StepStatus::Waiting, None);
+        gate.diff = frozen.clone();
+        gate.item = Some(ItemUpdate {
+            diff: frozen.clone(),
+            ..item_update("t1", StepStatus::Waiting, None)
+        });
+        let mut step_gate = step_update(id, "tickets", StepStatus::Waiting, None);
+        step_gate.diff = frozen.clone();
+        update_workflow_step(&mut conn, &gate, at("2026-09-20T09:02:00Z")).unwrap();
+        update_workflow_step(&mut conn, &step_gate, at("2026-09-20T09:02:00Z")).unwrap();
+
+        let live = DiffUpdate {
+            clear: true,
+            ..DiffUpdate::default()
+        };
+        let mut refused = step_update(id, "tickets", StepStatus::Running, None);
+        refused.diff = live.clone();
+        update_workflow_step(&mut conn, &refused, at("2026-09-20T09:03:00Z")).unwrap();
+        let mut item_refused = step_update(id, "implement", StepStatus::Running, None);
+        item_refused.item = Some(ItemUpdate {
+            diff: live,
+            ..item_update("t1", StepStatus::Running, None)
+        });
+        update_workflow_step(&mut conn, &item_refused, at("2026-09-20T09:03:00Z")).unwrap();
+
+        let only_base = UnitDiff {
+            base: Some("1111".to_string()),
+            diff: None,
+            unavailable: None,
+        };
+        assert_eq!(
+            read_unit_diff(&conn, id, "tickets", None).unwrap(),
+            Some(only_base.clone())
+        );
+        assert_eq!(
+            read_unit_diff(&conn, id, "implement", Some("t1")).unwrap(),
+            Some(only_base)
+        );
+
+        // A clear that carries a text replaces the stored one outright.
+        let mut again = step_update(id, "tickets", StepStatus::Waiting, None);
+        again.diff = DiffUpdate {
+            diff: Some("new".to_string()),
+            clear: true,
+            ..DiffUpdate::default()
+        };
+        update_workflow_step(&mut conn, &again, at("2026-09-20T09:04:00Z")).unwrap();
+        assert_eq!(
+            read_unit_diff(&conn, id, "tickets", None).unwrap(),
+            Some(UnitDiff {
+                base: Some("1111".to_string()),
+                diff: Some("new".to_string()),
+                unavailable: None,
+            })
+        );
     }
 
     #[test]
