@@ -1446,6 +1446,11 @@ answers `403`, a missing or wrong token `401`):
   Reopen terminal and Take over answer `422` naming the directory when its
   recorded worktree is gone, and "Step done" answers `409` with the reason
   when the merge finds a problem (see Parallel steps in Workflows above).
+  For an item of a step that is not parallel, Retry and Take over answer
+  `409` (`item "<other>" of step "<id>" is active: the step runs its items
+  one at a time`) while another of its items runs, waits or is stopped, and
+  the item's row then has `can_retry` and `can_take_over` `false`: a second
+  session would share the Workflow's directory.
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after

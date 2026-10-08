@@ -5037,6 +5037,56 @@ async fn a_failed_item_does_not_stop_the_independent_items_and_leaves_its_depend
 }
 
 #[tokio::test]
+async fn retry_and_takeover_of_a_failed_item_answer_409_while_another_item_of_a_one_at_a_time_step_is_active()
+ {
+    let setup = Setup::faked().await;
+    let (fail, fixed) = setup.fail_until("t1");
+    let release = setup.release_path("t2");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {fail}")),
+        ("t2", &[], &format!("do t2 {wait}")),
+    ]);
+    let id = setup.run_items(&block, "").await;
+    let running = setup
+        .wait_for(id, "t2 to run once t1 failed", |detail| {
+            maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+
+    // t2 runs in the Workflow's directory: a second session of t1 there
+    // would share it, so neither its row nor its routes allow one.
+    let failed = item_row(&running, "implement", "t1");
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    assert_eq!(failed["can_retry"], false, "{failed:#}");
+    assert_eq!(failed["can_take_over"], false, "{failed:#}");
+    for (status, body) in [
+        setup.retry_item(id, "implement", "t1").await,
+        setup.takeover_item(id, "implement", "t1").await,
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            body,
+            "item \"t2\" of step \"implement\" is active: the step runs its items one at a time"
+        );
+    }
+    assert_eq!(item_row(&setup.detail(id).await, "implement", "t1"), failed);
+
+    // Once nothing else is active, t1 can be retried.
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(item_statuses(&detail, "implement"), ["failed", "done"]);
+    let failed = item_row(&detail, "implement", "t1");
+    assert_eq!(failed["can_retry"], true, "{failed:#}");
+    assert_eq!(failed["can_take_over"], true, "{failed:#}");
+    std::fs::write(&fixed, "").unwrap();
+    let (status, body) = setup.retry_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+}
+
+#[tokio::test]
 async fn the_step_routes_answer_409_on_a_repeated_step_whose_items_have_their_own_routes() {
     let setup = Setup::faked().await;
     let block = items_block(&[("t1", &[], "do t1 FAKE_SLEEP")]);

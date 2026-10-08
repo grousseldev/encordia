@@ -1592,25 +1592,32 @@ fn items_json(
             prompt: item.prompt.clone(),
         })
         .collect();
+    let statuses: Vec<StepStatus> = row.items.iter().map(|item| item.status).collect();
     let rows = execution::item_order(&items)
         .iter()
         .filter_map(|id| row.items.iter().find(|item| &item.item_id == id))
         .map(|item| {
             let taken_over = item.taken_over_at.is_some();
+            // A second session would share the Workflow's directory with
+            // the active item of a step that runs one at a time.
+            let alone =
+                execution::other_active_item(&items, &statuses, step.parallel, &item.item_id)
+                    .is_none();
             WorkflowItemRow {
                 id: item.item_id.clone(),
                 needs: item.needs.clone(),
                 prompt: item.prompt.clone(),
                 status: item.status,
                 waiting_for: execution::waiting_for(step, item.status, taken_over),
-                can_take_over: execution::can_take_over(
-                    step,
-                    item.status,
-                    taken_over,
-                    item.session_id.is_some(),
-                    stored.stop_reason,
-                ),
-                can_retry: execution::can_retry(item.status, stored.stop_reason),
+                can_take_over: alone
+                    && execution::can_take_over(
+                        step,
+                        item.status,
+                        taken_over,
+                        item.session_id.is_some(),
+                        stored.stop_reason,
+                    ),
+                can_retry: alone && execution::can_retry(item.status, stored.stop_reason),
                 session: item
                     .session_id
                     .clone()

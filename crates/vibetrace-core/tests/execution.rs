@@ -10,9 +10,9 @@ use std::collections::HashSet;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
     StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, deliverable, item_order, marked_reply_count, ready_items, repeated_deliverable,
-    repeated_step_status, resume_action, retry_refusal, startable_steps, takeover_refusal,
-    waiting_for, workflow_status,
+    can_take_over, deliverable, item_order, marked_reply_count, other_active_item, ready_items,
+    repeated_deliverable, repeated_step_status, resume_action, retry_refusal, startable_steps,
+    takeover_refusal, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -580,6 +580,47 @@ fn the_items_ready_to_start_are_the_pending_ones_whose_needs_are_done_in_run_ord
         assert_eq!(
             ready_items(&items, &statuses, true),
             ids(&in_parallel),
+            "in parallel: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_one_at_a_time_step_names_the_other_item_that_is_active() {
+    let items = [item("a", &[]), item("b", &[]), item("c", &[])];
+    // (name, statuses of a, b, c, the item asked about, one at a time)
+    let cases = [
+        ("nothing else active", [Failed, Done, Pending], "a", None),
+        ("another runs", [Failed, Running, Pending], "a", Some("b")),
+        ("another waits", [Failed, Done, Waiting], "a", Some("c")),
+        (
+            "another is stopped",
+            [Failed, Stopped, Done],
+            "a",
+            Some("b"),
+        ),
+        (
+            "a failed one is not active",
+            [Failed, Failed, Done],
+            "a",
+            None,
+        ),
+        (
+            "the item itself is not another",
+            [Waiting, Done, Pending],
+            "a",
+            None,
+        ),
+    ];
+    for (name, statuses, asked, expected) in cases {
+        assert_eq!(
+            other_active_item(&items, &statuses, false, asked),
+            expected.map(str::to_string),
+            "one at a time: {name}"
+        );
+        assert_eq!(
+            other_active_item(&items, &statuses, true, asked),
+            None,
             "in parallel: {name}"
         );
     }
