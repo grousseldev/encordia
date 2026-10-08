@@ -200,6 +200,14 @@ impl Git {
         self.run(dir, &args)
     }
 
+    /// The diff of the working tree `dir` as it is now against tree `base`:
+    /// [`Git::diff`] from `base` to a tree written by [`Git::snapshot_tree`]
+    /// now. One computation for a live Step diff and a frozen one.
+    pub fn diff_from(&self, dir: &Path, base: &str) -> Result<String> {
+        let end = self.snapshot_tree(dir)?;
+        self.diff(dir, base, &end)
+    }
+
     fn program(&self) -> Option<PathBuf> {
         find_program("git", self.path.clone())
     }
