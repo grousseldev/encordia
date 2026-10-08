@@ -138,6 +138,14 @@ _Avoid_: concurrent step, fan-out, batch
 The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory, so the items that need it start from its work.
 _Avoid_: sandbox, copy, checkout, clone
 
+**Step diff**:
+The changes a step or an item left in its working directory between its diff base and its end (or now, while it works), frozen when it ends.
+_Avoid_: patch, changeset, changes, delta
+
+**Diff base**:
+The git tree of a unit's working directory, uncommitted changes included, recorded when it first starts and taken again only when its work is thrown away (a parallel item's renewed worktree).
+_Avoid_: snapshot, checkpoint, baseline, stash
+
 **Retry**:
 Running a failed step again in a new session, from its prompt, the earlier session staying linked to the step. For a repeated step, a retry runs one failed item again, the done items kept. As opposed to a takeover, which resumes the failed session itself.
 _Avoid_: rerun, restart, relaunch
