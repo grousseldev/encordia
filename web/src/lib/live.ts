@@ -95,6 +95,12 @@ export function queryKeysForEvent(
   if (touchesOpenSession && openSession !== null) {
     keys.push(sessionKeys.detail(openSession.source, openSession.sessionId))
   }
+  // On the Workflow page `openSession` is the selected unit's current
+  // session: its Step diff follows it (a `workflow-change` of the open
+  // Workflow reaches the diffs through its detail key).
+  if (touchesOpenSession && event.type === 'session-change' && openWorkflowId !== null) {
+    keys.push(workflowKeys.diffs(openWorkflowId))
+  }
   if (openProjectId !== null) {
     keys.push(projectKeys.detail(openProjectId))
   }

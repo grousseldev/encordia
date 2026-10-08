@@ -9,6 +9,7 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { StepDiff } from '../bindings/StepDiff'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
@@ -68,6 +69,13 @@ export const workflowKeys = {
    * (`none` has no Workflows). */
   list: (projectId: number) => ['workflows', 'list', projectId] as const,
   detail: (workflowId: number) => ['workflows', 'detail', workflowId] as const,
+  /** Every Step diff of one Workflow, nested under its detail so the
+   * Workflow's `workflow-change` and a `resync` reach them (prefix match);
+   * `live.ts` adds a `session-change` of the session on screen. */
+  diffs: (workflowId: number) => ['workflows', 'detail', workflowId, 'diff'] as const,
+  /** The Step diff of a step (`itemId` null) or of one item. */
+  diff: (workflowId: number, stepId: string, itemId: string | null) =>
+    ['workflows', 'detail', workflowId, 'diff', stepId, itemId ?? ''] as const,
 }
 
 /** `fetch`, except that a `401` marks the app unauthorized and throws
@@ -361,6 +369,28 @@ export async function fetchWorkflow(workflowId: number): Promise<WorkflowResult>
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return { found: true, workflow: (await response.json()) as WorkflowDetail }
+}
+
+/** Same `404` -> distinct result shape as [`fetchWorkflow`]: the Workflow,
+ * step or item is gone. */
+export type StepDiffResult = { found: true; diff: StepDiff } | { found: false }
+
+/** `GET /api/workflows/{id}/steps/{step_id}[/items/{item_id}]/diff`: the
+ * Step diff of a step that does not repeat, or of one item (spec #177). */
+export async function fetchStepDiff(
+  workflowId: number,
+  stepId: string,
+  itemId: string | null,
+): Promise<StepDiffResult> {
+  const url = stepActionUrl({ workflowId, stepId, itemId }, 'diff')
+  const response = await apiFetch(url)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return { found: true, diff: (await response.json()) as StepDiff }
 }
 
 /** What a launch needs: the project and template to run, the directory

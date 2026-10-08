@@ -3,13 +3,23 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { SessionDetail } from '../bindings/SessionDetail'
+import type { StepDiff } from '../bindings/StepDiff'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { sessionKeys } from '../lib/api'
 import type { StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
-import { fieldValue, sessionDetail, twoAgentDetail, workflowItemRow, workflowStepRow } from '../test-data'
+import type { UnitDiff } from '../lib/useStepDiff'
+import {
+  fieldValue,
+  fileDiff,
+  sessionDetail,
+  stepDiff,
+  twoAgentDetail,
+  workflowItemRow,
+  workflowStepRow,
+} from '../test-data'
 import type { StepActionsProps } from './StepActions'
 import { WorkflowStepPanel } from './WorkflowStepPanel'
 
@@ -770,7 +780,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
     )
   }
 
-  it('offers Overview, Session and Usage, in that order', () => {
+  it('offers Overview, Session, Usage and Diff, in that order', () => {
     const markup = renderToStaticMarkup(
       <MemoryRouter>
         <WorkflowStepPanel row={workflowStepRow()} gate={gate} actions={actions} />
@@ -778,7 +788,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
     )
 
     const labels = [...markup.matchAll(/role="tab"[^>]*>([^<]+)</g)].map((match) => match[1])
-    expect(labels).toEqual(['Overview', 'Session', 'Usage'])
+    expect(labels).toEqual(['Overview', 'Session', 'Usage', 'Diff'])
   })
 
   it("shows the step's cost and tokens, summed over its agents", () => {
@@ -864,5 +874,203 @@ describe('WorkflowStepPanel, Usage tab', () => {
 
     expect(markup).toContain('Waiting for session…')
     expect(markup).not.toContain('<dl')
+  })
+})
+
+describe('WorkflowStepPanel, Diff tab', () => {
+  const row = workflowStepRow({ step: { id: 'implement' }, status: 'running' })
+  const repeated = workflowStepRow({
+    step: { id: 'implement', for_each: 'tickets' },
+    status: 'running',
+    items: [workflowItemRow({ id: 't1', status: 'running' })],
+  })
+
+  function renderDiff(diff: UnitDiff, unit: WorkflowStepRow = row, itemId: string | null = null) {
+    return renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkflowStepPanel
+          row={unit}
+          itemId={itemId}
+          gate={gate}
+          actions={actions}
+          tab="diff"
+          onSelectTab={() => {}}
+          diff={diff}
+        />
+      </MemoryRouter>,
+    )
+  }
+  function ready(diff: StepDiff, refreshing = false): UnitDiff {
+    return { status: 'ready', diff, refreshing, refresh: () => {} }
+  }
+  /** The glyph span of a file, by its tooltip. */
+  function glyph(markup: string, title: string): { text: string; classes: string } {
+    const match = new RegExp(`<span class="([^"]*)" title="${title}">([^<]*)</span>`).exec(markup)
+    if (match === null) throw new Error(`no ${title} glyph in ${markup}`)
+    return { text: match[2], classes: match[1] }
+  }
+
+  it('selects the Diff tab and shows nothing of the other tabs', () => {
+    const markup = renderDiff(ready(stepDiff()))
+
+    expect(/role="tab" aria-selected="true"[^>]*>([^<]+)</.exec(markup)?.[1]).toBe('Diff')
+    expect(markup).not.toContain('No deliverable yet')
+  })
+
+  it('says a live diff is live, with its file count and totals', () => {
+    const files = [
+      fileDiff({ path: 'a.rs', additions: 3, deletions: 1 }),
+      fileDiff({ path: 'b.rs', additions: 2, deletions: 4 }),
+    ]
+
+    const markup = renderDiff(ready(stepDiff({ state: 'live' }, files)))
+
+    expect(markup).toContain('>Live<')
+    expect(markup).not.toContain('>Frozen<')
+    expect(markup).toContain('2 files, +5 −5')
+  })
+
+  it('says a frozen diff is frozen, and counts one file in the singular', () => {
+    const markup = renderDiff(ready(stepDiff({ state: 'frozen' })))
+
+    expect(markup).toContain('>Frozen<')
+    expect(markup).toContain('1 file, +1 −1')
+  })
+
+  it('shows the reason of an unavailable diff instead of files', () => {
+    const unavailable = stepDiff({ state: 'unavailable', reason: 'not a git repository' }, [])
+
+    const markup = renderDiff(ready(unavailable))
+
+    expect(markup).toContain('not a git repository')
+    expect(markup).not.toContain('>Live<')
+    expect(markup).not.toContain('>Frozen<')
+    expect(markup).not.toContain('file')
+  })
+
+  it('says so while loading, on an error, and when the unit is gone', () => {
+    expect(renderDiff({ status: 'loading' })).toContain('Loading the diff')
+    expect(renderDiff({ status: 'error' })).toContain('Could not load the diff')
+    expect(renderDiff({ status: 'missing' })).toContain('no longer')
+  })
+
+  it('names every other step that worked in the directory, with its item if any', () => {
+    const overlaps = [
+      { step_id: 'lint', item_id: null },
+      { step_id: 'implement', item_id: 't2' },
+    ]
+
+    const markup = renderDiff(ready(stepDiff({ overlaps })))
+
+    expect(markup).toContain(
+      'Step &quot;lint&quot; also worked in this directory during this step: its changes may appear here.',
+    )
+    expect(markup).toContain(
+      'Step &quot;implement&quot; (item &quot;t2&quot;) also worked in this directory during this step: its changes may appear here.',
+    )
+  })
+
+  it('shows no banner without overlaps, and the banner for an unavailable diff too', () => {
+    expect(renderDiff(ready(stepDiff()))).not.toContain('also worked')
+    const unavailable = stepDiff(
+      { state: 'unavailable', reason: 'no diff', overlaps: [{ step_id: 'lint', item_id: null }] },
+      [],
+    )
+    expect(renderDiff(ready(unavailable))).toContain('also worked')
+  })
+
+  it('collapses a file above 400 changed lines, and keeps one of 400 open', () => {
+    const files = [
+      fileDiff({ path: 'small.rs', additions: 200, deletions: 200 }),
+      fileDiff({ path: 'lock.json', additions: 300, deletions: 101 }),
+    ]
+
+    const markup = renderDiff(ready(stepDiff({}, files)))
+    const blocks = markup.split('<details')
+
+    expect(blocks).toHaveLength(3)
+    expect(blocks[1]).toMatch(/^ open=""/)
+    expect(blocks[1]).toContain('small.rs')
+    expect(blocks[2]).not.toMatch(/^ open=""/)
+    expect(blocks[2]).toContain('lock.json')
+  })
+
+  it('draws a colored glyph with a tooltip for each status', () => {
+    const statuses = [
+      ['added', '+', 'text-green-'],
+      ['modified', '●', 'text-yellow-'],
+      ['deleted', '−', 'text-red-'],
+      ['renamed', '→', 'text-blue-'],
+    ] as const
+    const files = statuses.map(([status]) => fileDiff({ path: `${status}.rs`, status }))
+
+    const markup = renderDiff(ready(stepDiff({}, files)))
+
+    for (const [status, text, color] of statuses) {
+      const found = glyph(markup, status)
+      expect(found.text, status).toBe(text)
+      expect(found.classes, status).toContain(color)
+    }
+  })
+
+  it('shows a rename as old → new, and its content changes', () => {
+    const renamed = fileDiff({
+      path: 'src/new name.rs',
+      old_path: 'src/old.rs',
+      status: 'renamed',
+      patch: '@@ -1 +1 @@\n-before\n+after\n',
+    })
+
+    const markup = renderDiff(ready(stepDiff({}, [renamed])))
+
+    expect(markup).toContain('src/old.rs → src/new name.rs')
+    expect(markup).toContain('after')
+  })
+
+  it('shows a binary file as "binary", without content', () => {
+    const binary = fileDiff({ path: 'logo.png', binary: true, additions: 0, deletions: 0, patch: '' })
+
+    const markup = renderDiff(ready(stepDiff({}, [binary])))
+
+    expect(markup).toContain('logo.png')
+    expect(markup).toContain('>binary<')
+  })
+
+  it('colors added lines green, deleted red and hunk headers muted, and never renders HTML', () => {
+    const file = fileDiff({
+      additions: 1,
+      deletions: 1,
+      patch: '@@ -1,2 +1,2 @@\n context\n-gone <b>x</b>\n+new <script>alert(1)</script>\n',
+    })
+
+    const markup = renderDiff(ready(stepDiff({}, [file])))
+
+    expect(markup).toMatch(/<div class="[^"]*text-neutral-500[^"]*">@@ -1,2 \+1,2 @@<\/div>/)
+    expect(markup).toMatch(/<div class="[^"]*text-red-[^"]*">-gone &lt;b&gt;x&lt;\/b&gt;<\/div>/)
+    expect(markup).toMatch(/<div class="[^"]*text-green-[^"]*">\+new &lt;script&gt;/)
+    expect(markup).toMatch(/<div class="[^"]*">\s*context<\/div>/)
+    expect(markup).not.toContain('<script')
+    expect(markup).not.toContain('<b>')
+  })
+
+  it('has a Refresh button, disabled while a refetch runs', () => {
+    expect(renderDiff(ready(stepDiff()))).toMatch(/<button[^>]*>Refresh<\/button>/)
+    expect(renderDiff(ready(stepDiff()))).not.toContain('disabled=""')
+    expect(renderDiff(ready(stepDiff(), true))).toMatch(/<button[^>]*disabled=""[^>]*>Refresh<\/button>/)
+  })
+
+  it('asks to select an item for a repeated step shown without one, and shows an item its own diff', () => {
+    expect(renderDiff(ready(stepDiff()), repeated, null)).toContain('Select an item')
+
+    const markup = renderDiff(ready(stepDiff()), repeated, 't1')
+
+    expect(markup).not.toContain('Select an item')
+    expect(markup).toContain('>Live<')
+  })
+
+  it('says the items are not known yet for a repeated step whose items are not frozen', () => {
+    const unfrozen = workflowStepRow({ step: { id: 'implement', for_each: 'tickets' }, items: null })
+
+    expect(renderDiff({ status: 'missing' }, unfrozen)).toContain('No items yet')
   })
 })
