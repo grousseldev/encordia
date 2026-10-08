@@ -9,8 +9,9 @@ then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
 and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
 reads and validates workflow Templates versioned in a repository, and
-(milestones 6a-6c ter, ADRs 0008-0012) runs their steps (autonomous or
-interactive, repeated per item, retried, resumed): a Workflow is one
+(milestones 6a-6e, ADRs 0008-0014) runs their steps (autonomous or
+interactive, repeated per item, retried, resumed) and shows what each one
+changed (a Step diff, read from git): a Workflow is one
 execution of a Template, run inside `serve`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
@@ -311,6 +312,86 @@ milestones and their status: `docs/roadmap.md`.
   `merge_commit` (the merge commit's sha), null for any item not merged
   and for every migrated item, written in the same write as the item's
   `done`. User data: indexing never reads, rebuilds or deletes it.
+  Archive schema v10 (one migration from v9 in one transaction, every row
+  kept; ADR 0014): `workflow_steps` and `workflow_items` each gain three
+  nullable text columns: `diff_base` (the Diff base, a git tree sha, null
+  until the unit starts), `diff` (the frozen raw `git diff` text, null while
+  the diff is live, before the start and without a base) and
+  `diff_unavailable` (the reason no diff can be given). All three are null
+  for every migrated row. Raw git text is stored, never parsed data, so a
+  parser fix repairs old diffs without a migration; no size cap. User data:
+  indexing never reads, rebuilds or deletes them.
+  The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
+  not repeat, or one item) is what it changed in its working directory
+  (the Workflow's, or the item's worktree for an item of a parallel step):
+  `GET /api/workflows/{id}/steps/{step_id}/diff` and
+  `GET /api/workflows/{id}/steps/{step_id}/items/{item_id}/diff` answer `200`
+  with a `StepDiff` `{state, reason, files, additions, deletions,
+  overlaps}` (`state`: `"live" | "frozen" | "unavailable"`, `reason`: `string
+  | null`, set for `unavailable`; `files`: `[{path, old_path, status:
+  "added" | "modified" | "deleted" | "renamed", binary, additions,
+  deletions, patch}]`, `path` the new path (the old one for a deletion),
+  `old_path` set for a rename only, `patch` the hunks from the first `@@`,
+  empty for a binary file, a pure rename or a mode change; `additions` and
+  `deletions` of the diff are the sums of the files'; `overlaps`:
+  `[{step_id, item_id}]`, see below). The state is derived next to the
+  route (`api::diff_source`): a stored `diff` is `frozen`; else a recorded
+  `diff_unavailable` is `unavailable` with it; else a unit `running` or
+  waiting with a `diff_base` is `live`; else `unavailable` with `the step
+  has not started yet` (`pending`) or `no diff was recorded for this step`
+  (started with no base: a Workflow from before schema v10, never
+  recomputed). Frozen is `diff::parse` of the stored text; live is
+  computed in the handler, in `spawn_blocking`, off the engine's manager
+  thread: `git::Git::snapshot_tree` of the directory now, then
+  `git::Git::diff(base, now)`, then `diff::parse`; a live computation that
+  fails answers `200` `unavailable` with git's message and writes nothing.
+  `404` as for approve (unknown Workflow, step or item, or items not frozen
+  yet), `409` `step "<id>" repeats: act on one of its items` on the step
+  route of a repeated step (`api::find_unit`); same token, `Origin` and
+  `Host` guard as every `/api` route; the routes only read.
+  `snapshot_tree` writes the git tree of the directory as it is (uncommitted
+  changes and untracked files that are not ignored included) through a
+  temporary index outside the repository (`read-tree HEAD`, or an empty
+  index for an unborn `HEAD`, `add -A`, `write-tree`, index deleted): only
+  objects are written, never the user's index, `HEAD`, refs, stash or
+  files. `diff` is one fixed command (`git -c core.quotepath=off diff
+  --no-color --no-ext-diff --no-textconv -M --src-prefix=a/ --dst-prefix=b/
+  <base> <end>`), whatever the user's git configuration says; its text is
+  parsed by the pure `vibetrace_core::diff::parse` (tolerant: an unknown
+  header line never fails the parse). The engine records the Diff base just
+  before a unit first starts (its process launched or its Terminal opened;
+  for an item of a parallel step, after its worktree is created), in the
+  same write as the start, and again only when the unit's work is thrown
+  away: `Manager::renew_worktree` (the Resume of a killed parallel item)
+  and the Retry of a parallel item (a new worktree). A refused gate, a
+  Takeover, Reopen terminal, a Retry or a Resume in the Workflow's
+  directory and a `/clear` keep it. The diff is frozen on the manager
+  thread, in the same write as the status change, when a unit's process
+  exits (to its gate wait, `done` or `failed`, the "invalid items block",
+  "no deliverable" and "uncommitted changes" failures included), when
+  "Step done" is accepted (a `409` writes nothing and the diff stays live),
+  at a Stop and at `serve`'s shutdown (for the units `running` or waiting
+  for the user; one waiting for its gate keeps its text), at the startup
+  stop of Workflows left in progress (the directory as it is then), and for
+  an item of a parallel step before `merge_item` runs, from its worktree,
+  so a failed merge still leaves the item's own diff. It is live again on
+  the same base, the frozen text and reason cleared in the write of the
+  transition, on a refused gate, a Takeover, a Retry in the Workflow's
+  directory and a Resume that puts the unit back to `running` or waiting
+  for the user; Approve keeps the frozen text, and so does a Resume back to
+  a gate wait. The diff only observes: no repository, `git` missing from
+  the `PATH`, a directory that is not a work tree, an unborn or corrupt
+  repository, a base pruned by `git gc` never fail, refuse or delay a unit,
+  a launch, a Retry or a Resume, and add no `409` or `422`: the reason is
+  logged at `warn` and recorded in `diff_unavailable` (a base that cannot
+  be written leaves the unit without a base and without a freeze). The
+  diff is net per unit across its sessions. `overlaps` comes from the pure
+  `execution::diff_overlaps`: the other started units of the Workflow, in
+  the template's order then run order, whose window `[started_at,
+  ended_at or now]` meets the unit's, when neither is an item of a parallel
+  step (those work in separate directories); it never misses a real
+  overlap and may report one that did not happen, as windows include gate
+  waits. The Diff tab of the step and item panels shows all this.
   The deliverable of a step or an item (ADR 0012, spec #151) is the
   content of the last Marked reply of its current session's main agent: a
   Reply holding a line `<deliverable>` then a line `</deliverable>` (exact
