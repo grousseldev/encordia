@@ -67,7 +67,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -77,6 +77,7 @@ const MIGRATIONS: [&str; 9] = [
     MIGRATION_V7_SQL,
     MIGRATION_V8_SQL,
     MIGRATION_V9_SQL,
+    MIGRATION_V10_SQL,
 ];
 
 /// The Archive's schema version this build of vibetrace understands
@@ -431,6 +432,23 @@ ALTER TABLE workflow_items ADD COLUMN branch TEXT;
 const MIGRATION_V9_SQL: &str = "
 ALTER TABLE workflow_items ADD COLUMN merge_result TEXT;
 ALTER TABLE workflow_items ADD COLUMN merge_commit TEXT;
+";
+
+/// The v9 -> v10 step (spec #177, ADR 0014): a step's or item's Step diff.
+/// `diff_base` is the sha of the git tree of its directory recorded when it
+/// first started; `diff` the raw `git diff` text between that tree and the
+/// directory when it stopped working (NULL while it still works, so its
+/// diff is live); `diff_unavailable` the reason no diff can be given. All
+/// three are NULL until the unit starts and for every migrated row. User
+/// data like the rest of `workflow_steps` and `workflow_items`: indexing
+/// never reads, rebuilds or deletes them, and a frozen diff has no size cap.
+const MIGRATION_V10_SQL: &str = "
+ALTER TABLE workflow_steps ADD COLUMN diff_base TEXT;
+ALTER TABLE workflow_steps ADD COLUMN diff TEXT;
+ALTER TABLE workflow_steps ADD COLUMN diff_unavailable TEXT;
+ALTER TABLE workflow_items ADD COLUMN diff_base TEXT;
+ALTER TABLE workflow_items ADD COLUMN diff TEXT;
+ALTER TABLE workflow_items ADD COLUMN diff_unavailable TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1498,6 +1516,8 @@ pub struct StepUpdate {
     pub taken_over: bool,
     pub retried: bool,
     pub item: Option<ItemUpdate>,
+    /// What the Step diff of the step learned with this change.
+    pub diff: DiffUpdate,
     pub freeze: Vec<ItemsToFreeze>,
 }
 
@@ -1521,6 +1541,28 @@ pub struct ItemUpdate {
     /// How the item was merged, written in the same transaction as its
     /// `done`.
     pub merge: Option<ItemMerge>,
+    /// What the Step diff of the item learned with this change.
+    pub diff: DiffUpdate,
+}
+
+/// What the Step diff of a step or item learned with a change (spec #177,
+/// ADR 0014); each field replaces the stored column when given and keeps it
+/// when `None`. `base` is written with the unit's start, `diff` (the raw
+/// `git diff` text) with the change that freezes it, `unavailable` with
+/// whichever of the two could not be computed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffUpdate {
+    pub base: Option<String>,
+    pub diff: Option<String>,
+    pub unavailable: Option<String>,
+}
+
+/// The three diff columns of a step or item, as stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitDiff {
+    pub base: Option<String>,
+    pub diff: Option<String>,
+    pub unavailable: Option<String>,
 }
 
 /// Where an item of a parallel step works (ADR 0013): its Item worktree,
@@ -1616,7 +1658,10 @@ pub fn update_workflow_step(
                  ended_at = CASE WHEN ?7 THEN ?6 WHEN ?10 THEN NULL ELSE ended_at END,
                  taken_over_at = CASE WHEN ?9 THEN NULL
                                       WHEN ?8 THEN COALESCE(taken_over_at, ?6)
-                                      ELSE taken_over_at END
+                                      ELSE taken_over_at END,
+                 diff_base = COALESCE(?11, diff_base),
+                 diff = COALESCE(?12, diff),
+                 diff_unavailable = COALESCE(?13, diff_unavailable)
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
                 update.workflow_id,
@@ -1628,7 +1673,10 @@ pub fn update_workflow_step(
                 ended,
                 update.taken_over,
                 update.retried,
-                clears_end
+                clears_end,
+                update.diff.base,
+                update.diff.diff,
+                update.diff.unavailable
             ],
         )
         .context("recording the workflow step")?;
@@ -1710,7 +1758,10 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                  worktree = COALESCE(?11, worktree),
                  branch = COALESCE(?12, branch),
                  merge_result = COALESCE(?13, merge_result),
-                 merge_commit = COALESCE(?14, merge_commit)
+                 merge_commit = COALESCE(?14, merge_commit),
+                 diff_base = COALESCE(?15, diff_base),
+                 diff = COALESCE(?16, diff),
+                 diff_unavailable = COALESCE(?17, diff_unavailable)
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
                 update.workflow_id,
@@ -1727,6 +1778,9 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.worktree.as_ref().map(|worktree| &worktree.branch),
                 item.merge.as_ref().map(|merge| merge.columns().0),
                 item.merge.as_ref().and_then(|merge| merge.columns().1),
+                item.diff.base,
+                item.diff.diff,
+                item.diff.unavailable,
             ],
         )
         .context("recording the workflow item")?;
@@ -2766,6 +2820,9 @@ mod reads {
         /// frozen with it; `None` for a step that asks for no input and
         /// for one recorded before schema v7.
         pub input: Option<String>,
+        /// The git tree recorded when the step first started: its Diff base;
+        /// `None` until it starts and for a step from before schema v10.
+        pub diff_base: Option<String>,
         /// The step's current session (`workflow_sessions`, not replaced).
         pub session_id: Option<String>,
         pub status: StepStatus,
@@ -2812,6 +2869,8 @@ mod reads {
         /// other item.
         pub merge: Option<super::ItemMerge>,
         pub earlier_sessions: Vec<StoredEarlierSession>,
+        /// As [`StoredWorkflowStep::diff_base`].
+        pub diff_base: Option<String>,
     }
 
     /// A session a step or item ran before its current one: a row of
@@ -2831,6 +2890,37 @@ mod reads {
     pub fn read_workflow(conn: &Connection, id: i64) -> Result<Option<StoredWorkflow>> {
         let mut workflows = read_workflows_where(conn, "id = ?1", id)?;
         Ok(workflows.pop())
+    }
+
+    /// The three diff columns of a step (`item_id` `None`) or of one of its
+    /// items; `None` when there is no such row. Kept apart from
+    /// [`read_workflow`] because a frozen diff is large text only the diff
+    /// route reads.
+    pub fn read_unit_diff(
+        conn: &Connection,
+        workflow_id: i64,
+        step_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<Option<UnitDiff>> {
+        let sql = match item_id {
+            None => {
+                "SELECT diff_base, diff, diff_unavailable FROM workflow_steps
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND ?3 IS NULL"
+            }
+            Some(_) => {
+                "SELECT diff_base, diff, diff_unavailable FROM workflow_items
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3"
+            }
+        };
+        conn.query_row(sql, params![workflow_id, step_id, item_id], |row| {
+            Ok(UnitDiff {
+                base: row.get(0)?,
+                diff: row.get(1)?,
+                unavailable: row.get(2)?,
+            })
+        })
+        .optional()
+        .context("reading the diff of a workflow step")
     }
 
     /// The root of project `id`; `None` when there is no such project.
@@ -2931,7 +3021,7 @@ mod reads {
                            AND wse.item_id IS NULL AND wse.replaced_at IS NULL),
                         ws.status, ws.deliverable, ws.failure,
                         ws.started_at, ws.ended_at, ws.taken_over_at, ws.stopped_from,
-                        ws.input
+                        ws.input, ws.diff_base
                  FROM workflow_steps ws WHERE ws.workflow_id = ?1 ORDER BY ws.rowid",
             )
             .context("preparing the workflow steps read")?;
@@ -2949,6 +3039,7 @@ mod reads {
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
                 ))
             })
             .context("reading the workflow steps")?
@@ -2968,6 +3059,7 @@ mod reads {
             taken,
             stopped_from,
             input,
+            diff_base,
         ) in rows
         {
             steps.push(StoredWorkflowStep {
@@ -2984,6 +3076,7 @@ mod reads {
                 taken_over_at: parse_timestamp(taken.as_deref())?,
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 input,
+                diff_base,
                 earlier_sessions: Vec::new(),
                 items: Vec::new(),
             });
@@ -3011,7 +3104,7 @@ mod reads {
                            AND wse.item_id = wi.item_id AND wse.replaced_at IS NULL),
                         wi.status, wi.deliverable, wi.failure,
                         wi.started_at, wi.ended_at, wi.taken_over_at, wi.stopped_from,
-                        wi.worktree, wi.branch, wi.merge_result, wi.merge_commit
+                        wi.worktree, wi.branch, wi.merge_result, wi.merge_commit, wi.diff_base
                  FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
                  ORDER BY wi.position",
             )
@@ -3034,6 +3127,7 @@ mod reads {
                     row.get::<_, Option<String>>(12)?,
                     row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<String>>(14)?,
+                    row.get::<_, Option<String>>(15)?,
                 ))
             })
             .context("reading the workflow items")?
@@ -3057,6 +3151,7 @@ mod reads {
             branch,
             merge_result,
             merge_commit,
+            diff_base,
         ) in rows
         {
             let merge = super::ItemMerge::parse(merge_result.as_deref(), merge_commit)
@@ -3088,6 +3183,7 @@ mod reads {
                 taken_over_at: parse_timestamp(taken.as_deref())?,
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 merge,
+                diff_base,
                 worktree: worktree
                     .zip(branch)
                     .map(|(path, branch)| super::ItemWorktree { path, branch }),
@@ -3156,7 +3252,7 @@ pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
     StoredWorkflowStep, list_projects, list_sessions, list_workflows, open_read_only, project_root,
-    read_project, read_session, read_workflow, session_launch, session_project,
+    read_project, read_session, read_unit_diff, read_workflow, session_launch, session_project,
     session_resume_target, session_workflow,
 };
 
@@ -3249,7 +3345,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -3297,7 +3393,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -3354,7 +3450,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3400,7 +3496,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3455,7 +3551,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -5871,7 +5967,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert_eq!(
             workflow_session_rows(&conn),
             vec![
@@ -6003,7 +6099,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -6074,7 +6170,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let build = &workflow.steps[0];
         assert_eq!(build.input.as_deref(), Some("the text"));
@@ -6175,7 +6271,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let items = &workflow.steps[0].items;
         assert_eq!(items.len(), 2);
@@ -6241,6 +6337,140 @@ mod tests {
         assert_eq!(items[1].merge, Some(ItemMerge::Nothing));
     }
 
+    // --- Schema v10 (spec #177): `diff_base`, `diff` and `diff_unavailable`
+    // on `workflow_steps` and `workflow_items`.
+
+    #[test]
+    fn opening_a_v9_archive_adds_the_diff_columns_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..9] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'my run', '/work/app', '2026-09-21T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'build', 'omp', 'done')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflow_items
+                     (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (1, 'build', 'one', 0, '[]', 'Do one.', 'done')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 9).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        let workflow = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(workflow.steps.len(), 1);
+        assert_eq!(workflow.steps[0].status, StepStatus::Done);
+        assert_eq!(workflow.steps[0].items.len(), 1);
+        for item in [None, Some("one")] {
+            assert_eq!(
+                read_unit_diff(&conn, 1, "build", item).unwrap(),
+                Some(UnitDiff::default()),
+                "{item:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_diff_columns_of_a_step_and_of_an_item_are_written_and_kept_by_later_writes() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
+
+        // The base comes with the start, the frozen text with the end.
+        let mut start = step_update(id, "tickets", StepStatus::Running, None);
+        start.diff = DiffUpdate {
+            base: Some("1111".to_string()),
+            ..DiffUpdate::default()
+        };
+        update_workflow_step(&mut conn, &start, at("2026-09-20T09:02:00Z")).unwrap();
+        let mut end = step_update(id, "tickets", StepStatus::Waiting, None);
+        end.diff = DiffUpdate {
+            diff: Some("diff --git a/x b/x\n".to_string()),
+            ..DiffUpdate::default()
+        };
+        update_workflow_step(&mut conn, &end, at("2026-09-20T09:03:00Z")).unwrap();
+        // A write that says nothing of the diff keeps all of it.
+        let quiet = step_update(id, "tickets", StepStatus::Done, None);
+        update_workflow_step(&mut conn, &quiet, at("2026-09-20T09:04:00Z")).unwrap();
+
+        assert_eq!(
+            read_unit_diff(&conn, id, "tickets", None).unwrap(),
+            Some(UnitDiff {
+                base: Some("1111".to_string()),
+                diff: Some("diff --git a/x b/x\n".to_string()),
+                unavailable: None,
+            })
+        );
+
+        // An item's own columns, and the reason a diff cannot be given.
+        let mut item_start = step_update(id, "implement", StepStatus::Running, None);
+        item_start.item = Some(ItemUpdate {
+            diff: DiffUpdate {
+                unavailable: Some("not a git repository".to_string()),
+                ..DiffUpdate::default()
+            },
+            ..item_update("t1", StepStatus::Running, None)
+        });
+        update_workflow_step(&mut conn, &item_start, at("2026-09-20T09:05:00Z")).unwrap();
+
+        assert_eq!(
+            read_unit_diff(&conn, id, "implement", Some("t1")).unwrap(),
+            Some(UnitDiff {
+                base: None,
+                diff: None,
+                unavailable: Some("not a git repository".to_string()),
+            })
+        );
+        assert_eq!(
+            read_unit_diff(&conn, id, "implement", Some("t2")).unwrap(),
+            Some(UnitDiff::default())
+        );
+        assert_eq!(
+            read_unit_diff(&conn, id, "implement", Some("nope")).unwrap(),
+            None
+        );
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.steps[0].diff_base.as_deref(), Some("1111"));
+        assert_eq!(stored.steps[1].items[0].diff_base, None);
+    }
+
     #[test]
     fn a_workflow_keeps_the_texts_its_steps_were_created_with_verbatim() {
         let mut conn = in_memory_archive();
@@ -6283,6 +6513,7 @@ mod tests {
             taken_over: false,
             retried: false,
             item: None,
+            diff: DiffUpdate::default(),
             freeze: Vec::new(),
         }
     }
@@ -6671,6 +6902,7 @@ mod tests {
             retried: false,
             worktree: None,
             merge: None,
+            diff: DiffUpdate::default(),
         }
     }
 

@@ -35,6 +35,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
+use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
@@ -123,6 +124,10 @@ pub fn router(state: AppState) -> Router {
             get(list_workflows).post(launch_workflow),
         )
         .route("/api/workflows/{workflow_id}", get(workflow_detail))
+        .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/diff",
+            get(step_diff),
+        )
         .route(
             "/api/workflows/{workflow_id}/steps/{step_id}/approve",
             post(approve_step),
@@ -1981,6 +1986,127 @@ async fn workflow_detail(
     match detail {
         Ok(Some(detail)) => Json(detail).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// Where the Step diff of a unit comes from (ADR 0014).
+#[derive(Debug, PartialEq, Eq)]
+enum DiffSource<'a> {
+    /// The raw text stored when the unit stopped working.
+    Frozen(&'a str),
+    /// Computed now, against this Diff base.
+    Live(&'a str),
+    /// No diff can be given, for this reason.
+    Unavailable(String),
+}
+
+/// What a unit's diff columns and status say of its Step diff: a stored
+/// text is frozen; else a recorded reason stands; else a unit that works
+/// (`running`, or `waiting` for its gate or the user) with a base is live;
+/// else it has not started, or started with no base recorded (a Workflow
+/// from before schema v10).
+fn diff_source(columns: &archive::UnitDiff, status: StepStatus) -> DiffSource<'_> {
+    if let Some(text) = &columns.diff {
+        return DiffSource::Frozen(text);
+    }
+    if let Some(reason) = &columns.unavailable {
+        return DiffSource::Unavailable(reason.clone());
+    }
+    match (&columns.base, status) {
+        (Some(base), StepStatus::Running | StepStatus::Waiting) => DiffSource::Live(base),
+        (_, StepStatus::Pending) => {
+            DiffSource::Unavailable("the step has not started yet".to_string())
+        }
+        _ => DiffSource::Unavailable("no diff was recorded for this step".to_string()),
+    }
+}
+
+/// A [`StepDiff`] of `files`, its totals their sums.
+fn step_diff_of(
+    state: DiffState,
+    reason: Option<String>,
+    files: Vec<FileDiff>,
+    overlaps: Vec<DiffOverlap>,
+) -> StepDiff {
+    StepDiff {
+        state,
+        reason,
+        additions: files.iter().map(|file| file.additions).sum(),
+        deletions: files.iter().map(|file| file.deletions).sum(),
+        files,
+        overlaps,
+    }
+}
+
+/// The Step diff of a unit working in `dir`. A live diff runs `git` here,
+/// off the engine's manager thread; one that cannot be computed is
+/// `unavailable` with git's message, and nothing is written.
+fn unit_diff(
+    workflows: &Workflows,
+    columns: &archive::UnitDiff,
+    status: StepStatus,
+    dir: &std::path::Path,
+    overlaps: Vec<DiffOverlap>,
+) -> StepDiff {
+    match diff_source(columns, status) {
+        DiffSource::Frozen(text) => {
+            step_diff_of(DiffState::Frozen, None, diff::parse(text), overlaps)
+        }
+        DiffSource::Live(base) => match workflows.live_diff(dir, base) {
+            Ok(text) => step_diff_of(DiffState::Live, None, diff::parse(&text), overlaps),
+            Err(err) => {
+                let reason = format!("{err:#}");
+                step_diff_of(DiffState::Unavailable, Some(reason), Vec::new(), overlaps)
+            }
+        },
+        DiffSource::Unavailable(reason) => {
+            step_diff_of(DiffState::Unavailable, Some(reason), Vec::new(), overlaps)
+        }
+    }
+}
+
+/// `GET /api/workflows/{workflow_id}/steps/{step_id}/diff`: the Step diff
+/// of a step that does not repeat (`StepDiff`): `frozen` from the text
+/// stored when its process exited, `live` (computed now from its Diff base)
+/// while it works, else `unavailable` with a reason. `404` for an unknown
+/// Workflow or step; `409` for a step that repeats. Reads the Archive and
+/// the repository, writes nothing.
+async fn step_diff(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id)): Path<(String, String)>,
+) -> Response {
+    let id = match find_unit(&state, &workflow_segment, &step_id, None).await {
+        Ok((id, _)) => id,
+        Err(response) => return *response,
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let workflows = state.workflows.clone();
+    let found = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(stored) = archive::read_workflow(&conn, id)? else {
+            return Ok(None);
+        };
+        let view = workflows::view(&stored)?;
+        let Some((_, row)) = view.steps.iter().find(|(step, _)| step.id == step_id) else {
+            return Ok(None);
+        };
+        let Some(columns) = archive::read_unit_diff(&conn, id, &step_id, None)? else {
+            return Ok(None);
+        };
+        let dir = std::path::Path::new(&stored.cwd);
+        Ok(Some(unit_diff(
+            &workflows,
+            &columns,
+            row.status,
+            dir,
+            Vec::new(),
+        )))
+    })
+    .await;
+    match found {
+        Ok(Some(diff)) => Json(diff).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown step").into_response(),
         Err(response) => *response,
     }
 }
@@ -4026,6 +4152,7 @@ mod tests {
                     taken_over: false,
                     retried: false,
                     item: None,
+                    diff: archive::DiffUpdate::default(),
                     freeze: Vec::new(),
                 },
                 "2026-09-20T09:01:00Z".parse().unwrap(),
@@ -5240,7 +5367,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 27] = [
+    const API_ROUTES: [(&str, &str); 28] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -5260,6 +5387,7 @@ mod tests {
         ("POST", "/api/projects/1/workflows"),
         ("GET", "/api/projects/1/workflows"),
         ("GET", "/api/workflows/1"),
+        ("GET", "/api/workflows/1/steps/some-step/diff"),
         ("POST", "/api/workflows/1/steps/some-step/approve"),
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
         ("POST", "/api/workflows/1/steps/some-step/done"),

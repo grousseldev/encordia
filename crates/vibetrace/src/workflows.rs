@@ -100,8 +100,8 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate,
-    ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
+    self, DiffUpdate, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow,
+    ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
 use crate::project;
@@ -541,6 +541,15 @@ impl Workflows {
         &self.worktree_root
     }
 
+    /// The `git diff` text between the Diff base `base` and the working tree
+    /// `dir` as it is now: what a live Step diff shows. Runs `git`: call it
+    /// off the async runtime and off the manager thread. It only reads the
+    /// repository and writes git objects, so it may run next to a merge.
+    pub fn live_diff(&self, dir: &Path, base: &str) -> Result<String> {
+        let end = self.git.snapshot_tree(dir)?;
+        self.git.diff(dir, base, &end)
+    }
+
     /// Why a template with a parallel step cannot run in `cwd` for a
     /// project rooted at `project_root` ([`parallel_refusal`]), with this
     /// engine's `git`. Runs `git`: call it off the async runtime.
@@ -832,6 +841,14 @@ struct ActiveWorkflow {
     /// The steps and items the user is retrying: the next write of each is
     /// the Retry's (see [`archive::StepUpdate::retried`]).
     retrying: HashSet<Unit>,
+    /// The Diff base of each step or item that has started (ADR 0014): the
+    /// git tree of its directory, recorded just before its first start.
+    diff_bases: HashMap<Unit, String>,
+    /// What the Step diff of a step or item learned that its next write
+    /// records: its base (or why there is none) with its start, its frozen
+    /// text (or why there is none) with the change that follows its
+    /// process's exit.
+    diff_pending: HashMap<Unit, DiffUpdate>,
     /// Which run of the Workflow in `active` this is (a Stop and a Resume
     /// make two): the requests of the threads of a process carry it, so
     /// those of a process an earlier run killed are ignored.
@@ -1258,6 +1275,8 @@ impl Manager {
                 ending: HashSet::new(),
                 taken_over: HashSet::new(),
                 retrying: HashSet::new(),
+                diff_bases: HashMap::new(),
+                diff_pending: HashMap::new(),
                 epoch: 0,
             },
         );
@@ -1423,6 +1442,7 @@ impl Manager {
         if let (Some(worktree), Some(active)) = (&worktree, self.active.get_mut(&workflow_id)) {
             active.worktrees.insert(unit.clone(), worktree.clone());
         }
+        self.record_diff_base(workflow_id, &unit);
         let Some((step, cwd, prompt)) = self.unit_prompt(workflow_id, &unit) else {
             return;
         };
@@ -1934,6 +1954,7 @@ impl Manager {
         if !self.is_running(workflow_id, unit) {
             return;
         }
+        self.freeze_diff(workflow_id, unit);
         if let Some(reason) = failure {
             return self.fail(workflow_id, unit, &reason);
         }
@@ -2857,12 +2878,17 @@ impl Manager {
             taken_over: HashSet::new(),
             ending: HashSet::new(),
             retrying: HashSet::new(),
+            diff_bases: HashMap::new(),
+            diff_pending: HashMap::new(),
             epoch: 0,
         };
         for (step, row) in &view.steps {
             let unit = Unit::step(&step.id);
             if let Some(session_id) = &row.session_id {
                 active.sessions.insert(unit.clone(), session_id.clone());
+            }
+            if let Some(base) = &row.diff_base {
+                active.diff_bases.insert(unit.clone(), base.clone());
             }
             if let Some(deliverable) = &row.deliverable {
                 active
@@ -2902,6 +2928,9 @@ impl Manager {
                 }
                 if item.taken_over_at.is_some() {
                     active.taken_over.insert(unit.clone());
+                }
+                if let Some(base) = &item.diff_base {
+                    active.diff_bases.insert(unit.clone(), base.clone());
                 }
                 if let Some(worktree) = &item.worktree {
                     active.worktrees.insert(unit, worktree.clone());
@@ -3128,6 +3157,7 @@ impl Manager {
             active.taken_over.insert(unit.clone());
         }
         let retried = active.retrying.remove(unit);
+        let diff = active.diff_pending.remove(unit).unwrap_or_default();
         let mut item_update = None;
         let mut step_deliverable = None;
         match &unit.item_id {
@@ -3172,6 +3202,7 @@ impl Manager {
                     retried,
                     worktree: change.worktree.clone(),
                     merge: change.merge.clone(),
+                    diff: diff.clone(),
                 });
             }
         }
@@ -3205,10 +3236,11 @@ impl Manager {
             taken_over: !on_item && change.taken_over,
             retried: retried && !on_item,
             item: item_update,
+            diff: if on_item { DiffUpdate::default() } else { diff },
             freeze: frozen,
         };
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
-            update,
+            update: Box::new(update),
             reply,
         });
         if let Err(err) = recorded {
@@ -3223,6 +3255,68 @@ impl Manager {
         }
         // This change may have freed a place.
         self.fill_places();
+    }
+
+    /// Records the Diff base of `unit`, just before it first starts: the git
+    /// tree of its directory as it is now, kept in memory and written with
+    /// its start. The diff only observes: a base that cannot be written
+    /// records why and is logged, and the unit starts anyway.
+    fn record_diff_base(&mut self, workflow_id: i64, unit: &Unit) {
+        let Some(active) = self.active.get_mut(&workflow_id) else {
+            return;
+        };
+        let update = match self.config.git.snapshot_tree(&active.cwd_of(unit)) {
+            Ok(tree) => {
+                active.diff_bases.insert(unit.clone(), tree.clone());
+                DiffUpdate {
+                    base: Some(tree),
+                    ..DiffUpdate::default()
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "warning: cannot record the diff base of step {} of workflow {workflow_id}: {err:#}",
+                    unit.step_id
+                );
+                DiffUpdate {
+                    unavailable: Some(one_line(&format!("{err:#}"))),
+                    ..DiffUpdate::default()
+                }
+            }
+        };
+        active.diff_pending.insert(unit.clone(), update);
+    }
+
+    /// Freezes the Step diff of `unit` as it is now, when its process just
+    /// exited: the `git diff` text between its Diff base and a tree of its
+    /// directory, kept in memory and written with the change of status that
+    /// follows. A unit with no base (the diff could not be recorded, or the
+    /// Workflow is from before schema v10) freezes nothing. A diff that
+    /// cannot be computed (a base pruned by `git gc`, a directory gone)
+    /// records why and is logged; the status change happens anyway.
+    fn freeze_diff(&mut self, workflow_id: i64, unit: &Unit) {
+        let Some(active) = self.active.get_mut(&workflow_id) else {
+            return;
+        };
+        let Some(base) = active.diff_bases.get(unit) else {
+            return;
+        };
+        let dir = active.cwd_of(unit);
+        let git = &self.config.git;
+        let computed = git
+            .snapshot_tree(&dir)
+            .and_then(|end| git.diff(&dir, base, &end));
+        let pending = active.diff_pending.entry(unit.clone()).or_default();
+        match computed {
+            Ok(text) => pending.diff = Some(text),
+            Err(err) => {
+                eprintln!(
+                    "warning: cannot freeze the diff of step {} of workflow {workflow_id}: {err:#}",
+                    unit.step_id
+                );
+                pending.unavailable = Some(one_line(&format!("{err:#}")));
+            }
+        }
     }
 
     fn announce(&self, workflow_id: i64, project_id: i64) {
