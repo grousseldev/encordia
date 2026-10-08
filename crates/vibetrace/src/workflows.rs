@@ -1545,19 +1545,31 @@ impl Manager {
         }
     }
 
+    /// The Workflow's directory and the Item worktree of `unit`, `None`
+    /// for a unit with none. Read before the item is `done`: that write
+    /// may end the Workflow, which the engine then no longer holds.
+    fn worktree_of(&self, workflow_id: i64, unit: &Unit) -> Option<(PathBuf, ItemWorktree)> {
+        let active = self.active.get(&workflow_id)?;
+        let worktree = active.worktrees.get(unit)?.clone();
+        Some((active.cwd.clone(), worktree))
+    }
+
     /// Removes the worktree of the merged item `unit` and deletes its
-    /// branch. One that fails is logged: the item stays `done`.
-    fn remove_worktree(&self, workflow_id: i64, unit: &Unit) {
-        let Some(active) = self.active.get(&workflow_id) else {
-            return;
-        };
-        let Some(worktree) = active.worktrees.get(unit) else {
+    /// branch (`merged`, from [`Manager::worktree_of`]). One that fails is
+    /// logged: the item stays `done`.
+    fn remove_worktree(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+        merged: Option<(PathBuf, ItemWorktree)>,
+    ) {
+        let Some((cwd, worktree)) = merged else {
             return;
         };
         let git = &self.config.git;
         let removed = git
-            .remove_worktree(&active.cwd, Path::new(&worktree.path))
-            .and_then(|()| git.delete_branch(&active.cwd, &worktree.branch));
+            .remove_worktree(&cwd, Path::new(&worktree.path))
+            .and_then(|()| git.delete_branch(&cwd, &worktree.branch));
         if let Err(err) = removed {
             eprintln!(
                 "warning: cannot clean up the worktree of item {} of workflow {workflow_id}: {err:#}",
@@ -1575,8 +1587,9 @@ impl Manager {
         if let Err(reason) = self.merge_item(workflow_id, unit) {
             return self.fail_with(workflow_id, unit, &reason, change);
         }
+        let merged = self.worktree_of(workflow_id, unit);
         self.set_status(workflow_id, unit, StepStatus::Done, change);
-        self.remove_worktree(workflow_id, unit);
+        self.remove_worktree(workflow_id, unit, merged);
         self.after_done(workflow_id, unit);
     }
 
@@ -2165,6 +2178,7 @@ impl Manager {
         if let Err(reason) = self.merge_item(workflow_id, unit) {
             return DoneOutcome::NotMerged(reason);
         }
+        let merged = self.worktree_of(workflow_id, unit);
         let active = self
             .active
             .get_mut(&workflow_id)
@@ -2184,7 +2198,7 @@ impl Manager {
                 ..Change::default()
             },
         );
-        self.remove_worktree(workflow_id, unit);
+        self.remove_worktree(workflow_id, unit, merged);
         self.after_done(workflow_id, unit);
         if let Some(terminal_id) = terminal {
             self.terminals.close_blocking(&terminal_id);
