@@ -17,7 +17,8 @@ sauf l'étape 1 (Grill) qui reste dans la conversation principale.
        → fmt / clippy / test → commit (Refs #ticket)                                      ⏸ "suivant"
   6. Review         code-review (axes Standards + Spec), corrections        feature-opus
        → liste de tests manuels rapides (commandes + résultat attendu)                   ⏸ "on ouvre la PR ?"
-  7. PR             push + gh pr create (Closes #tickets, Refs #spec,       feature-sonnet
+  7. PR             rebase sur origin/main (aplatit les merges --no-ff),    feature-sonnet
+                    push + gh pr create (Closes #tickets, Refs #spec,
                     test plan = la liste de tests manuels), CI
   8. Clôture        mise à jour des jalons dans docs/roadmap.md             feature-sonnet
 ```

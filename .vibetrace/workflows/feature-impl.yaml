@@ -105,11 +105,23 @@ steps:
     effort: high
     interactive: true
     prompt: |
-      Ask the maintainer before pushing. Then git push -u origin HEAD and
+      Ask the maintainer before pushing. Before the push, linearize the
+      branch: the parallel items were merged with --no-ff, and GitHub's
+      rebase merge drops those merge commits and replays the commits one by
+      one, so items that touched the same lines conflict there. Note
+      `git rev-parse HEAD`, run `git fetch origin` then
+      `git rebase origin/main`, and resolve every conflict by keeping both
+      sides' intent. Then compare with `git diff <noted sha> HEAD`: empty
+      when main did not move; otherwise re-run the project's checks (cargo
+      fmt --check, cargo clippy --all-targets -- -D warnings, cargo test,
+      and in web/ npm run lint, npm test, npm run build). Then
+      git push -u origin HEAD (when the branch is already on origin, a
+      --force-with-lease push, only with the maintainer's explicit go) and
       open the PR with gh pr create: a Conventional Commits style title; a
       body with the summary, Closes #<ticket> for each ticket, Refs #<spec>
       and the test plan (the manual checklist as a task list). Report the CI
-      status. The maintainer merges; never enable auto-merge.
+      status and whether the PR is mergeable. The maintainer merges; never
+      enable auto-merge.
     deliverable: The PR link and its CI status.
 
   - id: wrap-up
