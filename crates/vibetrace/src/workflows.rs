@@ -862,6 +862,15 @@ impl ActiveWorkflow {
         (!path.is_dir()).then_some(path)
     }
 
+    /// The other item of the step of `unit` that is active when that step
+    /// runs its items one at a time ([`execution::other_active_item`]).
+    fn other_active_item(&self, unit: &Unit) -> Option<String> {
+        let item_id = unit.item_id.as_deref()?;
+        let step = &self.steps[self.index_of(&unit.step_id)?];
+        let repeated = self.repeated.get(&unit.step_id)?;
+        execution::other_active_item(&repeated.items, &repeated.statuses, step.parallel, item_id)
+    }
+
     /// How many items of its parallel steps are active: an item `running`
     /// or waiting for the user takes a place, one waiting for its gate,
     /// done, failed, stopped or `pending` holds none.
@@ -2389,6 +2398,9 @@ impl Manager {
         if let Some(refusal) = execution::retry_refusal(status, None) {
             return RetryOutcome::Refused(retry_refusal_message(refusal));
         }
+        if let Some(other) = active.other_active_item(&unit) {
+            return RetryOutcome::Refused(one_at_a_time_message(step_id, &other));
+        }
         if !active.cwd.is_dir() {
             return RetryOutcome::CannotStart(format!(
                 "directory {} does not exist",
@@ -2897,6 +2909,9 @@ impl Manager {
         {
             return TakeoverOutcome::Refused(refusal_message(refusal));
         }
+        if let Some(other) = active.other_active_item(&unit) {
+            return TakeoverOutcome::Refused(one_at_a_time_message(step_id, &other));
+        }
         if let Some(path) = active.missing_worktree(&unit) {
             return TakeoverOutcome::Failed(LaunchError::DirectoryMissing(path));
         }
@@ -3338,6 +3353,14 @@ fn refusal_message(refusal: TakeoverRefusal) -> String {
         ),
         TakeoverRefusal::NoSession => "the step has no session to resume".to_string(),
     }
+}
+
+/// The message of a Retry or Take over refused because `other`, another
+/// item of a step that runs its items one at a time, is active.
+fn one_at_a_time_message(step_id: &str, other: &str) -> String {
+    format!(
+        "item \"{other}\" of step \"{step_id}\" is active: the step runs its items one at a time"
+    )
 }
 
 /// The message of a Retry refused by the pure rule.

@@ -395,12 +395,7 @@ pub fn ready_items(items: &[Item], statuses: &[StepStatus], parallel: bool) -> V
             .and_then(|index| statuses.get(index))
             .copied()
     };
-    let active = statuses.iter().any(|status| {
-        matches!(
-            status,
-            StepStatus::Running | StepStatus::Waiting | StepStatus::Stopped
-        )
-    });
+    let active = statuses.iter().copied().any(is_active_item);
     if active && !parallel {
         return Vec::new();
     }
@@ -422,6 +417,37 @@ pub fn ready_items(items: &[Item], statuses: &[StepStatus], parallel: bool) -> V
         ready.truncate(1);
     }
     ready
+}
+
+/// Whether an item in `status` is active for a step that runs its items one
+/// at a time: running, waiting or stopped. A failed one is not.
+fn is_active_item(status: StepStatus) -> bool {
+    matches!(
+        status,
+        StepStatus::Running | StepStatus::Waiting | StepStatus::Stopped
+    )
+}
+
+/// The other item that is active (see [`ready_items`]) in a step that runs
+/// its items one at a time (`parallel` is `false`), `None` when there is
+/// none or the step is parallel. Retry and Take over of `item_id` are
+/// refused while there is one: its session runs in the Workflow's
+/// directory, which a second session would share. `statuses` follow
+/// `items`, in list order.
+pub fn other_active_item(
+    items: &[Item],
+    statuses: &[StepStatus],
+    parallel: bool,
+    item_id: &str,
+) -> Option<String> {
+    if parallel {
+        return None;
+    }
+    items
+        .iter()
+        .zip(statuses)
+        .find(|(item, status)| item.id != item_id && is_active_item(**status))
+        .map(|(item, _)| item.id.clone())
 }
 
 /// The status of a repeated step, from its items and their statuses (in

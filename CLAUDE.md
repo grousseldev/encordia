@@ -207,6 +207,12 @@ milestones and their status: `docs/roadmap.md`.
   (after the `404` for an unknown Workflow or step); its items' routes
   below decide the `409`s by the item's own state. A failed item taken
   over, then ended with "Step done", lets the items that needed it run.
+  In a step that is not parallel, Retry and Take over of an item answer
+  `409` `item "<other>" of step "<id>" is active: the step runs its items
+  one at a time` while another item runs, waits or is stopped (the pure
+  rule `execution::other_active_item`; the item row's `can_retry` and
+  `can_take_over` are then `false`): a second session would share the
+  Workflow's directory.
   `WorkflowStepRow` gains `can_retry` (the pure rule `execution::can_retry`),
   `earlier_sessions` (`[{session: {source, session_id}, started_at,
   replaced_at, replaced_by: "retry" | "resume", failure}]`, oldest first)
