@@ -129,6 +129,10 @@ pub fn router(state: AppState) -> Router {
             get(step_diff),
         )
         .route(
+            "/api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/diff",
+            get(item_diff),
+        )
+        .route(
             "/api/workflows/{workflow_id}/steps/{step_id}/approve",
             post(approve_step),
         )
@@ -2076,12 +2080,35 @@ async fn step_diff(
     State(state): State<AppState>,
     Path((workflow_segment, step_id)): Path<(String, String)>,
 ) -> Response {
-    let id = match find_unit(&state, &workflow_segment, &step_id, None).await {
+    unit_diff_response(&state, &workflow_segment, &step_id, None).await
+}
+
+/// `GET /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/diff`:
+/// as [`step_diff`] for one item of a repeated step, from the item's own
+/// Diff base. `404` for an unknown Workflow, step or item, or items not
+/// frozen yet.
+async fn item_diff(
+    State(state): State<AppState>,
+    Path((workflow_segment, step_id, item_id)): Path<(String, String, String)>,
+) -> Response {
+    unit_diff_response(&state, &workflow_segment, &step_id, Some(&item_id)).await
+}
+
+/// What both diff routes share.
+async fn unit_diff_response(
+    state: &AppState,
+    workflow_segment: &str,
+    step_id: &str,
+    item_id: Option<&str>,
+) -> Response {
+    let id = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
     let db_path = Arc::clone(&state.db_path);
     let workflows = state.workflows.clone();
+    let step_id = step_id.to_string();
+    let item_id = item_id.map(str::to_string);
     let found = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let Some(stored) = archive::read_workflow(&conn, id)? else {
@@ -2091,14 +2118,22 @@ async fn step_diff(
         let Some((_, row)) = view.steps.iter().find(|(step, _)| step.id == step_id) else {
             return Ok(None);
         };
-        let Some(columns) = archive::read_unit_diff(&conn, id, &step_id, None)? else {
+        let status = match &item_id {
+            None => row.status,
+            Some(item_id) => match row.items.iter().find(|item| &item.item_id == item_id) {
+                Some(item) => item.status,
+                None => return Ok(None),
+            },
+        };
+        let Some(columns) = archive::read_unit_diff(&conn, id, &step_id, item_id.as_deref())?
+        else {
             return Ok(None);
         };
         let dir = std::path::Path::new(&stored.cwd);
         Ok(Some(unit_diff(
             &workflows,
             &columns,
-            row.status,
+            status,
             dir,
             Vec::new(),
         )))
@@ -5367,7 +5402,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 28] = [
+    const API_ROUTES: [(&str, &str); 29] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -5388,6 +5423,10 @@ mod tests {
         ("GET", "/api/projects/1/workflows"),
         ("GET", "/api/workflows/1"),
         ("GET", "/api/workflows/1/steps/some-step/diff"),
+        (
+            "GET",
+            "/api/workflows/1/steps/some-step/items/some-item/diff",
+        ),
         ("POST", "/api/workflows/1/steps/some-step/approve"),
         ("POST", "/api/workflows/1/steps/some-step/refuse"),
         ("POST", "/api/workflows/1/steps/some-step/done"),
