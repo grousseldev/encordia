@@ -89,10 +89,12 @@ pub enum WriterRequest {
         update: Box<archive::StepUpdate>,
         reply: Sender<Result<()>>,
     },
-    /// Record the stop of a Workflow ([`archive::stop_workflow`], at now).
+    /// Record the stop of a Workflow ([`archive::stop_workflow`], at now),
+    /// with the Step diff `frozen` of its units that were working.
     StopWorkflow {
         workflow_id: i64,
         reason: vibetrace_core::execution::StopReason,
+        frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<()>>,
     },
     /// Record the Resume of a stopped Workflow
@@ -102,9 +104,11 @@ pub enum WriterRequest {
         reply: Sender<Result<()>>,
     },
     /// Stop every Workflow a previous `serve` left in progress
-    /// ([`archive::stop_workflows_in_progress`], at now); the reply is the
+    /// ([`archive::stop_workflows_in_progress`], at now), with the Step diff
+    /// `frozen` of their units that were working; the reply is the
     /// Workflows it stopped.
     StopWorkflowsInProgress {
+        frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<Vec<archive::StoppedWorkflow>>>,
     },
     /// Re-index the watched Source of `adapter` now (nothing when it is not
@@ -234,6 +238,7 @@ pub fn spawn(
                 WriterRequest::StopWorkflow {
                     workflow_id,
                     reason,
+                    frozen,
                     reply,
                 } => {
                     let _ = reply.send(archive::stop_workflow(
@@ -241,6 +246,7 @@ pub fn spawn(
                         workflow_id,
                         reason,
                         chrono::Utc::now(),
+                        &frozen,
                     ));
                 }
                 WriterRequest::ResumeWorkflow { update, reply } => {
@@ -250,10 +256,11 @@ pub fn spawn(
                         chrono::Utc::now(),
                     ));
                 }
-                WriterRequest::StopWorkflowsInProgress { reply } => {
+                WriterRequest::StopWorkflowsInProgress { frozen, reply } => {
                     let _ = reply.send(archive::stop_workflows_in_progress(
                         &mut conn,
                         chrono::Utc::now(),
+                        &frozen,
                     ));
                 }
                 WriterRequest::IndexNow { adapter, reply } => {

@@ -100,7 +100,7 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, DiffUpdate, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow,
+    self, DiffUpdate, FrozenDiff, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow,
     ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
@@ -931,6 +931,38 @@ impl ActiveWorkflow {
         taken
     }
 
+    /// The units whose Step diff is live: every step that does not repeat
+    /// and every item that is `running` or waiting for the user (an
+    /// interactive or taken-over one). A step waiting for its gate is not:
+    /// its diff was frozen when its process exited.
+    fn working_units(&self) -> Vec<Unit> {
+        let mut units = Vec::new();
+        for (step, status) in self.steps.iter().zip(&self.statuses) {
+            let Some(repeated) = self.repeated.get(&step.id) else {
+                let unit = Unit::step(&step.id);
+                if self.is_working(step, *status, &unit) {
+                    units.push(unit);
+                }
+                continue;
+            };
+            for (item, status) in repeated.items.iter().zip(&repeated.statuses) {
+                let unit = Unit::item(&step.id, &item.id);
+                if self.is_working(step, *status, &unit) {
+                    units.push(unit);
+                }
+            }
+        }
+        units
+    }
+
+    /// Whether a unit of `step` in `status` works: it is `running` or
+    /// waits for the user.
+    fn is_working(&self, step: &Step, status: StepStatus, unit: &Unit) -> bool {
+        status == StepStatus::Running
+            || execution::waiting_for(step, status, self.taken_over.contains(unit))
+                == Some(WaitingFor::User)
+    }
+
     /// The status of a unit: its step's, or its item's.
     fn status_of(&self, unit: &Unit) -> Option<StepStatus> {
         let index = self.index_of(&unit.step_id)?;
@@ -1182,8 +1214,9 @@ impl Manager {
     /// Stops, through the writer thread, every Workflow the Archive holds
     /// as in progress: a previous `serve` ended (or crashed) while it ran.
     fn stop_left_in_progress(&self) {
+        let frozen = self.diffs_left_working();
         let stopped = ask_writer(&self.writer, |reply| {
-            WriterRequest::StopWorkflowsInProgress { reply }
+            WriterRequest::StopWorkflowsInProgress { frozen, reply }
         });
         match stopped {
             Ok(stopped) => {
@@ -1195,15 +1228,54 @@ impl Manager {
         }
     }
 
+    /// The Step diff of the units of every Workflow the Archive holds as in
+    /// progress that were working when the previous `serve` ended, with
+    /// their directories as they are now, for the startup stop. A Workflow
+    /// that cannot be read is logged and freezes nothing: it is stopped all
+    /// the same.
+    fn diffs_left_working(&self) -> Vec<FrozenDiff> {
+        let stored = archive::open_read_only(&self.db_path).and_then(|conn| {
+            archive::workflows_in_progress(&conn)?
+                .into_iter()
+                .map(|id| Ok((id, archive::read_workflow(&conn, id)?)))
+                .collect::<Result<Vec<_>>>()
+        });
+        let stored = match stored {
+            Ok(stored) => stored,
+            Err(err) => {
+                eprintln!("warning: cannot read the workflows left in progress: {err:#}");
+                return Vec::new();
+            }
+        };
+        let mut frozen = Vec::new();
+        for (workflow_id, workflow) in stored {
+            let Some(workflow) = workflow else {
+                continue;
+            };
+            match Manager::active_from(&workflow) {
+                Ok(active) => {
+                    frozen.extend(working_diffs(&self.config.git, workflow_id, &active));
+                }
+                Err(err) => {
+                    eprintln!("warning: cannot freeze the diffs of workflow {workflow_id}: {err:#}")
+                }
+            }
+        }
+        frozen
+    }
+
     /// Stops the Workflow the manager runs: it leaves `active` at once, so
     /// the exit of a killed step, the close of its Terminal, or a session
     /// read in flight, is ignored and nothing else starts; every running
     /// step's process group gets `SIGTERM` (the processes are returned,
     /// with the ids of the Terminals of its steps, for
     /// [`Manager::end_then`]); the stop is recorded (the running and
-    /// waiting steps are `stopped`) and announced. `None` when the manager
-    /// does not run it.
+    /// waiting steps are `stopped`, the Step diff of those that were
+    /// running or waiting for the user frozen in the same write, see
+    /// [`working_diffs`]) and announced. `None` when the manager does not
+    /// run it.
     fn stop(&mut self, workflow_id: i64, reason: StopReason) -> Option<Ended> {
+        let frozen = self.freeze_working_units(workflow_id);
         let active = self.active.remove(&workflow_id)?;
         let processes: Vec<Process> = active.processes.into_values().collect();
         for process in &processes {
@@ -1212,6 +1284,7 @@ impl Manager {
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::StopWorkflow {
             workflow_id,
             reason,
+            frozen,
             reply,
         });
         if let Err(err) = recorded {
@@ -2728,7 +2801,9 @@ impl Manager {
             run_again: false,
             session_id: None,
             failure: None,
+            live_diff: false,
         };
+        let for_gate = matches!(action, ResumeAction::WaitForGate);
         let started: std::result::Result<(), String> = match action {
             ResumeAction::WaitForGate => {
                 // A refusal later must add a Marked reply to the ones this
@@ -2767,6 +2842,13 @@ impl Manager {
             resumed.status = StepStatus::Failed;
             resumed.failure = Some(one_line(&reason));
         }
+        // Back to running or waiting for the user: the Step diff is live
+        // again on the same base. Back at its gate it keeps its frozen text.
+        resumed.live_diff = match resumed.status {
+            StepStatus::Running => true,
+            StepStatus::Waiting => !for_gate,
+            _ => false,
+        };
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.put_status(&unit, resumed.status);
         }
@@ -3334,24 +3416,25 @@ impl Manager {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        let Some(base) = active.diff_bases.get(unit) else {
+        let Some(frozen) = frozen_diff(&self.config.git, workflow_id, active, unit) else {
             return;
         };
-        let dir = active.cwd_of(unit);
-        let git = &self.config.git;
-        let computed = git
-            .snapshot_tree(&dir)
-            .and_then(|end| git.diff(&dir, base, &end));
         let pending = active.diff_pending.entry(unit.clone()).or_default();
-        match computed {
-            Ok(text) => pending.diff = Some(text),
-            Err(err) => {
-                eprintln!(
-                    "warning: cannot freeze the diff of step {} of workflow {workflow_id}: {err:#}",
-                    unit.step_id
-                );
-                pending.unavailable = Some(one_line(&format!("{err:#}")));
-            }
+        if frozen.diff.is_some() {
+            pending.diff = frozen.diff;
+        }
+        if frozen.unavailable.is_some() {
+            pending.unavailable = frozen.unavailable;
+        }
+    }
+
+    /// The Step diff of every unit of the Workflow that works (`running`,
+    /// or waiting for the user), as it is now, for the write of a stop:
+    /// see [`working_diffs`].
+    fn freeze_working_units(&self, workflow_id: i64) -> Vec<FrozenDiff> {
+        match self.active.get(&workflow_id) {
+            Some(active) => working_diffs(&self.config.git, workflow_id, active),
+            None => Vec::new(),
         }
     }
 
@@ -3498,6 +3581,61 @@ fn one_line(reason: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The Step diff of `unit` as it is now, for the write that freezes it
+/// (ADR 0014): the `git diff` text between its Diff base and a tree of its
+/// directory, or, when that cannot be computed (a base pruned by `git gc`,
+/// a directory gone, a corrupt repository), why, logged at `warn`. `None`
+/// for a unit with no base (its diff could not be recorded, or the
+/// Workflow is from before schema v10): it freezes nothing.
+fn frozen_diff(
+    git: &Git,
+    workflow_id: i64,
+    active: &ActiveWorkflow,
+    unit: &Unit,
+) -> Option<DiffUpdate> {
+    let base = active.diff_bases.get(unit)?;
+    let dir = active.cwd_of(unit);
+    let computed = git
+        .snapshot_tree(&dir)
+        .and_then(|end| git.diff(&dir, base, &end));
+    Some(match computed {
+        Ok(text) => DiffUpdate {
+            diff: Some(text),
+            ..DiffUpdate::default()
+        },
+        Err(err) => {
+            eprintln!(
+                "warning: cannot freeze the diff of step {} of workflow {workflow_id}: {err:#}",
+                unit.step_id
+            );
+            DiffUpdate {
+                unavailable: Some(one_line(&format!("{err:#}"))),
+                ..DiffUpdate::default()
+            }
+        }
+    })
+}
+
+/// The Step diff of every unit of `active` that works (`running`, or
+/// waiting for the user), frozen as it is now, for the write of a stop. A
+/// unit waiting for its gate was frozen when its process exited: it keeps
+/// that text and is not listed.
+fn working_diffs(git: &Git, workflow_id: i64, active: &ActiveWorkflow) -> Vec<FrozenDiff> {
+    active
+        .working_units()
+        .into_iter()
+        .filter_map(|unit| {
+            let diff = frozen_diff(git, workflow_id, active, &unit)?;
+            Some(FrozenDiff {
+                workflow_id,
+                step_id: unit.step_id,
+                item_id: unit.item_id,
+                diff,
+            })
+        })
+        .collect()
 }
 
 /// Why a step Terminal could not start, as the step's failure reason.

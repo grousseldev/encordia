@@ -8365,7 +8365,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
             now,
         )
         .unwrap();
-        archive::stop_workflow(conn, id, StopReason::Serve, now).unwrap();
+        archive::stop_workflow(conn, id, StopReason::Serve, now, &[]).unwrap();
         id
     };
     let mut ids = Vec::new();
@@ -11405,4 +11405,319 @@ async fn an_interactive_steps_diff_is_live_while_its_terminal_is_open_and_frozen
         std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
         assert_eq!(setup.diff_of(id, "talk").await, ended, "{source}");
     }
+}
+
+// --- A step's diff at Stop, `serve`'s shutdown, the startup stop and Resume
+// (ticket #182, spec #177).
+
+/// The file `path` of `diff`.
+fn diff_file<'a>(diff: &'a Value, path: &str) -> &'a Value {
+    diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == path)
+        .unwrap_or_else(|| panic!("no {path} in {diff:#}"))
+}
+
+#[tokio::test]
+async fn stop_freezes_the_diff_of_a_running_step_and_the_frozen_diff_stays_readable() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    // Already in the directory when the step starts: not the step's.
+    std::fs::write(setup.repo.join("before.txt"), "mine\n").unwrap();
+    let release = setup.release_path("work");
+    let work = format!("do work {}", hold(&release));
+    setup.write_template("flow", &template_of(&[step_with("work", "omp", &work, "")]));
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the step to run with its session", |detail| {
+            let work = row(detail, "work");
+            work["status"] == "running" && work["session"].is_object()
+        })
+        .await;
+    std::fs::write(setup.repo.join("left.txt"), "left\n").unwrap();
+    assert_eq!(setup.diff_of(id, "work").await["state"], "live");
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let frozen = setup.diff_of(id, "work").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["left.txt"], "{frozen:#}");
+    assert!(
+        diff_file(&frozen, "left.txt")["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+left"),
+        "{frozen:#}"
+    );
+    // Whatever the directory does next, the Archive's text is read.
+    std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+    assert_eq!(setup.diff_of(id, "work").await, frozen);
+}
+
+#[tokio::test]
+async fn stop_freezes_the_diff_of_a_step_waiting_for_the_user_and_keeps_the_text_of_one_waiting_for_its_gate()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[
+            step_with(
+                "draft",
+                "omp",
+                "Write. FAKE_DIRTY=draft.txt:one",
+                "gate: true",
+            ),
+            tui_step("talk", "omp", "Talk it over.", ""),
+        ])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+    setup.waiting(id, "draft").await;
+    let at_the_gate = setup.diff_of(id, "draft").await;
+    assert_eq!(at_the_gate["state"], "frozen", "{at_the_gate:#}");
+    assert_eq!(diff_paths(&at_the_gate), ["draft.txt"], "{at_the_gate:#}");
+    // The user works in the Terminal's directory before the stop.
+    std::fs::write(setup.repo.join("typed.txt"), "typed\n").unwrap();
+    assert_eq!(setup.diff_of(id, "talk").await["state"], "live");
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let talk = setup.diff_of(id, "talk").await;
+    assert_eq!(talk["state"], "frozen", "{talk:#}");
+    assert!(
+        diff_paths(&talk).contains(&"typed.txt".to_string()),
+        "{talk:#}"
+    );
+    // The step waiting for its gate was frozen at its exit: it keeps that
+    // text, without what came after.
+    assert_eq!(setup.diff_of(id, "draft").await, at_the_gate);
+}
+
+/// Replaces the repository of the project at `project_id`'s root by a real
+/// one with a commit, then records, as a previous `serve` left it, a
+/// Workflow of one step `work` that is `running` in it with the Diff base
+/// `base` (the tree of the directory when none is given); a file is left in
+/// the directory after the base. Returns the Workflow's id.
+fn seed_running_step_in_repo(
+    conn: &mut rusqlite::Connection,
+    project_id: i64,
+    base: Option<&str>,
+) -> i64 {
+    use vibetrace_core::execution::StepStatus;
+    let root = PathBuf::from(archive::project_root(conn, project_id).unwrap().unwrap());
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+    };
+    std::fs::remove_dir_all(root.join(".git")).unwrap();
+    git(&["init", "--quiet"]);
+    std::fs::write(root.join("README"), "readme\n").unwrap();
+    git(&["add", "README"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "initial",
+    ]);
+    let base = match base {
+        Some(base) => base.to_string(),
+        None => Git::new(std::env::var_os("PATH"))
+            .snapshot_tree(&root)
+            .unwrap(),
+    };
+    std::fs::write(root.join("left.txt"), "left\n").unwrap();
+    let now = "2026-09-20T09:00:00Z".parse().unwrap();
+    let id = archive::create_workflow(
+        conn,
+        &archive::NewWorkflow {
+            project_id,
+            template_name: "flow".to_string(),
+            template_text: template_of(&[step_with("work", "omp", "do it", "")]),
+            name: "left behind".to_string(),
+            cwd: root.display().to_string(),
+            steps: vec![archive::NewWorkflowStep {
+                step_id: "work".to_string(),
+                source: "omp".to_string(),
+                input: None,
+            }],
+        },
+        now,
+    )
+    .unwrap();
+    archive::update_workflow_step(
+        conn,
+        &archive::StepUpdate {
+            workflow_id: id,
+            step_id: "work".to_string(),
+            status: StepStatus::Running,
+            session_id: None,
+            deliverable: None,
+            failure: None,
+            workflow_ends: false,
+            taken_over: false,
+            retried: false,
+            item: None,
+            diff: archive::DiffUpdate {
+                base: Some(base),
+                ..archive::DiffUpdate::default()
+            },
+            freeze: Vec::new(),
+        },
+        now,
+    )
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn the_startup_stop_freezes_the_diff_of_a_step_left_running_with_the_directory_as_it_is_then()
+{
+    let id = std::cell::Cell::new(0);
+    let setup = Setup::faked_after(|conn, project| {
+        id.set(seed_running_step_in_repo(conn, project, None));
+    })
+    .await;
+    let id = id.get();
+
+    let stopped = setup.stopped(id).await;
+
+    assert_eq!(stopped["stop_reason"], "serve", "{stopped:#}");
+    assert_eq!(row(&stopped, "work")["status"], "stopped", "{stopped:#}");
+    let diff = setup.diff_of(id, "work").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["left.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn a_freeze_that_cannot_read_its_base_records_why_and_the_workflow_still_stops() {
+    let id = std::cell::Cell::new(0);
+    let setup = Setup::faked_after(|conn, project| {
+        // A tree the repository never held, as a pruned base is.
+        let pruned = "0123456789abcdef0123456789abcdef01234567";
+        id.set(seed_running_step_in_repo(conn, project, Some(pruned)));
+    })
+    .await;
+    let id = id.get();
+
+    let stopped = setup.stopped(id).await;
+
+    assert_eq!(stopped["stop_reason"], "serve", "{stopped:#}");
+    assert_eq!(row(&stopped, "work")["status"], "stopped", "{stopped:#}");
+    let diff = setup.diff_of(id, "work").await;
+    assert_eq!(diff["state"], "unavailable", "{diff:#}");
+    let reason = diff["reason"].as_str().unwrap();
+    assert!(!reason.contains("no diff was recorded"), "{diff:#}");
+    assert!(reason.contains("0123456789abcdef"), "{diff:#}");
+    assert_eq!(diff["files"], json!([]), "{diff:#}");
+}
+
+#[tokio::test]
+async fn resume_of_a_killed_step_makes_its_diff_live_again_on_the_same_base_and_it_freezes_again_at_its_exit()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("work");
+    let work = format!("do work {}", hold(&release));
+    setup.write_template("flow", &template_of(&[step_with("work", "omp", &work, "")]));
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the step to run with its session", |detail| {
+            let work = row(detail, "work");
+            work["status"] == "running" && work["session"].is_object()
+        })
+        .await;
+    std::fs::write(setup.repo.join("first.txt"), "first\n").unwrap();
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.diff_of(id, "work").await["state"], "frozen");
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    std::fs::write(setup.repo.join("second.txt"), "second\n").unwrap();
+    // Live, on the base of the first run: its leftover is still the step's.
+    let live = setup.diff_of(id, "work").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["first.txt", "second.txt"], "{live:#}");
+
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+    let frozen = setup.diff_of(id, "work").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(
+        diff_paths(&frozen),
+        ["first.txt", "second.txt"],
+        "{frozen:#}"
+    );
+}
+
+#[tokio::test]
+async fn resume_back_to_a_gate_keeps_the_frozen_text() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "omp",
+            "Write. FAKE_DIRTY=draft.txt:one",
+            "gate: true",
+        )])
+        .await;
+    setup.waiting(id, "draft").await;
+    let at_the_gate = setup.diff_of(id, "draft").await;
+    assert_eq!(at_the_gate["state"], "frozen", "{at_the_gate:#}");
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    std::fs::write(setup.repo.join("later.txt"), "later\n").unwrap();
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(row(&setup.detail(id).await, "draft")["waiting_for"], "gate");
+    assert_eq!(setup.diff_of(id, "draft").await, at_the_gate);
+}
+
+#[tokio::test]
+async fn resume_of_an_interactive_step_makes_its_diff_live_again() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[tui_step("talk", "omp", "Talk it over.", "")])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    setup.replies("omp", &session_id(&detail, "talk"), 1).await;
+    std::fs::write(setup.repo.join("typed.txt"), "typed\n").unwrap();
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.diff_of(id, "talk").await["state"], "frozen");
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "the Terminal to be reopened", |detail| {
+            row(detail, "talk")["terminal"]["state"] == "running"
+        })
+        .await;
+    std::fs::write(setup.repo.join("more.txt"), "more\n").unwrap();
+    let live = setup.diff_of(id, "talk").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert!(
+        diff_paths(&live).contains(&"typed.txt".to_string())
+            && diff_paths(&live).contains(&"more.txt".to_string()),
+        "{live:#}"
+    );
 }

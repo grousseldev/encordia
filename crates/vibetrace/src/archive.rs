@@ -1913,6 +1913,21 @@ fn set_current_session(
     Ok(())
 }
 
+/// The Step diff a Stop freezes for a step or item that works (spec #177,
+/// ADR 0014): the engine computed it from the git trees of its directory
+/// before the stop, and it is written in the same transaction as the
+/// status change. A unit that is no longer `running` or `waiting` when the
+/// transaction runs keeps what it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrozenDiff {
+    pub workflow_id: i64,
+    pub step_id: String,
+    pub item_id: Option<String>,
+    /// The `git diff` text, or why there is none ([`DiffUpdate::diff`] and
+    /// [`DiffUpdate::unavailable`]).
+    pub diff: DiffUpdate,
+}
+
 /// A Workflow [`stop_workflows_in_progress`] stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StoppedWorkflow {
@@ -1920,22 +1935,41 @@ pub struct StoppedWorkflow {
     pub project_id: i64,
 }
 
+/// The ids of the Workflows the Archive holds as in progress: no stop
+/// reason and no end date.
+pub fn workflows_in_progress(conn: &Connection) -> Result<Vec<i64>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id FROM workflows
+             WHERE stop_reason IS NULL AND ended_at IS NULL ORDER BY id",
+        )
+        .context("preparing the read of the workflows in progress")?;
+    statement
+        .query_map([], |row| row.get(0))
+        .context("reading the workflows in progress")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading a workflow in progress")
+}
+
 /// Records the stop of Workflow `workflow_id` at `now`, in one
 /// transaction: its `running` and `waiting` steps become `stopped` (their
 /// end date is `now`), `pending` and finished ones stay as they are, and
 /// the Workflow gets `reason` and its end date, each only when it has none
-/// yet. An error when there is no such Workflow. Written by the writer
-/// thread only; user data, like [`create_workflow`].
+/// yet. `frozen` is the Step diff of the units that were working, written
+/// in the same transaction ([`FrozenDiff`]). An error when there is no such
+/// Workflow. Written by the writer thread only; user data, like
+/// [`create_workflow`].
 pub fn stop_workflow(
     conn: &mut Connection,
     workflow_id: i64,
     reason: StopReason,
     now: DateTime<Utc>,
+    frozen: &[FrozenDiff],
 ) -> Result<()> {
     let tx = conn
         .transaction()
         .context("starting the workflow stop transaction")?;
-    if !stop_in(&tx, workflow_id, reason, &now.to_rfc3339())? {
+    if !stop_in(&tx, workflow_id, reason, &now.to_rfc3339(), frozen)? {
         anyhow::bail!("there is no workflow {workflow_id}");
     }
     tx.commit().context("committing the workflow stop")
@@ -1944,11 +1978,13 @@ pub fn stop_workflow(
 /// Stops, as [`stop_workflow`] does with reason `serve`, every Workflow
 /// that is still in progress: no stop reason and no end date, so one a
 /// previous `serve` left behind (a crash included), whether it had a
-/// running step, only a waiting gate, or nothing started yet. Returns
-/// them.
+/// running step, only a waiting gate, or nothing started yet. `frozen` is
+/// the Step diff of the units of any of them that were working. Returns
+/// the Workflows it stopped.
 pub fn stop_workflows_in_progress(
     conn: &mut Connection,
     now: DateTime<Utc>,
+    frozen: &[FrozenDiff],
 ) -> Result<Vec<StoppedWorkflow>> {
     let now = now.to_rfc3339();
     let tx = conn
@@ -1973,16 +2009,53 @@ pub fn stop_workflows_in_progress(
             .context("reading a workflow in progress")?
     };
     for workflow in &stopped {
-        stop_in(&tx, workflow.workflow_id, StopReason::Serve, &now)?;
+        stop_in(&tx, workflow.workflow_id, StopReason::Serve, &now, frozen)?;
     }
     tx.commit().context("committing the workflow stops")?;
     Ok(stopped)
 }
 
 /// The writes of a stop inside `tx`; `false` when the Workflow is unknown.
-/// Each `running` or `waiting` step and item becomes `stopped`, and
-/// records which of the two it was in `stopped_from`.
-fn stop_in(tx: &Transaction, workflow_id: i64, reason: StopReason, now: &str) -> Result<bool> {
+/// The Step diff of the `frozen` units of the Workflow that are still
+/// `running` or `waiting` is written first, then each of those steps and
+/// items becomes `stopped` and records which of the two it was in
+/// `stopped_from`.
+fn stop_in(
+    tx: &Transaction,
+    workflow_id: i64,
+    reason: StopReason,
+    now: &str,
+    frozen: &[FrozenDiff],
+) -> Result<bool> {
+    for unit in frozen.iter().filter(|unit| unit.workflow_id == workflow_id) {
+        let sql = match unit.item_id {
+            None => {
+                "UPDATE workflow_steps SET
+                     diff = COALESCE(?4, diff),
+                     diff_unavailable = COALESCE(?5, diff_unavailable)
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND ?3 IS NULL
+                   AND status IN ('running', 'waiting')"
+            }
+            Some(_) => {
+                "UPDATE workflow_items SET
+                     diff = COALESCE(?4, diff),
+                     diff_unavailable = COALESCE(?5, diff_unavailable)
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3
+                   AND status IN ('running', 'waiting')"
+            }
+        };
+        tx.execute(
+            sql,
+            params![
+                workflow_id,
+                unit.step_id,
+                unit.item_id,
+                unit.diff.diff,
+                unit.diff.unavailable
+            ],
+        )
+        .context("freezing the diff of a unit")?;
+    }
     for (status, stopped_from) in [
         (StepStatus::Running, StoppedFrom::Running),
         (StepStatus::Waiting, StoppedFrom::Waiting),
@@ -2038,7 +2111,11 @@ pub struct ResumeUpdate {
 /// step or item that runs again in a new session: its deliverable is
 /// cleared and its current session becomes an earlier one (`replaced_by`
 /// `resume`); `session_id` is the new session when vibetrace chose it
-/// (Claude Code), else its Source names it later.
+/// (Claude Code), else its Source names it later. `live_diff` is set for a
+/// unit that is back to `running`, or waiting for the user: its Step diff
+/// is live again on the same base, so the frozen text and the reason a
+/// freeze left are cleared (the reason of a base that was never recorded
+/// stays). A unit back waiting for its gate, or `failed`, keeps them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumedUnit {
     pub step_id: String,
@@ -2047,6 +2124,7 @@ pub struct ResumedUnit {
     pub run_again: bool,
     pub session_id: Option<String>,
     pub failure: Option<String>,
+    pub live_diff: bool,
 }
 
 /// Puts the stopped Workflow `update.workflow_id` back in progress at
@@ -2110,7 +2188,10 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  stopped_from = NULL,
                  ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
                  deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
-                 failure = COALESCE(?7, failure)
+                 failure = COALESCE(?7, failure),
+                 diff = CASE WHEN ?8 THEN NULL ELSE diff END,
+                 diff_unavailable = CASE WHEN ?8 AND diff_base IS NOT NULL
+                                         THEN NULL ELSE diff_unavailable END
              WHERE workflow_id = ?1 AND step_id = ?2 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -2119,7 +2200,8 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                 failed,
                 now,
                 unit.run_again,
-                unit.failure
+                unit.failure,
+                unit.live_diff
             ],
         ),
         Some(item_id) => tx.execute(
@@ -2128,7 +2210,10 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  stopped_from = NULL,
                  ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
                  deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
-                 failure = COALESCE(?7, failure)
+                 failure = COALESCE(?7, failure),
+                 diff = CASE WHEN ?9 THEN NULL ELSE diff END,
+                 diff_unavailable = CASE WHEN ?9 AND diff_base IS NOT NULL
+                                         THEN NULL ELSE diff_unavailable END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?8 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -2138,7 +2223,8 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                 now,
                 unit.run_again,
                 unit.failure,
-                item_id
+                item_id,
+                unit.live_diff
             ],
         ),
     }
@@ -6695,7 +6781,7 @@ mod tests {
             update_workflow_step(&mut conn, &step_update(id, step, status, None), now).unwrap();
         }
 
-        stop_workflow(&mut conn, id, StopReason::User, now).unwrap();
+        stop_workflow(&mut conn, id, StopReason::User, now, &[]).unwrap();
 
         assert_eq!(
             stopped_from_of_steps(&conn, id),
@@ -6737,7 +6823,7 @@ mod tests {
         )
         .unwrap();
 
-        stop_workflows_in_progress(&mut conn, now).unwrap();
+        stop_workflows_in_progress(&mut conn, now, &[]).unwrap();
 
         assert_eq!(
             stopped_from_of_steps(&conn, id),
@@ -6776,6 +6862,7 @@ mod tests {
             id,
             StopReason::Serve,
             "2026-09-20T09:05:00Z".parse().unwrap(),
+            &[],
         )
         .unwrap();
 
@@ -6834,6 +6921,7 @@ mod tests {
             id,
             StopReason::User,
             "2026-09-20T09:05:00Z".parse().unwrap(),
+            &[],
         )
         .unwrap();
 
@@ -6871,6 +6959,7 @@ mod tests {
             id,
             StopReason::User,
             "2026-09-20T09:05:00Z".parse().unwrap(),
+            &[],
         )
         .unwrap();
         id
@@ -6889,6 +6978,7 @@ mod tests {
             run_again,
             session_id: session.map(str::to_string),
             failure: None,
+            live_diff: false,
         }
     }
 
