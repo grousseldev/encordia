@@ -9258,6 +9258,70 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     );
 }
 
+/// Waits until `done` holds (20 seconds at most): the engine cleans up
+/// after the write that ends a Workflow, which [`Setup::finished`] may
+/// already see.
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_worktree_of_the_item_whose_merge_ends_the_workflow_is_removed_too() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let main = setup.repo.to_str().unwrap().to_string();
+    let branches_gone = |kept: &[String]| setup.vibetrace_branches() == kept;
+
+    // The parallel step is the last one: its last merge ends the Workflow.
+    let id = setup
+        .run_parallel(&[("t1", &[], "do t1 FAKE_COMMIT=a.txt:one")], "")
+        .await;
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert!(setup.repo.join("a.txt").is_file());
+    eventually("t1's branch to go", || branches_gone(&[])).await;
+    assert_eq!(setup.worktree_paths(), [main]);
+
+    // Another item failed first: the merge of t2 ends the Workflow
+    // `failed`, and t2's worktree and branch go all the same (t1 keeps
+    // its own, as any failed item).
+    let release = setup.release_path("t2");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    let id = setup
+        .run_parallel(
+            &[
+                ("t1", &[], "do t1 FAKE_EXIT_3"),
+                ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+            ],
+            "",
+        )
+        .await;
+    setup
+        .wait_for(id, "t1 to fail", |detail| {
+            maybe_item(detail, "each", "t1")["status"] == "failed"
+        })
+        .await;
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "each"), ["failed", "done"]);
+    assert!(setup.repo.join("b.txt").is_file());
+    let t1_branch = [format!("vibetrace/{id}/t1")];
+    eventually("t2's branch to go", || branches_gone(&t1_branch)).await;
+    let t2 = setup.worktrees.join(id.to_string()).join("t2");
+    assert!(!t2.exists(), "{}", t2.display());
+    let t2 = t2.to_str().unwrap().to_string();
+    assert!(
+        !setup.worktree_paths().contains(&t2),
+        "{:?}",
+        setup.worktree_paths()
+    );
+}
+
 #[tokio::test]
 async fn a_gated_parallel_item_is_merged_on_its_approve_not_before_and_a_refuse_resumes_it_in_its_worktree()
  {
