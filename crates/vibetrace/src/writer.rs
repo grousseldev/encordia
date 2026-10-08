@@ -86,7 +86,7 @@ pub enum WriterRequest {
     /// Record a change of a step of a Workflow
     /// ([`archive::update_workflow_step`], at now).
     UpdateWorkflowStep {
-        update: archive::StepUpdate,
+        update: Box<archive::StepUpdate>,
         reply: Sender<Result<()>>,
     },
     /// Record the stop of a Workflow ([`archive::stop_workflow`], at now).

@@ -2,9 +2,10 @@
 //! one value per argument, never through a shell, its output and stderr
 //! captured. A non-zero exit is an error carrying git's stderr.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -152,6 +153,53 @@ impl Git {
         Ok(())
     }
 
+    /// The git tree (its sha) of the working tree `dir` as it is now:
+    /// `HEAD` plus the uncommitted changes and the untracked files that are
+    /// not ignored (ADR 0014). It is written through a temporary index
+    /// outside the repository, deleted afterwards, so only git objects are
+    /// written: the user's index, `HEAD`, refs, stash and files are never
+    /// touched. `git add -A` is the only command that reads the work tree.
+    pub fn snapshot_tree(&self, dir: &Path) -> Result<String> {
+        self.snapshot_tree_with_index_in(dir, &std::env::temp_dir())
+    }
+
+    /// [`Git::snapshot_tree`], the temporary index living in `index_dir`.
+    fn snapshot_tree_with_index_in(&self, dir: &Path, index_dir: &Path) -> Result<String> {
+        let index = TemporaryIndex::new(index_dir);
+        let env = [("GIT_INDEX_FILE", index.path().as_os_str())];
+        // An unborn `HEAD` (no commit yet) starts from an empty index.
+        let has_head = self
+            .run(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .is_ok();
+        if has_head {
+            self.run_with(dir, &["read-tree", "HEAD"], &env)?;
+        }
+        self.run_with(dir, &["add", "-A"], &env)?;
+        let tree = self.run_with(dir, &["write-tree"], &env)?;
+        Ok(tree.trim().to_string())
+    }
+
+    /// The diff of tree `end` against tree `base`, as git writes it: one
+    /// fixed command, whatever the user's git configuration says (no color,
+    /// no external diff or textconv, unquoted paths, `a/` and `b/` prefixes,
+    /// renames detected), for `vibetrace_core::diff::parse`.
+    pub fn diff(&self, dir: &Path, base: &str, end: &str) -> Result<String> {
+        let args = [
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-M",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            end,
+        ];
+        self.run(dir, &args)
+    }
+
     fn program(&self) -> Option<PathBuf> {
         find_program("git", self.path.clone())
     }
@@ -159,10 +207,19 @@ impl Git {
     /// Runs `git <args>` in `dir`: its stdout. An error carrying git's
     /// stderr when it exits non-zero.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        self.run_with(dir, args, &[])
+    }
+
+    /// [`Git::run`] with these environment variables set for git.
+    fn run_with(&self, dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<String> {
         let program = self
             .program()
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
-        let output = Command::new(program).args(args).current_dir(dir).output()?;
+        let output = Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(dir)
+            .output()?;
         if !output.status.success() {
             bail!(
                 "git {}: {}",
@@ -174,9 +231,219 @@ impl Git {
     }
 }
 
+/// The path of an index file git may write, in a temporary directory
+/// (never in a repository), removed with this value, whatever happened.
+struct TemporaryIndex {
+    path: PathBuf,
+}
+
+impl TemporaryIndex {
+    fn new(index_dir: &Path) -> TemporaryIndex {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "vibetrace-index-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        TemporaryIndex {
+            path: index_dir.join(name),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TemporaryIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let mut lock = self.path.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
 /// A path as a git argument: git takes text, so a path that is not valid
 /// UTF-8 is an error rather than a mangled argument.
 fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("{} is not valid UTF-8", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A real repository in a temporary directory, with its own identity and
+    /// one commit (`README`).
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        git(dir.path(), &["init", "--quiet"]);
+        git(dir.path(), &["config", "user.name", "Test"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.path().join("README"), "readme\n").unwrap();
+        git(dir.path(), &["add", "README"]);
+        git(dir.path(), &["commit", "--quiet", "-m", "initial"]);
+        dir
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn real_git() -> Git {
+        Git::new(std::env::var_os("PATH"))
+    }
+
+    /// The files a tree holds.
+    fn files_of(dir: &Path, tree: &str) -> Vec<String> {
+        git(dir, &["ls-tree", "-r", "--name-only", tree])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_tree_holds_the_commit_the_uncommitted_changes_and_the_untracked_files_but_not_the_ignored_ones()
+     {
+        let repo = repo();
+        std::fs::write(repo.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        git(repo.path(), &["add", ".gitignore"]);
+        git(repo.path(), &["commit", "--quiet", "-m", "ignore"]);
+        std::fs::write(repo.path().join("README"), "edited\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+        std::fs::write(repo.path().join("ignored.txt"), "ignored\n").unwrap();
+
+        let tree = real_git().snapshot_tree(repo.path()).unwrap();
+
+        assert_eq!(
+            files_of(repo.path(), &tree),
+            [".gitignore", "README", "new.txt"]
+        );
+        assert_eq!(
+            git(repo.path(), &["show", &format!("{tree}:README")]),
+            "edited\n"
+        );
+    }
+
+    /// Everything of the repository a snapshot must leave alone.
+    fn observed(dir: &Path) -> (Vec<u8>, String, String, String, String) {
+        (
+            std::fs::read(dir.join(".git/index")).unwrap(),
+            git(dir, &["rev-parse", "HEAD"]),
+            git(dir, &["for-each-ref"]),
+            git(dir, &["stash", "list"]),
+            git(dir, &["status", "--porcelain", "--untracked-files=all"]),
+        )
+    }
+
+    fn files_in(dir: &Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+
+    #[test]
+    fn a_snapshot_leaves_the_index_head_refs_stash_and_files_alone_and_no_temporary_index_behind() {
+        let repo = repo();
+        std::fs::write(repo.path().join("README"), "edited\n").unwrap();
+        std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
+        git(repo.path(), &["add", "new.txt"]);
+        std::fs::write(repo.path().join("untracked.txt"), "x\n").unwrap();
+        let before = observed(repo.path());
+
+        let index_dir = tempfile::TempDir::new().unwrap();
+        real_git()
+            .snapshot_tree_with_index_in(repo.path(), index_dir.path())
+            .unwrap();
+
+        assert_eq!(observed(repo.path()), before);
+        assert_eq!(files_in(index_dir.path()), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[test]
+    fn a_failed_snapshot_leaves_no_temporary_index_behind() {
+        let not_a_repository = tempfile::TempDir::new().unwrap();
+
+        let index_dir = tempfile::TempDir::new().unwrap();
+        let err = real_git()
+            .snapshot_tree_with_index_in(not_a_repository.path(), index_dir.path())
+            .unwrap_err();
+
+        assert!(err.to_string().contains("not a git repository"), "{err:#}");
+        assert_eq!(files_in(index_dir.path()), Vec::<std::path::PathBuf>::new());
+    }
+
+    #[test]
+    fn a_repository_whose_head_is_unborn_gives_a_tree_of_its_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        git(dir.path(), &["init", "--quiet"]);
+        std::fs::write(dir.path().join("first.txt"), "first\n").unwrap();
+
+        let tree = real_git().snapshot_tree(dir.path()).unwrap();
+
+        assert_eq!(files_of(dir.path(), &tree), ["first.txt"]);
+    }
+
+    #[test]
+    fn what_was_in_the_directory_at_the_base_is_not_in_the_diff_against_a_later_tree() {
+        let repo = repo();
+        std::fs::write(repo.path().join("README"), "mine\n").unwrap();
+        std::fs::write(repo.path().join("mine.txt"), "mine\n").unwrap();
+        let base = real_git().snapshot_tree(repo.path()).unwrap();
+        std::fs::write(repo.path().join("step.txt"), "step\n").unwrap();
+        git(repo.path(), &["add", "step.txt"]);
+        git(repo.path(), &["commit", "--quiet", "-m", "step"]);
+        std::fs::write(repo.path().join("README"), "mine\nand the step\n").unwrap();
+        let end = real_git().snapshot_tree(repo.path()).unwrap();
+
+        let diff = real_git().diff(repo.path(), &base, &end).unwrap();
+
+        let files: Vec<&str> = diff
+            .lines()
+            .filter_map(|line| line.strip_prefix("diff --git "))
+            .collect();
+        assert_eq!(files, ["a/README b/README", "a/step.txt b/step.txt"]);
+        assert!(diff.contains("+and the step"), "{diff}");
+    }
+
+    #[test]
+    fn the_diff_text_is_the_same_whatever_the_users_git_configuration_says() {
+        let repo = repo();
+        let base = real_git().snapshot_tree(repo.path()).unwrap();
+        std::fs::write(repo.path().join("README"), "readme\nmore\n").unwrap();
+        std::fs::write(repo.path().join("héllo wörld.txt"), "hi\n").unwrap();
+        let end = real_git().snapshot_tree(repo.path()).unwrap();
+        let plain = real_git().diff(repo.path(), &base, &end).unwrap();
+
+        for (key, value) in [
+            ("color.ui", "always"),
+            ("diff.external", "false"),
+            ("core.quotepath", "true"),
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("diff.renames", "false"),
+        ] {
+            git(repo.path(), &["config", key, value]);
+        }
+        let hostile = real_git().diff(repo.path(), &base, &end).unwrap();
+
+        assert_eq!(hostile, plain);
+        assert!(plain.contains("diff --git a/README b/README"), "{plain}");
+        assert!(plain.contains("héllo wörld.txt"), "{plain}");
+        assert!(!plain.contains('\u{1b}'), "{plain}");
+    }
 }

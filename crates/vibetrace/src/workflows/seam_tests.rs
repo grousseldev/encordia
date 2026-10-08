@@ -2328,6 +2328,7 @@ fn seed_workflow(
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -2605,6 +2606,7 @@ impl Setup {
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -7268,6 +7270,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -7931,6 +7934,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -8355,6 +8359,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -8830,6 +8835,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 taken_over: false,
                 retried: false,
                 item: None,
+                diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
             },
             now,
@@ -10972,4 +10978,228 @@ async fn resume_runs_a_killed_item_in_a_new_worktree_even_when_its_old_one_is_go
     assert_eq!(setup.merge_subjects().len(), 1);
     assert!(setup.repo.join("a.txt").is_file());
     assert_eq!(setup.worktree_paths().len(), 1);
+}
+
+// --- A step's diff, from its base to the freeze at its process exit (ticket
+// #180, spec #177).
+
+impl Setup {
+    /// `GET /api/workflows/{id}/steps/{step}/diff`.
+    async fn step_diff(&self, id: i64, step: &str) -> (StatusCode, Value) {
+        self.get(&format!("/api/workflows/{id}/steps/{step}/diff"))
+            .await
+    }
+
+    /// The step's diff, which must answer `200`.
+    async fn diff_of(&self, id: i64, step: &str) -> Value {
+        let (status, diff) = self.step_diff(id, step).await;
+        assert_eq!(status, StatusCode::OK, "{diff:#}");
+        diff
+    }
+}
+
+/// The paths of the files of a diff, sorted.
+fn diff_paths(diff: &Value) -> Vec<String> {
+    let mut paths: Vec<String> = diff["files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no files in {diff:#}"))
+        .iter()
+        .map(|file| file["path"].as_str().unwrap().to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[tokio::test]
+async fn a_running_steps_diff_is_live_then_frozen_once_its_process_exits_and_leaves_out_what_was_there_before()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    // Already in the directory when the step starts: the user's own work.
+    std::fs::write(setup.repo.join("before.txt"), "mine\n").unwrap();
+    std::fs::write(setup.repo.join("README"), "readme\nedited by me\n").unwrap();
+    let release = setup.release_path("work");
+    let work = format!(
+        "do work {} FAKE_COMMIT=a.txt:one FAKE_DIRTY=b.txt:two",
+        hold(&release)
+    );
+    setup.write_template("flow", &template_of(&[step_with("work", "omp", &work, "")]));
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the step to run with its session", |detail| {
+            let work = row(detail, "work");
+            work["status"] == "running" && work["session"].is_object()
+        })
+        .await;
+
+    // While it runs: live, and only what changed since it started.
+    std::fs::write(setup.repo.join("live.txt"), "now\n").unwrap();
+    let live = setup.diff_of(id, "work").await;
+
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(live["reason"], Value::Null, "{live:#}");
+    assert_eq!(diff_paths(&live), ["live.txt"], "{live:#}");
+    assert_eq!(live["additions"], 1, "{live:#}");
+    assert_eq!(live["deletions"], 0, "{live:#}");
+    assert_eq!(live["overlaps"], json!([]), "{live:#}");
+
+    // Its process exits: its commit, its uncommitted file and the file
+    // written meanwhile are its changes; the user's earlier edits are not.
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+    let frozen = setup.diff_of(id, "work").await;
+
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(
+        diff_paths(&frozen),
+        ["a.txt", "b.txt", "live.txt"],
+        "{frozen:#}"
+    );
+    let a = frozen["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "a.txt")
+        .unwrap();
+    assert_eq!(a["status"], "added", "{a:#}");
+    assert!(a["patch"].as_str().unwrap().contains("+one"), "{a:#}");
+    assert_eq!(frozen["additions"], 3, "{frozen:#}");
+
+    // Frozen: the Archive holds the text, whatever the directory does next.
+    std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+    assert_eq!(setup.diff_of(id, "work").await, frozen);
+}
+
+#[tokio::test]
+async fn a_step_that_has_not_started_has_no_diff_and_says_so() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("first");
+    let first = format!("do first {}", hold(&release));
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("first", "omp", &first, ""),
+            step_with("second", "omp", "do second", "needs: [first]"),
+        ]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the first step to run", |detail| {
+            row(detail, "first")["status"] == "running"
+        })
+        .await;
+
+    let diff = setup.diff_of(id, "second").await;
+
+    assert_eq!(diff["state"], "unavailable", "{diff:#}");
+    assert!(
+        diff["reason"].as_str().unwrap().contains("not started"),
+        "{diff:#}"
+    );
+    assert_eq!(diff["files"], json!([]), "{diff:#}");
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+}
+
+#[tokio::test]
+async fn in_a_project_without_a_repository_the_diff_is_unavailable_with_a_reason_and_the_step_still_runs()
+ {
+    let setup = Setup::faked().await;
+    let (project, root) = setup.declare_plain_project(&[step("work", "")]);
+
+    let (status, text) = setup.launch_plain(project, &root).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let id = json_of(&text)["id"].as_i64().unwrap();
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let diff = setup.diff_of(id, "work").await;
+    assert_eq!(diff["state"], "unavailable", "{diff:#}");
+    assert!(
+        diff["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not a git repository"),
+        "{diff:#}"
+    );
+    assert_eq!(diff["files"], json!([]), "{diff:#}");
+}
+
+#[tokio::test]
+async fn a_step_that_fails_after_its_process_exited_keeps_the_diff_of_what_it_left() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    // No marked reply: the step fails with "no deliverable" after it left a file.
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "work",
+            "omp",
+            "do work FAKE_UNMARKED FAKE_COMMIT=a.txt:one",
+            "",
+        )]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(row(&detail, "work")["status"], "failed", "{detail:#}");
+    let diff = setup.diff_of(id, "work").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["a.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn the_diff_route_answers_404_for_an_unknown_workflow_or_step_and_409_for_a_repeated_step() {
+    let setup = Setup::faked().await;
+    let steps = [step("tickets", ""), step("each", "for_each: tickets")];
+    let id = setup.run(&steps).await;
+    setup
+        .wait_for(id, "the first step to end", |detail| {
+            row(detail, "tickets")["status"] != "pending"
+        })
+        .await;
+
+    for uri in [
+        "/api/workflows/9999/steps/tickets/diff".to_string(),
+        "/api/workflows/abc/steps/tickets/diff".to_string(),
+        format!("/api/workflows/{id}/steps/nope/diff"),
+    ] {
+        let (status, _) = setup.get(&uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    let (status, text) = setup
+        .send("GET", &format!("/api/workflows/{id}/steps/each/diff"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(
+        text.contains("step \"each\" repeats: act on one of its items"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_from_before_the_diff_was_recorded_says_so_and_is_never_recomputed() {
+    use vibetrace_core::execution::StepStatus::Done;
+    let ids = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let seeded = std::sync::Arc::clone(&ids);
+    let setup = Setup::faked_after(move |conn, project| {
+        *seeded.lock().unwrap() =
+            seed_workflow(conn, project, "old", &[("first", Done)], &[], true);
+    })
+    .await;
+    let id = *ids.lock().unwrap();
+
+    let diff = setup.diff_of(id, "first").await;
+
+    assert_eq!(diff["state"], "unavailable", "{diff:#}");
+    assert!(
+        diff["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no diff was recorded"),
+        "{diff:#}"
+    );
+    assert_eq!(diff["files"], json!([]), "{diff:#}");
 }
