@@ -1541,16 +1541,24 @@ impl Manager {
             unit.step_id,
             active.name
         );
-        let merged = git.merge_no_ff(&active.cwd, &worktree.branch, &message);
-        // Best effort: there is no merge to abort when git refused to start
-        // one.
-        if !matches!(merged, Ok(Merge::Merged)) {
-            let _ = git.merge_abort(&active.cwd);
-        }
-        match merged {
+        match git.merge_no_ff(&active.cwd, &worktree.branch, &message) {
             Ok(Merge::Merged) => Ok(()),
-            Ok(Merge::Conflict(files)) => Err(format!("merge conflict: {}", files.join(", "))),
-            Err(err) => Err(format!("{err:#}")),
+            Ok(Merge::Conflict(files)) => {
+                let mut reason = format!("merge conflict: {}", files.join(", "));
+                // The merge is in progress: one that cannot be aborted
+                // leaves the Workflow's directory mid-merge, which the user
+                // must know.
+                if let Err(err) = git.merge_abort(&active.cwd) {
+                    reason.push_str(&format!("; the merge could not be aborted: {err:#}"));
+                }
+                Err(reason)
+            }
+            Err(err) => {
+                // Best effort: there is no merge to abort when git refused
+                // to start one.
+                let _ = git.merge_abort(&active.cwd);
+                Err(format!("{err:#}"))
+            }
         }
     }
 
