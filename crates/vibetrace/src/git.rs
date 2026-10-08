@@ -338,7 +338,7 @@ mod tests {
         );
     }
 
-    /// Everything of the repository a snapshot must leave alone.
+    /// Everything of the repository writing a tree must leave alone.
     fn observed(dir: &Path) -> (Vec<u8>, String, String, String, String) {
         (
             std::fs::read(dir.join(".git/index")).unwrap(),
@@ -357,7 +357,8 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_leaves_the_index_head_refs_stash_and_files_alone_and_no_temporary_index_behind() {
+    fn writing_a_tree_leaves_the_index_head_refs_stash_and_files_alone_and_no_temporary_index_behind()
+     {
         let repo = repo();
         std::fs::write(repo.path().join("README"), "edited\n").unwrap();
         std::fs::write(repo.path().join("new.txt"), "new\n").unwrap();
@@ -375,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_snapshot_leaves_no_temporary_index_behind() {
+    fn a_failed_tree_write_leaves_no_temporary_index_behind() {
         let not_a_repository = tempfile::TempDir::new().unwrap();
 
         let index_dir = tempfile::TempDir::new().unwrap();

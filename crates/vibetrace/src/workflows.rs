@@ -2876,7 +2876,7 @@ impl Manager {
     /// ([`Manager::create_worktree`]), at the same path and on the same
     /// branch name, so the Archive's record of it stays true. The work was
     /// thrown away, so the unit's Diff base is taken again, in the new
-    /// worktree ([`Manager::snapshot_diff_base`]): `Ok` holds what the
+    /// worktree ([`Manager::take_diff_base`]): `Ok` holds what the
     /// Archive records for it. `Ok(None)` for any other unit, which has
     /// nothing to renew. `Err` is git's message.
     fn renew_worktree(
@@ -2891,7 +2891,7 @@ impl Manager {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.worktrees.insert(unit.clone(), worktree);
         }
-        Ok(self.snapshot_diff_base(workflow_id, unit))
+        Ok(self.take_diff_base(workflow_id, unit))
     }
 
     /// Runs a unit the stop killed again, from its prompt, in a new session
@@ -3387,7 +3387,7 @@ impl Manager {
                 ..DiffUpdate::default()
             }
         } else {
-            match self.snapshot_diff_base(workflow_id, unit) {
+            match self.take_diff_base(workflow_id, unit) {
                 Some(update) => update,
                 None => return,
             }
@@ -3402,7 +3402,7 @@ impl Manager {
     /// Archive records: that base, or, when it cannot be written, why
     /// (logged at `warn`), the unit then having no base. `None` for a
     /// Workflow the manager does not hold.
-    fn snapshot_diff_base(&mut self, workflow_id: i64, unit: &Unit) -> Option<DiffUpdate> {
+    fn take_diff_base(&mut self, workflow_id: i64, unit: &Unit) -> Option<DiffUpdate> {
         let active = self.active.get_mut(&workflow_id)?;
         Some(match self.config.git.snapshot_tree(&active.cwd_of(unit)) {
             Ok(tree) => {
