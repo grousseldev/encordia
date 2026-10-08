@@ -58,7 +58,9 @@ export function ResizablePanel({
   // The width the panel really has, for `aria-valuenow` while it is the default.
   const [measured, setMeasured] = useState(minWidth)
   const asideRef = useRef<HTMLElement>(null)
-  const drag = useRef<{ startX: number; startWidth: number; width: number } | null>(null)
+  const drag = useRef<{ startX: number; startWidth: number; width: number; moved: boolean } | null>(
+    null,
+  )
 
   useEffect(() => {
     const onResize = () => setViewport(window.innerWidth)
@@ -87,7 +89,7 @@ export function ResizablePanel({
     if (aside === null || event.button !== 0) return
     event.currentTarget.setPointerCapture(event.pointerId)
     const startWidth = aside.offsetWidth
-    drag.current = { startX: event.clientX, startWidth, width: startWidth }
+    drag.current = { startX: event.clientX, startWidth, width: startWidth, moved: false }
   }
 
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -99,6 +101,8 @@ export function ResizablePanel({
       minWidth,
       window.innerWidth,
     )
+    current.moved = current.moved || event.clientX !== current.startX
+    if (!current.moved) return
     setChosen(current.width)
   }
 
@@ -109,7 +113,8 @@ export function ResizablePanel({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    keep(current.width)
+    // A click without a move (to focus the handle) keeps the default width.
+    if (current.moved) keep(current.width)
   }
 
   function onDoubleClick() {
