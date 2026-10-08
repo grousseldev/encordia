@@ -1,5 +1,6 @@
 // The session page's side panel (spec #46/#49): an agent's full detail
-// when one is selected, else the session summary and its parse issues.
+// when one is selected, else the session summary and its parse issues. Its
+// width is the user's to change (`ResizablePanel`, spec #189).
 
 import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
@@ -14,6 +15,7 @@ import {
   formatTokens,
 } from '../lib/format'
 import { sessionTimeRange } from '../lib/sessionUsage'
+import { ResizablePanel } from './ResizablePanel'
 import { Timeline, type TimelineQueryState } from './Timeline'
 
 export interface DetailPanelProps {
@@ -36,7 +38,12 @@ export function DetailPanel({
   onSelectAgent,
 }: DetailPanelProps) {
   return (
-    <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
+    <ResizablePanel
+      kind="session"
+      defaultClassName="w-96 min-w-96"
+      minWidth={384}
+      className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
+    >
       {selectedAgent ? (
         <AgentDetail
           session={session}
@@ -48,7 +55,7 @@ export function DetailPanel({
       ) : (
         <SessionSummary session={session} totalCost={totalCost} sourceName={sourceName} />
       )}
-    </aside>
+    </ResizablePanel>
   )
 }
 
