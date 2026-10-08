@@ -1,4 +1,4 @@
-// The Workflow page's side panel (milestone 6, spec #97), in three tabs.
+// The Workflow page's side panel (milestone 6, spec #97), in four tabs.
 // Overview: what a run recorded for one step: its status, dates, session
 // link, failure reason and deliverable, for a step waiting for its gate the
 // gate to approve or refuse it, and the actions on its Terminal (milestone
@@ -14,7 +14,9 @@
 // live while it runs, autonomous or not. Usage (spec #153): what that
 // session used so far (cost, elapsed time, tokens, LLM calls, agents), the
 // Terminal's Usage fields (`SessionUsage`), live; the elapsed time ticks
-// while the step or item, or its Terminal, runs. The step's input (the text the user
+// while the step or item, or its Terminal, runs. Diff (spec #177): what the
+// step or item changed in its directory (`DiffTab`); a repeated step shown
+// without an item has none of its own. The step's input (the text the user
 // gave at launch, shown on the step's and each of its items' panels), the
 // prompt and the failure are
 // text a Source or a model wrote: rendered as plain text (React escapes
@@ -32,6 +34,8 @@ import { formatTimestamp, sessionPath } from '../lib/format'
 import { ownUnit, runningStepTerminal, type OwnUnit } from '../lib/stepActions'
 import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
+import type { UnitDiff } from '../lib/useStepDiff'
+import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
 import { SessionUsage } from './SessionUsagePanel'
 import { StatusBadge } from './StatusBadge'
@@ -55,6 +59,9 @@ export interface WorkflowStepPanelProps {
   /** The Session tab's Timeline: the main agent's of the shown step's or
    * item's current session, loaded by the page while the tab is open. */
   timeline?: MainTimeline
+  /** The Diff tab's Step diff: the shown step's or item's, loaded by the
+   * page while the tab is open. */
+  diff?: UnitDiff
 }
 
 /** What the panel shows of a step, or of one of its items. */
@@ -133,6 +140,7 @@ export function WorkflowStepPanel({
   tab = 'overview',
   onSelectTab = () => {},
   timeline = { status: 'loading' },
+  diff = { status: 'loading' },
 }: WorkflowStepPanelProps) {
   const unit = unitOf(row, itemId)
   return (
@@ -163,6 +171,15 @@ export function WorkflowStepPanel({
           session={unit.session}
           running={unit.status === 'running' || runningStepTerminal(row, unit.itemId) !== null}
         />
+      ) : tab === 'diff' ? (
+        unit.acting === null ? (
+          // A repeated step has no diff of its own: it lives on its items.
+          <p className="mt-4 text-neutral-500">
+            {row.items === null ? 'No items yet.' : 'Select an item to see its diff.'}
+          </p>
+        ) : (
+          <DiffTab diff={diff} />
+        )
       ) : (
         <Overview row={row} unit={unit} gate={gate} actions={actions} />
       )}

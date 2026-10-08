@@ -7,7 +7,7 @@
 // whose items are frozen is drawn as one node per item (spec #123): the
 // click and the selection (`?step=` and `?item=`) then name an item, whose
 // own Terminal, gate and actions the panel carries (spec #138). The panel's tab
-// (Overview, the Session's thread or its Usage) is the caller's too (`?tab=`).
+// (Overview, the Session's thread, its Usage or its Diff) is the caller's too (`?tab=`).
 
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
@@ -17,6 +17,7 @@ import { ownUnit, stepClickPath } from '../lib/stepActions'
 import type { StepPanelTab } from '../lib/stepPanelTab'
 import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 import { useMainTimeline } from '../lib/useMainTimeline'
+import { useStepDiff } from '../lib/useStepDiff'
 import { useStepLayout } from '../lib/useStepLayout'
 import { FlowGraph } from './FlowGraph'
 import type { StepActionsProps } from './StepActions'
@@ -32,6 +33,8 @@ export interface WorkflowGraphViewProps {
   onSelectStep: (stepId: string | null, itemId: string | null) => void
   /** The panel's tab (the URL's `?tab=` on the Workflow page) and its change. */
   tab: StepPanelTab
+  /** The Workflow's id: the Diff tab asks the server for its steps' diffs. */
+  workflowId: number
   onSelectTab: (tab: StepPanelTab) => void
   /** The gate's decisions, by step and item (`null` for a step that does
    * not repeat): the page sends the requests. */
@@ -58,6 +61,7 @@ export function WorkflowGraphView({
   selectedItemId,
   onSelectStep,
   tab,
+  workflowId,
   onSelectTab,
   gate,
   actions,
@@ -87,6 +91,13 @@ export function WorkflowGraphView({
   const timeline = useMainTimeline(
     shownSession?.source ?? '',
     tab === 'session' ? (shownSession?.session_id ?? null) : null,
+  )
+  // The Diff tab's Step diff, loaded only while the tab is open and the
+  // shown step or item has a diff of its own. `live.ts` refreshes it.
+  const diff = useStepDiff(
+    tab === 'diff' && selectedRow !== null && acting !== null
+      ? { workflowId, stepId: selectedRow.step.id, itemId: selectedItem?.id ?? null }
+      : null,
   )
 
   // A node is a step, or an item of a repeated step.
@@ -126,6 +137,7 @@ export function WorkflowGraphView({
           tab={tab}
           onSelectTab={onSelectTab}
           timeline={timeline}
+          diff={diff}
           gate={{
             pending: gate.pending,
             error: gate.error,

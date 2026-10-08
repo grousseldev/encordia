@@ -3,15 +3,16 @@
 // the panel draws its tab bar from `STEP_PANEL_TABS`: a new tab is added
 // here once.
 
-/** The tabs of the panel: what the run recorded, the session's thread, or
- * what the session used. */
-export type StepPanelTab = 'overview' | 'session' | 'usage'
+/** The tabs of the panel: what the run recorded, the session's thread, what
+ * the session used, or what the step changed in its directory (spec #177). */
+export type StepPanelTab = 'overview' | 'session' | 'usage' | 'diff'
 
 /** Each tab and its label, in tab bar order. */
 export const STEP_PANEL_TABS: [StepPanelTab, string][] = [
   ['overview', 'Overview'],
   ['session', 'Session'],
   ['usage', 'Usage'],
+  ['diff', 'Diff'],
 ]
 
 /** The tab a `?tab=` value names; any other value (none included) is

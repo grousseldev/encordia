@@ -2,10 +2,12 @@
 // neutral values, overridden field by field; and the markup readers several
 // tests share.
 
+import type { FileDiff } from './bindings/FileDiff'
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
 import type { Step } from './bindings/Step'
+import type { StepDiff } from './bindings/StepDiff'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
@@ -236,4 +238,31 @@ export function fieldValue(markup: string, label: string): string {
   const match = new RegExp(`<dt[^>]*>${label}</dt><dd>([^<]*)</dd>`).exec(markup)
   if (match === null) throw new Error(`no field ${label} in ${markup}`)
   return match[1]
+}
+
+/** A modified file of a Step diff, overridden field by field. */
+export function fileDiff(overrides: Partial<FileDiff> = {}): FileDiff {
+  return {
+    path: 'src/lib.rs',
+    old_path: null,
+    status: 'modified',
+    binary: false,
+    additions: 1,
+    deletions: 1,
+    patch: '@@ -1 +1 @@\n-old line\n+new line\n',
+    ...overrides,
+  }
+}
+
+/** A live Step diff of the given files, its totals their sums. */
+export function stepDiff(overrides: Partial<StepDiff> = {}, files: FileDiff[] = [fileDiff()]): StepDiff {
+  return {
+    state: 'live',
+    reason: null,
+    files,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    overlaps: [],
+    ...overrides,
+  }
 }
