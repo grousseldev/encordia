@@ -11312,6 +11312,45 @@ async fn a_retry_in_the_workflows_directory_keeps_the_base_so_the_failed_attempt
 }
 
 #[tokio::test]
+async fn a_retry_in_the_workflows_directory_of_a_step_with_no_base_records_no_diff() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (fail_marker, fixed) = setup.fail_until("work");
+    let work = format!("work FAKE_DIRTY=left.txt:one {fail_marker}");
+    let id = setup.run(&[step_with("work", "omp", &work, "")]).await;
+    let failed = setup.finished(id).await;
+    assert_eq!(row(&failed, "work")["status"], "failed", "{failed:#}");
+    // As a Workflow from before schema v10 left it: started with no base.
+    {
+        let conn = archive::open(&setup.db_path).unwrap();
+        conn.execute(
+            "UPDATE workflow_steps SET diff_base = NULL, diff = NULL, diff_unavailable = NULL
+             WHERE workflow_id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+
+    std::fs::write(&fixed, "").unwrap();
+    let (status, body) = setup.retry(id, "work").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(row(&done, "work")["status"], "done", "{done:#}");
+
+    // Never recomputed: the retry alone would hide the failed attempt's
+    // leftovers, which a Retry in the Workflow's directory counts.
+    let diff = setup.diff_of(id, "work").await;
+    assert_eq!(diff["state"], "unavailable", "{diff:#}");
+    assert!(
+        diff["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no diff was recorded"),
+        "{diff:#}"
+    );
+}
+
+#[tokio::test]
 async fn a_takeover_makes_the_diff_live_again_with_the_users_edits_and_step_done_freezes_it() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;
