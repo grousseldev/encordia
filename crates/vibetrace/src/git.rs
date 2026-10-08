@@ -124,14 +124,17 @@ impl Git {
     }
 
     /// Removes the worktree `path` of the repository `dir` belongs to even
-    /// when it holds uncommitted changes (`--force`), then forgets the
-    /// worktrees whose directory is gone, so that one the user deleted by
-    /// hand is no obstacle either.
+    /// when it holds uncommitted changes (`--force`). When its directory is
+    /// already gone, git still records it: the records of worktrees whose
+    /// directory is gone are then pruned, so that one the user deleted by
+    /// hand is no obstacle either. Only then: a prune also forgets the
+    /// user's own worktrees that cannot be reached right now.
     pub fn remove_worktree_force(&self, dir: &Path, path: &Path) -> Result<()> {
         if path.exists() {
             self.run(dir, &["worktree", "remove", "--force", path_arg(path)?])?;
+        } else {
+            self.run(dir, &["worktree", "prune"])?;
         }
-        self.run(dir, &["worktree", "prune"])?;
         Ok(())
     }
 
