@@ -1,0 +1,11 @@
+---
+source: crates/vibetrace-core/tests/diff.rs
+expression: parse(text)
+---
+- path: old.txt
+  old_path: ~
+  status: deleted
+  binary: false
+  additions: 0
+  deletions: 2
+  patch: "@@ -1,2 +0,0 @@\n-one\n-two\n"

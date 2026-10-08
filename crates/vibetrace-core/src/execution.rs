@@ -8,8 +8,10 @@
 //! Step statuses are passed as a slice in the same order as the steps
 //! (the template's order, which is how the Archive stores them).
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::diff::DiffOverlap;
 use crate::model::{Session, TimelineEntry};
 use crate::workflow::{
     ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders, worktree_instruction,
@@ -662,6 +664,60 @@ pub fn resume_action(
     } else {
         ResumeAction::RunAgain
     }
+}
+
+/// The time one unit (a step that does not repeat, or one item) worked: what
+/// [`diff_overlaps`] compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitWindow {
+    pub step_id: String,
+    /// `None` for a step that does not repeat.
+    pub item_id: Option<String>,
+    /// Whether the unit is an item of a parallel step, which works in its
+    /// own worktree rather than in the Workflow's directory.
+    pub parallel_item: bool,
+    /// When the unit first started; `None` while it has not.
+    pub started_at: Option<DateTime<Utc>>,
+    /// When it ended; `None` while it is still open.
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// The units that may have mixed their changes into `unit`'s Step diff
+/// (milestone 6e, ADR 0014): those of `others` that worked in the Workflow's
+/// directory (neither side is an item of a parallel step) while `unit` did.
+/// A window runs from the unit's start to its end, or to `now` while it is
+/// open, whatever the unit did in between (a gate wait included), and the
+/// windows overlap when they intersect, ends included: a real overlap is
+/// never missed, one that did not happen (a gate wait) may be reported. A
+/// unit that has not started is never reported and gets no overlap. The
+/// result follows the order of `others` (the caller gives the template's
+/// order, then the run order); `unit` itself is skipped if it is among them.
+pub fn diff_overlaps(
+    unit: &UnitWindow,
+    others: &[UnitWindow],
+    now: DateTime<Utc>,
+) -> Vec<DiffOverlap> {
+    let Some(unit_start) = unit.started_at else {
+        return Vec::new();
+    };
+    if unit.parallel_item {
+        return Vec::new();
+    }
+    let unit_end = unit.ended_at.unwrap_or(now);
+    others
+        .iter()
+        .filter(|other| !other.parallel_item)
+        .filter(|other| (&other.step_id, &other.item_id) != (&unit.step_id, &unit.item_id))
+        .filter(|other| {
+            other.started_at.is_some_and(|start| {
+                start <= unit_end && unit_start <= other.ended_at.unwrap_or(now)
+            })
+        })
+        .map(|other| DiffOverlap {
+            step_id: other.step_id.clone(),
+            item_id: other.item_id.clone(),
+        })
+        .collect()
 }
 
 /// Ends the text with a blank line, without adding newlines it already

@@ -7,10 +7,12 @@
 //! - [`omp`]: the oh-my-pi adapter.
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
+//! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
 //! - [`execution`]: the rules of a Workflow's execution (startable steps,
 //!   Workflow status, step prompt).
 
 pub mod claude_code;
+pub mod diff;
 pub mod execution;
 mod fs_util;
 pub mod model;

@@ -1,0 +1,25 @@
+---
+source: crates/vibetrace-core/tests/diff.rs
+expression: parse(text)
+---
+- path: my notes/résumé 日本.md
+  old_path: ~
+  status: modified
+  binary: false
+  additions: 1
+  deletions: 1
+  patch: "@@ -1 +1 @@\n-a\n+b\n"
+- path: my notes/empty file.txt
+  old_path: ~
+  status: added
+  binary: false
+  additions: 0
+  deletions: 0
+  patch: ""
+- path: my notes/new name.txt
+  old_path: my notes/old name.txt
+  status: renamed
+  binary: false
+  additions: 0
+  deletions: 0
+  patch: ""

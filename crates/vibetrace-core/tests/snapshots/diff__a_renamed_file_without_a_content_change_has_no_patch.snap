@@ -1,0 +1,11 @@
+---
+source: crates/vibetrace-core/tests/diff.rs
+expression: parse(text)
+---
+- path: after.txt
+  old_path: before.txt
+  status: renamed
+  binary: false
+  additions: 0
+  deletions: 0
+  patch: ""
