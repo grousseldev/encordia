@@ -2118,10 +2118,16 @@ async fn unit_diff_response(
         let Some((_, row)) = view.steps.iter().find(|(step, _)| step.id == step_id) else {
             return Ok(None);
         };
-        let status = match &item_id {
-            None => row.status,
+        let (status, dir) = match &item_id {
+            None => (row.status, stored.cwd.clone()),
             Some(item_id) => match row.items.iter().find(|item| &item.item_id == item_id) {
-                Some(item) => item.status,
+                // An item of a parallel step works in its own worktree.
+                Some(item) => (
+                    item.status,
+                    item.worktree
+                        .as_ref()
+                        .map_or_else(|| stored.cwd.clone(), |worktree| worktree.path.clone()),
+                ),
                 None => return Ok(None),
             },
         };
@@ -2129,7 +2135,7 @@ async fn unit_diff_response(
         else {
             return Ok(None);
         };
-        let dir = std::path::Path::new(&stored.cwd);
+        let dir = std::path::Path::new(&dir);
         Ok(Some(unit_diff(
             &workflows,
             &columns,
