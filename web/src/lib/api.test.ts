@@ -530,8 +530,13 @@ describe('an action on an item of a repeated step', () => {
 
   it("returns the server's message when the item route refuses", async () => {
     stubFetch(new Response('worktree is gone', { status: 422 }))
-
     expect(await takeOverStep(item)).toEqual({ ok: false, message: 'worktree is gone' })
+
+    stubFetch(new Response('directory /w/t1 does not exist', { status: 422 }))
+    expect(await decideGate({ ...item, comment: 'Fix it.' })).toEqual({
+      ok: false,
+      message: 'directory /w/t1 does not exist',
+    })
   })
 
   it('keeps the step route for a step that does not repeat', async () => {
