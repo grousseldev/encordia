@@ -2116,6 +2116,11 @@ pub struct ResumeUpdate {
 /// is live again on the same base, so the frozen text and the reason a
 /// freeze left are cleared (the reason of a base that was never recorded
 /// stays). A unit back waiting for its gate, or `failed`, keeps them.
+/// `new_base` is set for an item of a parallel step that runs again in a
+/// renewed worktree: its work was thrown away, so the stored base is
+/// replaced by `new_base.base` (null when it could not be written), the
+/// frozen text by `new_base.diff` (a unit that failed to start freezes
+/// what the new worktree holds) and the reason by `new_base.unavailable`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumedUnit {
     pub step_id: String,
@@ -2125,6 +2130,7 @@ pub struct ResumedUnit {
     pub session_id: Option<String>,
     pub failure: Option<String>,
     pub live_diff: bool,
+    pub new_base: Option<DiffUpdate>,
 }
 
 /// Puts the stopped Workflow `update.workflow_id` back in progress at
@@ -2181,6 +2187,8 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
         )?;
     }
     let failed = unit.status == StepStatus::Failed;
+    let renewed = unit.new_base.is_some();
+    let new_base = unit.new_base.clone().unwrap_or_default();
     let changed = match &unit.item_id {
         None => tx.execute(
             "UPDATE workflow_steps SET
@@ -2189,9 +2197,11 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
                  deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
                  failure = COALESCE(?7, failure),
-                 diff = CASE WHEN ?8 THEN NULL ELSE diff END,
-                 diff_unavailable = CASE WHEN ?8 AND diff_base IS NOT NULL
-                                         THEN NULL ELSE diff_unavailable END
+                 diff_base = CASE WHEN ?9 THEN ?10 ELSE diff_base END,
+                 diff = CASE WHEN ?9 THEN ?11 WHEN ?8 THEN NULL ELSE diff END,
+                 diff_unavailable = CASE WHEN ?9 THEN ?12
+                                         WHEN ?8 AND diff_base IS NOT NULL THEN NULL
+                                         ELSE diff_unavailable END
              WHERE workflow_id = ?1 AND step_id = ?2 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -2201,7 +2211,11 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                 now,
                 unit.run_again,
                 unit.failure,
-                unit.live_diff
+                unit.live_diff,
+                renewed,
+                new_base.base,
+                new_base.diff,
+                new_base.unavailable
             ],
         ),
         Some(item_id) => tx.execute(
@@ -2211,9 +2225,11 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  ended_at = CASE WHEN ?4 THEN ?5 ELSE NULL END,
                  deliverable = CASE WHEN ?6 THEN NULL ELSE deliverable END,
                  failure = COALESCE(?7, failure),
-                 diff = CASE WHEN ?9 THEN NULL ELSE diff END,
-                 diff_unavailable = CASE WHEN ?9 AND diff_base IS NOT NULL
-                                         THEN NULL ELSE diff_unavailable END
+                 diff_base = CASE WHEN ?10 THEN ?11 ELSE diff_base END,
+                 diff = CASE WHEN ?10 THEN ?12 WHEN ?9 THEN NULL ELSE diff END,
+                 diff_unavailable = CASE WHEN ?10 THEN ?13
+                                         WHEN ?9 AND diff_base IS NOT NULL THEN NULL
+                                         ELSE diff_unavailable END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?8 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -2224,7 +2240,11 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                 unit.run_again,
                 unit.failure,
                 item_id,
-                unit.live_diff
+                unit.live_diff,
+                renewed,
+                new_base.base,
+                new_base.diff,
+                new_base.unavailable
             ],
         ),
     }
@@ -6979,6 +6999,7 @@ mod tests {
             session_id: session.map(str::to_string),
             failure: None,
             live_diff: false,
+            new_base: None,
         }
     }
 

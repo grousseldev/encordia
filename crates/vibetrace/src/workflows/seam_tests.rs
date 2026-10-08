@@ -10150,7 +10150,12 @@ async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_fr
     // The running item is untouched: same session, same worktree.
     assert_eq!(item_row(&detail, "implement", "t4"), &t4_before);
     assert!(setup.worktrees.join(id.to_string()).join("t4").is_dir());
-    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t4")]);
+    // t3 is `done` before the engine removes its branch.
+    let only_t4 = [format!("vibetrace/{id}/t4")];
+    eventually("t3's branch to go", || {
+        setup.vibetrace_branches() == only_t4
+    })
+    .await;
 
     std::fs::write(&hold, "").unwrap();
     let detail = setup.finished(id).await;
@@ -12095,4 +12100,245 @@ async fn stop_freezes_the_diff_of_a_running_item_and_resume_makes_it_live_again_
     let t2 = setup.item_diff_of(id, "implement", "t2").await;
     assert_eq!(t2["state"], "frozen", "{t2:#}");
     assert_eq!(t2["files"], json!([]), "{t2:#}");
+}
+
+// --- The Step diff of an item of a parallel step (ticket #184, spec #177).
+
+#[tokio::test]
+async fn a_parallel_items_diff_is_its_own_commit_frozen_before_its_merge_and_readable_after_its_worktree_is_removed()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    // Both items run at once, each in a worktree of its own; t3 starts once
+    // t1 is merged, so its base already holds t1's file.
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+        ("t3", &["t1"], "do t3 FAKE_COMMIT=c.txt:three"),
+        // Last, with no marker: the step after the repeated one would take
+        // the markers of the last item echoed in its deliverable for its own.
+        ("t4", &["t3"], "do t4"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 and t2 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+
+    // Live: the item's own worktree, not the Workflow's directory.
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    std::fs::write(worktree.join("typing.txt"), "now\n").unwrap();
+    std::fs::write(setup.repo.join("elsewhere.txt"), "not t1's\n").unwrap();
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["typing.txt"], "{live:#}");
+    std::fs::remove_file(worktree.join("typing.txt")).unwrap();
+    std::fs::remove_file(setup.repo.join("elsewhere.txt")).unwrap();
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+
+    // Merged and removed: each diff is the item's own commit, not the merge
+    // result nor the other item's work.
+    eventually("the worktrees to go", || setup.worktree_paths().len() == 1).await;
+    for (item, file) in [("t1", "a.txt"), ("t2", "b.txt"), ("t3", "c.txt")] {
+        let diff = setup.item_diff_of(id, "implement", item).await;
+        assert_eq!(diff["state"], "frozen", "{item}: {diff:#}");
+        assert_eq!(diff_paths(&diff), [file], "{item}: {diff:#}");
+        assert_eq!(diff["files"][0]["status"], "added", "{item}: {diff:#}");
+        assert_eq!(diff["additions"], 1, "{item}: {diff:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_merge_that_conflicts_leaves_the_items_frozen_diff() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=README:two")),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "failed"],
+        "{detail:#}"
+    );
+
+    // t2's worktree is kept and its diff is its own change to README.
+    let diff = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["README"], "{diff:#}");
+    let patch = diff["files"][0]["patch"].as_str().unwrap();
+    assert!(patch.contains("+two") && !patch.contains("+one"), "{patch}");
+}
+
+#[tokio::test]
+async fn an_item_that_ends_with_uncommitted_changes_fails_and_keeps_its_frozen_diff() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[(
+        "t1",
+        &[],
+        "do t1 FAKE_COMMIT=a.txt:one FAKE_DIRTY=notes.txt:draft",
+    )]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let detail = setup.finished(id).await;
+    let failure = item_row(&detail, "implement", "t1")["failure"]
+        .as_str()
+        .unwrap();
+    assert!(failure.starts_with("uncommitted changes"), "{failure}");
+
+    let diff = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["a.txt", "notes.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn retry_of_a_failed_parallel_item_takes_a_new_base_so_its_diff_shows_only_the_new_attempt() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (fail, release) = setup.fail_until("t2");
+    // t1 is merged while t2 is failed: t2's new worktree already holds
+    // b.txt, which the first base did not.
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=b.txt:one"),
+        ("t2", &[], &format!("do t2 FAKE_COMMIT=a.txt:old {fail}")),
+        ("t3", &["t2"], "do t3"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 done and t2 failed", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+                && maybe_item(detail, "implement", "t2")["status"] == "failed"
+        })
+        .await;
+    let failed = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(diff_paths(&failed), ["a.txt"], "{failed:#}");
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry_item(id, "implement", "t2").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let diff = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    // Not b.txt: t1's file is in the new base.
+    assert_eq!(diff_paths(&diff), ["a.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn resume_of_a_killed_parallel_item_takes_a_new_base_so_its_diff_shows_only_the_new_attempt()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!("do t1 {} FAKE_COMMIT=a.txt:one", hold(&release)),
+        ),
+        ("t2", &["t1"], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    let running = setup
+        .wait_for(id, "t1 to run with its session", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["session"].is_object()
+        })
+        .await;
+    let killed = item_session_id(&running, "implement", "t1");
+    let _ = setup.hanging(1).await;
+    let worktree = setup.worktrees.join(id.to_string()).join("t1");
+    setup.commit_in(&worktree, "wip.txt", "wip\n");
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.stopped(id).await;
+    // Frozen at the Stop: the killed attempt's work.
+    let frozen = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["wip.txt"], "{frozen:#}");
+    // The Workflow's directory moves on while it is stopped.
+    setup.commit_in(&setup.repo, "base.txt", "base\n");
+
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .item_runs_a_session_other_than(id, "t1", &killed)
+        .await;
+    // Live again, on the new base: the thrown-away attempt is gone.
+    setup.commit_in(&worktree, "typing.txt", "now\n");
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["typing.txt"], "{live:#}");
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let diff = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["a.txt", "typing.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn an_interactive_parallel_items_diff_is_its_worktrees_live_and_frozen_by_step_done_before_the_merge()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+        ("t2", &[], "do t2 FAKE_COMMIT=b.txt:two"),
+    ]);
+    let id = setup.run_interactive_parallel_items("omp", &block).await;
+    let detail = setup
+        .wait_for(id, "both items to wait in their Terminals", |detail| {
+            ["t1", "t2"].iter().all(|item| {
+                let row = maybe_item(detail, "implement", item);
+                row["status"] == "waiting"
+                    && row["terminal"].is_object()
+                    && row["session"].is_object()
+            })
+        })
+        .await;
+    for (item, file) in [("t1", "a.txt"), ("t2", "b.txt")] {
+        let live = setup.item_diff_of(id, "implement", item).await;
+        assert_eq!(live["state"], "live", "{item}: {live:#}");
+        assert_eq!(diff_paths(&live), [file], "{item}: {live:#}");
+    }
+
+    let terminal = item_terminal_id(&detail, "implement", "t1");
+    setup
+        .say_and_end(id, "t1", &terminal, "the work of t1")
+        .await;
+    setup
+        .wait_for(id, "t1 to be done", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+
+    // t1 is merged and its worktree gone: its diff is still its commit.
+    let frozen = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["a.txt"], "{frozen:#}");
+    // t2 is untouched by t1's merge: still live on its own worktree.
+    let live = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["b.txt"], "{live:#}");
 }

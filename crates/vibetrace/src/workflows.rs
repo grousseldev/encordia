@@ -2802,6 +2802,7 @@ impl Manager {
             session_id: None,
             failure: None,
             live_diff: false,
+            new_base: None,
         };
         let for_gate = matches!(action, ResumeAction::WaitForGate);
         let started: std::result::Result<(), String> = match action {
@@ -2818,7 +2819,10 @@ impl Manager {
             }
             ResumeAction::RunAgain => self
                 .renew_worktree(workflow_id, &unit)
-                .and_then(|()| self.run_again(workflow_id, &unit))
+                .and_then(|new_base| {
+                    resumed.new_base = new_base;
+                    self.run_again(workflow_id, &unit)
+                })
                 .map(|new_session| {
                     resumed.status = StepStatus::Running;
                     resumed.run_again = true;
@@ -2841,6 +2845,15 @@ impl Manager {
         if let Err(reason) = started {
             resumed.status = StepStatus::Failed;
             resumed.failure = Some(one_line(&reason));
+            // The renewed worktree's own work, if any, is all the failed
+            // unit has: its diff freezes there, as for any unit that fails.
+            if let Some(new_base) = resumed.new_base.as_mut()
+                && let Some(active) = self.active.get(&workflow_id)
+                && let Some(frozen) = frozen_diff(&self.config.git, workflow_id, active, &unit)
+            {
+                new_base.diff = frozen.diff;
+                new_base.unavailable = new_base.unavailable.take().or(frozen.unavailable);
+            }
         }
         // Back to running or waiting for the user: the Step diff is live
         // again on the same base. Back at its gate it keeps its frozen text.
@@ -2861,16 +2874,24 @@ impl Manager {
     /// ([`Manager::discard_worktree`]), and a new one is created from the
     /// current `HEAD` of the Workflow's directory
     /// ([`Manager::create_worktree`]), at the same path and on the same
-    /// branch name, so the Archive's record of it stays true. Nothing to do
-    /// for any other unit. `Err` is git's message.
-    fn renew_worktree(&mut self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
+    /// branch name, so the Archive's record of it stays true. The work was
+    /// thrown away, so the unit's Diff base is taken again, in the new
+    /// worktree ([`Manager::snapshot_diff_base`]): `Ok` holds what the
+    /// Archive records for it. `Ok(None)` for any other unit, which has
+    /// nothing to renew. `Err` is git's message.
+    fn renew_worktree(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<Option<DiffUpdate>, String> {
         self.discard_worktree(workflow_id, unit)?;
-        if let Some(worktree) = self.create_worktree(workflow_id, unit)?
-            && let Some(active) = self.active.get_mut(&workflow_id)
-        {
+        let Some(worktree) = self.create_worktree(workflow_id, unit)? else {
+            return Ok(None);
+        };
+        if let Some(active) = self.active.get_mut(&workflow_id) {
             active.worktrees.insert(unit.clone(), worktree);
         }
-        Ok(())
+        Ok(self.snapshot_diff_base(workflow_id, unit))
     }
 
     /// Runs a unit the stop killed again, from its prompt, in a new session
@@ -3360,15 +3381,30 @@ impl Manager {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
-        if active.diff_bases.contains_key(unit) && !active.runs_in_worktree(unit) {
-            let update = DiffUpdate {
+        let update = if active.diff_bases.contains_key(unit) && !active.runs_in_worktree(unit) {
+            DiffUpdate {
                 clear: true,
                 ..DiffUpdate::default()
-            };
+            }
+        } else {
+            match self.snapshot_diff_base(workflow_id, unit) {
+                Some(update) => update,
+                None => return,
+            }
+        };
+        if let Some(active) = self.active.get_mut(&workflow_id) {
             active.diff_pending.insert(unit.clone(), update);
-            return;
         }
-        let update = match self.config.git.snapshot_tree(&active.cwd_of(unit)) {
+    }
+
+    /// Writes a git tree of the directory `unit` works in as it is now and
+    /// remembers it as the unit's Diff base. The returned update is what the
+    /// Archive records: that base, or, when it cannot be written, why
+    /// (logged at `warn`), the unit then having no base. `None` for a
+    /// Workflow the manager does not hold.
+    fn snapshot_diff_base(&mut self, workflow_id: i64, unit: &Unit) -> Option<DiffUpdate> {
+        let active = self.active.get_mut(&workflow_id)?;
+        Some(match self.config.git.snapshot_tree(&active.cwd_of(unit)) {
             Ok(tree) => {
                 active.diff_bases.insert(unit.clone(), tree.clone());
                 DiffUpdate {
@@ -3389,8 +3425,7 @@ impl Manager {
                     ..DiffUpdate::default()
                 }
             }
-        };
-        active.diff_pending.insert(unit.clone(), update);
+        })
     }
 
     /// Puts the Step diff of `unit` live again on the same base, in the
