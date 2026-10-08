@@ -864,16 +864,45 @@ absolute path of its worktree) and, once it is done, its **Merge**;
 the gate and the actions above appear on the panel of each item, from the
 item's own row. Clicking a step or item whose
 Terminal is running goes straight to that Terminal's page; any other click
-opens the panel. The panel has three tabs: **Overview** (everything above),
+opens the panel. The panel has four tabs: **Overview** (everything above),
 **Session**, the thread (Timeline) of the main agent of the step's or
 item's current session, as its session page shows it, updated live while
 it runs, autonomous steps included, with a link to the full session page
-for its Agent graph and subagents, and **Usage**: what that session used so
+for its Agent graph and subagents, **Usage**: what that session used so
 far, summed over its agents (cost, elapsed time, input, output, cache read and
 cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
 it, updated live; the elapsed time ticks while the step or item, or its
-Terminal, runs (`?tab=session` and `?tab=usage` keep the tab open while you
-click from node to node). The project page's "Workflows" section lists the project's
+Terminal, runs, and **Diff**: what the step (or the item, for a repeated
+step) changed in its working directory, read from git: every changed file
+as a collapsible unified diff (a status glyph: `+` added, `●` modified, `−`
+deleted, `→` renamed shown `old → new`; the path; `+a −d`; "binary" for a
+binary file; a file of more than 400 changed lines starts collapsed), under
+a header saying whether the diff is **Live** (the step still works, or waits
+for you in its Terminal: it follows its work, refreshed when its session or
+the Workflow changes) or **Frozen** (it stopped working: kept in the
+Archive, so it survives a `git gc`, the removal of an item's worktree and
+the repository itself), the number of files, the total `+x −y`, a
+**Refresh** button (an edit made in your IDE sends no event) and a warning
+naming any other step (and item) that worked in the same directory during
+this step, whose changes may then appear here. The diff is everything git
+sees between the state of the directory when the step first started and its
+state now (or when it stopped): commits, uncommitted changes, untracked
+files that are not ignored, changes made through Bash and your own edits;
+what was already in the directory before the step started is left out, and
+vibetrace never touches your index, `HEAD`, refs or files to compute it. It
+is frozen when the step's process exits (so at its gate you read exactly
+what the session left), at "Step done", at a Stop and, for an item of a
+parallel step, before its merge; a refused gate, a Take over or a Resume
+makes it live again on the same base, and a Retry in the Workflow's
+directory keeps it (the failed attempt's leftovers count), where a Retry of
+an item of a parallel step starts over in its new worktree. A diff that
+cannot be computed (no repository, `git` missing, a base pruned by `git gc`)
+never fails or delays a step: the tab shows the reason instead, and a
+Workflow launched before this feature says no diff was recorded. A repeated
+step shown without an item says "Select an item". (`?tab=session`,
+`?tab=usage` and `?tab=diff` keep the tab open while you
+click from node to node; the diff loads only while its tab is open.)
+The project page's "Workflows" section lists the project's
 Workflows, newest first (name, template, status, launch date); when there is
 none it invites you to run a template. A session that ran a step shows
 "Workflow <name> · step <id>" (and " · item <item>" for an item), a link to
@@ -1462,6 +1491,26 @@ answers `403`, a missing or wrong token `401`):
   one at a time`) while another of its items runs, waits or is stopped, and
   the item's row then has `can_retry` and `can_take_over` `false`: a second
   session would share the Workflow's directory.
+- `GET /api/workflows/{workflow_id}/steps/{step_id}/diff` and
+  `GET /api/workflows/{workflow_id}/steps/{step_id}/items/{item_id}/diff`:
+  the Step diff of a step that does not repeat, or of one item of a repeated
+  step (see the Diff tab above). `200` with `{"state": "live" | "frozen" |
+  "unavailable", "reason": string | null, "files": [{"path", "old_path",
+  "status": "added" | "modified" | "deleted" | "renamed", "binary",
+  "additions", "deletions", "patch"}], "additions", "deletions",
+  "overlaps": [{"step_id", "item_id"}]}`: `reason` says why a diff is
+  `unavailable` (not started, no diff recorded for a Workflow from before
+  this feature, no repository, a base pruned by `git gc`, git's message);
+  `path` is the new path (the old one for a deletion), `old_path` is set for
+  a rename only, `patch` holds the hunks as git wrote them (empty for a
+  binary file, a pure rename or a mode change), `additions` and `deletions`
+  are the totals of the files; `overlaps` names the other steps (and items)
+  that worked in the Workflow's directory during the same time (never
+  between items of a parallel step). A frozen diff is read from the
+  Archive, a live one computed by git at the request. `404` for an unknown
+  Workflow, step or item, or a step whose items are not frozen yet; `409`
+  on the step route of a repeated step (`step "<id>" repeats: act on one of
+  its items`).
 - `POST /api/workflows/{workflow_id}/steps/{step_id}/refuse` with
   `{"comment": "…"}` (JSON): refuses it, resuming the step's session with
   the comment (trimmed). `204`; `400` for an empty comment (after
@@ -1602,12 +1651,13 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows, in four features, all in this version: 6a autonomous
+6. Running workflows, in five features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
    step and resume of a stopped workflow; 6d items in parallel, each in its
-   own git worktree that vibetrace merges, and actions addressed to an item.
+   own git worktree that vibetrace merges, and actions addressed to an item;
+   6e the diff of each step and item, read from git, in a Diff tab.
 
 Later: the cost of each step, re-run a subagent with an edited prompt,
 control a running agent.
