@@ -1617,15 +1617,7 @@ fn items_json(
     if row.items.is_empty() {
         return None;
     }
-    let items: Vec<Item> = row
-        .items
-        .iter()
-        .map(|item| Item {
-            id: item.item_id.clone(),
-            needs: item.needs.clone(),
-            prompt: item.prompt.clone(),
-        })
-        .collect();
+    let items = row_items(row);
     let statuses: Vec<StepStatus> = row.items.iter().map(|item| item.status).collect();
     let rows = execution::item_order(&items)
         .iter()
@@ -2087,7 +2079,11 @@ fn unit_windows(view: &workflows::WorkflowView) -> Vec<execution::UnitWindow> {
             });
             continue;
         }
-        for item in &row.items {
+        let items = row_items(row);
+        let in_run_order = execution::item_order(&items)
+            .into_iter()
+            .filter_map(|id| row.items.iter().find(|item| item.item_id == id));
+        for item in in_run_order {
             windows.push(execution::UnitWindow {
                 step_id: step.id.clone(),
                 item_id: Some(item.item_id.clone()),
@@ -2098,6 +2094,19 @@ fn unit_windows(view: &workflows::WorkflowView) -> Vec<execution::UnitWindow> {
         }
     }
     windows
+}
+
+/// The frozen items of a repeated step's row, as the pure rules of
+/// `execution` take them, in the order of their block.
+fn row_items(row: &archive::StoredWorkflowStep) -> Vec<Item> {
+    row.items
+        .iter()
+        .map(|item| Item {
+            id: item.item_id.clone(),
+            needs: item.needs.clone(),
+            prompt: item.prompt.clone(),
+        })
+        .collect()
 }
 
 /// `GET /api/workflows/{workflow_id}/steps/{step_id}/diff`: the Step diff

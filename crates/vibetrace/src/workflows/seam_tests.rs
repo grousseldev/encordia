@@ -12500,6 +12500,46 @@ async fn the_items_of_a_repeated_step_that_is_not_parallel_overlap_a_step_runnin
 }
 
 #[tokio::test]
+async fn overlaps_list_the_items_of_a_repeated_step_in_run_order_not_block_order() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    // `t2` is listed first but needs `t1`, so `t1` runs first.
+    let block = items_block(&[("t2", &["t1"], "do t2"), ("t1", &[], "do t1")]);
+    let marker = setup.reply_marker("items", &block);
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+            step_with(
+                "side",
+                "omp",
+                &format!("do side {}", hold(&release)),
+                "needs: [tickets]",
+            ),
+        ]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "both items to be done beside the side step", |detail| {
+            row(detail, "implement")["status"] == "done"
+                && row(detail, "side")["status"] == "running"
+        })
+        .await;
+
+    let side = setup.diff_of(id, "side").await;
+
+    assert_eq!(
+        overlap_names(&side),
+        ["implement/t1", "implement/t2"],
+        "{side:#}"
+    );
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+}
+
+#[tokio::test]
 async fn overlaps_are_given_even_when_the_diff_is_unavailable() {
     let setup = Setup::faked().await;
     let release = setup.release_path("plain");
