@@ -11203,3 +11203,206 @@ async fn a_workflow_from_before_the_diff_was_recorded_says_so_and_is_never_recom
     );
     assert_eq!(diff["files"], json!([]), "{diff:#}");
 }
+
+// --- A step's diff across gates, Step done, Takeover and Retry (ticket #181,
+// spec #177).
+
+#[tokio::test]
+async fn a_refused_gate_makes_the_diff_live_again_on_the_same_base_then_frozen_again_and_approve_keeps_it()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let release = setup.release_path("rework");
+        setup.write_template(
+            "flow",
+            &template_of(&[step_with(
+                "draft",
+                source,
+                "draft FAKE_COMMIT=a.txt:one",
+                "gate: true",
+            )]),
+        );
+        let id = setup.launch_ok(json!({})).await;
+        setup.waiting(id, "draft").await;
+
+        // At the gate: frozen, what the first attempt left.
+        let at_gate = setup.diff_of(id, "draft").await;
+        assert_eq!(at_gate["state"], "frozen", "{source}: {at_gate:#}");
+        assert_eq!(diff_paths(&at_gate), ["a.txt"], "{source}: {at_gate:#}");
+
+        // Refused: the resumed session works, so the diff is live again, on
+        // the same base: the first attempt's change is still in it.
+        let comment = format!("rework FAKE_COMMIT=b.txt:two {}", hold(&release));
+        let (status, body) = setup.refuse(id, "draft", &comment).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup
+            .wait_for(id, "the step to run again", |detail| {
+                row(detail, "draft")["status"] == "running"
+            })
+            .await;
+        let live = setup.diff_of(id, "draft").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(live["reason"], Value::Null, "{source}: {live:#}");
+        assert_eq!(diff_paths(&live), ["a.txt"], "{source}: {live:#}");
+
+        // Asked again: frozen again, the correction next to the first attempt.
+        std::fs::write(&release, "").unwrap();
+        setup.waiting(id, "draft").await;
+        let again = setup.diff_of(id, "draft").await;
+        assert_eq!(again["state"], "frozen", "{source}: {again:#}");
+        assert_eq!(
+            diff_paths(&again),
+            ["a.txt", "b.txt"],
+            "{source}: {again:#}"
+        );
+
+        // Approve keeps the frozen text, whatever the directory does next.
+        let (status, body) = setup.approve(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup.finished(id).await;
+        std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+        assert_eq!(setup.diff_of(id, "draft").await, again, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_in_the_workflows_directory_keeps_the_base_so_the_failed_attempts_leftovers_stay_in_the_diff()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (fail_marker, fixed) = setup.fail_until("work");
+    let gate = setup.release_path("retry");
+    // The first attempt is not held; the second is, once the test says so.
+    std::fs::write(&gate, "").unwrap();
+    let work = format!("work FAKE_DIRTY=left.txt:one {fail_marker} {}", hold(&gate));
+    let id = setup.run(&[step_with("work", "omp", &work, "")]).await;
+    let failed = setup.finished(id).await;
+    assert_eq!(row(&failed, "work")["status"], "failed", "{failed:#}");
+    let frozen = setup.diff_of(id, "work").await;
+    assert_eq!(frozen["state"], "frozen", "{frozen:#}");
+    assert_eq!(diff_paths(&frozen), ["left.txt"], "{frozen:#}");
+
+    std::fs::remove_file(&gate).unwrap();
+    std::fs::write(&fixed, "").unwrap();
+    let (status, body) = setup.retry(id, "work").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // The attempt runs: live on the same base, the leftovers shown.
+    setup
+        .wait_for(id, "the step to run again", |detail| {
+            row(detail, "work")["status"] == "running"
+        })
+        .await;
+    let live = setup.diff_of(id, "work").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["left.txt"], "{live:#}");
+
+    std::fs::write(&gate, "").unwrap();
+    let done = setup.finished(id).await;
+    assert_eq!(row(&done, "work")["status"], "done", "{done:#}");
+    let again = setup.diff_of(id, "work").await;
+    assert_eq!(again["state"], "frozen", "{again:#}");
+    assert_eq!(diff_paths(&again), ["left.txt"], "{again:#}");
+}
+
+#[tokio::test]
+async fn a_takeover_makes_the_diff_live_again_with_the_users_edits_and_step_done_freezes_it() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        let id = setup
+            .run(&[step_with(
+                "draft",
+                source,
+                "FAKE_EXIT_LATE FAKE_COMMIT=a.txt:one Write.",
+                "",
+            )])
+            .await;
+        let failed = setup.finished(id).await;
+        assert_eq!(row(&failed, "draft")["status"], "failed", "{source}");
+        let frozen = setup.diff_of(id, "draft").await;
+        assert_eq!(frozen["state"], "frozen", "{source}: {frozen:#}");
+
+        let (status, body) = setup.takeover(id, "draft").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.running_in(id, "draft", &terminal).await;
+
+        // Live again, on the same base: the step's work and the user's own.
+        let live = setup.diff_of(id, "draft").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(diff_paths(&live), ["a.txt"], "{source}: {live:#}");
+        std::fs::write(setup.repo.join("mine.txt"), "by hand\n").unwrap();
+        let live = setup.diff_of(id, "draft").await;
+        assert_eq!(
+            diff_paths(&live),
+            ["a.txt", "mine.txt"],
+            "{source}: {live:#}"
+        );
+
+        // Step done freezes it, edits included.
+        setup.type_line(&terminal, "reply_marked the finished draft");
+        setup.session_file_holds("the finished draft").await;
+        let (status, body) = setup.done(id, "draft").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup.finished(id).await;
+        let ended = setup.diff_of(id, "draft").await;
+        assert_eq!(ended["state"], "frozen", "{source}: {ended:#}");
+        assert_eq!(
+            diff_paths(&ended),
+            ["a.txt", "mine.txt"],
+            "{source}: {ended:#}"
+        );
+        std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+        assert_eq!(setup.diff_of(id, "draft").await, ended, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_steps_diff_is_live_while_its_terminal_is_open_and_frozen_at_step_done_and_a_refused_step_done_leaves_it_live()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        // The user's work in progress, there before the step opens its Terminal.
+        std::fs::write(setup.repo.join("before.txt"), "mine\n").unwrap();
+        let prompt = "FAKE_NO_REPLY FAKE_COMMIT=a.txt:one talk";
+        let id = setup.run(&[tui_step("talk", source, prompt, "")]).await;
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let terminal = terminal_id(&detail, "talk");
+        setup.session_file_holds(prompt).await;
+
+        let live = setup.diff_of(id, "talk").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(diff_paths(&live), ["a.txt"], "{source}: {live:#}");
+        std::fs::write(setup.repo.join("mine.txt"), "typed\n").unwrap();
+
+        // Step done is refused (no Marked reply yet): nothing is written, the
+        // diff stays live.
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}: {body}");
+        let still = setup.diff_of(id, "talk").await;
+        assert_eq!(still["state"], "live", "{source}: {still:#}");
+        assert_eq!(
+            diff_paths(&still),
+            ["a.txt", "mine.txt"],
+            "{source}: {still:#}"
+        );
+
+        setup.type_line(&terminal, "reply_marked now it ends");
+        setup.session_file_holds("now it ends").await;
+        let (status, body) = setup.done(id, "talk").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        setup.finished(id).await;
+        let ended = setup.diff_of(id, "talk").await;
+        assert_eq!(ended["state"], "frozen", "{source}: {ended:#}");
+        assert_eq!(
+            diff_paths(&ended),
+            ["a.txt", "mine.txt"],
+            "{source}: {ended:#}"
+        );
+        std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+        assert_eq!(setup.diff_of(id, "talk").await, ended, "{source}");
+    }
+}

@@ -7,8 +7,9 @@
 # session line), then writes a session file whose last Reply echoes the
 # flags, the working directory and the prompt (see reply_text). With
 # --resume=<id> (right after --mode json), the prompt is a refusal
-# comment: it prints the session line of that session and appends a user
-# message and a Reply, echoing the same way, to its file.
+# comment: it prints the session line of that session, hangs, commits and
+# leaves a file if asked (the markers below, read from the comment), and
+# appends a user message and a Reply, echoing the same way, to its file.
 #
 # Markers in the first line of the prompt, or in the first line of the
 # prompt of its `## Item` section, pick another behaviour:
@@ -78,6 +79,9 @@ if [ -n "$resume_id" ]; then
   [ -n "$file" ] || fail "no session to resume: $resume_id"
   printf '{"type":"session","version":3,"id":"%s","timestamp":"2026-09-20T10:00:00.000Z","cwd":"%s"}\n' \
     "$resume_id" "$cwd"
+  hang_if_asked
+  commit_if_asked
+  dirty_if_asked
   {
     printf '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-09-20T10:10:02.000Z","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' \
       "$(json_escape "$prompt")"

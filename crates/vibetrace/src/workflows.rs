@@ -1468,6 +1468,7 @@ impl Manager {
                     worktree,
                     ..Change::default()
                 };
+                self.freeze_diff(workflow_id, &unit);
                 self.fail_with(workflow_id, &unit, &reason, change);
             }
         }
@@ -1750,7 +1751,10 @@ impl Manager {
         };
         match self.launch_terminal(workflow_id, unit, step, prompt) {
             Ok(()) => self.set_status(workflow_id, unit, StepStatus::Waiting, change),
-            Err(reason) => self.fail_with(workflow_id, unit, &reason, change),
+            Err(reason) => {
+                self.freeze_diff(workflow_id, unit);
+                self.fail_with(workflow_id, unit, &reason, change);
+            }
         }
     }
 
@@ -2131,6 +2135,7 @@ impl Manager {
         match self.spawn(workflow_id, &unit, &step, &cwd, &run) {
             Ok((_, process)) => {
                 self.track(workflow_id, &unit, process);
+                self.clear_diff(workflow_id, &unit);
                 self.set_status(workflow_id, &unit, StepStatus::Running, Change::default());
             }
             Err(reason) => self.fail(workflow_id, &unit, &reason),
@@ -2246,6 +2251,9 @@ impl Manager {
             Ok(merge) => merge,
             Err(reason) => return DoneOutcome::NotMerged(reason),
         };
+        // The user ended the step: its diff freezes in the write that
+        // accepts it. Every refusal above wrote nothing and left it live.
+        self.freeze_diff(workflow_id, unit);
         let to_remove = self.worktree_of(workflow_id, unit);
         let active = self
             .active
@@ -3034,6 +3042,7 @@ impl Manager {
                 resumed.terminal_id
             )),
             Ok(resumed) => {
+                self.clear_diff(workflow_id, &unit);
                 self.set_status(
                     workflow_id,
                     &unit,
@@ -3257,19 +3266,32 @@ impl Manager {
         self.fill_places();
     }
 
-    /// Records the Diff base of `unit`, just before it first starts: the git
-    /// tree of its directory as it is now, kept in memory and written with
-    /// its start. The diff only observes: a base that cannot be written
+    /// Records the Diff base of `unit`, just before it starts: the git tree
+    /// of its directory as it is now, kept in memory and written with its
+    /// start. A unit that already has one and runs in the Workflow's
+    /// directory (a Retry) keeps it, so what the failed attempt left there
+    /// stays the unit's change: its diff is live again on that base. A unit
+    /// whose work was thrown away (an item in a worktree of its own) takes
+    /// a new one. The diff only observes: a base that cannot be written
     /// records why and is logged, and the unit starts anyway.
     fn record_diff_base(&mut self, workflow_id: i64, unit: &Unit) {
         let Some(active) = self.active.get_mut(&workflow_id) else {
             return;
         };
+        if active.diff_bases.contains_key(unit) && !active.runs_in_worktree(unit) {
+            let update = DiffUpdate {
+                clear: true,
+                ..DiffUpdate::default()
+            };
+            active.diff_pending.insert(unit.clone(), update);
+            return;
+        }
         let update = match self.config.git.snapshot_tree(&active.cwd_of(unit)) {
             Ok(tree) => {
                 active.diff_bases.insert(unit.clone(), tree.clone());
                 DiffUpdate {
                     base: Some(tree),
+                    clear: true,
                     ..DiffUpdate::default()
                 }
             }
@@ -3278,13 +3300,27 @@ impl Manager {
                     "warning: cannot record the diff base of step {} of workflow {workflow_id}: {err:#}",
                     unit.step_id
                 );
+                active.diff_bases.remove(unit);
                 DiffUpdate {
                     unavailable: Some(one_line(&format!("{err:#}"))),
+                    clear: true,
                     ..DiffUpdate::default()
                 }
             }
         };
         active.diff_pending.insert(unit.clone(), update);
+    }
+
+    /// Puts the Step diff of `unit` live again on the same base, in the
+    /// write of the change that follows (a refused gate, a Takeover): its
+    /// frozen text and reason are cleared. A unit with no base has nothing
+    /// to compute from, so its reason stands.
+    fn clear_diff(&mut self, workflow_id: i64, unit: &Unit) {
+        if let Some(active) = self.active.get_mut(&workflow_id)
+            && active.diff_bases.contains_key(unit)
+        {
+            active.diff_pending.entry(unit.clone()).or_default().clear = true;
+        }
     }
 
     /// Freezes the Step diff of `unit` as it is now, when its process just
