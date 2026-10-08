@@ -1995,12 +1995,12 @@ async fn workflow_detail(
 }
 
 /// Where the Step diff of a unit comes from (ADR 0014).
-#[derive(Debug, PartialEq, Eq)]
-enum DiffSource<'a> {
+#[derive(Debug)]
+enum DiffSource {
     /// The raw text stored when the unit stopped working.
-    Frozen(&'a str),
+    Frozen(String),
     /// Computed now, against this Diff base.
-    Live(&'a str),
+    Live(String),
     /// No diff can be given, for this reason.
     Unavailable(String),
 }
@@ -2010,14 +2010,14 @@ enum DiffSource<'a> {
 /// (`running`, or `waiting` for its gate or the user) with a base is live;
 /// else it has not started, or started with no base recorded (a Workflow
 /// from before schema v10).
-fn diff_source(columns: &archive::UnitDiff, status: StepStatus) -> DiffSource<'_> {
-    if let Some(text) = &columns.diff {
+fn diff_source(columns: archive::UnitDiff, status: StepStatus) -> DiffSource {
+    if let Some(text) = columns.diff {
         return DiffSource::Frozen(text);
     }
-    if let Some(reason) = &columns.unavailable {
-        return DiffSource::Unavailable(reason.clone());
+    if let Some(reason) = columns.unavailable {
+        return DiffSource::Unavailable(reason);
     }
-    match (&columns.base, status) {
+    match (columns.base, status) {
         (Some(base), StepStatus::Running | StepStatus::Waiting) => DiffSource::Live(base),
         (_, StepStatus::Pending) => {
             DiffSource::Unavailable("the step has not started yet".to_string())
@@ -2048,16 +2048,16 @@ fn step_diff_of(
 /// `unavailable` with git's message, and nothing is written.
 fn unit_diff(
     workflows: &Workflows,
-    columns: &archive::UnitDiff,
+    columns: archive::UnitDiff,
     status: StepStatus,
     dir: &std::path::Path,
     overlaps: Vec<DiffOverlap>,
 ) -> StepDiff {
     match diff_source(columns, status) {
         DiffSource::Frozen(text) => {
-            step_diff_of(DiffState::Frozen, None, diff::parse(text), overlaps)
+            step_diff_of(DiffState::Frozen, None, diff::parse(&text), overlaps)
         }
-        DiffSource::Live(base) => match workflows.live_diff(dir, base) {
+        DiffSource::Live(base) => match workflows.live_diff(dir, &base) {
             Ok(text) => step_diff_of(DiffState::Live, None, diff::parse(&text), overlaps),
             Err(err) => {
                 let reason = format!("{err:#}");
@@ -2173,7 +2173,7 @@ async fn unit_diff_response(
         let overlaps = wanted.map_or_else(Vec::new, |unit| {
             execution::diff_overlaps(unit, &windows, Utc::now())
         });
-        Ok(Some(unit_diff(&workflows, &columns, status, dir, overlaps)))
+        Ok(Some(unit_diff(&workflows, columns, status, dir, overlaps)))
     })
     .await;
     match found {
