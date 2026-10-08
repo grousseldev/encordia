@@ -236,7 +236,12 @@ milestones and their status: `docs/roadmap.md`.
   `session`, `failure`, `taken_over_at` and `earlier_sessions`, and its
   `worktree` (absolute path) and `branch` (`string | null`: where an item of
   a parallel step works, `null` for any other item and until it starts; the
-  item panel shows them when set).
+  item panel shows them when set, with `(removed)` once the item is
+  merged) and its `merge` (`{state: "merged", commit} | {state: "nothing"}
+  | null`: how a done item of a parallel step was merged, by its merge
+  commit or, for a branch with no commit, not at all; `null` for any other
+  item; the item panel shows it under "Merge" and the item node carries a
+  "merged" or "nothing to merge" badge).
   `POST /api/workflows/{id}/steps/{step_id}/retry` runs a `failed` step
   again (an interactive one whose Terminal could not start included; for a
   repeated step, its failed item, the done items kept) in a new session
@@ -301,6 +306,11 @@ milestones and their status: `docs/roadmap.md`.
   null for the items of a step that is not parallel and for every migrated
   item, written in the same write as the item's start. User data: indexing
   never reads, rebuilds or deletes it.
+  Archive schema v9 (one migration from v8 in one transaction, every row
+  kept): `workflow_items` gains `merge_result` (`merged` | `nothing`) and
+  `merge_commit` (the merge commit's sha), null for any item not merged
+  and for every migrated item, written in the same write as the item's
+  `done`. User data: indexing never reads, rebuilds or deletes it.
   The deliverable of a step or an item (ADR 0012, spec #151) is the
   content of the last Marked reply of its current session's main agent: a
   Reply holding a line `<deliverable>` then a line `</deliverable>` (exact

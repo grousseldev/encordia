@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
+import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { sessionKeys } from '../lib/api'
 import type { StepPanelTab } from '../lib/stepPanelTab'
@@ -493,11 +494,39 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(markup).toContain('/data/vibetrace/worktrees/7/&lt;t1&gt;')
   })
 
-  it('shows neither branch nor worktree for an item that has none', () => {
+  it('shows neither branch, worktree nor merge for an item that has none', () => {
     const markup = renderItem(repeated(), 't3')
 
     expect(markup).not.toContain('Branch')
     expect(markup).not.toContain('Worktree')
+    expect(markup).not.toContain('>Merge<')
+  })
+
+  it("says how a done parallel item was merged, its worktree and branch removed since", () => {
+    const done = (merge: WorkflowItemRow['merge']) =>
+      repeated({
+        items: [
+          workflowItemRow({
+            id: 't1',
+            status: 'done',
+            branch: 'vibetrace/7/t1',
+            worktree: '/data/vibetrace/worktrees/7/t1',
+            merge,
+          }),
+        ],
+      })
+
+    const merged = renderItem(done({ state: 'merged', commit: 'abcdef1234567890' }), 't1')
+    expect(merged).toContain('>Merge<')
+    expect(merged).toContain('Merged as')
+    expect(merged).toContain('>abcdef1<')
+    expect(merged).toContain('title="abcdef1234567890"')
+    expect(merged).toContain('vibetrace/7/t1 (removed)')
+    expect(merged).toContain('/data/vibetrace/worktrees/7/t1 (removed)')
+
+    const nothing = renderItem(done({ state: 'nothing' }), 't1')
+    expect(nothing).toContain('Nothing to merge (no commit)')
+    expect(nothing).toContain('vibetrace/7/t1 (removed)')
   })
 
   describe('its own gate and actions', () => {

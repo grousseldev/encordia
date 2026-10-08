@@ -1,6 +1,7 @@
 // The badges of a step node in the step graphs: how the step runs
 // (interactive, gate, for_each, parallel) and, on a Workflow's graph, that the user
-// took it over (spec #109).
+// took it over (spec #109) and how an item of a parallel step was merged
+// (spec #138).
 
 import type { StepNodeData } from '../lib/layout'
 
@@ -28,6 +29,12 @@ export function StepNodeBadges({ data }: { data: StepNodeData }) {
         <Badge title="You took this step over: its session was resumed in a Terminal">
           taken over
         </Badge>
+      )}
+      {data.merge?.state === 'merged' && (
+        <Badge title={`Merged into the workflow's directory as ${data.merge.commit}`}>merged</Badge>
+      )}
+      {data.merge?.state === 'nothing' && (
+        <Badge title="Its branch had no commit: there was nothing to merge">nothing to merge</Badge>
       )}
     </div>
   )

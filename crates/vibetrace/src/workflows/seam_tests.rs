@@ -9218,6 +9218,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
         let row = item_row(&running, "implement", item);
         assert_eq!(row["worktree"], expected(item), "{row:#}");
         assert_eq!(row["branch"], format!("vibetrace/{id}/{item}"), "{row:#}");
+        assert!(row.get("merge").is_some_and(Value::is_null), "{row:#}");
     }
     for item in ["t3", "t4"] {
         let row = item_row(&running, "implement", item);
@@ -9289,6 +9290,27 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     assert_eq!(setup.worktree_paths(), [main]);
     assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
     assert!(!root.join("t1").exists() && !root.join("t4").exists());
+
+    // Each item row says how it was merged: the merge commit of an item with
+    // commits, `nothing` for t4, which committed nothing.
+    let commits = setup.git(&["log", "--merges", "--format=%H %s"]);
+    for item in ["t1", "t2", "t3"] {
+        let subject =
+            format!("Merge item {item} of step implement (vibetrace workflow parallel run)");
+        let commit = commits
+            .lines()
+            .find_map(|line| line.strip_suffix(&format!(" {subject}")))
+            .unwrap_or_else(|| panic!("{commits}"));
+        assert_eq!(
+            item_row(&detail, "implement", item)["merge"],
+            json!({ "state": "merged", "commit": commit }),
+            "{item}"
+        );
+    }
+    assert_eq!(
+        item_row(&detail, "implement", "t4")["merge"],
+        json!({ "state": "nothing" })
+    );
 
     // The step after the repeated one received every item's deliverable in
     // run order.
@@ -9502,6 +9524,9 @@ async fn the_items_of_a_step_that_is_not_parallel_run_in_the_workflows_directory
             "{text}"
         );
         assert!(!text.contains("worktree"), "{text}");
+        // Nothing is merged for an item of a step that is not parallel.
+        let row = item_row(&detail, "implement", item);
+        assert!(row.get("merge").is_some_and(Value::is_null), "{row:#}");
     }
     assert!(!setup.worktrees.exists());
     assert_eq!(setup.worktree_paths().len(), 1);
@@ -9757,6 +9782,7 @@ async fn a_merge_conflict_fails_the_item_with_the_files_aborts_the_merge_and_kee
         .unwrap();
     assert!(failure.starts_with("merge conflict"), "{failure}");
     assert!(failure.contains("README"), "{failure}");
+    assert_eq!(item_row(&detail, "implement", "t2")["merge"], Value::Null);
     // The Workflow's directory is as t1's merge left it: no merge in
     // progress, nothing modified, and t2's worktree is still there with its
     // commit.
@@ -9955,6 +9981,11 @@ async fn takeover_of_an_item_failed_on_a_conflict_resumes_its_session_in_its_wor
     assert_eq!(
         std::fs::read_to_string(setup.repo.join("README")).unwrap(),
         "two\n"
+    );
+    // Its row says so: the merge commit "Step done" made is HEAD's.
+    assert_eq!(
+        t2["merge"],
+        json!({ "state": "merged", "commit": setup.git(&["rev-parse", "HEAD"]).trim() })
     );
     // The worktree and the branch are gone, t3 ran after the merge.
     assert!(!worktree.exists());

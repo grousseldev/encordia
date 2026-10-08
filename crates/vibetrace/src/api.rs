@@ -1435,7 +1435,9 @@ struct WorkflowStepRow {
 /// `terminal` is the item's Terminal, `null` until the engine opens one.
 /// `worktree` (absolute path) and `branch` say where an item of a parallel
 /// step works (ticket #169): both `null` for an item of a step that is not
-/// parallel and until the item starts.
+/// parallel and until the item starts; they stay once the item is done,
+/// its worktree removed. `merge` says how a done item of a parallel step
+/// was merged, `null` for any other item.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowItemRow {
@@ -1455,7 +1457,30 @@ struct WorkflowItemRow {
     terminal: Option<WorkflowStepTerminal>,
     worktree: Option<String>,
     branch: Option<String>,
+    merge: Option<WorkflowItemMerge>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
+}
+
+/// How the done item of a parallel step was merged into the Workflow's
+/// directory (ADR 0013): by its merge commit, or not at all when its
+/// branch held no commit.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[ts(export)]
+enum WorkflowItemMerge {
+    Merged { commit: String },
+    Nothing,
+}
+
+impl From<&archive::ItemMerge> for WorkflowItemMerge {
+    fn from(merge: &archive::ItemMerge) -> WorkflowItemMerge {
+        match merge {
+            archive::ItemMerge::Merged { commit } => WorkflowItemMerge::Merged {
+                commit: commit.clone(),
+            },
+            archive::ItemMerge::Nothing => WorkflowItemMerge::Nothing,
+        }
+    }
 }
 
 /// A session a step or item ran before its current one: replaced by a
@@ -1633,6 +1658,7 @@ fn items_json(
                     .worktree
                     .as_ref()
                     .map(|worktree| worktree.branch.clone()),
+                merge: item.merge.as_ref().map(WorkflowItemMerge::from),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
         })

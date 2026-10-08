@@ -150,6 +150,7 @@ export function workflowItemRow(overrides: Partial<WorkflowItemRow> = {}): Workf
     terminal: null,
     worktree: null,
     branch: null,
+    merge: null,
     earlier_sessions: [],
     ...overrides,
   }

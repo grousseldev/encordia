@@ -5,7 +5,9 @@
 // 6b, spec #109). For an item of a repeated step (`itemId`, spec #123) the
 // panel shows the item's own status, dates, prompt, session, failure and
 // deliverable, and its own gate and actions, read from the item's row
-// whichever item it is (spec #138): a repeated step has none of its own. The sessions a step or item
+// whichever item it is (spec #138): a repeated step has none of its own. A
+// parallel item also shows its branch and worktree and, once done, how it
+// was merged (its worktree and branch then removed). The sessions a step or item
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
@@ -23,6 +25,7 @@ import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
+import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
@@ -71,6 +74,9 @@ interface Unit {
   /** Where a parallel item works; `null` for a step and for an item without. */
   worktree: string | null
   branch: string | null
+  /** How a done parallel item was merged; `null` for a step and any other
+   * item. Once it is set, its worktree and branch are removed. */
+  merge: WorkflowItemMerge | null
   /** The sessions it ran before its current one. */
   earlierSessions: WorkflowEarlierSession[]
   /** Whose gate and actions the panel offers: the step's, or the item's own;
@@ -95,6 +101,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       prompt: null,
       worktree: null,
       branch: null,
+      merge: null,
       earlierSessions: row.earlier_sessions,
       acting,
     }
@@ -112,6 +119,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     prompt: item.prompt,
     worktree: item.worktree,
     branch: item.branch,
+    merge: item.merge,
     earlierSessions: item.earlier_sessions,
     acting,
   }
@@ -175,6 +183,8 @@ function Overview({
   gate: StepGateProps
   actions: StepActionsProps
 }) {
+  // A merged item's worktree and branch are removed right after its merge.
+  const removed = unit.merge === null ? '' : ' (removed)'
   return (
     <>
       <div className="mt-2">
@@ -204,12 +214,26 @@ function Overview({
         </Field>
         {unit.branch !== null && (
           <Field label="Branch">
-            <span className="font-mono text-xs">{unit.branch}</span>
+            <span className="font-mono text-xs">{`${unit.branch}${removed}`}</span>
           </Field>
         )}
         {unit.worktree !== null && (
           <Field label="Worktree">
-            <span className="font-mono text-xs">{unit.worktree}</span>
+            <span className="font-mono text-xs">{`${unit.worktree}${removed}`}</span>
+          </Field>
+        )}
+        {unit.merge !== null && (
+          <Field label="Merge">
+            {unit.merge.state === 'merged' ? (
+              <span>
+                Merged as{' '}
+                <span className="font-mono text-xs" title={unit.merge.commit}>
+                  {unit.merge.commit.slice(0, 7)}
+                </span>
+              </span>
+            ) : (
+              <span>Nothing to merge (no commit)</span>
+            )}
           </Field>
         )}
       </div>

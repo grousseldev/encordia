@@ -99,8 +99,8 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate, ResumedUnit,
-    SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
+    self, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow, ResumeUpdate,
+    ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
 use crate::project;
@@ -1510,13 +1510,18 @@ impl Manager {
     /// is checked again for uncommitted changes
     /// ([`Manager::check_worktree`]), then, when there is a merge to make,
     /// the Workflow's directory for tracked ones. A merge that fails is
-    /// aborted. `Err` is the failure reason.
-    fn merge_item(&self, workflow_id: i64, unit: &Unit) -> std::result::Result<(), String> {
+    /// aborted. `Ok` is how the item was merged (`None` for a unit with no
+    /// Item worktree), `Err` the failure reason.
+    fn merge_item(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<Option<ItemMerge>, String> {
         let Some(active) = self.active.get(&workflow_id) else {
             return Err("the workflow is gone".to_string());
         };
         let Some(worktree) = active.worktrees.get(unit) else {
-            return Ok(());
+            return Ok(None);
         };
         self.check_worktree(workflow_id, unit)?;
         let git = &self.config.git;
@@ -1524,7 +1529,7 @@ impl Manager {
             .has_new_commits(&active.cwd, &worktree.branch)
             .map_err(|err| format!("{err:#}"))?;
         if !new_commits {
-            return Ok(());
+            return Ok(Some(ItemMerge::Nothing));
         }
         let changed = git
             .uncommitted_files(&active.cwd, false)
@@ -1542,7 +1547,7 @@ impl Manager {
             active.name
         );
         match git.merge_no_ff(&active.cwd, &worktree.branch, &message) {
-            Ok(Merge::Merged) => Ok(()),
+            Ok(Merge::Merged(commit)) => Ok(Some(ItemMerge::Merged { commit })),
             Ok(Merge::Conflict(files)) => {
                 let mut reason = format!("merge conflict: {}", files.join(", "));
                 // The merge is in progress: one that cannot be aborted
@@ -1572,15 +1577,15 @@ impl Manager {
     }
 
     /// Removes the worktree of the merged item `unit` and deletes its
-    /// branch (`merged`, from [`Manager::worktree_of`]). One that fails is
-    /// logged: the item stays `done`.
+    /// branch (`to_remove`, from [`Manager::worktree_of`]). One that fails
+    /// is logged: the item stays `done`.
     fn remove_worktree(
         &self,
         workflow_id: i64,
         unit: &Unit,
-        merged: Option<(PathBuf, ItemWorktree)>,
+        to_remove: Option<(PathBuf, ItemWorktree)>,
     ) {
-        let Some((cwd, worktree)) = merged else {
+        let Some((cwd, worktree)) = to_remove else {
             return;
         };
         let git = &self.config.git;
@@ -1601,12 +1606,18 @@ impl Manager {
     /// starts. A merge that fails `failed` the item instead, its worktree
     /// kept. Any other unit is just `done`.
     fn complete(&mut self, workflow_id: i64, unit: &Unit, change: Change) {
-        if let Err(reason) = self.merge_item(workflow_id, unit) {
-            return self.fail_with(workflow_id, unit, &reason, change);
-        }
-        let merged = self.worktree_of(workflow_id, unit);
-        self.set_status(workflow_id, unit, StepStatus::Done, change);
-        self.remove_worktree(workflow_id, unit, merged);
+        let merge = match self.merge_item(workflow_id, unit) {
+            Ok(merge) => merge,
+            Err(reason) => return self.fail_with(workflow_id, unit, &reason, change),
+        };
+        let to_remove = self.worktree_of(workflow_id, unit);
+        self.set_status(
+            workflow_id,
+            unit,
+            StepStatus::Done,
+            Change { merge, ..change },
+        );
+        self.remove_worktree(workflow_id, unit, to_remove);
         self.after_done(workflow_id, unit);
     }
 
@@ -2192,10 +2203,11 @@ impl Manager {
         {
             return DoneOutcome::InvalidItems(items_failure(&errors));
         }
-        if let Err(reason) = self.merge_item(workflow_id, unit) {
-            return DoneOutcome::NotMerged(reason);
-        }
-        let merged = self.worktree_of(workflow_id, unit);
+        let merge = match self.merge_item(workflow_id, unit) {
+            Ok(merge) => merge,
+            Err(reason) => return DoneOutcome::NotMerged(reason),
+        };
+        let to_remove = self.worktree_of(workflow_id, unit);
         let active = self
             .active
             .get_mut(&workflow_id)
@@ -2212,10 +2224,11 @@ impl Manager {
             StepStatus::Done,
             Change {
                 deliverable: Some(text),
+                merge,
                 ..Change::default()
             },
         );
-        self.remove_worktree(workflow_id, unit, merged);
+        self.remove_worktree(workflow_id, unit, to_remove);
         self.after_done(workflow_id, unit);
         if let Some(terminal_id) = terminal {
             self.terminals.close_blocking(&terminal_id);
@@ -3140,6 +3153,7 @@ impl Manager {
                     taken_over: change.taken_over,
                     retried,
                     worktree: change.worktree.clone(),
+                    merge: change.merge.clone(),
                 });
             }
         }
@@ -3226,6 +3240,8 @@ struct Change {
     taken_over: bool,
     /// The Item worktree an item of a parallel step was just given.
     worktree: Option<ItemWorktree>,
+    /// How the item of a parallel step that is now `done` was merged.
+    merge: Option<ItemMerge>,
 }
 
 impl Change {

@@ -7,6 +7,7 @@ import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
 import type { StepStatus } from '../bindings/StepStatus'
+import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
@@ -40,7 +41,8 @@ export interface GraphModel<N extends { id: string } = GraphNode> {
  * spec #97) and `takenOver` whether the user took the step over (spec
  * #109): both absent on the planned template's graph. An item node of a
  * repeated step (spec #123) has `label` ("<step> · <item>"), `stepId` and
- * `itemId`, and no `forEach`: it is the step's run, not its plan. */
+ * `itemId`, and no `forEach`: it is the step's run, not its plan; `merge`
+ * says how its item was merged (spec #138), `null` until then. */
 export interface StepGraphNode {
   id: string
   source: Step['source']
@@ -53,6 +55,7 @@ export interface StepGraphNode {
   parallel: boolean
   status?: StepStatus
   takenOver?: boolean
+  merge?: WorkflowItemMerge | null
   label?: string
   stepId?: string
   itemId?: string
@@ -134,6 +137,7 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
       forEach: null,
       status: item.status,
       takenOver: item.taken_over_at !== null,
+      merge: item.merge,
     }))
   })
 

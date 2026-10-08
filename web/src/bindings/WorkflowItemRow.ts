@@ -2,6 +2,7 @@
 import type { StepStatus } from "./StepStatus";
 import type { WaitingFor } from "./WaitingFor";
 import type { WorkflowEarlierSession } from "./WorkflowEarlierSession";
+import type { WorkflowItemMerge } from "./WorkflowItemMerge";
 import type { WorkflowSession } from "./WorkflowSession";
 import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
 
@@ -14,6 +15,8 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * `terminal` is the item's Terminal, `null` until the engine opens one.
  * `worktree` (absolute path) and `branch` say where an item of a parallel
  * step works (ticket #169): both `null` for an item of a step that is not
- * parallel and until the item starts.
+ * parallel and until the item starts; they stay once the item is done,
+ * its worktree removed. `merge` says how a done item of a parallel step
+ * was merged, `null` for any other item.
  */
-export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, earlier_sessions: Array<WorkflowEarlierSession>, };
+export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, merge: WorkflowItemMerge | null, earlier_sessions: Array<WorkflowEarlierSession>, };

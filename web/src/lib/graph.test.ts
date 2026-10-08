@@ -339,6 +339,27 @@ describe('workflowToGraph, a repeated step', () => {
     expect(expanded.nodes.map((node) => node.parallel)).toEqual([false, true, true])
   })
 
+  it("gives each item node its item's merge, none to the other nodes", () => {
+    const merged = { state: 'merged', commit: 'abcdef1234567890' } as const
+    const { nodes } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 't1', status: 'done', merge: merged }),
+        workflowItemRow({ id: 't2', status: 'done', merge: { state: 'nothing' } }),
+        workflowItemRow({ id: 't3' }),
+      ]),
+      review(),
+    ])
+
+    expect(nodes.map((node) => node.merge ?? null)).toEqual([
+      null,
+      merged,
+      { state: 'nothing' },
+      null,
+      null,
+    ])
+  })
+
   it('links every edge into the step to each item without needs and every edge out of it from each item no other item needs', () => {
     const { edges } = workflowToGraph([
       tickets(),
