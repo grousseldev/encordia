@@ -546,8 +546,7 @@ impl Workflows {
     /// off the async runtime and off the manager thread. It only reads the
     /// repository and writes git objects, so it may run next to a merge.
     pub fn live_diff(&self, dir: &Path, base: &str) -> Result<String> {
-        let end = self.git.snapshot_tree(dir)?;
-        self.git.diff(dir, base, &end)
+        self.git.diff_from(dir, base)
     }
 
     /// Why a template with a parallel step cannot run in `cwd` for a
@@ -3632,9 +3631,7 @@ fn frozen_diff(
 ) -> Option<DiffUpdate> {
     let base = active.diff_bases.get(unit)?;
     let dir = active.cwd_of(unit);
-    let computed = git
-        .snapshot_tree(&dir)
-        .and_then(|end| git.diff(&dir, base, &end));
+    let computed = git.diff_from(&dir, base);
     Some(match computed {
         Ok(text) => DiffUpdate {
             diff: Some(text),
