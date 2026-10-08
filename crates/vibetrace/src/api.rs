@@ -3232,7 +3232,11 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
+        // `oneshot` consumes a router: a clone keeps the engines alive, as
+        // `serve` does (their managers end with their last handle, which
+        // ends every event stream).
         let response = router
+            .clone()
             .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -3267,6 +3271,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
+            .clone()
             .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -3314,6 +3319,7 @@ mod tests {
         let router = router(sse_state_at(&path, changes_tx.clone(), shutdown_rx));
 
         let response = router
+            .clone()
             .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
             .await
             .unwrap();
