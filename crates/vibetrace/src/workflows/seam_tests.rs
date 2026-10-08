@@ -12342,3 +12342,186 @@ async fn an_interactive_parallel_items_diff_is_its_worktrees_live_and_frozen_by_
     assert_eq!(live["state"], "live", "{live:#}");
     assert_eq!(diff_paths(&live), ["b.txt"], "{live:#}");
 }
+
+// --- The overlap warning of a Step diff (ticket #185, spec #177).
+
+/// The overlaps of a diff as `step` or `step/item`, in the order given.
+fn overlap_names(diff: &Value) -> Vec<String> {
+    diff["overlaps"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no overlaps in {diff:#}"))
+        .iter()
+        .map(|overlap| match overlap["item_id"].as_str() {
+            Some(item) => format!("{}/{item}", overlap["step_id"].as_str().unwrap()),
+            None => overlap["step_id"].as_str().unwrap().to_string(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn two_independent_steps_running_at_once_in_the_workflows_directory_report_each_other_live_and_frozen()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("both");
+    let held = format!("do held {}", hold(&release));
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("left", "omp", &held, ""),
+            step_with("right", "omp", &held, ""),
+            step_with("later", "omp", "do later", "needs: [left, right]"),
+        ]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "both steps to run", |detail| {
+            row(detail, "left")["status"] == "running"
+                && row(detail, "right")["status"] == "running"
+        })
+        .await;
+
+    // Live, each names the other and nothing else; "later" has not started.
+    let left = setup.diff_of(id, "left").await;
+    assert_eq!(left["state"], "live", "{left:#}");
+    assert_eq!(overlap_names(&left), ["right"], "{left:#}");
+    assert_eq!(overlap_names(&setup.diff_of(id, "right").await), ["left"]);
+    let later = setup.diff_of(id, "later").await;
+    assert_eq!(later["state"], "unavailable", "{later:#}");
+    assert_eq!(overlap_names(&later), Vec::<String>::new(), "{later:#}");
+
+    // Frozen, and once "later" has run after both: it overlaps neither.
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+    let left = setup.diff_of(id, "left").await;
+    assert_eq!(left["state"], "frozen", "{left:#}");
+    assert_eq!(overlap_names(&left), ["right"], "{left:#}");
+    assert_eq!(overlap_names(&setup.diff_of(id, "right").await), ["left"]);
+}
+
+#[tokio::test]
+async fn parallel_items_overlap_neither_each_other_nor_a_step_running_at_the_same_time() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = hold(&release);
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+    ]);
+    let marker = setup.reply_marker("items", &block);
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                "omp",
+                "do implement",
+                "for_each: tickets\nparallel: true",
+            ),
+            // Runs in the Workflow's directory while the items run in theirs.
+            step_with(
+                "side",
+                "omp",
+                &format!("do side {wait}"),
+                "needs: [tickets]",
+            ),
+        ]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the items and the side step to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+                && row(detail, "side")["status"] == "running"
+        })
+        .await;
+
+    for item in ["t1", "t2"] {
+        let diff = setup.item_diff_of(id, "implement", item).await;
+        assert_eq!(
+            overlap_names(&diff),
+            Vec::<String>::new(),
+            "{item}: {diff:#}"
+        );
+    }
+    let side = setup.diff_of(id, "side").await;
+    assert_eq!(overlap_names(&side), Vec::<String>::new(), "{side:#}");
+
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+    for item in ["t1", "t2"] {
+        let diff = setup.item_diff_of(id, "implement", item).await;
+        assert_eq!(diff["state"], "frozen", "{item}: {diff:#}");
+        assert_eq!(
+            overlap_names(&diff),
+            Vec::<String>::new(),
+            "{item}: {diff:#}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_items_of_a_repeated_step_that_is_not_parallel_overlap_a_step_running_beside_them() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let block = items_block(&[("t1", &[], &format!("do t1 {}", hold(&release)))]);
+    let marker = setup.reply_marker("items", &block);
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+            step_with("implement", "omp", "do implement", "for_each: tickets"),
+            step_with(
+                "side",
+                "omp",
+                &format!("do side {}", hold(&release)),
+                "needs: [tickets]",
+            ),
+        ]),
+    );
+    let id = setup.launch_ok(json!({})).await;
+    setup
+        .wait_for(id, "the item and the side step to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && row(detail, "side")["status"] == "running"
+        })
+        .await;
+
+    let item = setup.item_diff_of(id, "implement", "t1").await;
+    let side = setup.diff_of(id, "side").await;
+
+    assert_eq!(overlap_names(&item), ["side"], "{item:#}");
+    assert_eq!(overlap_names(&side), ["implement/t1"], "{side:#}");
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+}
+
+#[tokio::test]
+async fn overlaps_are_given_even_when_the_diff_is_unavailable() {
+    let setup = Setup::faked().await;
+    let release = setup.release_path("plain");
+    let held = format!("do held {}", hold(&release));
+    let (project, root) = setup.declare_plain_project(&[
+        step_with("left", "omp", &held, ""),
+        step_with("right", "omp", &held, ""),
+    ]);
+    let (status, text) = setup.launch_plain(project, &root).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let id = json_of(&text)["id"].as_i64().unwrap();
+    setup
+        .wait_for(id, "both steps to run", |detail| {
+            row(detail, "left")["status"] == "running"
+                && row(detail, "right")["status"] == "running"
+        })
+        .await;
+
+    let left = setup.diff_of(id, "left").await;
+
+    assert_eq!(left["state"], "unavailable", "{left:#}");
+    assert_eq!(overlap_names(&left), ["right"], "{left:#}");
+    std::fs::write(&release, "").unwrap();
+    setup.finished(id).await;
+}
