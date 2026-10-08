@@ -4,10 +4,16 @@
 // (React escapes it), never interpreted as HTML.
 
 import type { Step } from '../bindings/Step'
+import { ResizablePanel } from './ResizablePanel'
 
 export function StepPanel({ step }: { step: Step }) {
   return (
-    <aside className="w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
+    <ResizablePanel
+      kind="template"
+      defaultClassName="w-96 min-w-96"
+      minWidth={384}
+      className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
+    >
       <h2 className="text-base font-semibold">{step.id}</h2>
       <div className="mt-2">
         <Field label="Source" value={step.source} />
@@ -31,7 +37,7 @@ export function StepPanel({ step }: { step: Step }) {
           {step.deliverable}
         </pre>
       )}
-    </aside>
+    </ResizablePanel>
   )
 }
 

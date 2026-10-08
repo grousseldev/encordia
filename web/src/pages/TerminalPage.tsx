@@ -5,7 +5,8 @@
 // sessions, then the live "Usage" of the current session. A Terminal that
 // runs a Workflow step (spec #109) puts its step at the top of the panel:
 // the link back to the step, the session's deliverable in full (as the
-// server computes it) and "Step done". A Terminal the API answers `404` for (a
+// server computes it) and "Step done". The panel's width is the user's to
+// change (`ResizablePanel`, spec #189). A Terminal the API answers `404` for (a
 // stale link after a restart of `serve` or a Close) shows "Terminal not
 // found".
 
@@ -13,6 +14,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import { ResizablePanel } from '../components/ResizablePanel'
 import { SessionUsagePanel } from '../components/SessionUsagePanel'
 import { StepTerminalPanel } from '../components/StepTerminalPanel'
 import { TerminalSessions } from '../components/TerminalSessions'
@@ -76,7 +78,12 @@ export function TerminalPage() {
         <div className="min-h-0 min-w-0 flex-1 bg-black p-2">
           <TerminalView terminalId={terminal.id} />
         </div>
-        <aside className="flex min-h-0 w-[30%] min-w-72 shrink-0 flex-col border-l border-neutral-200">
+        <ResizablePanel
+          kind="terminal"
+          defaultClassName="w-[30%] min-w-72"
+          minWidth={288}
+          className="flex min-h-0 flex-col border-l border-neutral-200"
+        >
           {terminal.workflow !== null && (
             <StepSection terminal={terminal} workflow={terminal.workflow} />
           )}
@@ -90,7 +97,7 @@ export function TerminalPage() {
             sessionId={terminal.current_session}
             running={terminal.state === 'running'}
           />
-        </aside>
+        </ResizablePanel>
       </div>
     </div>
   )

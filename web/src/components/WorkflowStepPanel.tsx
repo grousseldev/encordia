@@ -21,7 +21,8 @@
 // prompt and the failure are
 // text a Source or a model wrote: rendered as plain text (React escapes
 // it), never as HTML. The deliverable and the Timeline's Prompts and
-// Replies are rendered as Markdown, raw HTML in them shown as text.
+// Replies are rendered as Markdown, raw HTML in them shown as text. The
+// panel's width is the user's to change (`ResizablePanel`, spec #189).
 
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
@@ -37,6 +38,7 @@ import type { MainTimeline } from '../lib/useMainTimeline'
 import type { LoadedStepDiff } from '../lib/useStepDiff'
 import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
+import { ResizablePanel } from './ResizablePanel'
 import { SessionUsage } from './SessionUsagePanel'
 import { StatusBadge } from './StatusBadge'
 import { StepActions, type StepActionsProps } from './StepActions'
@@ -144,7 +146,12 @@ export function WorkflowStepPanel({
 }: WorkflowStepPanelProps) {
   const unit = unitOf(row, itemId)
   return (
-    <aside className="w-[40%] min-w-96 shrink-0 overflow-y-auto border-l border-neutral-200 p-4 text-sm">
+    <ResizablePanel
+      kind="workflow"
+      defaultClassName="w-[40%] min-w-96"
+      minWidth={384}
+      className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
+    >
       <h2 className="text-base font-semibold">{unit.title}</h2>
       <div role="tablist" className="mt-2 flex gap-1 border-b border-neutral-200">
         {STEP_PANEL_TABS.map(([value, label]) => (
@@ -183,7 +190,7 @@ export function WorkflowStepPanel({
       ) : (
         <Overview row={row} unit={unit} gate={gate} actions={actions} />
       )}
-    </aside>
+    </ResizablePanel>
   )
 }
 
