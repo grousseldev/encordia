@@ -436,7 +436,9 @@ then, for an item with a commit to merge, the Workflow's directory is
 checked for tracked uncommitted changes (`the workflow's directory has
 uncommitted changes: <files>`). A merge that conflicts is aborted (`git
 merge --abort`) and fails the item with `merge conflict: <files>`, the
-Workflow's directory left as it was and the worktree kept; any other git
+Workflow's directory left as it was and the worktree kept (an abort that
+fails adds `; the merge could not be aborted:` and git's message: the
+directory is then left mid-merge for you to abort); any other git
 error during the merge (no identity, a hook, an untracked file the merge
 would overwrite) aborts it and fails the item with git's message. A failed
 item leaves the items that need it `pending` and the independent ones go on.

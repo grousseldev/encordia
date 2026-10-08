@@ -395,7 +395,9 @@ milestones and their status: `docs/roadmap.md`.
   uncommitted changes (`the workflow's directory has uncommitted changes:
   <files>`). A merge that conflicts is aborted (`git merge --abort`) and
   fails the item with `merge conflict: <files>`, the Workflow's directory
-  left as it was and the worktree kept; any other git error during the
+  left as it was and the worktree kept (an abort that fails adds `; the
+  merge could not be aborted: <git's message>`, the directory then being
+  left mid-merge); any other git error during the
   merge (no identity, a hook, an untracked file the merge would overwrite)
   aborts the merge and fails the item with git's message. A failed item
   leaves its dependants `pending` and the independent items go on; an
