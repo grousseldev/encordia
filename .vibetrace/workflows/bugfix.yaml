@@ -99,18 +99,19 @@ steps:
     permissions: all
     gate: true
     prompt: |
-      Fix the bug of the issue (its number is in the branch deliverable) on
-      the branch, following the implement skill; the review is the next
-      step, so skip the skill's own review. A regression test is mandatory,
-      following the tdd skill: write it at an existing seam, run it and show
-      that it fails because of the bug, then write the minimal fix that makes
-      it pass. The only exception is a bug a test cannot pin (a style, a
-      rendering): say why and give a manual check instead. Respect the
-      CLAUDE.md Rust rules and update the docs the fix makes stale. Then run
-      cargo fmt, cargo clippy --all-targets -- -D warnings and cargo test
-      (and npm run lint, npm run test and npm run build in web/ if web code
-      changed). Commit on the branch, Conventional Commits, with a
-      Closes #<issue> footer. Do not push.
+      Read the issue (its number is in the branch deliverable) with gh
+      issue view <number> --comments: the diagnosis may be in a comment.
+      Fix its bug on the branch, following the implement skill; the review
+      is the next step, so skip the skill's own review. A regression test
+      is mandatory, following the tdd skill: write it at an existing seam,
+      run it and show that it fails because of the bug, then write the
+      minimal fix that makes it pass. The only exception is a bug a test
+      cannot pin (a style, a rendering): say why and give a manual check
+      instead. Respect the CLAUDE.md Rust rules and update the docs the fix
+      makes stale. Then run cargo fmt, cargo clippy --all-targets -- -D warnings
+      and cargo test (and npm run lint, npm run test and npm run build in
+      web/ if web code changed). Commit on the branch, Conventional Commits,
+      with a Closes #<issue> footer. Do not push.
     deliverable: |
       A recap of what changed (files, key functions), the commits, and the
       new snapshots to accept, if any.
@@ -124,14 +125,15 @@ steps:
     skills: [code-review]
     interactive: true
     prompt: |
-      Review the work of the whole branch against main, with the issue (its
-      number is in the branch deliverable) as the spec source, following the
-      code-review skill. Present both axes. For each finding, propose a fix
-      and ask; apply only the accepted ones, each as its own commit, checks
-      re-run. Then give the maintainer a short manual test checklist (2 to 4
-      steps, each a copy-pastable action and its expected result), which
-      includes the reproduction steps of the issue: the bug must no longer
-      reproduce.
+      Review the work of the whole branch against main, following the
+      code-review skill, with the issue as the spec source: its number is in
+      the branch deliverable; read it with gh issue view <number> --comments,
+      as the diagnosis may be in a comment. Present both axes. For each
+      finding, propose a fix and ask; apply only the accepted ones, each as
+      its own commit, checks re-run. Then give the maintainer a short manual
+      test checklist (2 to 4 steps, each a copy-pastable action and its
+      expected result), which includes the reproduction steps of the issue:
+      the bug must no longer reproduce.
     deliverable: |
       The accepted fixes and their commits, and the manual test checklist.
 
