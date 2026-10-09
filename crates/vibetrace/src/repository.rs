@@ -29,7 +29,7 @@ pub enum RepositoryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct RepositoryStatus {
-    /// The last component of the directory's path.
+    /// The worktree's name; for the root, the last component of its path.
     pub name: String,
     pub path: String,
     pub state: RepositoryState,
