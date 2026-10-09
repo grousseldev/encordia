@@ -11,6 +11,7 @@ import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
+import { mainAgent } from './mainAgent'
 
 export interface GraphNode {
   id: string
@@ -207,8 +208,8 @@ export function sessionToGraph(
     }
   }
 
-  const mainAgent = session.agents.find((agent) => agent.parent_id === null)
-  if (mainAgent) visit(mainAgent)
+  const main = mainAgent(session)
+  if (main) visit(main)
   // Every agent not reached from the main agent (an orphan, or the root of
   // another disconnected component) is walked in the session's own order,
   // `visit`'s guard skipping whatever the traversal above already covered.

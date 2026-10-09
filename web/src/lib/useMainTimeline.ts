@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { Session } from '../bindings/Session'
 import type { TimelineEntry } from '../bindings/TimelineEntry'
 import { fetchAgentTimeline, sessionKeys } from './api'
+import { mainAgent } from './mainAgent'
 import { useSessionDetail } from './useSessionDetail'
 
 /** `missing` when there is no session yet (`sessionId` `null`), or the
@@ -24,7 +25,7 @@ export type MainTimeline =
 export function useMainTimeline(source: string, sessionId: string | null): MainTimeline {
   const detail = useSessionDetail(source, sessionId ?? undefined)
   const session = detail.data?.found ? detail.data.detail.session : null
-  const mainAgentId = session?.agents.find((agent) => agent.parent_id === null)?.id ?? null
+  const mainAgentId = (session && mainAgent(session)?.id) ?? null
 
   const timeline = useQuery({
     queryKey: sessionKeys.agent(source, sessionId ?? '', mainAgentId ?? ''),
