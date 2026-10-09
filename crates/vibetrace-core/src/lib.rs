@@ -10,6 +10,8 @@
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
 //! - [`execution`]: the rules of a Workflow's execution (startable steps,
 //!   Workflow status, step prompt).
+//! - [`repository`]: the Repository status's shapes and the parsing of git's
+//!   status output.
 
 pub mod claude_code;
 pub mod diff;
@@ -18,6 +20,7 @@ mod fs_util;
 pub mod model;
 pub mod omp;
 pub mod pricing;
+pub mod repository;
 pub mod source;
 mod tool_result;
 pub mod workflow;

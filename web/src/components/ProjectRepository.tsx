@@ -1,0 +1,128 @@
+// The project page's "Repository" section (milestone 6f, spec #191): one
+// block per directory with its Repository status, as far as HEAD and the
+// Uncommitted files go: name and path, HEAD (branch, "detached at <sha>" or
+// branch with "no commit yet"), a summary line ("clean" or the counts per
+// kind) and the files, collapsed and grouped by kind. An unavailable
+// directory shows its reason, nothing else. The read and Refresh belong to
+// the page around it (`ProjectPage`); `null` is a first read not answered
+// yet.
+
+import type { RepositoryStatus } from '../bindings/RepositoryStatus'
+import type { UncommittedKind } from '../bindings/UncommittedKind'
+
+export interface ProjectRepositoryProps {
+  /** One status per directory, root first; `null` until the first read. */
+  statuses: RepositoryStatus[] | null
+  /** Why the route could not be read, if it could not. */
+  error: string | null
+  /** A read is in flight: Refresh is disabled. */
+  refreshing: boolean
+  onRefresh: () => void
+}
+
+const KINDS: UncommittedKind[] = ['staged', 'modified', 'untracked', 'conflicted']
+
+export function ProjectRepository({
+  statuses,
+  error,
+  refreshing,
+  onRefresh,
+}: ProjectRepositoryProps) {
+  return (
+    <section className="mt-6">
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="text-lg font-semibold">Repository</h2>
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={onRefresh}
+          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+        >
+          Refresh
+        </button>
+      </div>
+      {error !== null && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {statuses === null && error === null && (
+        <p className="mt-2 text-sm text-neutral-500">Reading repository…</p>
+      )}
+      {statuses?.map((status) => <DirectoryBlock key={status.path} status={status} />)}
+    </section>
+  )
+}
+
+function DirectoryBlock({ status }: { status: RepositoryStatus }) {
+  return (
+    <div className="mt-3 rounded border border-neutral-200 p-3 text-sm">
+      <p>
+        <span className="font-medium">{status.name}</span>{' '}
+        <span className="font-mono text-xs text-neutral-500">{status.path}</span>
+      </p>
+      {status.state === 'unavailable' ? (
+        <p className="mt-1 text-neutral-500">
+          unavailable{status.reason !== null && <>: {status.reason}</>}
+        </p>
+      ) : (
+        <AvailableBlock status={status} />
+      )}
+    </div>
+  )
+}
+
+function AvailableBlock({ status }: { status: RepositoryStatus }) {
+  const summary = summarize(status)
+  return (
+    <>
+      <p className="mt-1">
+        <Head head={status.head} />
+        <span className="ml-3 text-neutral-600">{summary}</span>
+      </p>
+      {status.files.length > 0 && (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-neutral-500">Files</summary>
+          {KINDS.map((kind) => {
+            const files = status.files.filter((file) => file.kind === kind)
+            if (files.length === 0) return null
+            return (
+              <div key={kind} className="mt-1">
+                <p className="text-xs font-medium text-neutral-500">{kind}</p>
+                <ul className="font-mono text-xs">
+                  {files.map((file) => (
+                    <li key={file.path}>{file.path}</li>
+                  ))}
+                </ul>
+              </div>
+            )
+          })}
+        </details>
+      )}
+    </>
+  )
+}
+
+function Head({ head }: { head: RepositoryStatus['head'] }) {
+  if (head === null) return null
+  if (head.branch === null) {
+    return (
+      <span>
+        detached at <code className="font-mono">{head.sha?.slice(0, 7)}</code>
+      </span>
+    )
+  }
+  return (
+    <span>
+      <code className="font-mono">{head.branch}</code>
+      {head.sha === null && <span className="ml-2 text-neutral-500">no commit yet</span>}
+    </span>
+  )
+}
+
+/** "clean", or the counts per kind in the order staged, modified,
+ * untracked, conflicted, the kinds with none left out. */
+function summarize(status: RepositoryStatus): string {
+  const counts = KINDS.map((kind) => ({
+    kind,
+    count: status.files.filter((file) => file.kind === kind).length,
+  })).filter(({ count }) => count > 0)
+  if (counts.length === 0) return 'clean'
+  return counts.map(({ kind, count }) => `${count} ${kind}`).join(' · ')
+}

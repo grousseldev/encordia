@@ -15,11 +15,15 @@ import type { WorkflowRow } from '../bindings/WorkflowRow'
 import { formatCost, formatProject, formatTimestamp } from '../lib/format'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
+import { ProjectRepository, type ProjectRepositoryProps } from './ProjectRepository'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
+
+/** The Repository section's read and its Refresh, owned by the page. */
+export type RepositoryState = ProjectRepositoryProps
 
 /** The launch form's state, owned by the page. */
 export interface LaunchState {
@@ -69,6 +73,7 @@ export interface ProjectViewProps {
   onCloseTerminal: (terminalId: string) => void
   /** A Terminal close is on its way. */
   closingTerminal: boolean
+  repository: RepositoryState
 }
 
 export function ProjectView({
@@ -84,6 +89,7 @@ export function ProjectView({
   run,
   onCloseTerminal,
   closingTerminal,
+  repository,
 }: ProjectViewProps) {
   const { project, sessions } = detail
   const count = project.session_count
@@ -130,6 +136,7 @@ export function ProjectView({
         <span>{`Cost ${formatCost(project.cost)}`}</span>
       </p>
 
+      {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}
       {project.id !== null && project.root !== null && (
         <section className="mt-6">
           <div className="flex items-center justify-between gap-4">

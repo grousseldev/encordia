@@ -44,6 +44,7 @@ use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
+use crate::repository;
 use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
 use crate::workflows::{self, Workflows};
@@ -113,6 +114,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}",
             get(project_detail).patch(set_project_hidden),
+        )
+        .route(
+            "/api/projects/{project_id}/repository",
+            get(project_repository),
         )
         .route("/api/projects/{project_id}/templates", get(list_templates))
         .route(
@@ -674,6 +679,35 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
         Ok(archive::ProjectReadOutcome::NotFound) => {
             (StatusCode::NOT_FOUND, "unknown project").into_response()
         }
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/projects/{project_id}/repository`: the Repository status of
+/// the project's directories (ADR 0015), read from git at each request:
+/// `RepositoryStatus[]`, the root only for now. `200` whatever git says (an
+/// unreadable directory is `unavailable` with its reason); `404` for
+/// `none` and an unknown id. A hidden project is served normally. Reads
+/// the Archive and the repository, writes nothing.
+async fn project_repository(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "unknown project").into_response();
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return not_found();
+    };
+    let root = match read_project_outcome(&state, archive::ProjectKey::Id(id)).await {
+        Ok(archive::ProjectReadOutcome::Found { project, .. }) => project.root,
+        Ok(archive::ProjectReadOutcome::NotFound) => return not_found(),
+        Err(response) => return *response,
+    };
+    let Some(root) = root else {
+        return not_found();
+    };
+    let git = state.workflows.git().clone();
+    match run_blocking(move || Ok(vec![repository::read_root(&git, &PathBuf::from(root))])).await {
+        Ok(directories) => Json(directories).into_response(),
         Err(response) => *response,
     }
 }
@@ -3019,16 +3053,39 @@ mod tests {
     /// `serve`: the engine holds the Terminals' handle and reads the step
     /// events. No test here launches a Workflow: its programs do not exist.
     fn engine_at(path: &Path, writer: &Sender<WriterRequest>) -> (Terminals, Workflows) {
+        engine_with_at(path, writer, WorkflowConfig::unavailable())
+    }
+
+    fn engine_with_at(
+        path: &Path,
+        writer: &Sender<WriterRequest>,
+        config: WorkflowConfig,
+    ) -> (Terminals, Workflows) {
         let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
         let terminals = Terminals::start(terminal_config(), writer.clone(), step_events_tx);
         let workflows = Workflows::start(
-            WorkflowConfig::unavailable(),
+            config,
             path.to_path_buf(),
             writer.clone(),
             terminals.clone(),
             step_events_rx,
         );
         (terminals, workflows)
+    }
+
+    /// [`state_at`] whose engine finds the real `git` on the `PATH`.
+    fn state_with_git_at(path: &Path) -> AppState {
+        let state = state_at(path, None);
+        let config = WorkflowConfig {
+            git: crate::git::Git::new(std::env::var_os("PATH")),
+            ..WorkflowConfig::unavailable()
+        };
+        let (terminals, workflows) = engine_with_at(path, &state.writer, config);
+        AppState {
+            terminals,
+            workflows,
+            ..state
+        }
     }
 
     /// [`state_at`] with a real writer thread on the Archive at `path`
@@ -3686,6 +3743,205 @@ mod tests {
         }
     }
 
+    /// A project whose root is `root`, as `GET /api/projects` gives it.
+    async fn project_rooted_at(router_path: &Path, root: &Path) -> (Router, i64) {
+        Connection::open(router_path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [root.to_str().unwrap()],
+            )
+            .unwrap();
+        let router = router(state_with_git_at(router_path));
+        let id = project_id_of(&router, root.to_str().unwrap()).await;
+        (router, id)
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// A repository with one commit (`README`) in `<temp>/<name>`.
+    fn repository_at(temp: &tempfile::TempDir, name: &str) -> PathBuf {
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "--quiet"]);
+        git_in(&repo, &["config", "user.name", "Test"]);
+        git_in(&repo, &["config", "user.email", "test@example.com"]);
+        git_in(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("README"), "readme\n").unwrap();
+        git_in(&repo, &["add", "README"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "initial"]);
+        repo
+    }
+
+    #[tokio::test]
+    async fn the_repository_of_a_project_gives_its_root_branch_head_and_uncommitted_files() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::write(repo.join("README"), "edited\n").unwrap();
+        std::fs::write(repo.join("added.txt"), "added\n").unwrap();
+        git_in(&repo, &["add", "added.txt"]);
+        std::fs::write(repo.join("héllo wörld.txt"), "new\n").unwrap();
+        let (router, id) = project_rooted_at(&path, &repo).await;
+        let branch = git_in(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let sha = git_in(&repo, &["rev-parse", "HEAD"]);
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!([{
+                "name": "app",
+                "path": repo.to_str().unwrap(),
+                "state": "available",
+                "reason": null,
+                "head": {"branch": branch.trim(), "sha": sha.trim()},
+                "files": [
+                    {"path": "README", "kind": "modified"},
+                    {"path": "added.txt", "kind": "staged"},
+                    {"path": "héllo wörld.txt", "kind": "untracked"},
+                ],
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_repository_with_no_commit_yet_gives_its_branch_and_no_sha() {
+        let (temp, path) = temp_archive();
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("fresh");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "--quiet", "--initial-branch=trunk"]);
+        let (router, id) = project_rooted_at(&path, &repo).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(body[0]["state"], "available");
+        assert_eq!(
+            body[0]["head"],
+            serde_json::json!({"branch": "trunk", "sha": null})
+        );
+        assert_eq!(body[0]["files"], serde_json::json!([]));
+    }
+
+    /// The one block of the repository of a project rooted at `root` is
+    /// unavailable, for this reason and no other field set.
+    async fn assert_root_unavailable(router: &Router, id: i64, root: &Path, reason: &str) {
+        let (status, body) = request(router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!([{
+                "name": root.file_name().unwrap().to_str().unwrap(),
+                "path": root.to_str().unwrap(),
+                "state": "unavailable",
+                "reason": reason,
+                "head": null,
+                "files": [],
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_directory_project_gives_one_unavailable_block_with_no_git_repository() {
+        let (temp, path) = temp_archive();
+        let plain = std::fs::canonicalize(temp.path()).unwrap().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let (router, id) = project_rooted_at(&path, &plain).await;
+
+        assert_root_unavailable(&router, id, &plain, "no git repository").await;
+    }
+
+    #[tokio::test]
+    async fn a_plain_directory_inside_a_repository_never_shows_the_outer_repository() {
+        let (temp, path) = temp_archive();
+        let outer = repository_at(&temp, "outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let (router, id) = project_rooted_at(&path, &inner).await;
+
+        assert_root_unavailable(&router, id, &inner, "no git repository").await;
+    }
+
+    #[tokio::test]
+    async fn a_root_that_is_gone_is_unavailable_with_its_path() {
+        let (temp, path) = temp_archive();
+        let gone = std::fs::canonicalize(temp.path()).unwrap().join("gone");
+        let (router, id) = project_rooted_at(&path, &gone).await;
+
+        let reason = format!("directory {} does not exist", gone.display());
+        assert_root_unavailable(&router, id, &gone, &reason).await;
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_root_is_not_a_git_working_tree() {
+        let (temp, path) = temp_archive();
+        let bare = std::fs::canonicalize(temp.path()).unwrap().join("bare.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_in(&bare, &["init", "--quiet", "--bare"]);
+        let (router, id) = project_rooted_at(&path, &bare).await;
+
+        assert_root_unavailable(&router, id, &bare, "not a git working tree").await;
+    }
+
+    #[tokio::test]
+    async fn git_missing_from_the_path_is_the_reason_of_a_repository_root() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        // The test state's engine has no `git`.
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        assert_root_unavailable(&router, id, &repo, "git was not found on the PATH").await;
+    }
+
+    #[tokio::test]
+    async fn a_hidden_project_gives_its_repository_like_any_other() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let (router, id) = project_rooted_at(&path, &repo).await;
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE projects SET hidden = 1", [])
+            .unwrap();
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body[0]["state"], "available");
+    }
+
+    #[tokio::test]
+    async fn the_repository_of_none_or_an_unknown_project_is_404() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        for segment in ["none", "9999", "abc"] {
+            let (status, _) =
+                request(&router, &format!("/api/projects/{segment}/repository")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
+    }
     /// `.vibetrace/workflows/` files of the template tests: a minimal
     /// valid template, a valid one using every field and the skill the
     /// repository has, one with errors whose description is readable, and
@@ -5448,7 +5704,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 29] = [
+    const API_ROUTES: [(&str, &str); 30] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -5462,6 +5718,7 @@ mod tests {
         ("GET", "/api/terminals/some-terminal/ws"),
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
+        ("GET", "/api/projects/1/repository"),
         ("PATCH", "/api/projects/1"),
         ("GET", "/api/projects/1/templates"),
         ("GET", "/api/projects/1/templates/some-template"),

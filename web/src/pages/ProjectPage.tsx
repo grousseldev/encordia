@@ -14,6 +14,7 @@ import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
   fetchProjectDetail,
+  fetchRepository,
   fetchSessions,
   fetchTemplateDetail,
   fetchTemplates,
@@ -52,6 +53,13 @@ export function ProjectPage() {
   const terminals = useQuery({
     queryKey: terminalKeys.list(id ?? 0),
     queryFn: () => fetchTerminals(id ?? 0),
+    enabled: id !== null,
+  })
+  // The project's Repository status, read from git at each request: on its
+  // own route, so the page renders before it arrives.
+  const repository = useQuery({
+    queryKey: projectKeys.repository(id ?? 0),
+    queryFn: () => fetchRepository(id ?? 0),
     enabled: id !== null,
   })
   // The project's templates, read on demand (no SSE event).
@@ -156,6 +164,14 @@ export function ProjectPage() {
       }}
       onCloseTerminal={(terminalId) => close.mutate(terminalId)}
       closingTerminal={close.isPending}
+      repository={{
+        statuses: repository.data ?? null,
+        error: repository.isError ? 'Could not read the repository. Try again.' : null,
+        refreshing: repository.isFetching,
+        onRefresh: () => {
+          void repository.refetch()
+        },
+      }}
     />
   )
 }
