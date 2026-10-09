@@ -34,6 +34,27 @@ pub struct Head {
     pub sha: Option<String>,
 }
 
+/// A git operation left unfinished in a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum GitOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    Bisect,
+}
+
+/// The commit `HEAD` points to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct LastCommit {
+    /// The full sha.
+    pub sha: String,
+    pub subject: String,
+}
+
 /// What `git status --porcelain=v2 --branch -z --untracked-files=normal`
 /// reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

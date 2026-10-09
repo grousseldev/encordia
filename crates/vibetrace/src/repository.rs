@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use serde::Serialize;
-use vibetrace_core::repository::{Head, UncommittedFile, parse_status};
+use vibetrace_core::repository::{GitOperation, Head, LastCommit, UncommittedFile, parse_status};
 
 use crate::git::Git;
 use crate::project;
@@ -35,6 +35,10 @@ pub struct RepositoryStatus {
     pub head: Option<Head>,
     /// In git's order; `[]` when `unavailable`.
     pub files: Vec<UncommittedFile>,
+    /// The git operation in progress; null when none, and when `unavailable`.
+    pub operation: Option<GitOperation>,
+    /// Null for an unborn `HEAD`, and when `unavailable`.
+    pub last_commit: Option<LastCommit>,
 }
 
 impl RepositoryStatus {
@@ -46,6 +50,8 @@ impl RepositoryStatus {
             reason: Some(reason),
             head: None,
             files: Vec::new(),
+            operation: None,
+            last_commit: None,
         }
     }
 }
@@ -74,23 +80,29 @@ pub fn read_worktree(git: &Git, name: &str, dir: &Path) -> RepositoryStatus {
 
 fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> RepositoryStatus {
     match read_directory(git, dir, check_repository) {
-        Ok((head, files)) => RepositoryStatus {
+        Ok(directory) => RepositoryStatus {
             name,
             path: dir.to_string_lossy().into_owned(),
             state: RepositoryState::Available,
             reason: None,
-            head: Some(head),
-            files,
+            head: Some(directory.head),
+            files: directory.files,
+            operation: directory.operation,
+            last_commit: directory.last_commit,
         },
         Err(reason) => RepositoryStatus::unavailable(name, dir, reason),
     }
 }
 
-fn read_directory(
-    git: &Git,
-    dir: &Path,
-    check_repository: bool,
-) -> Result<(Head, Vec<UncommittedFile>), String> {
+/// What git says about an available directory.
+struct Directory {
+    head: Head,
+    files: Vec<UncommittedFile>,
+    operation: Option<GitOperation>,
+    last_commit: Option<LastCommit>,
+}
+
+fn read_directory(git: &Git, dir: &Path, check_repository: bool) -> Result<Directory, String> {
     if !dir.exists() {
         return Err(format!("directory {} does not exist", dir.display()));
     }
@@ -112,7 +124,23 @@ fn read_directory(
         .read_status(dir, &budget)
         .map_err(|err| format!("{err:#}"))?;
     let report = parse_status(&status);
-    Ok((report.head, report.files))
+    let operation = git
+        .read_operation(dir, &budget)
+        .map_err(|err| format!("{err:#}"))?;
+    let last_commit = if report.head.sha.is_some() {
+        Some(
+            git.read_last_commit(dir, &budget)
+                .map_err(|err| format!("{err:#}"))?,
+        )
+    } else {
+        None
+    };
+    Ok(Directory {
+        head: report.head,
+        files: report.files,
+        operation,
+        last_commit,
+    })
 }
 
 #[cfg(test)]

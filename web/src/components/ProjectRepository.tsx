@@ -1,11 +1,12 @@
 // The project page's "Repository" section (milestone 6f, spec #191): one
-// block per directory with its Repository status, as far as HEAD and the
-// Uncommitted files go: name and path, HEAD (branch, "detached at <sha>" or
-// branch with "no commit yet"), a summary line ("clean" or the counts per
-// kind) and the files, collapsed and grouped by kind. An unavailable
-// directory shows its reason, nothing else. The read and Refresh belong to
-// the page around it (`ProjectPage`); `null` is a first read not answered
-// yet.
+// block per directory with its Repository status, as far as HEAD, the
+// operation in progress, the last commit and the Uncommitted files go: name
+// and path, HEAD (branch, "detached at <sha>" or branch with "no commit
+// yet"), a badge for the git operation underway, a summary line ("clean" or
+// the counts per kind), the last commit and the files, collapsed and
+// grouped by kind. An unavailable directory shows its reason, nothing else.
+// The read and Refresh belong to the page around it (`ProjectPage`); `null`
+// is a first read not answered yet.
 
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'
@@ -75,7 +76,19 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
       <p className="mt-1">
         <Head head={status.head} />
         <span className="ml-3 text-neutral-600">{summary}</span>
+        {status.operation !== null && (
+          <span className="ml-3 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+            {status.operation}
+          </span>
+        )}
       </p>
+      {status.last_commit !== null && (
+        <p className="mt-1 text-neutral-600">
+          <span className="text-neutral-500">Last commit</span>{' '}
+          <code className="font-mono">{status.last_commit.sha.slice(0, 7)}</code>{' '}
+          {status.last_commit.subject}
+        </p>
+      )}
       {status.files.length > 0 && (
         <details className="mt-1">
           <summary className="cursor-pointer text-neutral-500">Files</summary>
