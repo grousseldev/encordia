@@ -9,6 +9,14 @@ use super::raw::{RawBlock, RawContent, RawEntry, RawLine};
 use crate::model::{Agent, ContextSize, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 use crate::tool_result::tool_result_text;
 
+/// Claude Code only ever talks to Anthropic: the provider of every agent
+/// and every call.
+const PROVIDER: &str = "anthropic";
+
+/// The model name of messages Claude Code generates locally, not by a
+/// model: never an agent's model, never an LLM call's Context size.
+const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 /// Result of reading one transcript file.
 #[derive(Debug, Default)]
 pub struct ParsedFile {
@@ -70,8 +78,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         agent_type: None,
         description: None,
         model: None,
-        // Claude Code only ever talks to Anthropic.
-        provider: Some("anthropic".to_string()),
+        provider: Some(PROVIDER.to_string()),
         started_at: None,
         ended_at: None,
         llm_calls: 0,
@@ -116,8 +123,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
 
         if is_assistant {
             if agent.model.is_none() {
-                // "<synthetic>" marks messages generated locally, not by a model.
-                agent.model = message.model.clone().filter(|m| m != "<synthetic>");
+                agent.model = message.model.clone().filter(|m| m != SYNTHETIC_MODEL);
             }
             let usage: Usage = message.usage.map(Usage::from).unwrap_or_default();
             let index = match &message.id {
@@ -270,18 +276,17 @@ struct Response {
 }
 
 impl Response {
-    /// Its Context size, unless it is a `<synthetic>` message (made up
-    /// locally) or has no prompt tokens (ADR 0016).
+    /// Its Context size, unless it is a synthetic message (made up locally)
+    /// or has no prompt tokens (ADR 0016).
     fn context_size(&self) -> Option<ContextSize> {
         let tokens = self.usage.prompt_tokens();
-        if tokens == 0 || self.model.as_deref() == Some("<synthetic>") {
+        if tokens == 0 || self.model.as_deref() == Some(SYNTHETIC_MODEL) {
             return None;
         }
         Some(ContextSize {
             tokens,
             model: self.model.clone(),
-            // Claude Code only ever talks to Anthropic.
-            provider: Some("anthropic".to_string()),
+            provider: Some(PROVIDER.to_string()),
         })
     }
 }
