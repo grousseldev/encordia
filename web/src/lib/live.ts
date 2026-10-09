@@ -12,6 +12,7 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
+  REPOSITORY_KEY_ROOT,
   projectKeys,
   sessionKeys,
   terminalKeys,
@@ -152,7 +153,7 @@ export function invalidateForEvent(
   )) {
     // A read of the repository already in flight is neither cancelled nor
     // doubled: a burst of events costs that read, not one per event.
-    const isRepository = queryKey[0] === projectKeys.repository(0)[0]
+    const isRepository = queryKey[0] === REPOSITORY_KEY_ROOT
     queryClient.invalidateQueries(
       { queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true },
       isRepository ? { cancelRefetch: false } : undefined,
