@@ -7,16 +7,18 @@ import type { ContextSize } from '../bindings/ContextSize'
 import { type ContextLevel, contextGauge } from '../lib/contextGauge'
 import { formatTokens } from '../lib/format'
 
+// Each level's color is the CSS variable of the same name (`index.css`),
+// for the bar fill and the percentage text alike.
 const BAR: Record<ContextLevel, string> = {
-  success: 'bg-green-600',
-  warning: 'bg-amber-500',
-  error: 'bg-red-600',
+  success: 'bg-(--success)',
+  warning: 'bg-(--warning)',
+  error: 'bg-(--error)',
 }
 
 const TEXT: Record<ContextLevel, string> = {
-  success: 'text-green-700',
-  warning: 'text-amber-600',
-  error: 'text-red-700',
+  success: 'text-(--success)',
+  warning: 'text-(--warning)',
+  error: 'text-(--error)',
 }
 
 export interface ContextGaugeProps {
