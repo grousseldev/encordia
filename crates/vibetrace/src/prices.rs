@@ -253,6 +253,7 @@ fn refresh(path: &Path, reason: &str) -> Option<PriceTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vibetrace_core::model::Usage;
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -344,7 +345,11 @@ mod tests {
 
         let read_back = read_cache(&cache).unwrap();
         assert_eq!(read_back.len(), 1);
-        assert!(read_back.get("fake-model", None).is_some());
+        assert!(
+            read_back
+                .cost("fake-model", None, &Usage::default())
+                .is_some()
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }

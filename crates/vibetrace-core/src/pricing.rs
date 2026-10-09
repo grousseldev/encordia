@@ -63,28 +63,29 @@ impl PriceTable {
         Ok(Self { prices })
     }
 
-    /// Looks a model up by its exact name, then, when a provider is known,
-    /// by `<provider>/<model>` (e.g. "openai/gpt-4"). The provider comes
-    /// from the agent, never hard-coded here.
-    pub fn get(&self, model: &str, provider: Option<&str>) -> Option<&ModelPrice> {
-        self.prices.get(model).or_else(|| {
-            let provider = provider?;
-            self.prices.get(&format!("{provider}/{model}"))
-        })
+    /// The entries a model may have, in lookup order: its exact name, then,
+    /// when a provider is known, `<provider>/<model>` (e.g. "openai/gpt-4").
+    /// The provider comes from the agent, never hard-coded here.
+    fn entries(&self, model: &str, provider: Option<&str>) -> impl Iterator<Item = &ModelPrice> {
+        let prefixed =
+            provider.and_then(|provider| self.prices.get(&format!("{provider}/{model}")));
+        self.prices.get(model).into_iter().chain(prefixed)
     }
 
-    /// The estimated cost. `None` for an unknown model and for one whose
-    /// entry has a window but no price.
+    /// The estimated cost, from the first entry of the model that has a
+    /// price. `None` for an unknown model and for one whose entries have a
+    /// window but no price.
     pub fn cost(&self, model: &str, provider: Option<&str>, usage: &Usage) -> Option<f64> {
-        self.get(model, provider)
-            .filter(|price| price.has_cost())
+        self.entries(model, provider)
+            .find(|price| price.has_cost())
             .map(|price| price.cost(usage))
     }
 
-    /// The Context window of a model: its `max_input_tokens`, found with
-    /// the same keys as the price.
+    /// The Context window of a model: the `max_input_tokens` of its first
+    /// entry that has one, looked up with the same keys as the price.
     pub fn context_window(&self, model: &str, provider: Option<&str>) -> Option<u64> {
-        self.get(model, provider)?.max_input_tokens
+        self.entries(model, provider)
+            .find_map(|price| price.max_input_tokens)
     }
 
     pub fn len(&self) -> usize {
@@ -322,6 +323,47 @@ mod tests {
         );
         assert_eq!(table.context_window("fake-model", None), None);
         assert_eq!(table.context_window("fake-model", Some("other")), None);
+    }
+
+    #[test]
+    fn a_bare_entry_with_only_a_window_does_not_hide_the_price_of_the_prefixed_one() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"fake-model": {"max_input_tokens": 128000},
+                "acme/fake-model": {"input_cost_per_token": 0.000001}}"#,
+        )
+        .unwrap();
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
+        assert_eq!(
+            resolve_cost(None, Some("fake-model"), Some("acme"), &usage, Some(&table)),
+            CostResolution::Estimated(0.001)
+        );
+        assert_eq!(
+            table.context_window("fake-model", Some("acme")),
+            Some(128_000)
+        );
+    }
+
+    #[test]
+    fn a_bare_entry_without_a_window_does_not_hide_the_window_of_the_prefixed_one() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"fake-model": {"input_cost_per_token": 0.000001},
+                "acme/fake-model": {"input_cost_per_token": 0.000002,
+                                    "max_input_tokens": 200000}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            table.context_window("fake-model", Some("acme")),
+            Some(200_000)
+        );
+        assert_eq!(table.context_window("fake-model", None), None);
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
+        assert_eq!(table.cost("fake-model", Some("acme"), &usage), Some(0.001));
     }
 
     #[test]
