@@ -110,7 +110,7 @@ function AgentDetail({
         <Field label="LLM calls" value={`${agent.llm_calls}`} />
         <Field label="Cost" value={formatCost(agentCosts[agent.id])} />
         {agent.context && (
-          <ContextGauge context={agent.context} window={agentContextWindows[agent.id]} />
+          <ContextGauge context={agent.context} contextWindow={agentContextWindows[agent.id]} />
         )}
       </div>
 

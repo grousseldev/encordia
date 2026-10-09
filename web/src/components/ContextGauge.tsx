@@ -23,21 +23,21 @@ export interface ContextGaugeProps {
   context: ContextSize
   /** The Context window of the model of the agent's last call, when the
    * Price table knows it (`SessionDetail.agent_context_windows`). */
-  window: number | undefined
+  contextWindow: number | undefined
 }
 
-export function ContextGauge({ context, window }: ContextGaugeProps) {
-  const gauge = contextGauge(context.tokens, window)
+export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
+  const gauge = contextGauge(context.tokens, contextWindow)
   return (
     <div className="border-b border-neutral-100 py-1">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-neutral-500">Context window</span>
-        {gauge === null || window === undefined ? (
+        {gauge === null || contextWindow === undefined ? (
           <span>{formatTokens(context.tokens)}</span>
         ) : (
           <span>
             <span className={TEXT[gauge.level]}>{gauge.percent}%</span>{' '}
-            {formatTokens(context.tokens)}/{formatTokens(window)}
+            {formatTokens(context.tokens)}/{formatTokens(contextWindow)}
           </span>
         )}
       </div>
