@@ -305,8 +305,11 @@ impl Git {
 
     /// The commit `HEAD` points to; an error for an unborn `HEAD` (git has
     /// no commit to log), so ask only when the status gave a sha.
+    /// `--no-show-signature`: a user's `log.showSignature` would print the
+    /// signature check before the formatted line.
     pub fn read_last_commit(&self, dir: &Path, budget: &ReadBudget) -> Result<LastCommit> {
-        let output = self.run_read(dir, &["log", "-1", "--format=%H%x00%s"], budget)?;
+        let args = ["log", "-1", "--no-show-signature", "--format=%H%x00%s"];
+        let output = self.run_read(dir, &args, budget)?;
         let (sha, subject) = output
             .trim_end_matches('\n')
             .split_once('\0')
@@ -860,6 +863,49 @@ mod tests {
             LastCommit {
                 sha: sha.trim().to_string(),
                 subject: "initial".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_last_commit_is_read_alone_when_the_user_shows_signatures() {
+        let repo = repo();
+        let keys = tempfile::TempDir::new().unwrap();
+        let key = keys.path().join("key");
+        let generated = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(generated.success());
+        let public_key = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let allowed = keys.path().join("allowed_signers");
+        std::fs::write(&allowed, format!("test@example.com {public_key}")).unwrap();
+        let key_pub = key.with_extension("pub");
+        for (name, value) in [
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key_pub.to_str().unwrap()),
+            ("gpg.ssh.allowedSignersFile", allowed.to_str().unwrap()),
+            ("log.showSignature", "true"),
+        ] {
+            git(repo.path(), &["config", name, value]);
+        }
+        git(
+            repo.path(),
+            &["commit", "--quiet", "--allow-empty", "-S", "-m", "signed"],
+        );
+        let git = real_git();
+
+        let last = git
+            .read_last_commit(repo.path(), &git.read_budget())
+            .unwrap();
+
+        let sha = self::git(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(
+            last,
+            LastCommit {
+                sha: sha.trim().to_string(),
+                subject: "signed".to_string(),
             }
         );
     }
