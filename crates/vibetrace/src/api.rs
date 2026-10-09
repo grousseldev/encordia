@@ -3041,8 +3041,17 @@ mod tests {
     /// receiver): every test but the SSE ones below and the project
     /// writes only cares about `db_path` and `prices`.
     fn state_at(path: &Path, prices: Option<PriceTable>) -> AppState {
+        state_with_config_at(path, prices, WorkflowConfig::unavailable())
+    }
+
+    /// [`state_at`] whose engine runs with `config`.
+    fn state_with_config_at(
+        path: &Path,
+        prices: Option<PriceTable>,
+        config: WorkflowConfig,
+    ) -> AppState {
         let writer = std::sync::mpsc::channel().0;
-        let (terminals, workflows) = engine_at(path, &writer);
+        let (terminals, workflows) = engine_with_at(path, &writer, config);
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: prices.map(Arc::new),
@@ -3089,22 +3098,17 @@ mod tests {
 
     /// [`state_at`] whose engine finds the real `git` on the `PATH`.
     fn state_with_git_at(path: &Path) -> AppState {
-        state_with_the_git_at(path, crate::git::Git::new(std::env::var_os("PATH")))
+        state_with_custom_git_at(path, crate::git::Git::new(std::env::var_os("PATH")))
     }
 
-    /// [`state_at`] whose engine runs `git`.
-    fn state_with_the_git_at(path: &Path, git: crate::git::Git) -> AppState {
-        let state = state_at(path, None);
+    /// [`state_at`] whose engine runs this `git` (a fake one, a shorter
+    /// read budget).
+    fn state_with_custom_git_at(path: &Path, git: crate::git::Git) -> AppState {
         let config = WorkflowConfig {
             git,
             ..WorkflowConfig::unavailable()
         };
-        let (terminals, workflows) = engine_with_at(path, &state.writer, config);
-        AppState {
-            terminals,
-            workflows,
-            ..state
-        }
+        state_with_config_at(path, None, config)
     }
 
     /// [`state_at`] with a real writer thread on the Archive at `path`
@@ -4082,18 +4086,12 @@ mod tests {
     /// Router whose engine finds the real `git` and puts the Item
     /// worktrees under `worktree_root`.
     fn router_with_git_and_worktree_root(path: &Path, worktree_root: &Path) -> Router {
-        let state = state_at(path, None);
         let config = WorkflowConfig {
             git: crate::git::Git::new(std::env::var_os("PATH")),
             worktree_root: worktree_root.to_path_buf(),
             ..WorkflowConfig::unavailable()
         };
-        let (terminals, workflows) = engine_with_at(path, &state.writer, config);
-        router(AppState {
-            terminals,
-            workflows,
-            ..state
-        })
+        router(state_with_config_at(path, None, config))
     }
 
     #[tokio::test]
@@ -4242,7 +4240,7 @@ mod tests {
         .unwrap();
         let git = crate::git::Git::new(Some(bin.into_os_string()))
             .with_read_budget(std::time::Duration::from_millis(300));
-        let router = router(state_with_the_git_at(&path, git));
+        let router = router(state_with_custom_git_at(&path, git));
         let id = project_id_of(&router, repo.to_str().unwrap()).await;
 
         assert_root_unavailable(&router, id, &repo, "git timed out after 5 s").await;
