@@ -316,6 +316,25 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(unborn).toContain('no commit yet')
   })
 
+  it('shows the upstream with its counts, "no upstream", and a gone upstream with its name', () => {
+    const tracked = renderRepository([
+      repositoryStatus({ upstream: { ref: 'origin/feat', gone: false, ahead: 2, behind: 1 } }),
+    ])
+    const none = renderRepository([repositoryStatus({ upstream: null })])
+    const gone = renderRepository([
+      repositoryStatus({ upstream: { ref: 'origin/feat', gone: true, ahead: null, behind: null } }),
+    ])
+
+    expect(tracked).toContain('vs <code')
+    expect(tracked).toContain('origin/feat')
+    expect(tracked).toContain('+2 −1')
+    expect(none).toContain('no upstream')
+    expect(gone).toContain('upstream')
+    expect(gone).toContain('origin/feat')
+    expect(gone).toContain('is gone')
+    expect(gone).not.toContain('+')
+  })
+
   it('counts the uncommitted files per kind, omitting the kinds with none', () => {
     const markup = renderRepository([
       repositoryStatus({

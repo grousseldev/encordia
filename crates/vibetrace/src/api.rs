@@ -3827,6 +3827,7 @@ mod tests {
                 "state": "available",
                 "reason": null,
                 "head": {"branch": branch.trim(), "sha": sha.trim()},
+                "upstream": null,
                 "files": [
                     {"path": "README", "kind": "modified"},
                     {"path": "added.txt", "kind": "staged"},
@@ -3857,6 +3858,62 @@ mod tests {
         assert_eq!(body[0]["last_commit"], serde_json::Value::Null);
     }
 
+    #[tokio::test]
+    async fn the_repository_gives_the_upstream_of_a_branch_none_and_null_when_detached() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let origin = std::fs::canonicalize(temp.path())
+            .unwrap()
+            .join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git_in(&origin, &["init", "--quiet", "--bare"]);
+        let (router, id) = project_rooted_at(&path, &repo).await;
+        let uri = format!("/api/projects/{id}/repository");
+        let branch = git_in(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let branch = branch.trim();
+
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(body[0]["upstream"], serde_json::Value::Null);
+
+        git_in(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_in(&repo, &["push", "--quiet", "-u", "origin", branch]);
+        std::fs::write(repo.join("more"), "more\n").unwrap();
+        git_in(&repo, &["add", "more"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "more"]);
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(
+            body[0]["upstream"],
+            serde_json::json!({
+                "ref": format!("origin/{branch}"),
+                "gone": false,
+                "ahead": 1,
+                "behind": 0,
+            })
+        );
+
+        git_in(
+            &repo,
+            &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")],
+        );
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(
+            body[0]["upstream"],
+            serde_json::json!({
+                "ref": format!("origin/{branch}"),
+                "gone": true,
+                "ahead": null,
+                "behind": null,
+            })
+        );
+
+        git_in(&repo, &["checkout", "--quiet", "--detach"]);
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(body[0]["upstream"], serde_json::Value::Null);
+    }
+
     /// The one block of the repository of a project rooted at `root` is
     /// unavailable, for this reason and no other field set.
     async fn assert_root_unavailable(router: &Router, id: i64, root: &Path, reason: &str) {
@@ -3871,6 +3928,7 @@ mod tests {
                 "state": "unavailable",
                 "reason": reason,
                 "head": null,
+                "upstream": null,
                 "files": [],
                 "operation": null,
                 "last_commit": null,

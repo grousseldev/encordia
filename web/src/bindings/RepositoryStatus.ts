@@ -4,6 +4,7 @@ import type { Head } from "./Head";
 import type { LastCommit } from "./LastCommit";
 import type { RepositoryState } from "./RepositoryState";
 import type { UncommittedFile } from "./UncommittedFile";
+import type { Upstream } from "./Upstream";
 
 /**
  * Where the repository stands in one directory of a Project: one element
@@ -22,6 +23,12 @@ reason: string | null,
  * Null when `unavailable`.
  */
 head: Head | null, 
+/**
+ * How far the branch is from its upstream, as of the last fetch: null
+ * when `unavailable`, for a detached `HEAD` and for a branch that
+ * tracks nothing.
+ */
+upstream: Upstream | null, 
 /**
  * In git's order; `[]` when `unavailable`.
  */

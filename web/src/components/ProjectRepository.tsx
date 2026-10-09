@@ -1,12 +1,13 @@
 // The project page's "Repository" section (milestone 6f, spec #191): one
 // block per directory with its Repository status, as far as HEAD, the
-// operation in progress, the last commit and the Uncommitted files go: name
-// and path, HEAD (branch, "detached at <sha>" or branch with "no commit
-// yet"), a badge for the git operation underway, a summary line ("clean" or
-// the counts per kind), the last commit and the files, collapsed and
-// grouped by kind. An unavailable directory shows its reason, nothing else.
-// The read and Refresh belong to the page around it (`ProjectPage`); `null`
-// is a first read not answered yet.
+// upstream, operation in progress, the last commit and the Uncommitted files
+// go: name and path, HEAD (branch, "detached at <sha>" or branch with "no
+// commit yet"), a badge for the git operation underway, the upstream line
+// ("vs origin/feat: +2 −1", "no upstream", "upstream origin/feat is gone"),
+// a summary line ("clean" or the counts per kind), the last commit and the
+// files, collapsed and grouped by kind. An unavailable directory shows its
+// reason, nothing else. The read and Refresh belong to the page around it
+// (`ProjectPage`); `null` is a first read not answered yet.
 
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'
@@ -82,6 +83,7 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
           </span>
         )}
       </p>
+      <Upstream status={status} />
       {status.last_commit !== null && (
         <p className="mt-1 text-neutral-600">
           <span className="text-neutral-500">Last commit</span>{' '}
@@ -109,6 +111,31 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
         </details>
       )}
     </>
+  )
+}
+
+/** The upstream line: the counts are as of the last fetch (vibetrace never
+ * fetches), so the compared ref is always named. A detached HEAD tracks
+ * nothing and shows no line. */
+function Upstream({ status }: { status: RepositoryStatus }) {
+  if (status.head === null || status.head.branch === null) return null
+  const { upstream } = status
+  if (upstream === null) return <p className="mt-1 text-neutral-500">no upstream</p>
+  const name = <code className="font-mono">{upstream.ref}</code>
+  if (upstream.gone) {
+    return (
+      <p className="mt-1 text-neutral-500">
+        upstream {name} is gone
+      </p>
+    )
+  }
+  if (upstream.ahead === null || upstream.behind === null) {
+    return <p className="mt-1 text-neutral-500">tracks {name}</p>
+  }
+  return (
+    <p className="mt-1 text-neutral-600">
+      vs {name}: {`+${upstream.ahead} −${upstream.behind}`}
+    </p>
   )
 }
 
