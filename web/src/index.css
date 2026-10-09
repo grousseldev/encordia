@@ -1,2 +1,10 @@
 @import 'tailwindcss';
 @plugin '@tailwindcss/typography';
+
+/* The three levels of a status, from fine to bad: the Context window gauge
+   colors its bar and percentage with them (spec #206). */
+:root {
+  --success: var(--color-green-600);
+  --warning: var(--color-amber-600);
+  --error: var(--color-red-600);
+}
