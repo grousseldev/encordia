@@ -90,7 +90,8 @@ milestones and their status: `docs/roadmap.md`.
   reads it on its own query (`projectKeys.repository`), refetched on every
   `session-change`, on a `terminal-change` or `workflow-change` of the open
   project, on `resync`/reconnect, on window focus and by the Refresh button,
-  a read in flight being neither cancelled nor doubled), and
+  a read in flight being neither cancelled nor doubled, an event during it
+  scheduling one read after it), and
   the Terminal routes (launch or resume a session in a server-side PTY):
   `POST/GET /api/terminals`, `GET/DELETE /api/terminals/{id}` and the
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =
