@@ -199,6 +199,19 @@ export async function fetchRepository(projectId: number): Promise<RepositoryStat
   return (await response.json()) as RepositoryStatus[]
 }
 
+/** The Repository query of a project page: read from git at each request,
+ * refetched when the browser window gets the focus back (an edit made in
+ * an IDE sends no event), and by `live.ts`'s invalidations without
+ * cancelling a read in flight. */
+export function repositoryQuery(projectId: number, enabled = true) {
+  return {
+    queryKey: projectKeys.repository(projectId),
+    queryFn: () => fetchRepository(projectId),
+    enabled,
+    refetchOnWindowFocus: true,
+  }
+}
+
 export type TemplateDetailResult = { found: true; detail: TemplateDetail } | { found: false }
 
 /** `GET /api/projects/{project_id}/templates/{name}`; `projectId` is a

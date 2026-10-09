@@ -247,6 +247,14 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(markup).toContain('Reading repository…')
   })
 
+  it('renders the rest of the page while the Repository status has not arrived', () => {
+    const markup = renderRepository(null)
+
+    expect(markup).toContain('Reading repository…')
+    expect(markup).toContain('>Terminals<')
+    expect(markup).toContain('>Workflows<')
+  })
+
   it('shows a route error in the section, with a Refresh button that can be clicked again', () => {
     const markup = renderRepository(null, { error: 'Could not read the repository.' })
 

@@ -14,7 +14,7 @@ import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
   fetchProjectDetail,
-  fetchRepository,
+  repositoryQuery,
   fetchSessions,
   fetchTemplateDetail,
   fetchTemplates,
@@ -57,11 +57,7 @@ export function ProjectPage() {
   })
   // The project's Repository status, read from git at each request: on its
   // own route, so the page renders before it arrives.
-  const repository = useQuery({
-    queryKey: projectKeys.repository(id ?? 0),
-    queryFn: () => fetchRepository(id ?? 0),
-    enabled: id !== null,
-  })
+  const repository = useQuery(repositoryQuery(id ?? 0, id !== null))
   // The project's templates, read on demand (no SSE event).
   const templates = useQuery({
     queryKey: templateKeys.list(projectId),
