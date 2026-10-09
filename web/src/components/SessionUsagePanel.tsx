@@ -56,7 +56,7 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
       {main?.context && (
         <ContextGauge
           context={main.context}
-          window={detail.data.detail.agent_context_windows[main.id]}
+          contextWindow={detail.data.detail.agent_context_windows[main.id]}
         />
       )}
     </>

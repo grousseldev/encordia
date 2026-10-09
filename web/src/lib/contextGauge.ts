@@ -19,11 +19,11 @@ export interface ContextGaugeReading {
  * third or two thirds never lands in the lower third by rounding. */
 export function contextGauge(
   tokens: number,
-  window: number | undefined,
+  contextWindow: number | undefined,
 ): ContextGaugeReading | null {
-  if (window === undefined || window <= 0) return null
-  const ratio = tokens / window
+  if (contextWindow === undefined || contextWindow <= 0) return null
+  const ratio = tokens / contextWindow
   const level: ContextLevel =
-    tokens * 3 < window ? 'success' : tokens * 3 < window * 2 ? 'warning' : 'error'
+    tokens * 3 < contextWindow ? 'success' : tokens * 3 < contextWindow * 2 ? 'warning' : 'error'
   return { percent: Math.round(ratio * 100), fill: Math.min(ratio * 100, 100), level }
 }
