@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 
+use vibetrace_core::repository::{GitOperation, LastCommit};
+
 use crate::terminal::find_program;
 
 /// What [`Git::merge_no_ff`] did.
@@ -272,6 +274,44 @@ impl Git {
             "--untracked-files=normal",
         ];
         self.run_read(dir, &args, budget)
+    }
+
+    /// The git operation left unfinished in `dir`, read from the directory's
+    /// own gitdir (a worktree's, for a worktree): file reads only after the
+    /// gitdir is known. When several are present the first of rebase,
+    /// merge, cherry-pick, revert, bisect wins.
+    pub fn read_operation(&self, dir: &Path, budget: &ReadBudget) -> Result<Option<GitOperation>> {
+        let output = self.run_read(dir, &["rev-parse", "--absolute-git-dir"], budget)?;
+        let git_dir = PathBuf::from(output.trim_end_matches('\n'));
+        let operation =
+            if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+                Some(GitOperation::Rebase)
+            } else if git_dir.join("MERGE_HEAD").exists() {
+                Some(GitOperation::Merge)
+            } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+                Some(GitOperation::CherryPick)
+            } else if git_dir.join("REVERT_HEAD").exists() {
+                Some(GitOperation::Revert)
+            } else if git_dir.join("BISECT_LOG").exists() {
+                Some(GitOperation::Bisect)
+            } else {
+                None
+            };
+        Ok(operation)
+    }
+
+    /// The commit `HEAD` points to; an error for an unborn `HEAD` (git has
+    /// no commit to log), so ask only when the status gave a sha.
+    pub fn read_last_commit(&self, dir: &Path, budget: &ReadBudget) -> Result<LastCommit> {
+        let output = self.run_read(dir, &["log", "-1", "--format=%H%x00%s"], budget)?;
+        let (sha, subject) = output
+            .trim_end_matches('\n')
+            .split_once('\0')
+            .ok_or_else(|| anyhow!("git log -1: unexpected output"))?;
+        Ok(LastCommit {
+            sha: sha.to_string(),
+            subject: subject.to_string(),
+        })
     }
 
     /// A read of the Repository status: `git --no-optional-locks <args>`,
@@ -610,6 +650,138 @@ mod tests {
         assert!(status.starts_with("# branch.oid "), "{status:?}");
         assert_eq!(std::fs::read(&index).unwrap(), before);
         assert!(!repo.path().join(".git/index.lock").exists());
+    }
+
+    /// Like [`git`], for a command that is expected to stop on a conflict.
+    fn git_stops(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "git {args:?} did not stop");
+    }
+
+    fn commit_file(dir: &Path, file: &str, content: &str) {
+        std::fs::write(dir.join(file), content).unwrap();
+        git(dir, &["add", file]);
+        git(
+            dir,
+            &["commit", "--quiet", "-m", &format!("{file}: {content}")],
+        );
+    }
+
+    /// A repository whose current branch and `other` both changed `shared`
+    /// after their fork, so merging, rebasing or cherry-picking one onto the
+    /// other conflicts. Also the current branch's name.
+    fn conflicting_branches() -> (tempfile::TempDir, String) {
+        let repo = repo();
+        commit_file(repo.path(), "shared", "base\n");
+        let main = git(repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        git(repo.path(), &["checkout", "--quiet", "-b", "other"]);
+        commit_file(repo.path(), "shared", "other\n");
+        git(repo.path(), &["checkout", "--quiet", main.trim()]);
+        commit_file(repo.path(), "shared", "main\n");
+        (repo, main.trim().to_string())
+    }
+
+    fn operation_of(dir: &Path) -> Option<GitOperation> {
+        let git = real_git();
+        git.read_operation(dir, &git.read_budget()).unwrap()
+    }
+
+    #[test]
+    fn no_operation_is_in_progress_in_a_quiet_repository() {
+        let repo = repo();
+
+        assert_eq!(operation_of(repo.path()), None);
+    }
+
+    #[test]
+    fn a_conflicting_merge_left_unresolved_is_a_merge_in_progress() {
+        let (repo, _) = conflicting_branches();
+        git_stops(repo.path(), &["merge", "other"]);
+
+        assert_eq!(operation_of(repo.path()), Some(GitOperation::Merge));
+    }
+
+    #[test]
+    fn a_conflicting_rebase_is_a_rebase_in_progress() {
+        let (repo, main) = conflicting_branches();
+        git(repo.path(), &["checkout", "--quiet", "other"]);
+        git_stops(repo.path(), &["rebase", &main]);
+
+        assert_eq!(operation_of(repo.path()), Some(GitOperation::Rebase));
+    }
+
+    #[test]
+    fn a_conflicting_cherry_pick_is_a_cherry_pick_in_progress() {
+        let (repo, _) = conflicting_branches();
+        git_stops(repo.path(), &["cherry-pick", "other"]);
+
+        assert_eq!(operation_of(repo.path()), Some(GitOperation::CherryPick));
+    }
+
+    #[test]
+    fn a_conflicting_revert_is_a_revert_in_progress() {
+        let repo = repo();
+        commit_file(repo.path(), "shared", "one\n");
+        let first = git(repo.path(), &["rev-parse", "HEAD"]);
+        commit_file(repo.path(), "shared", "two\n");
+        git_stops(repo.path(), &["revert", "--no-edit", first.trim()]);
+
+        assert_eq!(operation_of(repo.path()), Some(GitOperation::Revert));
+    }
+
+    #[test]
+    fn a_started_bisect_is_a_bisect_in_progress() {
+        let repo = repo();
+        git(repo.path(), &["bisect", "start"]);
+
+        assert_eq!(operation_of(repo.path()), Some(GitOperation::Bisect));
+    }
+
+    #[test]
+    fn the_operation_of_a_linked_worktree_is_read_from_its_own_gitdir() {
+        let (repo, _) = conflicting_branches();
+        let outside = tempfile::TempDir::new().unwrap();
+        let worktree = outside.path().join("wt");
+        git(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                worktree.to_str().unwrap(),
+                "-b",
+                "wt-branch",
+            ],
+        );
+        // Make the worktree's branch conflict with `other`.
+        commit_file(&worktree, "shared", "worktree\n");
+        git_stops(&worktree, &["merge", "other"]);
+
+        assert_eq!(operation_of(&worktree), Some(GitOperation::Merge));
+        assert_eq!(operation_of(repo.path()), None);
+    }
+
+    #[test]
+    fn the_last_commit_is_its_full_sha_and_subject() {
+        let repo = repo();
+        let git = real_git();
+
+        let last = git
+            .read_last_commit(repo.path(), &git.read_budget())
+            .unwrap();
+
+        let sha = self::git(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(
+            last,
+            LastCommit {
+                sha: sha.trim().to_string(),
+                subject: "initial".to_string(),
+            }
+        );
     }
 
     /// A directory holding an executable `git` that is this shell script.

@@ -3832,6 +3832,8 @@ mod tests {
                     {"path": "added.txt", "kind": "staged"},
                     {"path": "héllo wörld.txt", "kind": "untracked"},
                 ],
+                "operation": null,
+                "last_commit": {"sha": sha.trim(), "subject": "initial"},
             }])
         );
     }
@@ -3852,6 +3854,7 @@ mod tests {
             serde_json::json!({"branch": "trunk", "sha": null})
         );
         assert_eq!(body[0]["files"], serde_json::json!([]));
+        assert_eq!(body[0]["last_commit"], serde_json::Value::Null);
     }
 
     /// The one block of the repository of a project rooted at `root` is
@@ -3869,6 +3872,8 @@ mod tests {
                 "reason": reason,
                 "head": null,
                 "files": [],
+                "operation": null,
+                "last_commit": null,
             }])
         );
     }

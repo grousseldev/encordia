@@ -352,6 +352,38 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
+  it('shows the last commit as its short sha and subject', () => {
+    const markup = renderRepository([
+      repositoryStatus({
+        last_commit: { sha: 'abc1234def5678abc1234def5678abc1234def56', subject: 'fix the parser' },
+      }),
+    ])
+
+    expect(markup).toContain('abc1234')
+    expect(markup).not.toContain('abc1234d')
+    expect(markup).toContain('fix the parser')
+  })
+
+  it('shows no last commit line for an unborn HEAD', () => {
+    const markup = renderRepository([
+      repositoryStatus({ head: { branch: 'trunk', sha: null }, last_commit: null }),
+    ])
+
+    expect(markup).not.toContain('Last commit')
+  })
+
+  it('shows a badge for the operation in progress, and none otherwise', () => {
+    const rebasing = renderRepository([repositoryStatus({ operation: 'rebase' })])
+    const picking = renderRepository([repositoryStatus({ operation: 'cherry-pick' })])
+    const quiet = renderRepository([repositoryStatus({ operation: null })])
+
+    expect(rebasing).toContain('>rebase<')
+    expect(picking).toContain('>cherry-pick<')
+    for (const word of ['merge', 'rebase', 'cherry-pick', 'revert', 'bisect']) {
+      expect(quiet).not.toContain(`>${word}<`)
+    }
+  })
+
   it('shows an unavailable directory with its reason and nothing else', () => {
     const markup = renderRepository([
       repositoryStatus({ name: 'plain', path: '/Users/demo/plain', state: 'unavailable', reason: 'no git repository', head: null }),

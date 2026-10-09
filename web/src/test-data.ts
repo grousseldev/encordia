@@ -277,6 +277,8 @@ export function repositoryStatus(overrides: Partial<RepositoryStatus> = {}): Rep
     reason: null,
     head: { branch: 'main', sha: '0123456789abcdef0123456789abcdef01234567' },
     files: [],
+    operation: null,
+    last_commit: { sha: '0123456789abcdef0123456789abcdef01234567', subject: 'initial commit' },
     ...overrides,
   }
 }
