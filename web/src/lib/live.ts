@@ -103,6 +103,16 @@ export function queryKeysForEvent(
   }
   if (openProjectId !== null) {
     keys.push(projectKeys.detail(openProjectId))
+    // The Repository status (ADR 0015) of the open project: a `session-change`
+    // names no project, so it always reaches it, a Terminal or Workflow
+    // change only when it is the project's own. "No project" has none.
+    const repositoryId = Number(openProjectId)
+    if (Number.isInteger(repositoryId)) {
+      const scoped = event.type === 'terminal-change' || event.type === 'workflow-change'
+      if (!scoped || event.change.project_id === repositoryId) {
+        keys.push(projectKeys.repository(repositoryId))
+      }
+    }
   }
   return keys
 }
@@ -140,7 +150,13 @@ export function invalidateForEvent(
     openTerminalId,
     openWorkflowId,
   )) {
-    queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
+    // A read of the repository already in flight is neither cancelled nor
+    // doubled: a burst of events costs that read, not one per event.
+    const isRepository = queryKey[0] === projectKeys.repository(0)[0]
+    queryClient.invalidateQueries(
+      { queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true },
+      isRepository ? { cancelRefetch: false } : undefined,
+    )
   }
 }
 

@@ -73,12 +73,33 @@ describe('queryKeysForEvent', () => {
   it('touches the open project page on any session-change, since the event does not name a project', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, '12')
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['projects', '12']])
+    expect(keys).toEqual([['sessions'], ['projects'], ['projects', '12'], ['project-repository', 12]])
+  })
+
+  it("touches the open project's Repository status on a terminal-change or workflow-change of that project, not of another", () => {
+    const terminal = (project_id: number) =>
+      queryKeysForEvent(
+        { type: 'terminal-change', change: terminalChange({ project_id }) },
+        null,
+        '12',
+      )
+    const workflow = (project_id: number) =>
+      queryKeysForEvent(
+        { type: 'workflow-change', change: workflowChange({ project_id }) },
+        null,
+        '12',
+      )
+
+    expect(terminal(12)).toContainEqual(projectKeys.repository(12))
+    expect(workflow(12)).toContainEqual(projectKeys.repository(12))
+    expect(terminal(13)).not.toContainEqual(projectKeys.repository(12))
+    expect(workflow(13)).not.toContainEqual(projectKeys.repository(12))
   })
 
   it('touches the open "No project" page like any other project page', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, 'none')
 
+    // "No project" has no repository: nothing to read, nothing to invalidate.
     expect(keys).toEqual([['sessions'], ['projects'], ['projects', 'none']])
   })
 
@@ -98,6 +119,7 @@ describe('queryKeysForEvent', () => {
       ['terminals'],
       ['workflows'],
       ['projects', '12'],
+      ['project-repository', 12],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
@@ -162,6 +184,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['sessions', 'omp', 's1'],
       ['projects', '12'],
+      ['project-repository', 12],
     ])
   })
 
