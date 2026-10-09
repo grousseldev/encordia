@@ -105,8 +105,7 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
             .model
             .as_deref()
             .zip(prices)
-            .and_then(|(model, table)| table.context_window(model, context.provider.as_deref()))
-            .filter(|window| *window > 0);
+            .and_then(|(model, table)| table.context_window(model, context.provider.as_deref()));
         if let Some(window) = window {
             let percent = (context.tokens as f64 * 100.0 / window as f64).round();
             let _ = write!(line, "/{} {percent}%", compact(window));
