@@ -22,7 +22,10 @@ agents:
       cache_read: 25500
       cache_write: 300
     recorded_cost: 0.0012720000000000001
-    context: ~
+    context:
+      tokens: 4306
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_read1
         name: read
@@ -102,7 +105,10 @@ agents:
       cache_read: 2400
       cache_write: 0
     recorded_cost: 0.0002032
-    context: ~
+    context:
+      tokens: 1204
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_task2
         name: task
@@ -142,7 +148,10 @@ agents:
       cache_read: 1600
       cache_write: 0
     recorded_cost: 0.000013700000000000001
-    context: ~
+    context:
+      tokens: 803
+      model: claude-haiku-5
+      provider: anthropic
     tool_calls:
       - id: toolu_read2
         name: read
@@ -180,7 +189,10 @@ agents:
       cache_read: 0
       cache_write: 0
     recorded_cost: ~
-    context: ~
+    context:
+      tokens: 3
+      model: claude-haiku-5
+      provider: anthropic
     tool_calls:
       - id: toolu_bash2
         name: bash

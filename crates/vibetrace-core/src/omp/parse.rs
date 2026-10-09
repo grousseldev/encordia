@@ -6,7 +6,7 @@ use std::io::BufRead;
 use chrono::{DateTime, Utc};
 
 use super::raw::{RawBlock, RawContent, RawLine, RawMessage};
-use crate::model::{Agent, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use crate::model::{Agent, ContextSize, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 use crate::tool_result::tool_result_text;
 
 /// Result of reading one transcript file.
@@ -170,6 +170,16 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
 
                 let usage: Usage = assistant.usage.map(Usage::from).unwrap_or_default();
                 agent.usage += usage;
+                // The last call of non-zero size, in file order whatever its
+                // branch, gives the Context size (ADR 0016).
+                let tokens = usage.input + usage.cache_read + usage.cache_write;
+                if tokens > 0 {
+                    agent.context = Some(ContextSize {
+                        tokens,
+                        model: assistant.model.clone(),
+                        provider: assistant.provider.clone(),
+                    });
+                }
 
                 match assistant.usage.and_then(|u| u.cost) {
                     Some(cost) => cost_sum += cost.total,
