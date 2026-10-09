@@ -335,6 +335,52 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(gone).not.toContain('+')
   })
 
+  it('shows the Default branch with its counts, or "no default branch known"', () => {
+    const known = renderRepository([
+      repositoryStatus({
+        upstream: { ref: 'origin/feat', gone: false, ahead: 2, behind: 1 },
+        default_branch: { ref: 'origin/main', ahead: 5, behind: 3 },
+      }),
+    ])
+    const detached = renderRepository([
+      repositoryStatus({
+        head: { branch: null, sha: 'abcdef0123456789abcdef0123456789abcdef01' },
+        default_branch: { ref: 'origin/master', ahead: 0, behind: 4 },
+      }),
+    ])
+    const none = renderRepository([repositoryStatus({ default_branch: null })])
+
+    expect(known).toContain('origin/main')
+    expect(known).toContain('+5 −3')
+    expect(known).toContain('origin/feat')
+    expect(known).toContain('+2 −1')
+    expect(detached).toContain('origin/master')
+    expect(detached).toContain('+0 −4')
+    expect(none).toContain('no default branch known')
+    expect(known).not.toContain('no default branch known')
+  })
+
+  it('shows no Default branch line for an unborn HEAD, which has nothing to compare', () => {
+    const markup = renderRepository([
+      repositoryStatus({ head: { branch: 'trunk', sha: null }, last_commit: null }),
+    ])
+
+    expect(markup).not.toContain('default branch')
+  })
+
+  it('shows a single line when the upstream is the Default branch', () => {
+    const markup = renderRepository([
+      repositoryStatus({
+        upstream: { ref: 'origin/main', gone: false, ahead: 2, behind: 1 },
+        default_branch: { ref: 'origin/main', ahead: 2, behind: 1 },
+      }),
+    ])
+
+    expect(markup.split('origin/main')).toHaveLength(2)
+    expect(markup.split('+2 −1')).toHaveLength(2)
+    expect(markup).not.toContain('no default branch known')
+  })
+
   it('counts the uncommitted files per kind, omitting the kinds with none', () => {
     const markup = renderRepository([
       repositoryStatus({

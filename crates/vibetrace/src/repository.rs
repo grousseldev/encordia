@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use vibetrace_core::repository::{
-    GitOperation, Head, LastCommit, UncommittedFile, Upstream, parse_status,
+    DefaultBranch, GitOperation, Head, LastCommit, UncommittedFile, Upstream, parse_status,
 };
 
 use crate::git::Git;
@@ -39,6 +39,10 @@ pub struct RepositoryStatus {
     /// when `unavailable`, for a detached `HEAD` and for a branch that
     /// tracks nothing.
     pub upstream: Option<Upstream>,
+    /// How far `HEAD` is from the Default branch, as of the last fetch: null
+    /// when `unavailable`, for an unborn `HEAD` and when the repository
+    /// knows no Default branch.
+    pub default_branch: Option<DefaultBranch>,
     /// In git's order; `[]` when `unavailable`.
     pub files: Vec<UncommittedFile>,
     /// The git operation in progress; null when none, and when `unavailable`.
@@ -56,6 +60,7 @@ impl RepositoryStatus {
             reason: Some(reason),
             head: None,
             upstream: None,
+            default_branch: None,
             files: Vec::new(),
             operation: None,
             last_commit: None,
@@ -94,6 +99,7 @@ fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> Reposito
             reason: None,
             head: Some(directory.head),
             upstream: directory.upstream,
+            default_branch: directory.default_branch,
             files: directory.files,
             operation: directory.operation,
             last_commit: directory.last_commit,
@@ -106,6 +112,7 @@ fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> Reposito
 struct Directory {
     head: Head,
     upstream: Option<Upstream>,
+    default_branch: Option<DefaultBranch>,
     files: Vec<UncommittedFile>,
     operation: Option<GitOperation>,
     last_commit: Option<LastCommit>,
@@ -144,9 +151,17 @@ fn read_directory(git: &Git, dir: &Path, check_repository: bool) -> Result<Direc
     } else {
         None
     };
+    // An unborn `HEAD` has no commit to compare with the Default branch.
+    let default_branch = if report.head.sha.is_some() {
+        git.read_default_branch(dir, &budget)
+            .map_err(|err| format!("{err:#}"))?
+    } else {
+        None
+    };
     Ok(Directory {
         head: report.head,
         upstream: report.upstream,
+        default_branch,
         files: report.files,
         operation,
         last_commit,

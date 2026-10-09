@@ -73,6 +73,29 @@ pub struct Upstream {
     pub behind: Option<u32>,
 }
 
+/// How far `HEAD` is from the **Default branch**, as of the repository's
+/// last fetch: `origin/HEAD`, else `origin/main`, else `origin/master`,
+/// compared as the local remote-tracking ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct DefaultBranch {
+    /// The short name of the Default branch, e.g. `origin/main`.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    /// Commits `HEAD` has that the Default branch has not.
+    pub ahead: u32,
+    /// Commits the Default branch has that `HEAD` has not.
+    pub behind: u32,
+}
+
+/// Reads the output of `git rev-list --left-right --count HEAD...<ref>`:
+/// `<ahead>\t<behind>`. Anything else is `None`.
+pub fn parse_counts(output: &str) -> Option<(u32, u32)> {
+    let (ahead, behind) = output.trim_end_matches('\n').split_once('\t')?;
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
+}
+
 /// What `git status --porcelain=v2 --branch -z --untracked-files=normal`
 /// reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -404,5 +427,20 @@ mod tests {
     #[test]
     fn an_empty_output_is_a_clean_directory() {
         assert_eq!(parse_status(""), StatusReport::default());
+    }
+
+    #[test]
+    fn a_rev_list_count_line_gives_the_commits_ahead_and_behind() {
+        assert_eq!(parse_counts("5\t3\n"), Some((5, 3)));
+        assert_eq!(parse_counts("0\t0"), Some((0, 0)));
+    }
+
+    #[test]
+    fn rev_list_output_it_cannot_read_gives_none() {
+        assert_eq!(parse_counts(""), None);
+        assert_eq!(parse_counts("5\n"), None);
+        assert_eq!(parse_counts("5\t3\t1\n"), None);
+        assert_eq!(parse_counts("five\tthree\n"), None);
+        assert_eq!(parse_counts("-1\t3\n"), None);
     }
 }

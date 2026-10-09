@@ -3833,6 +3833,7 @@ mod tests {
                     {"path": "added.txt", "kind": "staged"},
                     {"path": "héllo wörld.txt", "kind": "untracked"},
                 ],
+                "default_branch": null,
                 "operation": null,
                 "last_commit": {"sha": sha.trim(), "subject": "initial"},
             }])
@@ -3914,6 +3915,71 @@ mod tests {
         assert_eq!(body[0]["upstream"], serde_json::Value::Null);
     }
 
+    #[tokio::test]
+    async fn the_repository_gives_the_default_branch_counts_or_null_without_one() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        git_in(&repo, &["branch", "-M", "main"]);
+        let origin = std::fs::canonicalize(temp.path())
+            .unwrap()
+            .join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git_in(&origin, &["init", "--quiet", "--bare"]);
+        let (router, id) = project_rooted_at(&path, &repo).await;
+        let uri = format!("/api/projects/{id}/repository");
+
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(body[0]["default_branch"], serde_json::Value::Null);
+
+        git_in(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_in(&repo, &["push", "--quiet", "origin", "main"]);
+        git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+        std::fs::write(repo.join("more"), "more\n").unwrap();
+        git_in(&repo, &["add", "more"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "more"]);
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(
+            body[0]["default_branch"],
+            serde_json::json!({"ref": "origin/main", "ahead": 1, "behind": 0})
+        );
+
+        git_in(&repo, &["checkout", "--quiet", "--detach"]);
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(
+            body[0]["default_branch"],
+            serde_json::json!({"ref": "origin/main", "ahead": 1, "behind": 0})
+        );
+
+        git_in(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        let (_, body) = request(&router, &uri).await;
+        assert_eq!(body[0]["default_branch"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_unborn_head_has_no_default_branch_to_compare_with() {
+        let (temp, path) = temp_archive();
+        let source = repository_at(&temp, "source");
+        git_in(&source, &["branch", "-M", "main"]);
+        let fresh = std::fs::canonicalize(temp.path()).unwrap().join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        git_in(&fresh, &["init", "--quiet", "--initial-branch=trunk"]);
+        git_in(
+            &fresh,
+            &["remote", "add", "origin", source.to_str().unwrap()],
+        );
+        git_in(&fresh, &["fetch", "--quiet", "origin"]);
+        let (router, id) = project_rooted_at(&path, &fresh).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(body[0]["state"], "available");
+        assert_eq!(body[0]["head"]["sha"], serde_json::Value::Null);
+        assert_eq!(body[0]["default_branch"], serde_json::Value::Null);
+    }
+
     /// The one block of the repository of a project rooted at `root` is
     /// unavailable, for this reason and no other field set.
     async fn assert_root_unavailable(router: &Router, id: i64, root: &Path, reason: &str) {
@@ -3930,6 +3996,7 @@ mod tests {
                 "head": null,
                 "upstream": null,
                 "files": [],
+                "default_branch": null,
                 "operation": null,
                 "last_commit": null,
             }])
