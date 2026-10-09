@@ -15,7 +15,7 @@ use anyhow::{Result, anyhow, bail};
 
 use vibetrace_core::repository::{DefaultBranch, GitOperation, LastCommit, parse_counts};
 
-use crate::terminal::find_program;
+use crate::terminal::{find_program, signal_group};
 
 /// What [`Git::merge_no_ff`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,11 +427,7 @@ impl Git {
         let status = match exited_rx.recv_timeout(budget.remaining()) {
             Ok(status) => status?,
             Err(RecvTimeoutError::Timeout) => {
-                // SAFETY: `killpg` only sends a signal; a failure (no such
-                // group) is the normal outcome when git just exited.
-                unsafe {
-                    libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-                }
+                signal_group(pid, libc::SIGKILL);
                 let _ = exited_rx.recv();
                 bail!(TIMEOUT_REASON);
             }
