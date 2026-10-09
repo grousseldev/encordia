@@ -784,6 +784,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_status_counts_the_commits_ahead_of_and_behind_the_upstream_as_of_the_last_fetch() {
+        use vibetrace_core::repository::{Upstream, parse_status};
+        let origin = tempfile::TempDir::new().unwrap();
+        git(origin.path(), &["init", "--quiet", "--bare"]);
+        let repo = repo();
+        let branch = git(repo.path(), &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let branch = branch.trim();
+        let url = origin.path().to_str().unwrap();
+        git(repo.path(), &["remote", "add", "origin", url]);
+        git(repo.path(), &["push", "--quiet", "-u", "origin", branch]);
+        // A second clone pushes two commits this repository has not fetched.
+        let other = tempfile::TempDir::new().unwrap();
+        git(other.path(), &["clone", "--quiet", url, "."]);
+        git(other.path(), &["config", "user.name", "Other"]);
+        git(other.path(), &["config", "user.email", "other@example.com"]);
+        git(other.path(), &["config", "commit.gpgsign", "false"]);
+        commit_file(other.path(), "theirs-1", "x\n");
+        commit_file(other.path(), "theirs-2", "x\n");
+        git(other.path(), &["push", "--quiet", "origin", branch]);
+        commit_file(repo.path(), "mine", "x\n");
+        let runner = real_git();
+        let upstream = || {
+            let status = runner
+                .read_status(repo.path(), &runner.read_budget())
+                .unwrap();
+            parse_status(&status).upstream
+        };
+        let expected = |gone, ahead, behind| {
+            Some(Upstream {
+                reference: format!("origin/{branch}"),
+                gone,
+                ahead,
+                behind,
+            })
+        };
+
+        // Nothing fetched yet: the remote-tracking ref is where the push left it.
+        assert_eq!(upstream(), expected(false, Some(1), Some(0)));
+
+        git(repo.path(), &["fetch", "--quiet"]);
+        assert_eq!(upstream(), expected(false, Some(1), Some(2)));
+
+        // The remote-tracking ref is gone, as after a prune.
+        git(
+            repo.path(),
+            &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")],
+        );
+        assert_eq!(upstream(), expected(true, None, None));
+    }
+
     /// A directory holding an executable `git` that is this shell script.
     fn fake_git(script: &str) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;

@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use serde::Serialize;
-use vibetrace_core::repository::{GitOperation, Head, LastCommit, UncommittedFile, parse_status};
+use vibetrace_core::repository::{
+    GitOperation, Head, LastCommit, UncommittedFile, Upstream, parse_status,
+};
 
 use crate::git::Git;
 use crate::project;
@@ -33,6 +35,10 @@ pub struct RepositoryStatus {
     pub reason: Option<String>,
     /// Null when `unavailable`.
     pub head: Option<Head>,
+    /// How far the branch is from its upstream, as of the last fetch: null
+    /// when `unavailable`, for a detached `HEAD` and for a branch that
+    /// tracks nothing.
+    pub upstream: Option<Upstream>,
     /// In git's order; `[]` when `unavailable`.
     pub files: Vec<UncommittedFile>,
     /// The git operation in progress; null when none, and when `unavailable`.
@@ -49,6 +55,7 @@ impl RepositoryStatus {
             state: RepositoryState::Unavailable,
             reason: Some(reason),
             head: None,
+            upstream: None,
             files: Vec::new(),
             operation: None,
             last_commit: None,
@@ -86,6 +93,7 @@ fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> Reposito
             state: RepositoryState::Available,
             reason: None,
             head: Some(directory.head),
+            upstream: directory.upstream,
             files: directory.files,
             operation: directory.operation,
             last_commit: directory.last_commit,
@@ -97,6 +105,7 @@ fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> Reposito
 /// What git says about an available directory.
 struct Directory {
     head: Head,
+    upstream: Option<Upstream>,
     files: Vec<UncommittedFile>,
     operation: Option<GitOperation>,
     last_commit: Option<LastCommit>,
@@ -137,6 +146,7 @@ fn read_directory(git: &Git, dir: &Path, check_repository: bool) -> Result<Direc
     };
     Ok(Directory {
         head: report.head,
+        upstream: report.upstream,
         files: report.files,
         operation,
         last_commit,

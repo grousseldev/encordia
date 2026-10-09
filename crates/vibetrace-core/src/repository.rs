@@ -55,13 +55,44 @@ pub struct LastCommit {
     pub subject: String,
 }
 
+/// How far a branch is from the upstream it tracks, as of the repository's
+/// last fetch: git compares with the local remote-tracking ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Upstream {
+    /// The short name of the upstream, e.g. `origin/feat`.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    /// The upstream is configured but its ref no longer exists.
+    pub gone: bool,
+    /// Commits the branch has that the upstream has not; null for a gone
+    /// upstream and for an unborn `HEAD`.
+    pub ahead: Option<u32>,
+    /// Commits the upstream has that the branch has not; null as `ahead`.
+    pub behind: Option<u32>,
+}
+
 /// What `git status --porcelain=v2 --branch -z --untracked-files=normal`
 /// reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusReport {
     pub head: Head,
+    /// Null for a detached `HEAD` and for a branch that tracks nothing.
+    pub upstream: Option<Upstream>,
     /// In git's order, a file both staged and modified giving two entries.
     pub files: Vec<UncommittedFile>,
+}
+
+/// The `# branch.upstream` and `# branch.ab` lines, until the whole output
+/// is read.
+#[derive(Default)]
+struct Tracking {
+    reference: Option<String>,
+    /// Whether a `# branch.ab` line was there (git omits it for a gone
+    /// upstream), and the counts it held.
+    ab_line: bool,
+    counts: Option<(u32, u32)>,
 }
 
 /// Reads the output of `git status --porcelain=v2 --branch -z
@@ -69,10 +100,11 @@ pub struct StatusReport {
 /// and an empty output is a clean directory.
 pub fn parse_status(output: &str) -> StatusReport {
     let mut report = StatusReport::default();
+    let mut tracking = Tracking::default();
     let mut records = output.split('\0');
     while let Some(record) = records.next() {
         if let Some(header) = record.strip_prefix("# ") {
-            read_header(header, &mut report.head);
+            read_header(header, &mut report.head, &mut tracking);
         } else if record.starts_with("2 ") {
             // A rename or a copy: the next record is its original path.
             records.next();
@@ -94,16 +126,36 @@ pub fn parse_status(output: &str) -> StatusReport {
             });
         }
     }
+    // A detached `HEAD` tracks nothing; an unborn one has no commit to count
+    // from; git omits the counts when the upstream ref no longer exists.
+    if let (Some(_), Some(reference)) = (&report.head.branch, tracking.reference) {
+        let unborn = report.head.sha.is_none();
+        report.upstream = Some(Upstream {
+            reference,
+            gone: !unborn && !tracking.ab_line,
+            ahead: tracking.counts.map(|(ahead, _)| ahead),
+            behind: tracking.counts.map(|(_, behind)| behind),
+        });
+    }
     report
 }
 
-/// A `# branch.oid <sha>|(initial)` or `# branch.head <name>|(detached)`
-/// line, without its `# `; any other header is ignored.
-fn read_header(header: &str, head: &mut Head) {
+/// A `# branch.oid <sha>|(initial)`, `# branch.head <name>|(detached)`,
+/// `# branch.upstream <ref>` or `# branch.ab +<A> -<B>` line, without its
+/// `# `; any other header is ignored.
+fn read_header(header: &str, head: &mut Head, tracking: &mut Tracking) {
     if let Some(oid) = header.strip_prefix("branch.oid ") {
         head.sha = (oid != "(initial)").then(|| oid.to_string());
     } else if let Some(name) = header.strip_prefix("branch.head ") {
         head.branch = (name != "(detached)").then(|| name.to_string());
+    } else if let Some(reference) = header.strip_prefix("branch.upstream ") {
+        tracking.reference = Some(reference.to_string());
+    } else if let Some(counts) = header.strip_prefix("branch.ab ") {
+        tracking.ab_line = true;
+        tracking.counts = counts
+            .split_once(" -")
+            .and_then(|(ahead, behind)| Some((ahead.strip_prefix('+')?, behind)))
+            .and_then(|(ahead, behind)| Some((ahead.parse().ok()?, behind.parse().ok()?)));
     }
 }
 
@@ -276,6 +328,77 @@ mod tests {
 
         assert_eq!(report.head.branch.as_deref(), Some("main"));
         assert_eq!(report.files, [file("kept.txt", UncommittedKind::Untracked)]);
+    }
+
+    fn upstream(reference: &str, gone: bool, counts: Option<(u32, u32)>) -> Option<Upstream> {
+        Some(Upstream {
+            reference: reference.to_string(),
+            gone,
+            ahead: counts.map(|(ahead, _)| ahead),
+            behind: counts.map(|(_, behind)| behind),
+        })
+    }
+
+    #[test]
+    fn an_upstream_with_its_counts_gives_its_ref_ahead_and_behind() {
+        let output = z(&[
+            &format!("# branch.oid {SHA}"),
+            "# branch.head feat/x",
+            "# branch.upstream origin/feat/x",
+            "# branch.ab +2 -1",
+        ]);
+
+        let report = parse_status(&output);
+
+        assert_eq!(
+            report.upstream,
+            upstream("origin/feat/x", false, Some((2, 1)))
+        );
+    }
+
+    #[test]
+    fn a_branch_with_no_upstream_line_has_no_upstream() {
+        let output = z(&[&format!("# branch.oid {SHA}"), "# branch.head main"]);
+
+        assert_eq!(parse_status(&output).upstream, None);
+    }
+
+    #[test]
+    fn an_upstream_line_with_no_counts_is_a_gone_upstream_that_keeps_its_name() {
+        let output = z(&[
+            &format!("# branch.oid {SHA}"),
+            "# branch.head feat/x",
+            "# branch.upstream origin/feat/x",
+        ]);
+
+        let report = parse_status(&output);
+
+        assert_eq!(report.upstream, upstream("origin/feat/x", true, None));
+    }
+
+    #[test]
+    fn an_unborn_head_reports_its_configured_upstream_with_no_counts() {
+        let output = z(&[
+            "# branch.oid (initial)",
+            "# branch.head main",
+            "# branch.upstream origin/main",
+        ]);
+
+        let report = parse_status(&output);
+
+        assert_eq!(report.upstream, upstream("origin/main", false, None));
+    }
+
+    #[test]
+    fn a_detached_head_has_no_upstream() {
+        let output = z(&[
+            &format!("# branch.oid {SHA}"),
+            "# branch.head (detached)",
+            "# branch.upstream origin/main",
+            "# branch.ab +0 -0",
+        ]);
+
+        assert_eq!(parse_status(&output).upstream, None);
     }
 
     #[test]
