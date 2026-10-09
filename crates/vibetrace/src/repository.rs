@@ -84,13 +84,17 @@ fn read_directory(git: &Git, dir: &Path) -> Result<(Head, Vec<UncommittedFile>),
     if !git.is_available() {
         return Err("git was not found on the PATH".to_string());
     }
+    // One budget for every git command of the directory.
+    let budget = git.read_budget();
     let is_work_tree = git
-        .read_is_work_tree(dir)
+        .read_is_work_tree(dir, &budget)
         .map_err(|err| format!("{err:#}"))?;
     if !is_work_tree {
         return Err("not a git working tree".to_string());
     }
-    let status = git.read_status(dir).map_err(|err| format!("{err:#}"))?;
+    let status = git
+        .read_status(dir, &budget)
+        .map_err(|err| format!("{err:#}"))?;
     let report = parse_status(&status);
     Ok((report.head, report.files))
 }
