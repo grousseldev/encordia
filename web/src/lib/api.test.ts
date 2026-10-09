@@ -6,6 +6,7 @@ import {
   fetchAgentTimeline,
   fetchProjectDetail,
   fetchProjects,
+  fetchRepository,
   fetchSessionDetail,
   fetchSessions,
   fetchTerminals,
@@ -94,6 +95,16 @@ describe('fetchProjectDetail', () => {
     stubFetch(new Response('unknown project', { status: 404 }))
 
     expect(await fetchProjectDetail('99')).toEqual({ found: false })
+  })
+})
+
+describe('fetchRepository', () => {
+  it('rejects with the route error and the message the server gave', async () => {
+    stubFetch(new Response('internal server error', { status: 500 }))
+
+    await expect(fetchRepository(12)).rejects.toThrow(
+      'GET /api/projects/12/repository failed: 500 (internal server error)',
+    )
   })
 })
 

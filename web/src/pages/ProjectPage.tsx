@@ -162,7 +162,7 @@ export function ProjectPage() {
       closingTerminal={close.isPending}
       repository={{
         statuses: repository.data ?? null,
-        error: repository.isError ? 'Could not read the repository. Try again.' : null,
+        error: repository.error ? `Could not read the repository: ${repository.error.message}` : null,
         refreshing: repository.isFetching,
         onRefresh: () => {
           void repository.refetch()
