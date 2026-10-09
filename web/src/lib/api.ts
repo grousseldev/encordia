@@ -29,6 +29,10 @@ export const sessionKeys = {
     ['sessions', source, sessionId, 'agents', agentId] as const,
 }
 
+/** The first element of every `projectKeys.repository` key: what
+ * `live.ts` recognises a Repository status query by. */
+export const REPOSITORY_KEY_ROOT = 'project-repository'
+
 export const projectKeys = {
   /** Both the list and every project page: what a declare or a hide
    * invalidates (prefix match). */
@@ -40,7 +44,7 @@ export const projectKeys = {
    * detail key's prefix never reaches it: git runs only when the page asks
    * for it. `projectId` is the numeric project id (`none` has no
    * repository). */
-  repository: (projectId: number) => ['project-repository', projectId] as const,
+  repository: (projectId: number) => [REPOSITORY_KEY_ROOT, projectId] as const,
 }
 
 /** Template queries (milestone 5, spec #87), under their own root so no
