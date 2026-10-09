@@ -99,6 +99,18 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
     let _ = write!(line, " · {duration} · {}", usage(&agent.usage));
     if let Some(context) = &agent.context {
         let _ = write!(line, " · ctx {}", compact(context.tokens));
+        // The window is that of the model of the last call, not of the
+        // agent, and never stored: read from the table now.
+        let window = context
+            .model
+            .as_deref()
+            .zip(prices)
+            .and_then(|(model, table)| table.context_window(model, context.provider.as_deref()))
+            .filter(|window| *window > 0);
+        if let Some(window) = window {
+            let percent = (context.tokens as f64 * 100.0 / window as f64).round();
+            let _ = write!(line, "/{} {percent}%", compact(window));
+        }
     }
     match resolve_cost(
         agent.recorded_cost,
@@ -165,6 +177,7 @@ mod tests {
     use vibetrace_core::SourceAdapter;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::pricing::PriceTable;
 
     use super::tree;
 
@@ -202,5 +215,59 @@ mod tests {
         assert!(lines[1].contains(" · ctx 19.3k"), "{}", lines[1]);
         assert!(!lines[2].contains("ctx"), "{}", lines[2]);
         assert!(lines[3].contains(" · ctx 800"), "{}", lines[3]);
+    }
+
+    #[test]
+    fn an_agent_line_shows_its_context_size_against_the_models_window() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        );
+        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        // The window follows the model of the agent's last call; the
+        // haiku subagents are not in this table.
+        let prices = PriceTable::from_litellm_json(
+            r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 200000}}"#,
+        )
+        .unwrap();
+
+        let with_window = tree(&session, Some(&prices));
+        let lines: Vec<&str> = with_window.lines().collect();
+        // 19308 / 200000 = 9.65%, rounded to 10.
+        assert!(
+            lines[1].contains(" · ctx 19.3k/200.0k 10% · "),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].contains(" · ctx 4.1k · "), "{}", lines[2]);
+
+        let without_table = tree(&session, None);
+        assert!(
+            without_table
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains(" · ctx 19.3k · ")
+        );
+    }
+
+    #[test]
+    fn the_context_percentage_is_never_capped() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        );
+        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let prices = PriceTable::from_litellm_json(
+            r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 10000}}"#,
+        )
+        .unwrap();
+
+        let text = tree(&session, Some(&prices));
+        // 19308 / 10000 = 193%.
+        assert!(
+            text.lines()
+                .nth(1)
+                .unwrap()
+                .contains(" · ctx 19.3k/10.0k 193% · ")
+        );
     }
 }
