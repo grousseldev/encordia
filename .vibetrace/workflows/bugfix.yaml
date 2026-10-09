@@ -1,5 +1,5 @@
 version: 1
-description: Fix a bug from the report to a PR, with a diagnosis, an issue, a mandatory regression test, one fix step, review, PR and cleanup; a bug that turns out to be a feature goes through feature-spec instead
+description: Fix a bug from the report to a PR, with a diagnosis, an issue, a mandatory regression test, one fix step, review, PR and cleanup; a bug that turns out to be too big goes through feature-spec instead
 steps:
   - id: preflight
     source: omp
