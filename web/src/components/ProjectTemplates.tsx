@@ -38,25 +38,30 @@ function TemplateList({ projectId, templates, onRun }: ProjectTemplatesProps) {
     )
   }
   return (
-    <ul className="mt-2 flex flex-col text-sm">
+    <ul className="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-4 text-sm">
       {templates.map((template) => (
         <li
           key={template.name}
-          className="flex items-baseline gap-4 border-b border-neutral-100 py-2"
+          className="col-span-full grid grid-cols-subgrid items-baseline border-b border-neutral-100 py-2"
         >
-          <Link to={templatePath(projectId, template.name)} className="font-medium underline">
+          <Link
+            to={templatePath(projectId, template.name)}
+            className="whitespace-nowrap font-medium underline"
+          >
             {template.name}
           </Link>
-          <span className="min-w-0 flex-1 text-neutral-600">{template.description}</span>
+          <span className="text-neutral-600">{template.description}</span>
           {template.step_count === null ? (
-            <span className="shrink-0 text-red-700">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
+            <span className="col-span-2 text-red-700">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
           ) : (
             <>
-              <span className="shrink-0 text-neutral-500">{plural(template.step_count, 'step')}</span>
+              <span className="whitespace-nowrap text-neutral-500">
+                {plural(template.step_count, 'step')}
+              </span>
               <button
                 type="button"
                 onClick={() => onRun(template.name)}
-                className="shrink-0 rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+                className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
               >
                 Run
               </button>
