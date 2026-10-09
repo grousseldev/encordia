@@ -15,7 +15,7 @@ crates/
 web/                interface React + Vite + TypeScript
 fixtures/           sessions synthétiques/anonymisées pour les tests
 docs/               besoin fonctionnel, architecture
-.vibetrace/         workflows/ : templates de workflow du dépôt (feature-spec.yaml, de l'idée à la spec ; feature-impl.yaml, de la spec à la PR : cas de référence ; improvement.yaml, une petite amélioration de l'idée à la PR)
+.vibetrace/         workflows/ : templates de workflow du dépôt (feature-spec.yaml, de l'idée à la spec ; feature-impl.yaml, de la spec à la PR : cas de référence ; improvement.yaml, une petite amélioration de l'idée à la PR ; bugfix.yaml, un bug du signalement à la PR)
 ```
 
 ## Serveur (Rust)

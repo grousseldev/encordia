@@ -108,4 +108,16 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   courte en issue GitHub (validation), branche, implémentation en une seule
   étape (validation), review, PR, puis nettoyage après le merge (retour sur
   `main` à jour, branche supprimée).
+- Bug : le template `bugfix` (`.vibetrace/workflows/bugfix.yaml`), lancé
+  depuis vibetrace avec le bug (une description ou un numéro d'issue).
+  Preflight, diagnostic interactif (reproduction avec le mainteneur, cause
+  racine, une courte série de questions au plus, avec un verdict : bugfix,
+  ou trop gros, à passer par `feature-spec`), issue GitHub (validation :
+  commentaire et labels sur l'issue existante, sinon nouvelle issue
+  étiquetée `bug`), branche `fix/<numéro>-<slug>`, correction en une seule
+  étape (validation) avec un test de non-régression obligatoire, écrit et
+  vu en échec avant le correctif (seule exception : un bug qu'aucun test ne
+  peut figer, avec une vérification manuelle à la place), review avec une
+  checklist de test manuel qui rejoue la reproduction, PR, puis nettoyage
+  après le merge.
 - Petite correction évidente : pas besoin de `/feature`, une branche + PR suffit.
