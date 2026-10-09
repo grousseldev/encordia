@@ -197,6 +197,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
           llm_calls: 1,
           usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 },
           recorded_cost: null,
+          context: null,
           tool_calls: [],
           timeline: [],
         },

@@ -22,6 +22,10 @@ agents:
       cache_read: 3002627
       cache_write: 60162
     recorded_cost: ~
+    context:
+      tokens: 102053
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_018J4CzXL4HNQjpBH3v3bVqZ
         name: Bash
@@ -674,6 +678,10 @@ agents:
       cache_read: 30687
       cache_write: 11019
     recorded_cost: ~
+    context:
+      tokens: 41708
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls: []
     timeline:
       - kind: prompt
@@ -698,6 +706,10 @@ agents:
       cache_read: 41901
       cache_write: 45046
     recorded_cost: ~
+    context:
+      tokens: 45048
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01Euvs26CueFxadygLaRpMRT
         name: Agent

@@ -22,6 +22,7 @@ function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
     llm_calls: 0,
     usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     recorded_cost: null,
+    context: null,
     tool_calls: [],
     timeline: [],
     ...overrides,

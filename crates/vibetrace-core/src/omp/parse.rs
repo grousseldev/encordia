@@ -113,6 +113,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         llm_calls: 0,
         usage: Usage::default(),
         recorded_cost: None,
+        context: None,
         tool_calls: Vec::new(),
         timeline: Vec::new(),
     };

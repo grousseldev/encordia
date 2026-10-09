@@ -109,6 +109,19 @@ pub enum TimelineEntry {
     },
 }
 
+/// The prompt an LLM call sent to the model: `input + cache read + cache
+/// write` of its usage, output left out (ADR 0016). For an agent, that of
+/// its last call whose size is not zero; never summed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ContextSize {
+    pub tokens: u64,
+    /// Model of that call.
+    pub model: Option<String>,
+    /// Provider of that call, to look its Context window up.
+    pub provider: Option<String>,
+}
+
 /// An agent or subagent: one node of the graph.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -135,6 +148,9 @@ pub struct Agent {
     /// every LLM call (ADR 0002). `None` for sources that never record a
     /// cost, like Claude Code.
     pub recorded_cost: Option<f64>,
+    /// Context size of this agent's last LLM call whose size is not zero,
+    /// in file order (ADR 0016). `None` when it has no such call.
+    pub context: Option<ContextSize>,
     pub tool_calls: Vec<ToolCall>,
     /// Every prompt, reply, thinking, tool call and compaction summary of
     /// this agent, in session file order (spec #54). Sent as `[]` in the
@@ -228,6 +244,7 @@ mod tests {
             llm_calls: 0,
             usage: Usage::default(),
             recorded_cost: None,
+            context: None,
             tool_calls: Vec::new(),
             timeline: Vec::new(),
         }
