@@ -172,7 +172,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 agent.usage += usage;
                 // The last call of non-zero size, in file order whatever its
                 // branch, gives the Context size (ADR 0016).
-                let tokens = usage.input + usage.cache_read + usage.cache_write;
+                let tokens = usage.prompt_tokens();
                 if tokens > 0 {
                     agent.context = Some(ContextSize {
                         tokens,

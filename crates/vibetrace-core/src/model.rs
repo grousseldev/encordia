@@ -32,6 +32,12 @@ impl Usage {
     pub fn total(&self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_write
     }
+
+    /// The tokens of the prompt: `input + cache read + cache write`, output
+    /// left out. Of one LLM call's usage, its Context size (ADR 0016).
+    pub fn prompt_tokens(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write
+    }
 }
 
 /// Lets us write `usage += other_usage;`.
