@@ -21,9 +21,19 @@ pub struct ModelPrice {
     pub cache_read: f64,
     #[serde(default, rename = "cache_creation_input_token_cost")]
     pub cache_write: f64,
+    /// The model's Context window: LiteLLM's `max_input_tokens`, and only
+    /// that field (`max_tokens` is the output limit).
+    #[serde(default)]
+    pub max_input_tokens: Option<u64>,
 }
 
 impl ModelPrice {
+    /// Whether the entry has any per-token cost: an entry with only a
+    /// Context window has none, so it estimates no cost.
+    fn has_cost(&self) -> bool {
+        self.input != 0.0 || self.output != 0.0 || self.cache_read != 0.0 || self.cache_write != 0.0
+    }
+
     pub fn cost(&self, usage: &Usage) -> f64 {
         usage.input as f64 * self.input
             + usage.output as f64 * self.output
@@ -38,8 +48,9 @@ pub struct PriceTable {
 }
 
 impl PriceTable {
-    /// Parses the LiteLLM JSON. Entries that do not look like a model price
-    /// (e.g. the `sample_spec` documentation entry) are skipped.
+    /// Parses the LiteLLM JSON. An entry is kept when it has a price or a
+    /// Context window; one with neither (e.g. the `sample_spec`
+    /// documentation entry) is skipped.
     pub fn from_litellm_json(json: &str) -> Result<Self, serde_json::Error> {
         let raw: HashMap<String, serde_json::Value> = serde_json::from_str(json)?;
         let prices = raw
@@ -62,8 +73,18 @@ impl PriceTable {
         })
     }
 
+    /// The estimated cost. `None` for an unknown model and for one whose
+    /// entry has a window but no price.
     pub fn cost(&self, model: &str, provider: Option<&str>, usage: &Usage) -> Option<f64> {
-        self.get(model, provider).map(|price| price.cost(usage))
+        self.get(model, provider)
+            .filter(|price| price.has_cost())
+            .map(|price| price.cost(usage))
+    }
+
+    /// The Context window of a model: its `max_input_tokens`, found with
+    /// the same keys as the price.
+    pub fn context_window(&self, model: &str, provider: Option<&str>) -> Option<u64> {
+        self.get(model, provider)?.max_input_tokens
     }
 
     pub fn len(&self) -> usize {
@@ -243,6 +264,64 @@ mod tests {
             resolve_cost(None, Some("fake-model"), Some("acme"), &usage, Some(&table)),
             CostResolution::Estimated(0.001)
         );
+    }
+
+    #[test]
+    fn context_window_is_the_max_input_tokens_not_the_output_limit() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"fake-model": {"input_cost_per_token": 0.000001,
+                               "max_tokens": 64000,
+                               "max_input_tokens": 1000000}}"#,
+        )
+        .unwrap();
+        assert_eq!(table.context_window("fake-model", None), Some(1_000_000));
+    }
+
+    #[test]
+    fn an_entry_without_max_input_tokens_has_no_context_window() {
+        let table = PriceTable::from_litellm_json(TABLE).unwrap();
+        assert_eq!(table.context_window("fake-model", None), None);
+        assert_eq!(table.context_window("unknown", Some("acme")), None);
+    }
+
+    #[test]
+    fn an_entry_with_only_a_window_is_kept_and_has_no_cost() {
+        let table = PriceTable::from_litellm_json(r#"{"free-model": {"max_input_tokens": 32000}}"#)
+            .unwrap();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.context_window("free-model", None), Some(32_000));
+        let usage = Usage {
+            input: 1_000,
+            ..Usage::default()
+        };
+        assert!(table.cost("free-model", None, &usage).is_none());
+        assert_eq!(
+            resolve_cost(None, Some("free-model"), None, &usage, Some(&table)),
+            CostResolution::Unknown
+        );
+    }
+
+    #[test]
+    fn an_entry_with_neither_a_price_nor_a_window_is_dropped() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"empty-model": {"max_tokens": 4096, "mode": "chat"}}"#,
+        )
+        .unwrap();
+        assert!(table.is_empty());
+        assert_eq!(table.context_window("empty-model", None), None);
+    }
+
+    #[test]
+    fn context_window_is_found_via_the_provider_prefixed_key() {
+        let table =
+            PriceTable::from_litellm_json(r#"{"acme/fake-model": {"max_input_tokens": 200000}}"#)
+                .unwrap();
+        assert_eq!(
+            table.context_window("fake-model", Some("acme")),
+            Some(200_000)
+        );
+        assert_eq!(table.context_window("fake-model", None), None);
+        assert_eq!(table.context_window("fake-model", Some("other")), None);
     }
 
     #[test]
