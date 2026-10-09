@@ -159,7 +159,9 @@ templates, is the reference case: `.vibetrace/workflows/feature-spec.yaml`
 (idea to spec issue) and `.vibetrace/workflows/feature-impl.yaml` (spec to PR).
 A third one, `.vibetrace/workflows/improvement.yaml`, runs a lighter loop for
 small changes (a quick grill, a short spec issue, one implementation step,
-review, PR and cleanup).
+review, PR and cleanup). A fourth one, `.vibetrace/workflows/bugfix.yaml`,
+fixes a bug from the report to a PR (a diagnosis with the maintainer, an
+issue, a fix with a mandatory regression test, review, PR and cleanup).
 
 ```yaml
 version: 1                      # required, only 1 is supported
