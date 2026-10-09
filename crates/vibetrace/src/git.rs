@@ -33,6 +33,9 @@ const READ_BUDGET: Duration = Duration::from_secs(5);
 /// The reason a read of the Repository status ran out of its budget.
 const TIMEOUT_REASON: &str = "git timed out after 5 s";
 
+/// How long, once `SIGKILL` was sent, a timed-out read waits for git.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+
 /// The time one directory has left for its reads of the Repository status.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadBudget {
@@ -428,7 +431,10 @@ impl Git {
             Ok(status) => status?,
             Err(RecvTimeoutError::Timeout) => {
                 signal_group(pid, libc::SIGKILL);
-                let _ = exited_rx.recv();
+                // A git stuck in uninterruptible I/O (a stale network
+                // mount) dies only once that I/O returns: answer anyway,
+                // the waiting thread reaps it later.
+                let _ = exited_rx.recv_timeout(KILL_WAIT);
                 bail!(TIMEOUT_REASON);
             }
             Err(RecvTimeoutError::Disconnected) => bail!("git {}: lost", args.join(" ")),
