@@ -13,7 +13,7 @@ import type { Upstream } from "./Upstream";
  */
 export type RepositoryStatus = { 
 /**
- * The last component of the directory's path.
+ * The worktree's name; for the root, the last component of its path.
  */
 name: string, path: string, state: RepositoryState, 
 /**
