@@ -7,6 +7,7 @@
 
 import { useEffect, useState } from 'react'
 import { formatCost, formatDuration, formatTokens } from '../lib/format'
+import { mainAgent } from '../lib/mainAgent'
 import { sessionUsage } from '../lib/sessionUsage'
 import { useSessionDetail } from '../lib/useSessionDetail'
 import { ContextGauge } from './ContextGauge'
@@ -40,7 +41,7 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
   if (detail.isPending) return <p className="mt-2 text-neutral-500">Loading…</p>
   const used = sessionUsage(detail.data.detail.session)
   const until = running ? now.toISOString() : used.endedAt
-  const main = detail.data.detail.session.agents.find((agent) => agent.parent_id === null)
+  const main = mainAgent(detail.data.detail.session)
   return (
     <dl className="mt-2">
       <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
