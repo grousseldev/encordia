@@ -888,6 +888,17 @@ fn signal(pid: u32, sig: libc::c_int) {
     }
 }
 
+/// Sends `sig` to every process of the group `group` (a step's process, a
+/// git read of the Repository status: each started in its own group).
+pub(crate) fn signal_group(group: u32, sig: libc::c_int) {
+    // SAFETY: `killpg` only sends a signal; a failure (no such group) is
+    // the normal outcome when the group's processes just ended, and is
+    // ignored.
+    unsafe {
+        libc::killpg(group as libc::pid_t, sig);
+    }
+}
+
 struct Manager {
     config: TerminalConfig,
     /// Handed to the PTY threads of each Terminal to report back.

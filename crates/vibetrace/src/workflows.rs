@@ -108,7 +108,7 @@ use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
     LaunchError, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch, StepLink,
-    StepResume, Terminals, find_program, new_session_id,
+    StepResume, Terminals, find_program, new_session_id, signal_group,
 };
 use crate::writer::WriterRequest;
 
@@ -3744,15 +3744,6 @@ fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
 
 /// How long, once `SIGKILL` was sent, a process is waited for.
 const KILL_WAIT: Duration = Duration::from_secs(1);
-
-/// Sends `sig` to every process of the group `group`.
-fn signal_group(group: u32, sig: libc::c_int) {
-    // SAFETY: `killpg` only sends a signal; a failure (no such group) is
-    // the normal outcome when the step just ended, and is ignored.
-    unsafe {
-        libc::killpg(group as libc::pid_t, sig);
-    }
-}
 
 /// What a stopped Workflow leaves to end: the processes of its running
 /// steps (already sent `SIGTERM`) and the ids of the Terminals of its
