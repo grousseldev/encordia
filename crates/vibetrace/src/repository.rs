@@ -50,35 +50,51 @@ impl RepositoryStatus {
     }
 }
 
-/// The Repository status of a Project's `root`. Runs `git`: call it off the
-/// async runtime. The reasons it is unavailable, in the order they are
-/// checked: the directory is gone, it holds no git repository (no git
-/// command is run, so a plain directory nested in a repository never shows
-/// the outer one), `git` is not on the `PATH`, it is a bare repository, or
-/// a git command failed (git's message).
+/// The Repository status of a Project's `root`, named after the last
+/// component of its path. Runs `git`: call it off the async runtime. The
+/// reasons it is unavailable, in the order they are checked: the directory
+/// is gone, it holds no git repository (no git command is run, so a plain
+/// directory nested in a repository never shows the outer one), `git` is
+/// not on the `PATH`, it is a bare repository, or a git command failed
+/// (git's message).
 pub fn read_root(git: &Git, root: &Path) -> RepositoryStatus {
     let name = root
         .file_name()
         .map_or_else(|| root.to_string_lossy(), |name| name.to_string_lossy())
         .into_owned();
-    match read_directory(git, root) {
+    read(git, name, root, true)
+}
+
+/// The Repository status of a worktree of a Project, called `name`. Like
+/// [`read_root`], except that it does not look for a repository first: a
+/// worktree's `.git` file was found when it was listed.
+pub fn read_worktree(git: &Git, name: &str, dir: &Path) -> RepositoryStatus {
+    read(git, name.to_string(), dir, false)
+}
+
+fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> RepositoryStatus {
+    match read_directory(git, dir, check_repository) {
         Ok((head, files)) => RepositoryStatus {
             name,
-            path: root.to_string_lossy().into_owned(),
+            path: dir.to_string_lossy().into_owned(),
             state: RepositoryState::Available,
             reason: None,
             head: Some(head),
             files,
         },
-        Err(reason) => RepositoryStatus::unavailable(name, root, reason),
+        Err(reason) => RepositoryStatus::unavailable(name, dir, reason),
     }
 }
 
-fn read_directory(git: &Git, dir: &Path) -> Result<(Head, Vec<UncommittedFile>), String> {
+fn read_directory(
+    git: &Git,
+    dir: &Path,
+    check_repository: bool,
+) -> Result<(Head, Vec<UncommittedFile>), String> {
     if !dir.exists() {
         return Err(format!("directory {} does not exist", dir.display()));
     }
-    if !project::has_repository(dir) {
+    if check_repository && !project::has_repository(dir) {
         return Err("no git repository".to_string());
     }
     if !git.is_available() {
@@ -97,4 +113,26 @@ fn read_directory(git: &Git, dir: &Path) -> Result<(Head, Vec<UncommittedFile>),
         .map_err(|err| format!("{err:#}"))?;
     let report = parse_status(&status);
     Ok((report.head, report.files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worktree_that_is_gone_is_unavailable_with_its_name_and_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let gone = temp.path().join("app-gone");
+
+        let status = read_worktree(&Git::new(std::env::var_os("PATH")), "gone", &gone);
+
+        assert_eq!(status.name, "gone");
+        assert_eq!(status.path, gone.to_string_lossy());
+        assert_eq!(status.state, RepositoryState::Unavailable);
+        assert_eq!(
+            status.reason,
+            Some(format!("directory {} does not exist", gone.display()))
+        );
+        assert!(status.head.is_none() && status.files.is_empty());
+    }
 }

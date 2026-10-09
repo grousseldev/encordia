@@ -685,10 +685,12 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
 
 /// `GET /api/projects/{project_id}/repository`: the Repository status of
 /// the project's directories (ADR 0015), read from git at each request:
-/// `RepositoryStatus[]`, the root only for now. `200` whatever git says (an
-/// unreadable directory is `unavailable` with its reason); `404` for
-/// `none` and an unknown id. A hidden project is served normally. Reads
-/// the Archive and the repository, writes nothing.
+/// `RepositoryStatus[]`, the root, then the worktrees [`project_worktrees`]
+/// finds among the project's sessions (the order of `ProjectDetail.worktrees`),
+/// read one after the other. `200` whatever git says (an unreadable
+/// directory is `unavailable` with its reason); `404` for `none` and an
+/// unknown id. A hidden project is served normally. Reads the Archive and
+/// the repository, writes nothing.
 async fn project_repository(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -697,8 +699,8 @@ async fn project_repository(
     let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
         return not_found();
     };
-    let root = match read_project_outcome(&state, archive::ProjectKey::Id(id)).await {
-        Ok(archive::ProjectReadOutcome::Found { project, .. }) => project.root,
+    let (root, sessions) = match read_project_outcome(&state, archive::ProjectKey::Id(id)).await {
+        Ok(archive::ProjectReadOutcome::Found { project, sessions }) => (project.root, sessions),
         Ok(archive::ProjectReadOutcome::NotFound) => return not_found(),
         Err(response) => return *response,
     };
@@ -706,7 +708,19 @@ async fn project_repository(
         return not_found();
     };
     let git = state.workflows.git().clone();
-    match run_blocking(move || Ok(vec![repository::read_root(&git, &PathBuf::from(root))])).await {
+    let item_worktrees = state.workflows.worktree_root().to_path_buf();
+    let read = move || {
+        let mut directories = vec![repository::read_root(&git, &PathBuf::from(root))];
+        for worktree in project_worktrees(&sessions, &item_worktrees) {
+            directories.push(repository::read_worktree(
+                &git,
+                &worktree.name,
+                &PathBuf::from(worktree.path),
+            ));
+        }
+        Ok(directories)
+    };
+    match run_blocking(read).await {
         Ok(directories) => Json(directories).into_response(),
         Err(response) => *response,
     }
@@ -3933,6 +3947,147 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body[0]["state"], "available");
+    }
+
+    /// Router whose engine finds the real `git` and puts the Item
+    /// worktrees under `worktree_root`.
+    fn router_with_git_and_worktree_root(path: &Path, worktree_root: &Path) -> Router {
+        let state = state_at(path, None);
+        let config = WorkflowConfig {
+            git: crate::git::Git::new(std::env::var_os("PATH")),
+            worktree_root: worktree_root.to_path_buf(),
+            ..WorkflowConfig::unavailable()
+        };
+        let (terminals, workflows) = engine_with_at(path, &state.writer, config);
+        router(AppState {
+            terminals,
+            workflows,
+            ..state
+        })
+    }
+
+    #[tokio::test]
+    async fn the_repository_of_a_project_gives_the_root_then_its_worktrees_by_name_never_an_item_worktree()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let bravo = physical.join("app-bravo");
+        let alpha = physical.join("app-alpha");
+        let item = physical.join("items/1/t1");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "bravo",
+                bravo.to_str().unwrap(),
+            ],
+        );
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "alpha",
+                alpha.to_str().unwrap(),
+            ],
+        );
+        git_in(
+            &repo,
+            &["worktree", "add", "-q", "-b", "t1", item.to_str().unwrap()],
+        );
+        std::fs::write(alpha.join("new.txt"), "new\n").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-bravo", &bravo, Some("bravo"));
+        insert_project_session(&conn, &repo, "s-alpha", &alpha, Some("alpha"));
+        insert_project_session(&conn, &repo, "s-item", &item, Some("t1"));
+        drop(conn);
+        let router = router_with_git_and_worktree_root(&path, &physical.join("items"));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let blocks = body.as_array().unwrap();
+        let summary: Vec<(&str, &str, &str)> = blocks
+            .iter()
+            .map(|block| {
+                (
+                    block["name"].as_str().unwrap(),
+                    block["path"].as_str().unwrap(),
+                    block["state"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("app", repo.to_str().unwrap(), "available"),
+                ("alpha", alpha.to_str().unwrap(), "available"),
+                ("bravo", bravo.to_str().unwrap(), "available"),
+            ]
+        );
+        // Each block reads its own directory.
+        assert_eq!(blocks[1]["head"]["branch"], "alpha");
+        assert_eq!(
+            blocks[1]["files"],
+            serde_json::json!([{"path": "new.txt", "kind": "untracked"}])
+        );
+        assert_eq!(blocks[2]["head"]["branch"], "bravo");
+        assert_eq!(blocks[2]["files"], serde_json::json!([]));
+        assert_eq!(blocks[0]["files"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_root_is_unavailable_while_its_worktrees_still_show() {
+        let (temp, path) = temp_archive();
+        let source = repository_at(&temp, "source");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let bare = physical.join("app.git");
+        git_in(
+            &physical,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                source.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let feature = physical.join("app-feature");
+        git_in(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                feature.to_str().unwrap(),
+            ],
+        );
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &bare, "s-feature", &feature, Some("feature"));
+        drop(conn);
+        let router = router_with_git_and_worktree_root(&path, &physical.join("items"));
+        let id = project_id_of(&router, bare.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let blocks = body.as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["name"], "app.git");
+        assert_eq!(blocks[0]["state"], "unavailable");
+        assert_eq!(blocks[0]["reason"], "not a git working tree");
+        assert_eq!(blocks[1]["name"], "feature");
+        assert_eq!(blocks[1]["state"], "available");
+        assert_eq!(blocks[1]["head"]["branch"], "feature");
     }
 
     #[tokio::test]

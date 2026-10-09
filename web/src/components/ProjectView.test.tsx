@@ -272,6 +272,27 @@ describe('ProjectView, repository (spec #191)', () => {
     expect(markup).toContain('clean')
   })
 
+  it('shows one block per directory in the order given, each with its name and path', () => {
+    const markup = renderRepository([
+      repositoryStatus({ name: 'my-app', path: '/code/my-app' }),
+      repositoryStatus({ name: 'alpha', path: '/code/my-app-alpha' }),
+      repositoryStatus({
+        name: 'bravo',
+        path: '/code/my-app-bravo',
+        state: 'unavailable',
+        reason: 'directory /code/my-app-bravo does not exist',
+        head: null,
+      }),
+    ])
+
+    const positions = ['my-app<', 'alpha<', 'bravo<'].map((name) => markup.indexOf(name))
+    expect(positions.every((position) => position >= 0)).toBe(true)
+    expect(positions).toEqual([...positions].sort((a, b) => a - b))
+    expect(markup).toContain('/code/my-app-alpha')
+    expect(markup).toContain('/code/my-app-bravo')
+    expect(markup).toContain('directory /code/my-app-bravo does not exist')
+  })
+
   it('shows a detached HEAD with its short sha, and an unborn one with "no commit yet"', () => {
     const detached = renderRepository([
       repositoryStatus({ head: { branch: null, sha: 'abcdef0123456789abcdef0123456789abcdef01' } }),
