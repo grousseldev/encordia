@@ -818,10 +818,12 @@ modified again is under both; an untracked directory is one entry; ignored
 files never appear). The counts are as of your last fetch: vibetrace never
 fetches nor writes to your repository (it runs `git --no-optional-locks`, so
 not even an `index.lock` or an index refresh), so fetch in a Terminal when
-you want fresh ones. A directory that cannot be read (no git repository, `git`
-not on the `PATH` of `serve`, a worktree that is gone, a bare repository, a
-git that takes more than 5 s) shows "unavailable" and the reason, and the
-other blocks still show; nothing is ever refused or delayed because of it.
+you want fresh ones. A directory that cannot be read (no git repository, a
+root that no longer exists, `git` not on the `PATH` of `serve`, a bare
+repository, a git that takes more than 5 s) shows "unavailable" and the
+reason, and the other blocks still show; nothing is ever refused or delayed
+because of it. A worktree you deleted is no longer listed, as in "New
+session" and the Run dialog.
 The section is read when the page opens, again when a session of any
 project, or a Terminal or Workflow of this project, changes, when the browser
 window gets the focus back, and when you click "Refresh".
@@ -1293,8 +1295,8 @@ answers `403`, a missing or wrong token `401`):
       "last_commit": { "sha": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", "subject": "Draw the graph" }
     },
     {
-      "name": "omp-app-gone", "path": "/Users/demo/code/omp-app-gone",
-      "state": "unavailable", "reason": "directory /Users/demo/code/omp-app-gone does not exist",
+      "name": "omp-app-review", "path": "/Users/demo/code/omp-app-review",
+      "state": "unavailable", "reason": "git timed out after 5 s",
       "head": null, "upstream": null, "default_branch": null,
       "files": [], "operation": null, "last_commit": null
     }
