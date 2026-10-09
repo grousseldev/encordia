@@ -1,13 +1,13 @@
 // The project page's "Repository" section (milestone 6f, spec #191): one
-// block per directory with its Repository status, as far as HEAD, the
-// upstream, operation in progress, the last commit and the Uncommitted files
-// go: name and path, HEAD (branch, "detached at <sha>" or branch with "no
-// commit yet"), a badge for the git operation underway, the upstream line
+// block per directory (the root, then its worktrees) with its Repository
+// status: name and path, HEAD (branch, "detached at <sha>" or branch with
+// "no commit yet"), a badge for the git operation underway, the summary of
+// the Uncommitted files ("clean" or the counts per kind), the upstream line
 // ("vs origin/feat: +2 −1", "no upstream", "upstream origin/feat is gone"),
-// a summary line ("clean" or the counts per kind), the last commit and the
-// files, collapsed and grouped by kind. An unavailable directory shows its
-// reason, nothing else. The read and Refresh belong to the page around it
-// (`ProjectPage`); `null` is a first read not answered yet.
+// the Default branch line, the last commit and the files, collapsed and
+// grouped by kind. An unavailable directory shows its reason, nothing else.
+// The read and Refresh belong to the page around it (`ProjectPage`); `null`
+// is a first read not answered yet.
 
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'

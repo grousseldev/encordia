@@ -189,7 +189,7 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
 }
 
 /** `GET /api/projects/{project_id}/repository`: the Repository status of
- * the project's root, read from git now (the root only for now). */
+ * the project's root, then of each of its worktrees, read from git now. */
 export async function fetchRepository(projectId: number): Promise<RepositoryStatus[]> {
   const url = `/api/projects/${projectId}/repository`
   const response = await apiFetch(url)

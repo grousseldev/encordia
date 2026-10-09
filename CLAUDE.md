@@ -12,7 +12,9 @@ reads and validates workflow Templates versioned in a repository, and
 (milestones 6a-6e, ADRs 0008-0014) runs their steps (autonomous or
 interactive, repeated per item, retried, resumed) and shows what each one
 changed (a Step diff, read from git): a Workflow is one
-execution of a Template, run inside `serve`. Design
+execution of a Template, run inside `serve`. A project's page also shows
+(milestone 6f, ADR 0015) where the repository stands in each of its
+directories (the Repository status, read from git on demand, never written). Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -46,7 +48,49 @@ milestones and their status: `docs/roadmap.md`.
   `GET /api/events` SSE (`session-change`, `terminal-change`,
   `workflow-change`, `resync`), the
   project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`,
-  `PATCH /api/projects/{id}` (declare/hide, through the writer thread), and
+  `PATCH /api/projects/{id}` (declare/hide, through the writer thread),
+  `GET /api/projects/{id}/repository` (the Repository status of the project's
+  directories, ADR 0015, spec #191: `RepositoryStatus[]`, the project's root
+  then each worktree `project_worktrees` lists, in the order of
+  `ProjectDetail.worktrees`, Item worktrees never; each `{name, path, state:
+  "available" | "unavailable", reason, head: {branch, sha} | null, upstream:
+  {ref, gone, ahead, behind} | null, default_branch: {ref, ahead, behind} |
+  null, files: [{path, kind: "staged" | "modified" | "untracked" |
+  "conflicted"}], operation: "merge" | "rebase" | "cherry-pick" | "revert" |
+  "bisect" | null, last_commit: {sha, subject} | null}`; `404` for an unknown
+  project and for `none`, `200` otherwise even when every directory is
+  `unavailable` (a hidden project included; `500` only when the Archive
+  cannot be read); read from git at each request, in `spawn_blocking`, the
+  directories one after the other, no Archive table, no SSE event, no cache;
+  the route only reads, with the same token, `Origin` and `Host` guard as
+  every `/api` route. Every git command runs `git --no-optional-locks` (no
+  `index.lock`, no index refresh, no ref or object written), never fetches
+  (counts compare `HEAD` with the local remote-tracking refs, as of the last
+  fetch, the compared `ref` named), and a directory has a 5 s budget shared by
+  its commands (git is then killed: `git timed out after 5 s`). The reasons a
+  directory is `unavailable`, in the order they are checked: `directory
+  <path> does not exist`; `no git repository` (root only: no git command is
+  run, so a plain directory nested in a repository never shows the outer
+  one); `git was not found on the PATH`; `not a git working tree` (a bare
+  repository); git's own message (`git <args>: <stderr>`); `git timed out
+  after 5 s`. An unavailable directory has `files: []` and every field but
+  `name`, `path`, `state` and `reason` null. `upstream.gone` is true for an
+  upstream ref that no longer exists (its counts null); an unborn `HEAD` has
+  `head.sha`, `last_commit` and `default_branch` null and an upstream with no
+  counts; a detached `HEAD` has `head.branch` and `upstream` null. The
+  Default branch is `origin/HEAD`, else `origin/main`, else `origin/master`,
+  else null (only the remote `origin`); `ahead`/`behind` count commits of
+  `HEAD` not in the ref / of the ref not in `HEAD`. `operation` is read from
+  the directory's own gitdir (first of `rebase-merge/` or `rebase-apply/`,
+  `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`). `files` is
+  `git status --porcelain=v2 -z --untracked-files=normal` in git's order: a
+  file staged then modified is listed under both kinds, a rename under its new
+  path, an untracked directory as one entry, ignored files never, no cap.
+  Nothing is ever refused, blocked or delayed because of it. The web page
+  reads it on its own query (`projectKeys.repository`), refetched on every
+  `session-change`, on a `terminal-change` or `workflow-change` of the open
+  project, on `resync`/reconnect, on window focus and by the Refresh button,
+  a read in flight being neither cancelled nor doubled), and
   the Terminal routes (launch or resume a session in a server-side PTY):
   `POST/GET /api/terminals`, `GET/DELETE /api/terminals/{id}` and the
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =

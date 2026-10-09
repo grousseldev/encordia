@@ -16,6 +16,9 @@ in a terminal shown in the browser, with its live usage.
 - **Sources**: Claude Code and oh-my-pi, picked with `--source` (`omp` by default).
 - **Projects**: sessions are grouped by the git repository they ran in (worktrees
   count with their main repository), see Serve below.
+- **Repository status**: a project's page shows where the repository stands in
+  its root and each worktree (branch, ahead and behind, uncommitted files),
+  read from git, never written, see Serve below.
 - **Drive sessions**: launch a new session or resume one in the Source's own
   interface, in a terminal of the web UI (macOS and Linux), see Serve below.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
@@ -783,9 +786,9 @@ repository declares that repository), and tick "Show hidden" (`?hidden=1`)
 to list hidden projects. `/projects/:projectId` is a project's page, its
 sessions (marked "worktree x" when they ran in a git worktree) with a
 "Hide project" / "Unhide project" button, a "New session" button and its
-Terminals (see below), its "Templates" section and its "Workflows" section (see below);
+Terminals (see below), its "Repository" section, its "Templates" section and its "Workflows" section (see below);
 `/projects/none` groups the sessions with no working directory, and has
-neither Terminals, Templates nor Workflows. `/sessions` is the flat list of every
+neither Repository, Terminals, Templates nor Workflows. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
@@ -796,6 +799,32 @@ project, and a "Resume" button. A session that ran in one of vibetrace's Termina
 every session list and on its page, next to the Session name if you gave
 one; that mark and name are kept even if the Source deletes the session
 file.
+
+**Repository in the UI.** A project page's "Repository" section, under its
+header and before its Terminals, shows one block per directory: the
+project's root, then each worktree "New session" offers (never the worktrees
+of a Workflow's items). A block gives the directory's name and path, then:
+its HEAD (the branch, "detached at `abc1234`", or the branch with "no commit
+yet"); a badge when a merge, rebase, cherry-pick, revert or bisect is under
+way; a summary of the Uncommitted files ("clean", or `2 staged · 3 modified
+· 1 untracked · 1 conflicted`, the kinds with none left out); how far the
+branch is from its upstream ("vs `origin/feat`: +2 −1", "no upstream", or
+"upstream `origin/feat` is gone") and from the Default branch (`origin/HEAD`,
+else `origin/main`, else `origin/master`: "vs `origin/main`: +5 −3", or "no
+default branch known"; one line when the upstream is the Default branch); the
+last commit (short sha and subject); and the list of the files, collapsed,
+grouped as staged, modified, untracked and conflicted (a file staged then
+modified again is under both; an untracked directory is one entry; ignored
+files never appear). The counts are as of your last fetch: vibetrace never
+fetches nor writes to your repository (it runs `git --no-optional-locks`, so
+not even an `index.lock` or an index refresh), so fetch in a Terminal when
+you want fresh ones. A directory that cannot be read (no git repository, `git`
+not on the `PATH` of `serve`, a worktree that is gone, a bare repository, a
+git that takes more than 5 s) shows "unavailable" and the reason, and the
+other blocks still show; nothing is ever refused or delayed because of it.
+The section is read when the page opens, again when a session of any
+project, or a Terminal or Workflow of this project, changes, when the browser
+window gets the focus back, and when you click "Refresh".
 
 **Templates in the UI.** A project page's "Templates" section lists the
 templates found in the project's root (the main repository, even when
@@ -1245,6 +1274,48 @@ answers `403`, a missing or wrong token `401`):
   hides or unhides a project, nothing else changes and its sessions stay in
   the Archive and in `/api/sessions`. `200` with the project row; `404` for
   an unknown id; `400` for `none`, which cannot be hidden.
+- `GET /api/projects/{project_id}/repository`: the Repository status of the
+  project's directories, read from git at each request (`404` for an unknown
+  id and for `none`; `200` otherwise, even when no directory can be read, a
+  hidden project included). One element per directory, the project's root
+  first, then its worktrees in the order of `worktrees` above:
+
+  ```json
+  [
+    {
+      "name": "omp-app", "path": "/Users/demo/code/omp-app",
+      "state": "available", "reason": null,
+      "head": { "branch": "feat/graph", "sha": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d" },
+      "upstream": { "ref": "origin/feat/graph", "gone": false, "ahead": 2, "behind": 1 },
+      "default_branch": { "ref": "origin/main", "ahead": 5, "behind": 3 },
+      "files": [{ "path": "src/graph.rs", "kind": "modified" }],
+      "operation": null,
+      "last_commit": { "sha": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", "subject": "Draw the graph" }
+    },
+    {
+      "name": "omp-app-gone", "path": "/Users/demo/code/omp-app-gone",
+      "state": "unavailable", "reason": "directory /Users/demo/code/omp-app-gone does not exist",
+      "head": null, "upstream": null, "default_branch": null,
+      "files": [], "operation": null, "last_commit": null
+    }
+  ]
+  ```
+
+  `kind` is `staged`, `modified`, `untracked` or `conflicted`, `operation`
+  `merge`, `rebase`, `cherry-pick`, `revert` or `bisect`. `ahead` is the
+  number of commits of `HEAD` the ref does not have, `behind` the number of
+  commits of the ref `HEAD` does not have, both against the local
+  remote-tracking ref as of the last fetch (nothing is fetched). `upstream` is
+  `null` for a detached `HEAD` and for a branch that tracks nothing, its
+  counts are `null` and `gone` is `true` when the upstream ref no longer
+  exists, and `default_branch` is `null` when the repository knows none
+  (only the remote `origin` is considered). An unborn `HEAD` has a `branch`
+  and no `sha`, no `last_commit` and no `default_branch`. The reasons an
+  unavailable directory gives, in the order they are checked: `directory
+  <path> does not exist`, `no git repository` (the root only), `git was not
+  found on the PATH`, `not a git working tree` (a bare repository), git's own
+  message, `git timed out after 5 s`. Directories are read one after the
+  other, each within 5 s.
 - `GET /api/projects/{project_id}/templates`: the templates of the
   project's repository, in name order (`404` for an unknown id and for
   `none`, which has no repository). They are read from `.vibetrace/workflows/`
@@ -1651,13 +1722,15 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows, in five features, all in this version: 6a autonomous
+6. Running workflows and the repository, in six features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
    step and resume of a stopped workflow; 6d items in parallel, each in its
    own git worktree that vibetrace merges, and actions addressed to an item;
-   6e the diff of each step and item, read from git, in a Diff tab.
+   6e the diff of each step and item, read from git, in a Diff tab; 6f the
+   repository status of a project's directories on its page, read from git
+   and never written.
 
 Later: the cost of each step, re-run a subagent with an edited prompt,
 control a running agent.
