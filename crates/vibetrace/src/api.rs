@@ -3021,10 +3021,11 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
     }
 
-    /// Made-up prices covering only two of the fixtures' models, the same
-    /// table the Archive's own `list_sessions` test uses: enough to
-    /// exercise all three cost kinds (recorded from omp, estimated for one
-    /// claude-code model, unknown for every other model).
+    /// Made-up prices covering only two of the fixtures' models, the
+    /// Archive's own `list_sessions` test prices plus one Context window:
+    /// enough to exercise all three cost kinds (recorded from omp,
+    /// estimated for one claude-code model, unknown for every other model)
+    /// and a window known for the sonnet model only.
     fn test_prices() -> PriceTable {
         PriceTable::from_litellm_json(
             r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003,

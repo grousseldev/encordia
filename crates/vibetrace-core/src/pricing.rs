@@ -1,8 +1,8 @@
-//! API-equivalent cost, computed from the LiteLLM price table
-//! (`model_prices_and_context_window.json`, community maintained).
+//! API-equivalent cost and model Context windows, from the LiteLLM price
+//! table (`model_prices_and_context_window.json`, community maintained).
 //!
-//! No price is hard-coded here: prices change, so they always come from a
-//! table loaded at runtime.
+//! No price or window is hard-coded here: they change, so they always
+//! come from a table loaded at runtime.
 
 use std::collections::HashMap;
 
