@@ -541,6 +541,12 @@ impl Workflows {
         &self.worktree_root
     }
 
+    /// The `git` of the engine (the `PATH` `serve` was started with), for
+    /// the Repository status (ADR 0015).
+    pub fn git(&self) -> &Git {
+        &self.git
+    }
+
     /// The `git diff` text between the Diff base `base` and the working tree
     /// `dir` as it is now: what a live Step diff shows. Runs `git`: call it
     /// off the async runtime and off the manager thread. It only reads the

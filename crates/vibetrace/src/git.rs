@@ -208,6 +208,36 @@ impl Git {
         self.diff(dir, base, &end)
     }
 
+    /// [`Git::is_work_tree`] for the Repository status (ADR 0015): like
+    /// every read of it, run with `--no-optional-locks`.
+    pub fn read_is_work_tree(&self, dir: &Path) -> Result<bool> {
+        let output = self.run_read(dir, &["rev-parse", "--is-inside-work-tree"])?;
+        Ok(output.trim() == "true")
+    }
+
+    /// The output of `git status --porcelain=v2 --branch -z
+    /// --untracked-files=normal` in `dir`, for
+    /// `vibetrace_core::repository::parse_status`.
+    pub fn read_status(&self, dir: &Path) -> Result<String> {
+        let args = [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+        ];
+        self.run_read(dir, &args)
+    }
+
+    /// [`Git::run`] for a read of the Repository status: `git
+    /// --no-optional-locks`, so that git takes no `index.lock` and does not
+    /// refresh the index, and the repository gets no write (ADR 0015).
+    fn run_read(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        let mut full = vec!["--no-optional-locks"];
+        full.extend_from_slice(args);
+        self.run(dir, &full)
+    }
+
     fn program(&self) -> Option<PathBuf> {
         find_program("git", self.path.clone())
     }
@@ -454,5 +484,30 @@ mod tests {
         assert!(plain.contains("diff --git a/README b/README"), "{plain}");
         assert!(plain.contains("héllo wörld.txt"), "{plain}");
         assert!(!plain.contains('\u{1b}'), "{plain}");
+    }
+
+    #[test]
+    fn reading_the_status_leaves_a_stale_index_byte_identical_and_takes_no_lock() {
+        let repo = repo();
+        // A tracked file whose stat data differs from the index's: a plain
+        // `git status` refreshes the index and rewrites it.
+        let readme = std::fs::File::options()
+            .write(true)
+            .open(repo.path().join("README"))
+            .unwrap();
+        readme
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        drop(readme);
+        let index = repo.path().join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+
+        let git = real_git();
+        assert!(git.read_is_work_tree(repo.path()).unwrap());
+        let status = git.read_status(repo.path()).unwrap();
+
+        assert!(status.starts_with("# branch.oid "), "{status:?}");
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        assert!(!repo.path().join(".git/index.lock").exists());
     }
 }

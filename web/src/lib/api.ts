@@ -7,6 +7,7 @@
 import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
+import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { StepDiff } from '../bindings/StepDiff'
@@ -35,6 +36,11 @@ export const projectKeys = {
   list: () => ['projects'] as const,
   /** `projectId` is the route segment: a numeric id or `none`. */
   detail: (projectId: string) => ['projects', projectId] as const,
+  /** A project's Repository status (ADR 0015), under its own root so the
+   * detail key's prefix never reaches it: git runs only when the page asks
+   * for it. `projectId` is the numeric project id (`none` has no
+   * repository). */
+  repository: (projectId: number) => ['project-repository', projectId] as const,
 }
 
 /** Template queries (milestone 5, spec #87), under their own root so no
@@ -180,6 +186,17 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return (await response.json()) as TemplateRow[]
+}
+
+/** `GET /api/projects/{project_id}/repository`: the Repository status of
+ * the project's root, read from git now (the root only for now). */
+export async function fetchRepository(projectId: number): Promise<RepositoryStatus[]> {
+  const url = `/api/projects/${projectId}/repository`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as RepositoryStatus[]
 }
 
 export type TemplateDetailResult = { found: true; detail: TemplateDetail } | { found: false }

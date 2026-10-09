@@ -72,6 +72,18 @@ _Avoid_: spawned session, managed session, resumed session (a resumed session ru
 The label the user gives a launched session in vibetrace when launching or resuming it.
 _Avoid_: title (that is the one a Source generates for its sessions)
 
+**Repository status**:
+Where the repository stands in one directory of a project (its root or a worktree): the branch or detached HEAD, ahead and behind its upstream and the Default branch, the Uncommitted files, and the git operation in progress. Read from git on demand, never archived.
+_Avoid_: git status (that is the command), state, health, sync status
+
+**Default branch**:
+The remote's default branch as the repository knows it locally, as of its last fetch: `origin/HEAD`, else `origin/main`, else `origin/master`.
+_Avoid_: main (that is a name), trunk, base branch (it would be confused with Diff base)
+
+**Uncommitted file**:
+A file no commit has recorded yet, whether staged, modified, untracked or conflicted.
+_Avoid_: dirty file, change, pending change
+
 ### Workflows
 
 **Template**:

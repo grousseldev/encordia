@@ -2,17 +2,26 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
+import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
-import { projectRow, sessionRow, templateRow, terminalRow, workflowRow } from '../test-data'
-import { ProjectNotFound, ProjectView } from './ProjectView'
+import {
+  projectRow,
+  repositoryStatus,
+  sessionRow,
+  templateRow,
+  terminalRow,
+  workflowRow,
+} from '../test-data'
+import { ProjectNotFound, ProjectView, type RepositoryState } from './ProjectView'
 
 function render(
   detail: Omit<ProjectDetail, 'worktrees'>,
   terminals: TerminalRow[] = [],
   templates: TemplateRow[] | null = [],
   workflows: WorkflowRow[] | null = [],
+  repository: Partial<RepositoryState> = {},
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -34,6 +43,13 @@ function render(
           onClose: () => {},
         }}
         onCloseTerminal={() => {}}
+        repository={{
+          statuses: null,
+          error: null,
+          refreshing: false,
+          onRefresh: () => {},
+          ...repository,
+        }}
         closingTerminal={false}
       />
     </MemoryRouter>,
@@ -196,5 +212,127 @@ describe('ProjectNotFound', () => {
 
     expect(markup).toContain('Project not found')
     expect(markup).toContain('href="/"')
+  })
+})
+
+describe('ProjectView, repository (spec #191)', () => {
+  const renderRepository = (statuses: RepositoryStatus[] | null, rest: Partial<RepositoryState> = {}) =>
+    render({ project: projectRow({ id: 4 }), sessions: [] }, [], [], [], { statuses, ...rest })
+
+  it('puts a Repository section under the header, before the Terminals', () => {
+    const markup = renderRepository([repositoryStatus()])
+
+    expect(markup).toContain('>Repository<')
+    expect(markup.indexOf('>Repository<')).toBeLessThan(markup.indexOf('>Terminals<'))
+  })
+
+  it('has no Repository section for "No project"', () => {
+    const markup = render(
+      {
+        project: projectRow({ id: null, root: null, session_count: 1 }),
+        sessions: [sessionRow({ cwd: null, project: null })],
+      },
+      [],
+      [],
+      [],
+      { statuses: [repositoryStatus()] },
+    )
+
+    expect(markup).not.toContain('Repository')
+  })
+
+  it('says the repository is being read until the first answer', () => {
+    const markup = renderRepository(null)
+
+    expect(markup).toContain('Reading repository…')
+  })
+
+  it('shows a route error in the section, with a Refresh button that can be clicked again', () => {
+    const markup = renderRepository(null, { error: 'Could not read the repository.' })
+
+    expect(markup).toContain('Could not read the repository.')
+    expect(markup).not.toContain('Reading repository…')
+    expect(markup).not.toMatch(/<button[^>]* disabled=""[^>]*>Refresh</)
+  })
+
+  it('disables Refresh while a read is in flight', () => {
+    const markup = renderRepository([repositoryStatus()], { refreshing: true })
+
+    expect(markup).toMatch(/<button[^>]* disabled=""[^>]*>Refresh</)
+  })
+
+  it('shows the directory name, its path and its branch, "clean" when nothing is uncommitted', () => {
+    const markup = renderRepository([
+      repositoryStatus({ name: 'my-app', path: '/Users/demo/code/my-app' }),
+    ])
+
+    expect(markup).toContain('my-app')
+    expect(markup).toContain('/Users/demo/code/my-app')
+    expect(markup).toContain('main')
+    expect(markup).toContain('clean')
+  })
+
+  it('shows a detached HEAD with its short sha, and an unborn one with "no commit yet"', () => {
+    const detached = renderRepository([
+      repositoryStatus({ head: { branch: null, sha: 'abcdef0123456789abcdef0123456789abcdef01' } }),
+    ])
+    const unborn = renderRepository([
+      repositoryStatus({ head: { branch: 'trunk', sha: null } }),
+    ])
+
+    expect(detached).toContain('detached at')
+    expect(detached).toContain('abcdef0<')
+    expect(detached).not.toContain('abcdef01<')
+    expect(unborn).toContain('trunk')
+    expect(unborn).toContain('no commit yet')
+  })
+
+  it('counts the uncommitted files per kind, omitting the kinds with none', () => {
+    const markup = renderRepository([
+      repositoryStatus({
+        files: [
+          { path: 'a.rs', kind: 'staged' },
+          { path: 'b.rs', kind: 'modified' },
+          { path: 'a.rs', kind: 'modified' },
+          { path: 'c.txt', kind: 'untracked' },
+        ],
+      }),
+    ])
+
+    expect(markup).toContain('1 staged · 2 modified · 1 untracked')
+    expect(markup).not.toContain('conflicted')
+    expect(markup).not.toContain('clean')
+  })
+
+  it('lists the files collapsed by default, grouped staged, modified, untracked, conflicted', () => {
+    const markup = renderRepository([
+      repositoryStatus({
+        files: [
+          { path: 'clash.txt', kind: 'conflicted' },
+          { path: 'new.txt', kind: 'untracked' },
+          { path: 'edited.rs', kind: 'modified' },
+          { path: 'added.rs', kind: 'staged' },
+        ],
+      }),
+    ])
+
+    expect(markup).toContain('<details')
+    expect(markup).not.toMatch(/<details[^>]* open/)
+    const order = ['added.rs', 'edited.rs', 'new.txt', 'clash.txt'].map((path) => markup.indexOf(path))
+    expect(order.every((position) => position > 0)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('shows an unavailable directory with its reason and nothing else', () => {
+    const markup = renderRepository([
+      repositoryStatus({ name: 'plain', path: '/Users/demo/plain', state: 'unavailable', reason: 'no git repository', head: null }),
+    ])
+
+    expect(markup).toContain('plain')
+    expect(markup).toContain('/Users/demo/plain')
+    expect(markup).toContain('unavailable')
+    expect(markup).toContain('no git repository')
+    expect(markup).not.toContain('clean')
+    expect(markup).not.toContain('<details')
   })
 })

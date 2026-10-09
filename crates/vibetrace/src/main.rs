@@ -7,6 +7,7 @@ mod git;
 mod prices;
 mod project;
 mod render;
+mod repository;
 mod security;
 mod template;
 mod terminal;

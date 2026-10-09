@@ -4,6 +4,7 @@
 
 import type { FileDiff } from './bindings/FileDiff'
 import type { ProjectRow } from './bindings/ProjectRow'
+import type { RepositoryStatus } from './bindings/RepositoryStatus'
 import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
 import type { Step } from './bindings/Step'
@@ -263,6 +264,19 @@ export function stepDiff(overrides: Partial<StepDiff> = {}, files: FileDiff[] = 
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     overlaps: [],
+    ...overrides,
+  }
+}
+
+/** A clean, available directory on a branch, overridden field by field. */
+export function repositoryStatus(overrides: Partial<RepositoryStatus> = {}): RepositoryStatus {
+  return {
+    name: 'my-app',
+    path: '/Users/demo/code/my-app',
+    state: 'available',
+    reason: null,
+    head: { branch: 'main', sha: '0123456789abcdef0123456789abcdef01234567' },
+    files: [],
     ...overrides,
   }
 }
