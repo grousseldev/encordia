@@ -82,10 +82,11 @@ impl PriceTable {
     }
 
     /// The Context window of a model: the `max_input_tokens` of its first
-    /// entry that has one, looked up with the same keys as the price.
+    /// entry that has one, looked up with the same keys as the price. A
+    /// window of 0 is no window.
     pub fn context_window(&self, model: &str, provider: Option<&str>) -> Option<u64> {
         self.entries(model, provider)
-            .find_map(|price| price.max_input_tokens)
+            .find_map(|price| price.max_input_tokens.filter(|window| *window > 0))
     }
 
     pub fn len(&self) -> usize {
@@ -323,6 +324,20 @@ mod tests {
         );
         assert_eq!(table.context_window("fake-model", None), None);
         assert_eq!(table.context_window("fake-model", Some("other")), None);
+    }
+
+    #[test]
+    fn a_window_of_zero_is_no_context_window() {
+        let table = PriceTable::from_litellm_json(
+            r#"{"fake-model": {"input_cost_per_token": 0.000001, "max_input_tokens": 0},
+                "acme/fake-model": {"max_input_tokens": 200000}}"#,
+        )
+        .unwrap();
+        assert_eq!(table.context_window("fake-model", None), None);
+        assert_eq!(
+            table.context_window("fake-model", Some("acme")),
+            Some(200_000)
+        );
     }
 
     #[test]
