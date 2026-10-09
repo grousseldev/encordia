@@ -91,34 +91,17 @@ pub fn read_worktree(git: &Git, name: &str, dir: &Path) -> RepositoryStatus {
 }
 
 fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> RepositoryStatus {
-    match read_directory(git, dir, check_repository) {
-        Ok(directory) => RepositoryStatus {
-            name,
-            path: dir.to_string_lossy().into_owned(),
-            state: RepositoryState::Available,
-            reason: None,
-            head: Some(directory.head),
-            upstream: directory.upstream,
-            default_branch: directory.default_branch,
-            files: directory.files,
-            operation: directory.operation,
-            last_commit: directory.last_commit,
-        },
-        Err(reason) => RepositoryStatus::unavailable(name, dir, reason),
-    }
+    read_directory(git, &name, dir, check_repository)
+        .unwrap_or_else(|reason| RepositoryStatus::unavailable(name, dir, reason))
 }
 
-/// What git says about an available directory.
-struct Directory {
-    head: Head,
-    upstream: Option<Upstream>,
-    default_branch: Option<DefaultBranch>,
-    files: Vec<UncommittedFile>,
-    operation: Option<GitOperation>,
-    last_commit: Option<LastCommit>,
-}
-
-fn read_directory(git: &Git, dir: &Path, check_repository: bool) -> Result<Directory, String> {
+/// The status of an available directory, or the reason it is unavailable.
+fn read_directory(
+    git: &Git,
+    name: &str,
+    dir: &Path,
+    check_repository: bool,
+) -> Result<RepositoryStatus, String> {
     if !dir.exists() {
         return Err(format!("directory {} does not exist", dir.display()));
     }
@@ -158,8 +141,12 @@ fn read_directory(git: &Git, dir: &Path, check_repository: bool) -> Result<Direc
     } else {
         None
     };
-    Ok(Directory {
-        head: report.head,
+    Ok(RepositoryStatus {
+        name: name.to_string(),
+        path: dir.to_string_lossy().into_owned(),
+        state: RepositoryState::Available,
+        reason: None,
+        head: Some(report.head),
         upstream: report.upstream,
         default_branch,
         files: report.files,
