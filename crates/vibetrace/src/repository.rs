@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use anyhow::{Result, bail};
+
 use serde::Serialize;
 use vibetrace_core::repository::{
     DefaultBranch, GitOperation, Head, LastCommit, UncommittedFile, Upstream, parse_status,
@@ -92,54 +94,42 @@ pub fn read_worktree(git: &Git, name: &str, dir: &Path) -> RepositoryStatus {
 
 fn read(git: &Git, name: String, dir: &Path, check_repository: bool) -> RepositoryStatus {
     read_directory(git, &name, dir, check_repository)
-        .unwrap_or_else(|reason| RepositoryStatus::unavailable(name, dir, reason))
+        .unwrap_or_else(|reason| RepositoryStatus::unavailable(name, dir, format!("{reason:#}")))
 }
 
-/// The status of an available directory, or the reason it is unavailable.
+/// The status of an available directory; the error is the reason it is
+/// unavailable.
 fn read_directory(
     git: &Git,
     name: &str,
     dir: &Path,
     check_repository: bool,
-) -> Result<RepositoryStatus, String> {
+) -> Result<RepositoryStatus> {
     if !dir.exists() {
-        return Err(format!("directory {} does not exist", dir.display()));
+        bail!("directory {} does not exist", dir.display());
     }
     if check_repository && !project::has_repository(dir) {
-        return Err("no git repository".to_string());
+        bail!("no git repository");
     }
     if !git.is_available() {
-        return Err("git was not found on the PATH".to_string());
+        bail!("git was not found on the PATH");
     }
     // One budget for every git command of the directory.
     let budget = git.read_budget();
-    let is_work_tree = git
-        .read_is_work_tree(dir, &budget)
-        .map_err(|err| format!("{err:#}"))?;
-    if !is_work_tree {
-        return Err("not a git working tree".to_string());
+    if !git.read_is_work_tree(dir, &budget)? {
+        bail!("not a git working tree");
     }
-    let status = git
-        .read_status(dir, &budget)
-        .map_err(|err| format!("{err:#}"))?;
-    let report = parse_status(&status);
-    let operation = git
-        .read_operation(dir, &budget)
-        .map_err(|err| format!("{err:#}"))?;
-    let last_commit = if report.head.sha.is_some() {
-        Some(
-            git.read_last_commit(dir, &budget)
-                .map_err(|err| format!("{err:#}"))?,
+    let report = parse_status(&git.read_status(dir, &budget)?);
+    let operation = git.read_operation(dir, &budget)?;
+    // An unborn `HEAD` has no commit to log nor to compare with the Default
+    // branch.
+    let (last_commit, default_branch) = if report.head.sha.is_some() {
+        (
+            Some(git.read_last_commit(dir, &budget)?),
+            git.read_default_branch(dir, &budget)?,
         )
     } else {
-        None
-    };
-    // An unborn `HEAD` has no commit to compare with the Default branch.
-    let default_branch = if report.head.sha.is_some() {
-        git.read_default_branch(dir, &budget)
-            .map_err(|err| format!("{err:#}"))?
-    } else {
-        None
+        (None, None)
     };
     Ok(RepositoryStatus {
         name: name.to_string(),
