@@ -30,6 +30,7 @@ function sessionDetail(
     deliverable: null,
     ...extra,
     agent_costs: {},
+    agent_context_windows: {},
     total_cost: { kind: 'recorded', usd: 0 },
   }
 }
