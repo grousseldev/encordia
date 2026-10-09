@@ -42,24 +42,22 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
   const until = running ? now.toISOString() : used.endedAt
   const main = detail.data.detail.session.agents.find((agent) => agent.parent_id === null)
   return (
-    <>
-      <dl className="mt-2">
-        <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
-        <Field label="Elapsed" value={formatDuration(used.startedAt, until)} />
-        <Field label="Input tokens" value={formatTokens(used.usage.input)} />
-        <Field label="Output tokens" value={formatTokens(used.usage.output)} />
-        <Field label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
-        <Field label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
-        <Field label="LLM calls" value={`${used.llmCalls}`} />
-        <Field label="Agents" value={`${used.agents}`} />
-      </dl>
+    <dl className="mt-2">
+      <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
+      <Field label="Elapsed" value={formatDuration(used.startedAt, until)} />
+      <Field label="Input tokens" value={formatTokens(used.usage.input)} />
+      <Field label="Output tokens" value={formatTokens(used.usage.output)} />
+      <Field label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
+      <Field label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
+      <Field label="LLM calls" value={`${used.llmCalls}`} />
+      <Field label="Agents" value={`${used.agents}`} />
       {main?.context && (
         <ContextGauge
           context={main.context}
           contextWindow={detail.data.detail.agent_context_windows[main.id]}
         />
       )}
-    </>
+    </dl>
   )
 }
 

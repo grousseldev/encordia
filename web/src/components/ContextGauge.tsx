@@ -26,28 +26,25 @@ export interface ContextGaugeProps {
   contextWindow: number | undefined
 }
 
+/** One `<dl>` group (a `dt`, then one `dd` for the text and one for the
+ * bar), to be placed inside the caller's `<dl>`. */
 export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
   const gauge = contextGauge(context.tokens, contextWindow)
   return (
-    <div className="border-b border-neutral-100 py-1">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-neutral-500">Context window</span>
-        {gauge === null || contextWindow === undefined ? (
-          <span>{formatTokens(context.tokens)}</span>
-        ) : (
-          <span>
-            <span className={TEXT[gauge.level]}>{gauge.percent}%</span>{' '}
-            {formatTokens(context.tokens)}/{formatTokens(contextWindow)}
-          </span>
-        )}
-      </div>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-neutral-100 py-1">
+      <dt className="text-neutral-500">Context window</dt>
+      {gauge === null || contextWindow === undefined ? (
+        <dd>{formatTokens(context.tokens)}</dd>
+      ) : (
+        <dd>
+          <span className={TEXT[gauge.level]}>{gauge.percent}%</span>{' '}
+          {formatTokens(context.tokens)}/{formatTokens(contextWindow)}
+        </dd>
+      )}
       {gauge !== null && (
-        <div className="mt-1 h-1 overflow-hidden rounded bg-neutral-200">
-          <div
-            className={`h-full ${BAR[gauge.level]}`}
-            style={{ width: `${gauge.fill}%` }}
-          />
-        </div>
+        <dd className="mt-1 h-1 basis-full overflow-hidden rounded bg-neutral-200">
+          <div className={`h-full ${BAR[gauge.level]}`} style={{ width: `${gauge.fill}%` }} />
+        </dd>
       )}
     </div>
   )
