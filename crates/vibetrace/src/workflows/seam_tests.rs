@@ -10920,6 +10920,9 @@ async fn reopen_terminal_and_resume_answer_422_naming_an_interactive_items_workt
         let worktree = setup.worktrees.join(id.to_string()).join("t1");
         std::fs::remove_dir_all(&worktree).unwrap();
         let gone = format!("directory {} does not exist", worktree.display());
+        // `t2` starts with `t1`: its session and Terminal settle too, or the
+        // snapshot below could change for a reason the refusal has nothing to do with.
+        setup.waiting_on_item(id, "t2").await;
         let before = setup.detail(id).await;
 
         let (status, body) = setup.reopen_item(id, "implement", "t1").await;
