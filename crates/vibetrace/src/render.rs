@@ -175,10 +175,20 @@ mod tests {
 
     use vibetrace_core::SourceAdapter;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::model::Session;
     use vibetrace_core::omp::OmpAdapter;
     use vibetrace_core::pricing::PriceTable;
 
     use super::tree;
+
+    /// The synthetic Claude Code session: a sonnet main agent (Context size
+    /// 19308) and two haiku subagents (4100 and 800).
+    fn claude_code_fixture() -> Session {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        );
+        ClaudeCodeAdapter.load_session(&path).unwrap()
+    }
 
     #[test]
     fn renders_the_omp_fixture_tree() {
@@ -192,20 +202,14 @@ mod tests {
 
     #[test]
     fn renders_the_claude_code_fixture_tree() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
-        );
-        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let session = claude_code_fixture();
 
         insta::assert_snapshot!(tree(&session, None));
     }
 
     #[test]
     fn an_agent_line_shows_its_context_size_only_when_it_has_one() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
-        );
-        let mut session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let mut session = claude_code_fixture();
         session.agents[1].context = None;
 
         let text = tree(&session, None);
@@ -218,10 +222,7 @@ mod tests {
 
     #[test]
     fn an_agent_line_shows_its_context_size_against_the_models_window() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
-        );
-        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let session = claude_code_fixture();
         // The window follows the model of the agent's last call; the
         // haiku subagents are not in this table.
         let prices = PriceTable::from_litellm_json(
@@ -251,10 +252,7 @@ mod tests {
 
     #[test]
     fn the_context_percentage_is_never_capped() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
-        );
-        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let session = claude_code_fixture();
         let prices = PriceTable::from_litellm_json(
             r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 10000}}"#,
         )
