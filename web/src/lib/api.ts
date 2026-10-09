@@ -193,12 +193,15 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
 }
 
 /** `GET /api/projects/{project_id}/repository`: the Repository status of
- * the project's root, then of each of its worktrees, read from git now. */
+ * the project's root, then of each of its worktrees, read from git now.
+ * A route error carries the server's message, which the section shows. */
 export async function fetchRepository(projectId: number): Promise<RepositoryStatus[]> {
   const url = `/api/projects/${projectId}/repository`
   const response = await apiFetch(url)
   if (!response.ok) {
-    throw new Error(`GET ${url} failed: ${response.status}`)
+    const message = (await response.text()).trim()
+    const detail = message === '' ? '' : ` (${message})`
+    throw new Error(`GET ${url} failed: ${response.status}${detail}`)
   }
   return (await response.json()) as RepositoryStatus[]
 }
