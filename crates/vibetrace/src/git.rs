@@ -3,9 +3,13 @@
 //! captured. A non-zero exit is an error carrying git's stderr.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 
@@ -20,18 +24,59 @@ pub enum Merge {
     Conflict(Vec<String>),
 }
 
+/// What a directory's reads of the Repository status may take, all its git
+/// commands together (ADR 0015).
+const READ_BUDGET: Duration = Duration::from_secs(5);
+
+/// The reason a read of the Repository status ran out of its budget.
+const TIMEOUT_REASON: &str = "git timed out after 5 s";
+
+/// The time one directory has left for its reads of the Repository status.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadBudget {
+    deadline: Instant,
+}
+
+impl ReadBudget {
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+}
+
 /// The `git` found on `path`, looked up at each call, so installing it
 /// while `serve` runs is enough.
 #[derive(Debug, Clone)]
 pub struct Git {
     path: Option<OsString>,
+    read_budget: Duration,
 }
 
 impl Git {
     /// A `git` searched in the directories of `path` (the value of `PATH`;
     /// `serve` gives its own, a test a restricted one).
     pub fn new(path: Option<OsString>) -> Git {
-        Git { path }
+        Git {
+            path,
+            read_budget: READ_BUDGET,
+        }
+    }
+
+    /// This `git` with a shorter budget per directory for its reads of the
+    /// Repository status, so that a test need not wait 5 s.
+    #[cfg(test)]
+    pub fn with_read_budget(self, read_budget: Duration) -> Git {
+        Git {
+            read_budget,
+            ..self
+        }
+    }
+
+    /// The budget of one directory's reads of the Repository status,
+    /// starting now: give it to each read of that directory.
+    pub fn read_budget(&self) -> ReadBudget {
+        ReadBudget {
+            deadline: Instant::now() + self.read_budget,
+        }
     }
 
     /// Whether a `git` is on the `PATH`.
@@ -210,15 +255,15 @@ impl Git {
 
     /// [`Git::is_work_tree`] for the Repository status (ADR 0015): like
     /// every read of it, run with `--no-optional-locks`.
-    pub fn read_is_work_tree(&self, dir: &Path) -> Result<bool> {
-        let output = self.run_read(dir, &["rev-parse", "--is-inside-work-tree"])?;
+    pub fn read_is_work_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<bool> {
+        let output = self.run_read(dir, &["rev-parse", "--is-inside-work-tree"], budget)?;
         Ok(output.trim() == "true")
     }
 
     /// The output of `git status --porcelain=v2 --branch -z
     /// --untracked-files=normal` in `dir`, for
     /// `vibetrace_core::repository::parse_status`.
-    pub fn read_status(&self, dir: &Path) -> Result<String> {
+    pub fn read_status(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
         let args = [
             "status",
             "--porcelain=v2",
@@ -226,16 +271,59 @@ impl Git {
             "-z",
             "--untracked-files=normal",
         ];
-        self.run_read(dir, &args)
+        self.run_read(dir, &args, budget)
     }
 
-    /// [`Git::run`] for a read of the Repository status: `git
-    /// --no-optional-locks`, so that git takes no `index.lock` and does not
-    /// refresh the index, and the repository gets no write (ADR 0015).
-    fn run_read(&self, dir: &Path, args: &[&str]) -> Result<String> {
-        let mut full = vec!["--no-optional-locks"];
-        full.extend_from_slice(args);
-        self.run(dir, &full)
+    /// A read of the Repository status: `git --no-optional-locks <args>`,
+    /// so that git takes no `index.lock` and does not refresh the index,
+    /// and the repository gets no write (ADR 0015). Unlike [`Git::run`] it
+    /// stops when `budget` runs out: git and what it started are killed
+    /// (their whole process group) and the error is `git timed out after
+    /// 5 s`.
+    fn run_read(&self, dir: &Path, args: &[&str], budget: &ReadBudget) -> Result<String> {
+        let program = self
+            .program()
+            .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
+        if budget.remaining().is_zero() {
+            bail!(TIMEOUT_REASON);
+        }
+        let mut child = Command::new(program)
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let pid = child.id();
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let (exited_tx, exited_rx) = channel();
+        std::thread::spawn(move || {
+            let _ = exited_tx.send(child.wait());
+        });
+        let status = match exited_rx.recv_timeout(budget.remaining()) {
+            Ok(status) => status?,
+            Err(RecvTimeoutError::Timeout) => {
+                // SAFETY: `killpg` only sends a signal; a failure (no such
+                // group) is the normal outcome when git just exited.
+                unsafe {
+                    libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+                }
+                let _ = exited_rx.recv();
+                bail!(TIMEOUT_REASON);
+            }
+            Err(RecvTimeoutError::Disconnected) => bail!("git {}: lost", args.join(" ")),
+        };
+        if !status.success() {
+            bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&stderr.join().unwrap_or_default()).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned())
     }
 
     fn program(&self) -> Option<PathBuf> {
@@ -307,6 +395,18 @@ impl Drop for TemporaryIndex {
 fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("{} is not valid UTF-8", path.display()))
+}
+
+/// Reads `pipe` to its end on its own thread, so that git never blocks on
+/// a full pipe while it is waited for.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
 }
 
 #[cfg(test)]
@@ -503,11 +603,77 @@ mod tests {
         let before = std::fs::read(&index).unwrap();
 
         let git = real_git();
-        assert!(git.read_is_work_tree(repo.path()).unwrap());
-        let status = git.read_status(repo.path()).unwrap();
+        let budget = git.read_budget();
+        assert!(git.read_is_work_tree(repo.path(), &budget).unwrap());
+        let status = git.read_status(repo.path(), &budget).unwrap();
 
         assert!(status.starts_with("# branch.oid "), "{status:?}");
         assert_eq!(std::fs::read(&index).unwrap(), before);
         assert!(!repo.path().join(".git/index.lock").exists());
+    }
+
+    /// A directory holding an executable `git` that is this shell script.
+    fn fake_git(script: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let program = dir.path().join("git");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    fn process_is_gone(pid_file: &Path) -> bool {
+        let pid: libc::pid_t = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for _ in 0..100 {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_git_that_outlives_the_budget_is_killed_with_everything_it_started() {
+        let bin = fake_git("echo $$ > shell.pid\nsleep 30 &\necho $! > sleep.pid\nwait");
+        let dir = tempfile::TempDir::new().unwrap();
+        let git = Git::new(Some(bin.path().as_os_str().to_owned()))
+            .with_read_budget(std::time::Duration::from_millis(1500));
+
+        let started = std::time::Instant::now();
+        let err = git
+            .read_is_work_tree(dir.path(), &git.read_budget())
+            .unwrap_err();
+
+        assert_eq!(err.to_string(), "git timed out after 5 s");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(process_is_gone(&dir.path().join("shell.pid")));
+        assert!(process_is_gone(&dir.path().join("sleep.pid")));
+    }
+
+    #[test]
+    fn the_budget_of_a_directory_is_shared_by_its_commands() {
+        // Each command takes 1 s, within the 2.5 s budget alone.
+        let bin = fake_git("sleep 1\necho true");
+        let dir = tempfile::TempDir::new().unwrap();
+        let git = Git::new(Some(bin.path().as_os_str().to_owned()))
+            .with_read_budget(std::time::Duration::from_millis(2500));
+        let budget = git.read_budget();
+
+        assert!(git.read_is_work_tree(dir.path(), &budget).unwrap());
+        assert!(git.read_is_work_tree(dir.path(), &budget).unwrap());
+        let err = git.read_is_work_tree(dir.path(), &budget).unwrap_err();
+
+        assert_eq!(err.to_string(), "git timed out after 5 s");
+        // A new directory gets a new budget.
+        assert!(
+            git.read_is_work_tree(dir.path(), &git.read_budget())
+                .unwrap()
+        );
     }
 }

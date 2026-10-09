@@ -3075,9 +3075,14 @@ mod tests {
 
     /// [`state_at`] whose engine finds the real `git` on the `PATH`.
     fn state_with_git_at(path: &Path) -> AppState {
+        state_with_the_git_at(path, crate::git::Git::new(std::env::var_os("PATH")))
+    }
+
+    /// [`state_at`] whose engine runs `git`.
+    fn state_with_the_git_at(path: &Path, git: crate::git::Git) -> AppState {
         let state = state_at(path, None);
         let config = WorkflowConfig {
-            git: crate::git::Git::new(std::env::var_os("PATH")),
+            git,
             ..WorkflowConfig::unavailable()
         };
         let (terminals, workflows) = engine_with_at(path, &state.writer, config);
@@ -3928,6 +3933,34 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body[0]["state"], "available");
+    }
+
+    #[tokio::test]
+    async fn a_directory_whose_git_hangs_is_unavailable_with_the_timeout() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let hanging = bin.join("git");
+        std::fs::write(&hanging, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(
+            &hanging,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()))
+            .with_read_budget(std::time::Duration::from_millis(300));
+        let router = router(state_with_the_git_at(&path, git));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        assert_root_unavailable(&router, id, &repo, "git timed out after 5 s").await;
     }
 
     #[tokio::test]
