@@ -29,18 +29,20 @@ function WorkflowList({ workflows }: { workflows: WorkflowRow[] | null }) {
     )
   }
   return (
-    <ul className="mt-2 flex flex-col text-sm">
+    <ul className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-x-4 text-sm">
       {workflows.map((workflow) => (
         <li
           key={workflow.id}
-          className="flex items-baseline gap-4 border-b border-neutral-100 py-2"
+          className="col-span-full grid grid-cols-subgrid items-baseline border-b border-neutral-100 py-2"
         >
-          <Link to={workflowPath(workflow.id)} className="min-w-0 flex-1 font-medium underline">
+          <Link to={workflowPath(workflow.id)} className="font-medium underline">
             {workflow.name}
           </Link>
-          <span className="shrink-0 text-neutral-600">{workflow.template_name}</span>
+          <span className="whitespace-nowrap text-neutral-600">{workflow.template_name}</span>
           <StatusBadge status={workflow.status} />
-          <span className="shrink-0 text-neutral-500">{formatTimestamp(workflow.started_at)}</span>
+          <span className="whitespace-nowrap text-neutral-500">
+            {formatTimestamp(workflow.started_at)}
+          </span>
         </li>
       ))}
     </ul>
