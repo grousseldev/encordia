@@ -273,7 +273,7 @@ impl Response {
     /// Its Context size, unless it is a `<synthetic>` message (made up
     /// locally) or has no prompt tokens (ADR 0016).
     fn context_size(&self) -> Option<ContextSize> {
-        let tokens = self.usage.input + self.usage.cache_read + self.usage.cache_write;
+        let tokens = self.usage.prompt_tokens();
         if tokens == 0 || self.model.as_deref() == Some("<synthetic>") {
             return None;
         }
