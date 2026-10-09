@@ -104,6 +104,7 @@ export function SessionGraphView({
         <DetailPanel
           session={data.detail.session}
           agentCosts={data.detail.agent_costs}
+          agentContextWindows={data.detail.agent_context_windows}
           totalCost={data.detail.total_cost}
           sourceName={source}
           selectedAgent={selectedAgent}

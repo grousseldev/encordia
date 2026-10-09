@@ -15,12 +15,14 @@ import {
   formatTokens,
 } from '../lib/format'
 import { sessionTimeRange } from '../lib/sessionUsage'
+import { ContextGauge } from './ContextGauge'
 import { ResizablePanel } from './ResizablePanel'
 import { Timeline, type TimelineQueryState } from './Timeline'
 
 export interface DetailPanelProps {
   session: Session
   agentCosts: SessionDetail['agent_costs']
+  agentContextWindows: SessionDetail['agent_context_windows']
   totalCost: Cost
   sourceName: string
   selectedAgent: Agent | null
@@ -31,6 +33,7 @@ export interface DetailPanelProps {
 export function DetailPanel({
   session,
   agentCosts,
+  agentContextWindows,
   totalCost,
   sourceName,
   selectedAgent,
@@ -48,6 +51,7 @@ export function DetailPanel({
         <AgentDetail
           session={session}
           agentCosts={agentCosts}
+          agentContextWindows={agentContextWindows}
           agent={selectedAgent}
           timeline={timeline}
           onSelectAgent={onSelectAgent}
@@ -62,12 +66,14 @@ export function DetailPanel({
 function AgentDetail({
   session,
   agentCosts,
+  agentContextWindows,
   agent,
   timeline,
   onSelectAgent,
 }: {
   session: Session
   agentCosts: SessionDetail['agent_costs']
+  agentContextWindows: SessionDetail['agent_context_windows']
   agent: Agent
   timeline: TimelineQueryState
   onSelectAgent: (agentId: string | null) => void
@@ -103,6 +109,9 @@ function AgentDetail({
         <Field label="Cache write tokens" value={formatTokens(agent.usage.cache_write)} />
         <Field label="LLM calls" value={`${agent.llm_calls}`} />
         <Field label="Cost" value={formatCost(agentCosts[agent.id])} />
+        {agent.context && (
+          <ContextGauge context={agent.context} window={agentContextWindows[agent.id]} />
+        )}
       </div>
 
       <div>

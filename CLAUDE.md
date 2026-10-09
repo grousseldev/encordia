@@ -14,7 +14,10 @@ interactive, repeated per item, retried, resumed) and shows what each one
 changed (a Step diff, read from git): a Workflow is one
 execution of a Template, run inside `serve`. A project's page also shows
 (milestone 6f, ADR 0015) where the repository stands in each of its
-directories (the Repository status, read from git on demand, never written). Design
+directories (the Repository status, read from git on demand, never written).
+Each agent also shows (milestone 6 bis, ADR 0016) its Context size, the prompt
+of its last LLM call, against its model's Context window from the Price
+table, as a "Context window" gauge and in `inspect`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -28,7 +31,10 @@ milestones and their status: `docs/roadmap.md`.
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
 - `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
-  (default source is `omp`; use `--source claude-code` for Claude Code sessions)
+  (default source is `omp`; use `--source claude-code` for Claude Code sessions;
+  each agent line ends with `ctx <size>/<window> <pct>%` before the cost,
+  `ctx <size>` when the Price table has no window for the model of its last
+  call, nothing for an agent with no Context size; `--json` carries `context`)
 - `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`inspect` downloads and caches it automatically
@@ -184,7 +190,19 @@ milestones and their status: `docs/roadmap.md`.
   session detail also carries `deliverable` (`string | null`): the marked
   deliverable of the session's main agent, computed by the server with the
   engine's own rule (`vibetrace_core::execution::deliverable`), `null`
-  unless the session belongs to a Workflow and has a Marked reply. An
+  unless the session belongs to a Workflow and has a Marked reply. The
+  session detail also carries `agent_context_windows` (agent id → Context
+  window, a number of tokens; milestone 6 bis, spec #206, ADR 0016), next to
+  `agent_costs`: the Price table's `max_input_tokens` for the model and
+  provider of the agent's last LLM call (`context.model`, `context.provider`),
+  resolved at each read and never stored (no Archive change); the key is
+  absent when the agent has no Context size, when no Price table is loaded or
+  when it does not know the model. Each agent carries its `context`
+  (`{tokens, model, provider} | null`): the Context size, `input + cache read
+  + cache write` of its last LLM call whose size is not zero, in session file
+  order (never summed; `null` without such a call). The web UI shows the
+  "Context window" gauge for the main agent in the Usage sections and for the
+  selected agent in its detail panel. An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
