@@ -16,6 +16,14 @@ _Avoid_: provider (that is the model vendor), harness, tool
 One request to a model and its response. Every LLM call a session made counts, including those later hidden from the agent's context (abandoned branch, compacted history).
 _Avoid_: turn, message, API response
 
+**Context size**:
+The tokens an LLM call sends to the model as its prompt (input, cache read and cache write). For an agent, the Context size of its last LLM call whose size is not zero. It is never summed across calls or agents.
+_Avoid_: context usage, context length, tokens used, fill
+
+**Context window**:
+The maximum number of input tokens a model accepts, according to the Price table (`max_input_tokens`). It may be larger than the window a Source configures for a session. The UI label "Context window" shows the Context size against it.
+_Avoid_: context limit, max tokens, context length
+
 **Recorded cost**:
 The cost of an LLM call as written in the session file by the source itself, when the source computes it.
 _Avoid_: real cost, actual cost
@@ -25,7 +33,7 @@ The API-equivalent cost vibetrace computes from token usage and the LiteLLM pric
 _Avoid_: computed cost, API cost
 
 **Price table**:
-The LiteLLM table of per-token model prices, downloaded and kept locally by vibetrace; the only input of the estimated cost.
+The LiteLLM table of per-token model prices and context windows, downloaded and kept locally by vibetrace; the only input of the estimated cost and of a model's Context window.
 _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
 
 ### Sessions and storage

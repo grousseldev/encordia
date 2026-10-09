@@ -97,6 +97,9 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
         let _ = write!(line, " ({errors} failed)");
     }
     let _ = write!(line, " · {duration} · {}", usage(&agent.usage));
+    if let Some(context) = &agent.context {
+        let _ = write!(line, " · ctx {}", compact(context.tokens));
+    }
     match resolve_cost(
         agent.recorded_cost,
         agent.model.as_deref(),
@@ -183,5 +186,21 @@ mod tests {
         let session = ClaudeCodeAdapter.load_session(&path).unwrap();
 
         insta::assert_snapshot!(tree(&session, None));
+    }
+
+    #[test]
+    fn an_agent_line_shows_its_context_size_only_when_it_has_one() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        );
+        let mut session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        session.agents[1].context = None;
+
+        let text = tree(&session, None);
+        let lines: Vec<&str> = text.lines().collect();
+
+        assert!(lines[1].contains(" · ctx 19.3k"), "{}", lines[1]);
+        assert!(!lines[2].contains("ctx"), "{}", lines[2]);
+        assert!(lines[3].contains(" · ctx 800"), "{}", lines[3]);
     }
 }

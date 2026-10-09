@@ -22,6 +22,10 @@ agents:
       cache_read: 53300
       cache_write: 4300
     recorded_cost: ~
+    context:
+      tokens: 19308
+      model: claude-sonnet-4-5-20250929
+      provider: anthropic
     tool_calls:
       - id: toolu_task1
         name: Task
@@ -79,6 +83,10 @@ agents:
       cache_read: 4800
       cache_write: 0
     recorded_cost: ~
+    context:
+      tokens: 4100
+      model: claude-haiku-4-5-20251001
+      provider: anthropic
     tool_calls:
       - id: toolu_grep1
         name: Grep
@@ -144,6 +152,10 @@ agents:
       cache_read: 0
       cache_write: 0
     recorded_cost: ~
+    context:
+      tokens: 800
+      model: claude-haiku-4-5-20251001
+      provider: anthropic
     tool_calls: []
     timeline:
       - kind: prompt

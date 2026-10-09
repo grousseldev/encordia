@@ -6,7 +6,7 @@ use std::io::BufRead;
 use serde_json::Value;
 
 use super::raw::{RawBlock, RawContent, RawEntry, RawLine};
-use crate::model::{Agent, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use crate::model::{Agent, ContextSize, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
 use crate::tool_result::tool_result_text;
 
 /// Result of reading one transcript file.
@@ -78,16 +78,19 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         usage: Usage::default(),
         // Claude Code never writes a cost in its transcript.
         recorded_cost: None,
+        context: None,
         tool_calls: Vec::new(),
         timeline: Vec::new(),
     };
     let mut spawns = Spawns::default();
 
     // One API response can be split over several lines, each repeating the
-    // usage. We keep one usage per response id, taking the max of each
-    // counter to also be safe if an early line carries partial counts.
-    let mut usage_by_message: HashMap<String, Usage> = HashMap::new();
-    let mut anonymous_usage = Usage::default();
+    // usage. We keep one entry per response id, taking the max of each
+    // counter to also be safe if an early line carries partial counts. A
+    // line with no id is a response of its own. Responses stay in the order
+    // they first appear: the last usable one gives the Context size.
+    let mut responses: Vec<Response> = Vec::new();
+    let mut response_index: HashMap<String, usize> = HashMap::new();
     // tool call id → its index in `agent.tool_calls`, to attach results.
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     // tool call id → its index in `agent.timeline`, same matching rule as
@@ -117,15 +120,19 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 agent.model = message.model.clone().filter(|m| m != "<synthetic>");
             }
             let usage: Usage = message.usage.map(Usage::from).unwrap_or_default();
-            match &message.id {
-                Some(message_id) => {
-                    let kept = usage_by_message.entry(message_id.clone()).or_default();
-                    *kept = max_usage(*kept, usage);
-                }
-                None => {
-                    anonymous_usage += usage;
-                    agent.llm_calls += 1;
-                }
+            let index = match &message.id {
+                Some(message_id) => *response_index
+                    .entry(message_id.clone())
+                    .or_insert(responses.len()),
+                None => responses.len(),
+            };
+            if index == responses.len() {
+                responses.push(Response::default());
+            }
+            let response = &mut responses[index];
+            response.usage = max_usage(response.usage, usage);
+            if message.model.is_some() {
+                response.model = message.model.clone();
             }
         }
 
@@ -220,11 +227,11 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         }
     }
 
-    agent.llm_calls += usage_by_message.len() as u32;
-    agent.usage = anonymous_usage;
-    for usage in usage_by_message.into_values() {
-        agent.usage += usage;
+    agent.llm_calls = responses.len() as u32;
+    for response in &responses {
+        agent.usage += response.usage;
     }
+    agent.context = responses.iter().rev().find_map(Response::context_size);
     (agent, spawns)
 }
 
@@ -252,6 +259,30 @@ fn max_usage(a: Usage, b: Usage) -> Usage {
         output: a.output.max(b.output),
         cache_read: a.cache_read.max(b.cache_read),
         cache_write: a.cache_write.max(b.cache_write),
+    }
+}
+
+/// One distinct API response of an agent.
+#[derive(Debug, Default)]
+struct Response {
+    usage: Usage,
+    model: Option<String>,
+}
+
+impl Response {
+    /// Its Context size, unless it is a `<synthetic>` message (made up
+    /// locally) or has no prompt tokens (ADR 0016).
+    fn context_size(&self) -> Option<ContextSize> {
+        let tokens = self.usage.input + self.usage.cache_read + self.usage.cache_write;
+        if tokens == 0 || self.model.as_deref() == Some("<synthetic>") {
+            return None;
+        }
+        Some(ContextSize {
+            tokens,
+            model: self.model.clone(),
+            // Claude Code only ever talks to Anthropic.
+            provider: Some("anthropic".to_string()),
+        })
     }
 }
 

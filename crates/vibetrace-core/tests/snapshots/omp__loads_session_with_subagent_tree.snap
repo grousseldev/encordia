@@ -22,6 +22,7 @@ agents:
       cache_read: 25500
       cache_write: 300
     recorded_cost: 0.0012720000000000001
+    context: ~
     tool_calls:
       - id: toolu_read1
         name: read
@@ -101,6 +102,7 @@ agents:
       cache_read: 2400
       cache_write: 0
     recorded_cost: 0.0002032
+    context: ~
     tool_calls:
       - id: toolu_task2
         name: task
@@ -140,6 +142,7 @@ agents:
       cache_read: 1600
       cache_write: 0
     recorded_cost: 0.000013700000000000001
+    context: ~
     tool_calls:
       - id: toolu_read2
         name: read
@@ -177,6 +180,7 @@ agents:
       cache_read: 0
       cache_write: 0
     recorded_cost: ~
+    context: ~
     tool_calls:
       - id: toolu_bash2
         name: bash

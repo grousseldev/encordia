@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::model::{Session, TimelineEntry, ToolResult};
+use vibetrace_core::model::{ContextSize, Session, TimelineEntry, ToolResult};
 use vibetrace_core::source::{SessionFile, relative_path_str};
 
 fn fixtures_root() -> PathBuf {
@@ -379,6 +379,124 @@ fn a_reshaped_result_content_or_text_block_keeps_the_rest_of_the_line() {
             }),
         ]
     );
+}
+
+/// One assistant line: `id` is optional, the counters are `(input,
+/// cache_read, cache_write, output)`.
+fn assistant_line(id: Option<&str>, model: &str, counters: (u64, u64, u64, u64)) -> String {
+    let (input, cache_read, cache_write, output) = counters;
+    let id = id.map_or(String::new(), |id| format!("\"id\":\"{id}\","));
+    format!(
+        "{{\"type\":\"assistant\",\"sessionId\":\"s\",\"message\":{{\"role\":\"assistant\",{id}\"model\":\"{model}\",\"content\":[],\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":{cache_read},\"cache_creation_input_tokens\":{cache_write},\"output_tokens\":{output}}}}}}}\n"
+    )
+}
+
+fn context_of_main_agent(name: &str, lines: &str) -> Option<ContextSize> {
+    load_synthetic_session(name, lines).agents[0]
+        .context
+        .clone()
+}
+
+fn context(tokens: u64, model: &str) -> Option<ContextSize> {
+    Some(ContextSize {
+        tokens,
+        model: Some(model.to_string()),
+        provider: Some("anthropic".to_string()),
+    })
+}
+
+#[test]
+fn the_context_size_is_input_plus_cache_read_plus_cache_write_of_the_last_call_not_a_sum() {
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (100, 50, 10, 999)),
+        assistant_line(Some("m2"), "claude-a", (7, 300, 5, 999)),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-last", &lines),
+        context(312, "claude-a")
+    );
+}
+
+#[test]
+fn a_last_call_of_size_zero_or_synthetic_is_skipped_and_the_call_before_counts() {
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (100, 50, 10, 1)),
+        assistant_line(Some("m2"), "claude-a", (0, 0, 0, 40)),
+        assistant_line(Some("m3"), "<synthetic>", (9000, 0, 0, 0)),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-skipped", &lines),
+        context(160, "claude-a")
+    );
+}
+
+#[test]
+fn a_response_split_over_several_lines_keeps_the_max_of_each_counter() {
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (1, 1, 1, 1)),
+        assistant_line(Some("m2"), "claude-a", (3, 100, 0, 1)),
+        assistant_line(Some("m2"), "claude-a", (10, 90, 4, 5)),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-split", &lines),
+        context(114, "claude-a")
+    );
+}
+
+#[test]
+fn a_call_without_a_message_id_counts() {
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (100, 0, 0, 1)),
+        assistant_line(None, "claude-a", (5, 6, 7, 1)),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-no-id", &lines),
+        context(18, "claude-a")
+    );
+}
+
+#[test]
+fn a_model_switch_gives_the_last_calls_model() {
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (100, 0, 0, 1)),
+        assistant_line(Some("m2"), "claude-b", (40, 0, 0, 1)),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-switch", &lines),
+        context(40, "claude-b")
+    );
+}
+
+#[test]
+fn a_compaction_after_the_last_call_changes_nothing() {
+    let compaction = "{\"type\":\"user\",\"sessionId\":\"s\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"summary of the work\"}}\n";
+    let lines = [
+        assistant_line(Some("m1"), "claude-a", (100, 0, 0, 1)),
+        compaction.to_string(),
+    ]
+    .concat();
+
+    assert_eq!(
+        context_of_main_agent("context-compaction", &lines),
+        context(100, "claude-a")
+    );
+}
+
+#[test]
+fn an_agent_with_no_llm_call_has_no_context_size() {
+    let lines = "{\"type\":\"user\",\"sessionId\":\"s\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+
+    assert_eq!(context_of_main_agent("context-none", lines), None);
 }
 
 /// Every file under `dir`, at any depth (subagents live one level deeper
