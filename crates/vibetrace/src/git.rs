@@ -6,14 +6,14 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 
-use vibetrace_core::repository::{GitOperation, LastCommit};
+use vibetrace_core::repository::{DefaultBranch, GitOperation, LastCommit, parse_counts};
 
 use crate::terminal::find_program;
 
@@ -314,6 +314,58 @@ impl Git {
         })
     }
 
+    /// How far `HEAD` is from the Default branch: `origin/HEAD` when it
+    /// names a ref that exists, else `origin/main`, else `origin/master`,
+    /// else none (only the remote `origin` is considered). Counts come from
+    /// the local remote-tracking ref, as of the last fetch: nothing is
+    /// fetched. Call it with a `HEAD` that has a commit.
+    pub fn read_default_branch(
+        &self,
+        dir: &Path,
+        budget: &ReadBudget,
+    ) -> Result<Option<DefaultBranch>> {
+        let Some(full) = self.default_branch_ref(dir, budget)? else {
+            return Ok(None);
+        };
+        let range = format!("HEAD...{full}");
+        let output = self.run_read(
+            dir,
+            &["rev-list", "--left-right", "--count", &range],
+            budget,
+        )?;
+        let (ahead, behind) = parse_counts(&output).ok_or_else(|| {
+            anyhow!("git rev-list --left-right --count {range}: unexpected output")
+        })?;
+        let reference = full.strip_prefix("refs/remotes/").unwrap_or(&full);
+        Ok(Some(DefaultBranch {
+            reference: reference.to_string(),
+            ahead,
+            behind,
+        }))
+    }
+
+    /// The full name of the Default branch's ref, when there is one.
+    fn default_branch_ref(&self, dir: &Path, budget: &ReadBudget) -> Result<Option<String>> {
+        let head = ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"];
+        if let Some(target) = self.probe_read(dir, &head, budget)? {
+            let target = target.trim_end_matches('\n');
+            if target.starts_with("refs/remotes/origin/") && self.ref_exists(dir, target, budget)? {
+                return Ok(Some(target.to_string()));
+            }
+        }
+        for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+            if self.ref_exists(dir, candidate, budget)? {
+                return Ok(Some(candidate.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn ref_exists(&self, dir: &Path, full_ref: &str, budget: &ReadBudget) -> Result<bool> {
+        let args = ["rev-parse", "--verify", "--quiet", full_ref];
+        Ok(self.probe_read(dir, &args, budget)?.is_some())
+    }
+
     /// A read of the Repository status: `git --no-optional-locks <args>`,
     /// so that git takes no `index.lock` and does not refresh the index,
     /// and the repository gets no write (ADR 0015). Unlike [`Git::run`] it
@@ -321,6 +373,35 @@ impl Git {
     /// (their whole process group) and the error is `git timed out after
     /// 5 s`.
     fn run_read(&self, dir: &Path, args: &[&str], budget: &ReadBudget) -> Result<String> {
+        let (status, stdout, stderr) = self.spawn_read(dir, args, budget)?;
+        if !status.success() {
+            bail!("git {}: {}", args.join(" "), stderr.trim());
+        }
+        Ok(stdout)
+    }
+
+    /// [`Git::run_read`] for a question git answers with an exit status `1`
+    /// when the answer is no (`symbolic-ref --quiet`, `rev-parse --verify
+    /// --quiet`): `None` for that status, an error for any other failure.
+    fn probe_read(&self, dir: &Path, args: &[&str], budget: &ReadBudget) -> Result<Option<String>> {
+        let (status, stdout, stderr) = self.spawn_read(dir, args, budget)?;
+        if status.success() {
+            Ok(Some(stdout))
+        } else if status.code() == Some(1) {
+            Ok(None)
+        } else {
+            bail!("git {}: {}", args.join(" "), stderr.trim());
+        }
+    }
+
+    /// Runs `git --no-optional-locks <args>` until it exits or `budget`
+    /// runs out: its exit status, stdout and stderr.
+    fn spawn_read(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        budget: &ReadBudget,
+    ) -> Result<(ExitStatus, String, String)> {
         let program = self
             .program()
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
@@ -356,14 +437,11 @@ impl Git {
             }
             Err(RecvTimeoutError::Disconnected) => bail!("git {}: lost", args.join(" ")),
         };
-        if !status.success() {
-            bail!(
-                "git {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&stderr.join().unwrap_or_default()).trim()
-            );
-        }
-        Ok(String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned())
+        Ok((
+            status,
+            String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned(),
+            String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned(),
+        ))
     }
 
     fn program(&self) -> Option<PathBuf> {
@@ -833,6 +911,104 @@ mod tests {
             &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")],
         );
         assert_eq!(upstream(), expected(true, None, None));
+    }
+
+    #[test]
+    fn the_default_branch_is_origin_head_then_origin_main_then_origin_master_then_none() {
+        use vibetrace_core::repository::DefaultBranch;
+        let origin = tempfile::TempDir::new().unwrap();
+        git(origin.path(), &["init", "--quiet", "--bare"]);
+        let repo = repo();
+        git(repo.path(), &["branch", "-M", "trunk"]);
+        let url = origin.path().to_str().unwrap();
+        git(repo.path(), &["remote", "add", "origin", url]);
+        git(repo.path(), &["push", "--quiet", "origin", "trunk:main"]);
+        // A second clone pushes two commits this repository fetches.
+        let other = tempfile::TempDir::new().unwrap();
+        git(other.path(), &["clone", "--quiet", url, "."]);
+        git(other.path(), &["config", "user.name", "Other"]);
+        git(other.path(), &["config", "user.email", "other@example.com"]);
+        git(other.path(), &["config", "commit.gpgsign", "false"]);
+        commit_file(other.path(), "theirs-1", "x\n");
+        commit_file(other.path(), "theirs-2", "x\n");
+        git(other.path(), &["push", "--quiet", "origin", "HEAD:main"]);
+        commit_file(repo.path(), "mine", "x\n");
+        git(repo.path(), &["fetch", "--quiet"]);
+        let runner = real_git();
+        let default_branch = || {
+            runner
+                .read_default_branch(repo.path(), &runner.read_budget())
+                .unwrap()
+        };
+        let expected = |reference: &str| {
+            Some(DefaultBranch {
+                reference: reference.to_string(),
+                ahead: 1,
+                behind: 2,
+            })
+        };
+
+        // `origin/HEAD` names the Default branch, whatever its name.
+        git(repo.path(), &["remote", "set-head", "origin", "main"]);
+        assert_eq!(default_branch(), expected("origin/main"));
+
+        // Without `origin/HEAD`, `origin/main`.
+        git(
+            repo.path(),
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        assert_eq!(default_branch(), expected("origin/main"));
+
+        // Then `origin/master`.
+        git(
+            repo.path(),
+            &[
+                "update-ref",
+                "refs/remotes/origin/master",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(
+            repo.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+        assert_eq!(default_branch(), expected("origin/master"));
+
+        // An `origin/HEAD` whose target is gone names no Default branch: the
+        // fallbacks apply.
+        git(
+            repo.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/develop",
+            ],
+        );
+        assert_eq!(default_branch(), expected("origin/master"));
+
+        // Then none.
+        git(
+            repo.path(),
+            &["update-ref", "-d", "refs/remotes/origin/master"],
+        );
+        assert_eq!(default_branch(), None);
+    }
+
+    #[test]
+    fn a_remote_not_named_origin_gives_no_default_branch() {
+        let repo = repo();
+        let head = git(repo.path(), &["rev-parse", "HEAD"]);
+        git(
+            repo.path(),
+            &["update-ref", "refs/remotes/upstream/main", head.trim()],
+        );
+        let runner = real_git();
+
+        let default_branch = runner
+            .read_default_branch(repo.path(), &runner.read_budget())
+            .unwrap();
+
+        assert_eq!(default_branch, None);
     }
 
     /// A directory holding an executable `git` that is this shell script.

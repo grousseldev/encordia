@@ -84,6 +84,7 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
         )}
       </p>
       <Upstream status={status} />
+      <DefaultBranchLine status={status} />
       {status.last_commit !== null && (
         <p className="mt-1 text-neutral-600">
           <span className="text-neutral-500">Last commit</span>{' '}
@@ -135,6 +136,24 @@ function Upstream({ status }: { status: RepositoryStatus }) {
   return (
     <p className="mt-1 text-neutral-600">
       vs {name}: {`+${upstream.ahead} −${upstream.behind}`}
+    </p>
+  )
+}
+
+/** The Default branch line, as of the last fetch like the upstream's. Left
+ * out for an unborn HEAD (nothing to compare) and when the upstream is the
+ * Default branch: its line already says it. */
+function DefaultBranchLine({ status }: { status: RepositoryStatus }) {
+  const { head, default_branch: defaultBranch, upstream } = status
+  if (head === null || head.sha === null) return null
+  if (defaultBranch === null) {
+    return <p className="mt-1 text-neutral-500">no default branch known</p>
+  }
+  if (upstream !== null && upstream.ref === defaultBranch.ref) return null
+  return (
+    <p className="mt-1 text-neutral-600">
+      vs <code className="font-mono">{defaultBranch.ref}</code>:{' '}
+      {`+${defaultBranch.ahead} −${defaultBranch.behind}`}
     </p>
   )
 }
