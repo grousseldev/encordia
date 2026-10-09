@@ -520,3 +520,112 @@ fn an_abandoned_branch_entry_is_still_present() {
         ]
     );
 }
+
+/// One assistant line of a synthetic session, with its model, provider and
+/// prompt-side counters (output fixed at 7: it never counts in a Context
+/// size).
+fn assistant_line(id: &str, model: &str, provider: &str, input: u64, cache: (u64, u64)) -> String {
+    format!(
+        "{{\"type\":\"message\",\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{{\"role\":\"assistant\",\"model\":\"{model}\",\"provider\":\"{provider}\",\"content\":[],\"usage\":{{\"input\":{input},\"output\":7,\"cacheRead\":{},\"cacheWrite\":{}}}}}}}\n",
+        cache.0, cache.1
+    )
+}
+
+const SESSION_HEADER: &str =
+    "{\"type\":\"session\",\"version\":3,\"id\":\"main-agent\",\"cwd\":\"/tmp\"}\n";
+
+#[test]
+fn the_context_size_is_the_last_calls_input_and_cache_tokens() {
+    let lines = format!(
+        "{SESSION_HEADER}{}{}",
+        assistant_line("a1", "m", "p", 100, (10, 1)),
+        assistant_line("a2", "m", "p", 200, (20, 2)),
+    );
+    let session = load_synthetic_session("context-last-call", &lines);
+
+    let context = session.agents[0].context.as_ref().unwrap();
+    assert_eq!(context.tokens, 222);
+}
+
+#[test]
+fn a_last_call_of_size_zero_is_skipped_and_the_call_before_it_counts() {
+    let lines = format!(
+        "{SESSION_HEADER}{}{}",
+        assistant_line("a1", "good-model", "good-provider", 100, (10, 1)),
+        assistant_line("a2", "bad-model", "bad-provider", 0, (0, 0)),
+    );
+    let session = load_synthetic_session("context-zero-call", &lines);
+
+    let context = session.agents[0].context.as_ref().unwrap();
+    assert_eq!(context.tokens, 111);
+    assert_eq!(context.model.as_deref(), Some("good-model"));
+    assert_eq!(context.provider.as_deref(), Some("good-provider"));
+}
+
+#[test]
+fn a_model_switch_gives_the_last_calls_model_and_provider() {
+    let lines = format!(
+        "{SESSION_HEADER}{}{}",
+        assistant_line("a1", "first-model", "first-provider", 100, (0, 0)),
+        assistant_line("a2", "second-model", "second-provider", 50, (0, 0)),
+    );
+    let session = load_synthetic_session("context-model-switch", &lines);
+
+    let agent = &session.agents[0];
+    // The agent keeps the model of its first call: the Context size does not.
+    assert_eq!(agent.model.as_deref(), Some("first-model"));
+    let context = agent.context.as_ref().unwrap();
+    assert_eq!(context.tokens, 50);
+    assert_eq!(context.model.as_deref(), Some("second-model"));
+    assert_eq!(context.provider.as_deref(), Some("second-provider"));
+}
+
+#[test]
+fn a_compaction_after_the_last_call_changes_nothing() {
+    let lines = format!(
+        "{SESSION_HEADER}{}{{\"type\":\"compaction\",\"id\":\"c1\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"summary\":\"short\"}}\n",
+        assistant_line("a1", "m", "p", 900, (50, 0)),
+    );
+    let session = load_synthetic_session("context-compaction", &lines);
+
+    let context = session.agents[0].context.as_ref().unwrap();
+    assert_eq!(context.tokens, 950);
+}
+
+#[test]
+fn an_agent_with_no_call_has_no_context_size() {
+    let lines = format!(
+        "{SESSION_HEADER}{{\"type\":\"message\",\"id\":\"u1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n",
+    );
+    let session = load_synthetic_session("context-no-call", &lines);
+
+    assert_eq!(session.agents[0].context, None);
+}
+
+#[test]
+fn a_missing_usage_field_counts_as_zero_in_the_context_size() {
+    let lines = format!(
+        "{SESSION_HEADER}{}",
+        "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"provider\":\"p\",\"usage\":{\"input\":30,\"output\":5}}}\n",
+    );
+    let session = load_synthetic_session("context-missing-field", &lines);
+
+    let context = session.agents[0].context.as_ref().unwrap();
+    assert_eq!(context.tokens, 30);
+}
+
+#[test]
+fn the_last_call_in_file_order_counts_even_on_an_abandoned_branch() {
+    // "a2" has the same parent as "a1" and is never continued, but it is
+    // the last prompt actually sent in the file.
+    let lines = format!(
+        "{SESSION_HEADER}{}{}",
+        assistant_line("a1", "m", "p", 100, (0, 0)),
+        assistant_line("a2", "m", "p", 40, (0, 0))
+            .replace("\"id\":\"a2\"", "\"id\":\"a2\",\"parentId\":\"u1\""),
+    );
+    let session = load_synthetic_session("context-abandoned", &lines);
+
+    let context = session.agents[0].context.as_ref().unwrap();
+    assert_eq!(context.tokens, 40);
+}

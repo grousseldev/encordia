@@ -22,7 +22,10 @@ agents:
       cache_read: 10396592
       cache_write: 975849
     recorded_cost: 7.7602644
-    context: ~
+    context:
+      tokens: 195896
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01MrmznQfA5rEDXxK3f4D5Ac
         name: task
@@ -1965,7 +1968,10 @@ agents:
       cache_read: 226418
       cache_write: 61962
     recorded_cost: 0.42714760000000007
-    context: ~
+    context:
+      tokens: 61964
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01KugfZoEEhavucUk4UCbKDs
         name: read
@@ -2490,7 +2496,10 @@ agents:
       cache_read: 2511370
       cache_write: 113032
     recorded_cost: 2.059962
-    context: ~
+    context:
+      tokens: 119182
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01DC4DwS22L1zF5QR4dfxovE
         name: read
@@ -3166,7 +3175,10 @@ agents:
       cache_read: 96856
       cache_write: 19908
     recorded_cost: 0.2460792
-    context: ~
+    context:
+      tokens: 19910
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01Y55mNJCjBZT4C3CyiBLMdw
         name: task
@@ -3335,7 +3347,10 @@ agents:
       cache_read: 0
       cache_write: 11704
     recorded_cost: 0.047409999999999994
-    context: ~
+    context:
+      tokens: 11706
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01F2WmYnN3xFK9X9M6KAsChb
         name: yield
@@ -3374,7 +3389,10 @@ agents:
       cache_read: 753574
       cache_write: 145371
     recorded_cost: 0.9266988
-    context: ~
+    context:
+      tokens: 145373
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01DU6jvHAELX61o52gWb7n3e
         name: read
@@ -3774,7 +3792,10 @@ agents:
       cache_read: 71169
       cache_write: 12712
     recorded_cost: 0.08671179999999999
-    context: ~
+    context:
+      tokens: 18930
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_018QoyCxmeiQ5QaUvnPxQ8XM
         name: read
@@ -3890,7 +3911,10 @@ agents:
       cache_read: 53423
       cache_write: 11904
     recorded_cost: 0.06777659999999999
-    context: ~
+    context:
+      tokens: 18122
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_012b8kM2Tbk8GUqRnDdmzw4s
         name: read
@@ -3982,7 +4006,10 @@ agents:
       cache_read: 1050579
       cache_write: 80603
     recorded_cost: 1.2766078
-    context: ~
+    context:
+      tokens: 80605
+      model: claude-opus-5-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01FSycHGEFHWDeVwW8azowXf
         name: read
@@ -4619,7 +4646,10 @@ agents:
       cache_read: 1514976
       cache_write: 89586
     recorded_cost: 0.9893352000000002
-    context: ~
+    context:
+      tokens: 89588
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01TJ6vwMqnfmzmbvogxzUf7N
         name: read
@@ -5417,7 +5447,10 @@ agents:
       cache_read: 94275
       cache_write: 13511
     recorded_cost: 0.089803
-    context: ~
+    context:
+      tokens: 19729
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01LD481FeGPsL6Qpg4bce2CU
         name: read
@@ -5558,7 +5591,10 @@ agents:
       cache_read: 109022
       cache_write: 14330
     recorded_cost: 0.10741239999999999
-    context: ~
+    context:
+      tokens: 20548
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01Ay3XKnL8WU1dSYXYZkzLNP
         name: read
@@ -5688,7 +5724,10 @@ agents:
       cache_read: 9948383
       cache_write: 290567
     recorded_cost: 3.8783325999999994
-    context: ~
+    context:
+      tokens: 183620
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01BZY4Mv3t98v2vaX2Unvsfy
         name: read
@@ -7236,7 +7275,10 @@ agents:
       cache_read: 3549993
       cache_write: 197239
     recorded_cost: 1.8706905999999996
-    context: ~
+    context:
+      tokens: 104938
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01VHBw521CSxzWoPV22VJRXe
         name: read
@@ -8331,7 +8373,10 @@ agents:
       cache_read: 2814863
       cache_write: 214669
     recorded_cost: 1.8186285999999998
-    context: ~
+    context:
+      tokens: 119305
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01XUnncLFQff1xSxPCFX97nP
         name: read
@@ -9184,7 +9229,10 @@ agents:
       cache_read: 3300174
       cache_write: 217513
     recorded_cost: 1.8290667999999999
-    context: ~
+    context:
+      tokens: 89803
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01STaLtgQgNwJ4HXSxoryHea
         name: read
@@ -10350,7 +10398,10 @@ agents:
       cache_read: 7554504
       cache_write: 362454
     recorded_cost: 3.703942799999999
-    context: ~
+    context:
+      tokens: 151366
+      model: claude-sonnet-5
+      provider: anthropic
     tool_calls:
       - id: toolu_01Ka6mZuPiuy3wEg62DDwiWG
         name: read
