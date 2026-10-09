@@ -460,6 +460,13 @@ struct SessionDetail {
     /// treat an agent missing from this map as an unknown cost.
     #[ts(type = "{ [key in string]?: Cost }")]
     agent_costs: HashMap<String, CostJson>,
+    /// The Context window (LiteLLM `max_input_tokens`) of each agent's
+    /// Context size, for the model and provider of its last LLM call
+    /// (ADR 0016). An agent is missing from the map when it has no
+    /// Context size, when there is no Price table or when the table has
+    /// no window for that model: a front shows then the raw size only.
+    #[ts(type = "{ [key in string]?: number }")]
+    agent_context_windows: HashMap<String, u64>,
     total_cost: CostJson,
 }
 
@@ -2820,6 +2827,16 @@ async fn session_detail(
         .zip(&resolutions)
         .map(|(agent, resolution)| (agent.id.clone(), CostJson::from(*resolution)))
         .collect();
+    let agent_context_windows: HashMap<String, u64> = session
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            let context = agent.context.as_ref()?;
+            let window =
+                prices?.context_window(context.model.as_deref()?, context.provider.as_deref())?;
+            Some((agent.id.clone(), window))
+        })
+        .collect();
     let total_cost = CostJson::from(session_total_cost(&resolutions));
 
     Json(SessionDetail {
@@ -2830,6 +2847,7 @@ async fn session_detail(
         workflow: workflow.map(SessionWorkflow::from),
         deliverable,
         agent_costs,
+        agent_context_windows,
         total_cost,
     })
     .into_response()
@@ -3009,7 +3027,8 @@ mod tests {
     /// claude-code model, unknown for every other model).
     fn test_prices() -> PriceTable {
         PriceTable::from_litellm_json(
-            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
+            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003,
+                                                         "max_input_tokens": 200000},
                 "anthropic/claude-opus-5-5": {"input_cost_per_token": 0.000005}}"#,
         )
         .unwrap()
@@ -3255,6 +3274,53 @@ mod tests {
                 "{uri}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn session_detail_gives_each_agent_its_context_window_when_the_table_knows_it() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, Some(test_prices())));
+        let session_id = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+
+        let (status, body) =
+            request(&router, &format!("/api/sessions/claude-code/{session_id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // The main agent's last call is on the one model that has a window;
+        // the two subagents' are on a model the table has no window for.
+        assert_eq!(
+            body["agent_context_windows"],
+            serde_json::json!({ session_id: 200000 })
+        );
+        let agents = body["session"]["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 3);
+        assert_eq!(
+            agents[0]["context"],
+            serde_json::json!({
+                "tokens": 19308,
+                "model": "claude-sonnet-4-5-20250929",
+                "provider": "anthropic",
+            })
+        );
+        assert_eq!(agents[1]["context"]["tokens"], 4100);
+    }
+
+    #[tokio::test]
+    async fn session_detail_has_no_context_window_without_a_price_table() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        let (status, body) = request(
+            &router,
+            "/api/sessions/claude-code/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["agent_context_windows"], serde_json::json!({}));
+        assert_eq!(body["session"]["agents"][0]["context"]["tokens"], 19308);
     }
 
     #[tokio::test]

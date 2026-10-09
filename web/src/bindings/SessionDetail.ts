@@ -39,4 +39,12 @@ deliverable: string | null,
  * Typed with optional values in TypeScript (spec #46): a front must
  * treat an agent missing from this map as an unknown cost.
  */
-agent_costs: { [key in string]?: Cost }, total_cost: Cost, };
+agent_costs: { [key in string]?: Cost }, 
+/**
+ * The Context window (LiteLLM `max_input_tokens`) of each agent's
+ * Context size, for the model and provider of its last LLM call
+ * (ADR 0016). An agent is missing from the map when it has no
+ * Context size, when there is no Price table or when the table has
+ * no window for that model: a front shows then the raw size only.
+ */
+agent_context_windows: { [key in string]?: number }, total_cost: Cost, };

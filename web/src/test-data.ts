@@ -210,6 +210,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     workflow: null,
     deliverable: null,
     agent_costs: {},
+    agent_context_windows: {},
     total_cost: { kind: 'recorded', usd: 0.25 },
     ...overrides,
   }
