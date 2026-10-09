@@ -923,7 +923,10 @@ mod tests {
         git(repo.path(), &["push", "--quiet", "-u", "origin", branch]);
         // A second clone pushes two commits this repository has not fetched.
         let other = tempfile::TempDir::new().unwrap();
-        git(other.path(), &["clone", "--quiet", url, "."]);
+        git(
+            other.path(),
+            &["clone", "--quiet", "--branch", branch, url, "."],
+        );
         git(other.path(), &["config", "user.name", "Other"]);
         git(other.path(), &["config", "user.email", "other@example.com"]);
         git(other.path(), &["config", "commit.gpgsign", "false"]);
@@ -973,7 +976,11 @@ mod tests {
         git(repo.path(), &["push", "--quiet", "origin", "trunk:main"]);
         // A second clone pushes two commits this repository fetches.
         let other = tempfile::TempDir::new().unwrap();
-        git(other.path(), &["clone", "--quiet", url, "."]);
+        // The bare repository's own HEAD may name a branch that does not exist.
+        git(
+            other.path(),
+            &["clone", "--quiet", "--branch", "main", url, "."],
+        );
         git(other.path(), &["config", "user.name", "Other"]);
         git(other.path(), &["config", "user.email", "other@example.com"]);
         git(other.path(), &["config", "commit.gpgsign", "false"]);
