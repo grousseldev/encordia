@@ -76,7 +76,7 @@ describe('the Repository query', () => {
     unsubscribe()
   })
 
-  it('does not cancel a read in flight: a burst of events costs that read and at most one more', async () => {
+  it('does not cancel a read in flight, and reads once more after it when events came during it', async () => {
     const { urls, hold, release } = stubFetch()
     const { queryClient, observer, unsubscribe } = watch()
     await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true))
@@ -86,9 +86,13 @@ describe('the Repository query', () => {
 
     for (let i = 0; i < 5; i++) invalidateForEvent(queryClient, sessionChange, null, '12')
     release()
+    // The read in flight may have run git before the events' changes: one
+    // more read follows it, whatever the number of events.
+    await vi.waitFor(() => expect(urls.length).toBe(3))
+    release()
 
     await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false))
-    expect(urls.length).toBeLessThanOrEqual(3)
+    expect(urls.length).toBe(3)
     unsubscribe()
   })
 })

@@ -151,14 +151,38 @@ export function invalidateForEvent(
     openTerminalId,
     openWorkflowId,
   )) {
-    // A read of the repository already in flight is neither cancelled nor
-    // doubled: a burst of events costs that read, not one per event.
-    const isRepository = queryKey[0] === REPOSITORY_KEY_ROOT
-    queryClient.invalidateQueries(
-      { queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true },
-      isRepository ? { cancelRefetch: false } : undefined,
-    )
+    if (queryKey[0] === REPOSITORY_KEY_ROOT) {
+      invalidateRepository(queryClient, queryKey)
+    } else {
+      queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
+    }
   }
+}
+
+/** The Repository queries whose read in flight already has a read
+ * scheduled after it. */
+const rereadScheduled = new WeakSet<object>()
+
+/**
+ * Invalidates a Repository status query (ADR 0015) without ever cancelling
+ * nor doubling a read in flight: that read may have run git before the
+ * change the event announces, so one more read follows it, however many
+ * events arrive meanwhile. A burst of events costs the read in flight and
+ * one after it.
+ */
+function invalidateRepository(queryClient: QueryClient, queryKey: QueryKey): void {
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true })
+  if (query?.state.fetchStatus !== 'fetching') {
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false })
+    return
+  }
+  if (rereadScheduled.has(query)) return
+  rereadScheduled.add(query)
+  // With `cancelRefetch: false` this is the read in flight's own promise.
+  void queryClient.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).then(() => {
+    rereadScheduled.delete(query)
+    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false })
+  })
 }
 
 /** The list keys `invalidateForEvent` matches exactly, never as a prefix,
