@@ -16,15 +16,15 @@ import {
 
 describe('formatCost', () => {
   it('prefixes a recorded cost with $ and keeps 4 decimals', () => {
-    expect(formatCost({ kind: 'recorded', usd: 12.345678 })).toBe('$12.3457')
+    expect(formatCost({ kind: 'recorded', usd: 12.345678, unknown_calls: 0 })).toBe('$12.3457')
   })
 
   it('prefixes an estimated cost with ~$', () => {
-    expect(formatCost({ kind: 'estimated', usd: 0.5 })).toBe('~$0.5000')
+    expect(formatCost({ kind: 'estimated', usd: 0.5, unknown_calls: 0 })).toBe('~$0.5000')
   })
 
   it('renders an unknown cost as $?', () => {
-    expect(formatCost({ kind: 'unknown', usd: null })).toBe('$?')
+    expect(formatCost({ kind: 'unknown', usd: null, unknown_calls: 0 })).toBe('$?')
   })
 
   it('renders a missing agent_costs entry as $?', () => {
@@ -32,8 +32,8 @@ describe('formatCost', () => {
   })
 
   it('rounds an exact tie to the even digit, like the CLI', () => {
-    expect(formatCost({ kind: 'recorded', usd: 0.03125 })).toBe('$0.0312')
-    expect(formatCost({ kind: 'estimated', usd: 0.09375 })).toBe('~$0.0938')
+    expect(formatCost({ kind: 'recorded', usd: 0.03125, unknown_calls: 0 })).toBe('$0.0312')
+    expect(formatCost({ kind: 'estimated', usd: 0.09375, unknown_calls: 0 })).toBe('~$0.0938')
   })
 })
 

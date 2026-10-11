@@ -37,7 +37,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
-use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, calls_cost};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Session, TimelineEntry, Usage};
@@ -69,7 +69,7 @@ use crate::writer::WriterRequest;
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: Arc<PathBuf>,
-    pub prices: Option<Arc<PriceTable>>,
+    pub prices: Arc<PriceHistory>,
     pub changes: broadcast::Sender<archive::SessionChange>,
     pub shutdown: watch::Receiver<bool>,
     pub writer: std::sync::mpsc::Sender<WriterRequest>,
@@ -240,46 +240,28 @@ pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::i
     served
 }
 
-/// [`CostResolution`]'s tag as the API serializes it and TypeScript sees
-/// it (spec #46): inlined into [`CostJson`]'s binding rather than
-/// exported on its own (the committed bindings list `Cost`, not
-/// `CostKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-enum CostKind {
-    Recorded,
-    Estimated,
-    Unknown,
-}
-
-/// [`CostResolution`] as the API serializes it (spec #39): `{"kind":
-/// "recorded" | "estimated" | "unknown", "usd": <number> | null}`, `usd`
-/// `null` only for `unknown`. Kept local to the API: the JSON shape is a
-/// presentation choice, not part of the core cost model. Exported to
-/// TypeScript as `Cost` (spec #46).
+/// A [`CostSum`] as the API serializes it (spec #39, ADR 0017): `{"kind":
+/// "recorded" | "estimated" | "unknown", "usd": <number> | null,
+/// "unknown_calls": <number>}`, `usd` `null` only for `unknown`;
+/// `unknown_calls` is the number of calls the price history could not
+/// price, missing from `usd`. Kept local to the API: the JSON shape is a
+/// presentation choice. Exported to TypeScript as `Cost` (spec #46), the
+/// kind inlined.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export, rename = "Cost")]
 struct CostJson {
     #[ts(inline)]
     kind: CostKind,
     usd: Option<f64>,
+    unknown_calls: u32,
 }
 
-impl From<CostResolution> for CostJson {
-    fn from(resolution: CostResolution) -> Self {
-        match resolution {
-            CostResolution::Recorded(usd) => CostJson {
-                kind: CostKind::Recorded,
-                usd: Some(usd),
-            },
-            CostResolution::Estimated(usd) => CostJson {
-                kind: CostKind::Estimated,
-                usd: Some(usd),
-            },
-            CostResolution::Unknown => CostJson {
-                kind: CostKind::Unknown,
-                usd: None,
-            },
+impl From<CostSum> for CostJson {
+    fn from(sum: CostSum) -> Self {
+        CostJson {
+            kind: sum.kind(),
+            usd: sum.usd(),
+            unknown_calls: sum.unknown_calls,
         }
     }
 }
@@ -606,7 +588,7 @@ async fn list_sessions(State(state): State<AppState>) -> Response {
     let prices = state.prices.clone();
     let summaries = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::list_sessions(&conn, prices.as_deref())
+        archive::list_sessions(&conn, &prices)
     })
     .await;
 
@@ -627,7 +609,7 @@ async fn list_projects(State(state): State<AppState>) -> Response {
     let prices = state.prices.clone();
     let summaries = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::list_projects(&conn, prices.as_deref())
+        archive::list_projects(&conn, &prices)
     })
     .await;
 
@@ -652,7 +634,7 @@ async fn read_project_outcome(
     let prices = state.prices.clone();
     run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::read_project(&conn, key, prices.as_deref())
+        archive::read_project(&conn, key, &prices)
     })
     .await
 }
@@ -2849,37 +2831,32 @@ async fn session_detail(
         agent.timeline.clear();
     }
 
-    let prices = state.prices.as_deref();
-    let resolutions: Vec<CostResolution> = session
+    let prices = &state.prices;
+    let costs: Vec<CostSum> = session
         .agents
         .iter()
-        .map(|agent| {
-            resolve_cost(
-                agent.recorded_cost,
-                agent.model.as_deref(),
-                agent.provider.as_deref(),
-                &agent.usage,
-                prices,
-            )
-        })
+        .map(|agent| calls_cost(&agent.calls, prices))
         .collect();
     let agent_costs: HashMap<String, CostJson> = session
         .agents
         .iter()
-        .zip(&resolutions)
-        .map(|(agent, resolution)| (agent.id.clone(), CostJson::from(*resolution)))
+        .zip(&costs)
+        .map(|(agent, cost)| (agent.id.clone(), CostJson::from(*cost)))
         .collect();
     let agent_context_windows: HashMap<String, u64> = session
         .agents
         .iter()
         .filter_map(|agent| {
             let context = agent.context.as_ref()?;
-            let window =
-                prices?.context_window(context.model.as_deref()?, context.provider.as_deref())?;
+            let window = prices.context_window_at(
+                context.model.as_deref()?,
+                context.provider.as_deref(),
+                None,
+            )?;
             Some((agent.id.clone(), window))
         })
         .collect();
-    let total_cost = CostJson::from(session_total_cost(&resolutions));
+    let total_cost = CostJson::from(costs.iter().copied().sum::<CostSum>());
 
     Json(SessionDetail {
         session,
@@ -3116,7 +3093,7 @@ mod tests {
         let (terminals, workflows) = engine_with_at(path, &writer, config);
         AppState {
             db_path: Arc::new(path.to_path_buf()),
-            prices: prices.map(Arc::new),
+            prices: Arc::new(prices.map(PriceHistory::single).unwrap_or_default()),
             changes: broadcast::channel(256).0,
             shutdown: watch::channel(false).1,
             writer: writer.clone(),
@@ -3414,6 +3391,73 @@ mod tests {
         }
     }
 
+    /// A Claude Code main agent that starts on sonnet, switches to opus and
+    /// ends on a `<synthetic>` message (22 sonnet input tokens, then 15 opus
+    /// ones, then none).
+    const MODEL_SWITCH_SESSION: &str = "ca110001-0000-4000-8000-000000000001";
+
+    /// The list, the session detail and the agent's own cost give one
+    /// figure for a session that switched models, each call priced with its
+    /// own model: the list reads `llm_calls`, the detail re-parses the file.
+    #[tokio::test]
+    async fn a_session_that_switched_models_costs_the_same_in_the_list_and_the_detail() {
+        let (_temp, path) = temp_archive();
+        let mut conn = Connection::open(&path).unwrap();
+        index_source(
+            &mut conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("calls/claude-code/projects"),
+        )
+        .unwrap();
+        drop(conn);
+        let prices = |json: &str| Some(PriceTable::from_litellm_json(json).unwrap());
+        let detail_uri = format!("/api/sessions/claude-code/{MODEL_SWITCH_SESSION}");
+
+        // Both models priced: 22 * $3/M + 15 * $20/M.
+        let both = router(state_at(
+            &path,
+            prices(
+                r#"{"claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
+                    "claude-opus-5-5": {"input_cost_per_token": 0.000020}}"#,
+            ),
+        ));
+        let (_, rows) = request(&both, "/api/sessions").await;
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == MODEL_SWITCH_SESSION)
+            .expect("the session is listed");
+        let (_, detail) = request(&both, &detail_uri).await;
+
+        assert_eq!(row["cost"]["kind"], "estimated");
+        assert!((row["cost"]["usd"].as_f64().unwrap() - 0.000366).abs() < 1e-12);
+        assert_eq!(row["cost"]["unknown_calls"], 0);
+        assert_eq!(detail["total_cost"], row["cost"]);
+        let main_id = detail["session"]["agents"][0]["id"].as_str().unwrap();
+        assert_eq!(detail["agent_costs"][main_id], row["cost"]);
+
+        // Only sonnet priced: the opus call is counted, not taken for 0,
+        // and the call of the `<synthetic>` message (no token) is not.
+        let sonnet_only = router(state_at(
+            &path,
+            prices(r#"{"claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003}}"#),
+        ));
+        let (_, rows) = request(&sonnet_only, "/api/sessions").await;
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == MODEL_SWITCH_SESSION)
+            .unwrap();
+        let (_, detail) = request(&sonnet_only, &detail_uri).await;
+
+        assert_eq!(row["cost"]["kind"], "estimated");
+        assert!((row["cost"]["usd"].as_f64().unwrap() - 0.000066).abs() < 1e-12);
+        assert_eq!(row["cost"]["unknown_calls"], 1);
+        assert_eq!(detail["total_cost"], row["cost"]);
+    }
+
     /// Percent-encodes every byte outside the URL-unreserved set of one
     /// path segment, the way a real client builds the new endpoint's URL
     /// (spec #54): exercises axum's decoding on an oh-my-pi dotted agent
@@ -3598,7 +3642,7 @@ mod tests {
         let (terminals, workflows) = engine_at(path, &writer);
         AppState {
             db_path: Arc::new(path.to_path_buf()),
-            prices: None,
+            prices: Arc::default(),
             changes,
             shutdown,
             writer: writer.clone(),

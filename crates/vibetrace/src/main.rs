@@ -30,7 +30,7 @@ use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
-use vibetrace_core::pricing::PriceTable;
+use vibetrace_core::pricing::{PriceHistory, PriceTable};
 use vibetrace_core::source::SourceError;
 
 /// Which tool's sessions to read. Picked once in `main` as `&dyn
@@ -243,7 +243,10 @@ fn main() -> Result<()> {
                     Some(path) => Some(load_prices(&path)?),
                     None => prices::load_or_refresh(),
                 };
-                print!("{}", render::tree(&session, prices.as_ref()));
+                // `inspect` prices with the current table alone, valid at
+                // every date: it never needs the Archive.
+                let history = prices.map(PriceHistory::single).unwrap_or_default();
+                print!("{}", render::tree(&session, &history));
             }
         }
         Command::Prices { command } => match command {
@@ -577,7 +580,7 @@ async fn run_serve(
     );
     let state = api::AppState {
         db_path: Arc::new(db_path.clone()),
-        prices: prices.map(Arc::new),
+        prices: Arc::new(prices.map(PriceHistory::single).unwrap_or_default()),
         changes: changes_tx,
         shutdown: shutdown_rx,
         writer: request_tx.clone(),

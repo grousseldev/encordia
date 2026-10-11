@@ -105,7 +105,7 @@ impl Server {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
-            prices: None,
+            prices: std::sync::Arc::default(),
             changes: tokio::sync::broadcast::channel(16).0,
             shutdown: shutdown_rx,
             writer: request_tx.clone(),

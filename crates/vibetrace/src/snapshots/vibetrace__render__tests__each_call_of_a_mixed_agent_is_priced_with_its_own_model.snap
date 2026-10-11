@@ -1,0 +1,10 @@
+---
+source: crates/vibetrace/src/render.rs
+expression: "tree(&claude_code_model_switch(), &prices)"
+---
+session ca110001-0000-4000-8000-000000000001 · ClaudeCode · /Users/demo/code/calls-app
+ca110001 [main] claude-sonnet-4-5-20250929 · 4 LLM call(s) · 1 tool call(s) · active 21s / span 41s · in 37 · out 180 · cache read 4.1k · cache write 2.5k · ctx 2.6k · ~$0.0004
+  ↳ claude-sonnet-4-5-20250929 · 2 LLM call(s) · in 22 · out 90 · cache read 2.0k · cache write 2.0k · ~$0.0001
+  ↳ claude-opus-5-5 · 1 LLM call(s) · in 15 · out 90 · cache read 2.1k · cache write 500 · ~$0.0003
+
+total · in 37 · out 180 · cache read 4.1k · cache write 2.5k · ~$0.0004

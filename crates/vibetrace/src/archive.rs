@@ -13,11 +13,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom};
-use vibetrace_core::model::{Session, Usage};
+use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
 use vibetrace_core::omp::OmpAdapter;
-use vibetrace_core::pricing::{
-    CostResolution, ModelPrice, PriceTable, resolve_cost, session_total_cost,
-};
+use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 use vibetrace_core::workflow::Item;
 
@@ -2583,9 +2581,9 @@ mod reads {
         pub llm_calls: u32,
         /// Sum of every agent's usage.
         pub usage: Usage,
-        /// Every agent's cost, resolved from its row and combined by the core
-        /// session total rule (ADR 0002).
-        pub total_cost: CostResolution,
+        /// Every agent's calls priced with the price history and summed by
+        /// the core cost rule (ADR 0002, ADR 0017).
+        pub total_cost: CostSum,
         pub parse_issue_count: u32,
         /// The project the session was attached to when first indexed with a
         /// working directory; `None` for "No project".
@@ -2663,9 +2661,9 @@ mod reads {
         /// `ended_at` (falling back to its `started_at`); `None` with no
         /// session or no time.
         pub last_activity: Option<DateTime<Utc>>,
-        /// The core's session total cost rule over every agent of every
-        /// session of the project (ADR 0002).
-        pub cost: CostResolution,
+        /// The core cost rule over every call of every session of the
+        /// project (ADR 0002, ADR 0017).
+        pub cost: CostSum,
         pub declared: bool,
         pub hidden: bool,
     }
@@ -2752,18 +2750,17 @@ mod reads {
         .context("reading the session's resume target")
     }
 
-    /// A session summary next to the cost of each of its agents: what a
-    /// project's total cost is computed from (the core's session total
-    /// rule applied to every agent of every session of the project).
+    /// A session summary next to its cost: what a project's total cost is
+    /// summed from (the cost of every call of every agent of the session).
     struct LoadedSession {
         summary: SessionSummary,
-        resolutions: Vec<CostResolution>,
+        cost: CostSum,
     }
 
     /// Loads every archived session, unsorted, from the derived tables and
     /// `session_projects`. `conn` must already be inside a read
     /// transaction, so every row comes from the same snapshot.
-    fn load_sessions(conn: &Connection, prices: Option<&PriceTable>) -> Result<Vec<LoadedSession>> {
+    fn load_sessions(conn: &Connection, prices: &PriceHistory) -> Result<Vec<LoadedSession>> {
         let mut stmt = conn
             .prepare("SELECT source, session_id, cwd FROM sessions")
             .context("preparing the sessions query")?;
@@ -2826,10 +2823,7 @@ mod reads {
     /// every row comes from the same snapshot even while the writer thread
     /// commits. A session with no agent still gets a row (nulls, zero
     /// counts, an unknown total cost).
-    pub fn list_sessions(
-        conn: &Connection,
-        prices: Option<&PriceTable>,
-    ) -> Result<Vec<SessionSummary>> {
+    pub fn list_sessions(conn: &Connection, prices: &PriceHistory) -> Result<Vec<SessionSummary>> {
         // Several SELECTs below: without a transaction each one would see
         // its own snapshot. Only reads here, so the implicit rollback on
         // drop is harmless.
@@ -2872,8 +2866,7 @@ mod reads {
 
     /// The summary of one project (`row` is `None` for "No project") over
     /// its sessions: their count, the latest of their `ended_at` (falling
-    /// back to `started_at`), and the core's session total cost rule
-    /// applied to every agent of every one of them.
+    /// back to `started_at`), and the sum of their costs.
     fn summarize_project(
         row: Option<&StoredProject>,
         sessions: &[&LoadedSession],
@@ -2882,16 +2875,12 @@ mod reads {
             .iter()
             .filter_map(|s| s.summary.ended_at.or(s.summary.started_at))
             .max();
-        let resolutions: Vec<CostResolution> = sessions
-            .iter()
-            .flat_map(|s| s.resolutions.iter().copied())
-            .collect();
         ProjectSummary {
             id: row.map(|r| r.id),
             root: row.map(|r| r.root.clone()),
             session_count: sessions.len() as u32,
             last_activity,
-            cost: session_total_cost(&resolutions),
+            cost: sessions.iter().map(|s| s.cost).sum(),
             declared: row.is_some_and(|r| r.declared),
             hidden: row.is_some_and(|r| r.hidden),
         }
@@ -2912,10 +2901,7 @@ mod reads {
     /// `last_activity` descending, projects with no activity last, ties
     /// broken by root. Computed at read time from the derived tables, in
     /// one read transaction, like [`list_sessions`].
-    pub fn list_projects(
-        conn: &Connection,
-        prices: Option<&PriceTable>,
-    ) -> Result<Vec<ProjectSummary>> {
+    pub fn list_projects(conn: &Connection, prices: &PriceHistory) -> Result<Vec<ProjectSummary>> {
         let tx = conn
             .unchecked_transaction()
             .context("starting the read transaction")?;
@@ -2969,7 +2955,7 @@ mod reads {
     pub fn read_project(
         conn: &Connection,
         key: ProjectKey,
-        prices: Option<&PriceTable>,
+        prices: &PriceHistory,
     ) -> Result<ProjectReadOutcome> {
         let tx = conn
             .unchecked_transaction()
@@ -2991,17 +2977,18 @@ mod reads {
         Ok(ProjectReadOutcome::Found { project, sessions })
     }
 
-    /// One `agents` row, as [`list_sessions`] needs it: just enough to resolve
-    /// the agent's cost and fold it into the session summary, no full `Agent`.
+    /// One `agents` row with its LLM calls, as [`list_sessions`] needs it:
+    /// just enough to price the agent and fold it into the session summary,
+    /// no full `Agent`.
     struct RawAgentRow {
         parent_id: Option<String>,
         model: Option<String>,
-        provider: Option<String>,
         started_at: Option<String>,
         ended_at: Option<String>,
         llm_calls: u32,
         usage: Usage,
-        recorded_cost: Option<f64>,
+        /// The agent's rows of `llm_calls`, in file order.
+        calls: Vec<LlmCallUsage>,
     }
 
     fn summary_agent_rows(
@@ -3009,18 +2996,19 @@ mod reads {
         source: &str,
         session_id: &str,
     ) -> Result<Vec<RawAgentRow>> {
+        let mut calls = session_llm_calls(conn, source, session_id)?;
         let mut stmt = conn
             .prepare(
-                "SELECT parent_id, model, provider, started_at, ended_at, llm_calls, \
-             usage_input, usage_output, usage_cache_read, usage_cache_write, recorded_cost \
+                "SELECT id, parent_id, model, started_at, ended_at, llm_calls, \
+             usage_input, usage_output, usage_cache_read, usage_cache_write \
              FROM agents WHERE source = ?1 AND session_id = ?2",
             )
             .context("preparing the agents query")?;
         stmt.query_map(params![source, session_id], |row| {
+            let id: String = row.get(0)?;
             Ok(RawAgentRow {
-                parent_id: row.get(0)?,
-                model: row.get(1)?,
-                provider: row.get(2)?,
+                parent_id: row.get(1)?,
+                model: row.get(2)?,
                 started_at: row.get(3)?,
                 ended_at: row.get(4)?,
                 llm_calls: row.get::<_, i64>(5)? as u32,
@@ -3030,12 +3018,98 @@ mod reads {
                     cache_read: row.get::<_, i64>(8)? as u64,
                     cache_write: row.get::<_, i64>(9)? as u64,
                 },
-                recorded_cost: row.get(10)?,
+                calls: calls.remove(&id).unwrap_or_default(),
             })
         })
         .context("querying the agents")?
         .collect::<rusqlite::Result<_>>()
         .context("reading the agents")
+    }
+
+    /// One column of RFC 3339 text (as [`rebuild_derived`] writes it) back
+    /// into a date.
+    fn timestamp_column(
+        row: &rusqlite::Row,
+        index: usize,
+    ) -> rusqlite::Result<Option<DateTime<Utc>>> {
+        let text: Option<String> = row.get(index)?;
+        text.map(|text| {
+            DateTime::parse_from_rfc3339(&text)
+                .map(|date| date.with_timezone(&Utc))
+                .map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        index,
+                        rusqlite::types::Type::Text,
+                        Box::new(err),
+                    )
+                })
+        })
+        .transpose()
+    }
+
+    /// The rows of `llm_calls` of one session, as the calls the common
+    /// model carries, per agent id, each agent's in file order. What the
+    /// session list prices: the same calls the detail re-parses.
+    fn session_llm_calls(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<HashMap<String, Vec<LlmCallUsage>>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT agent_id, started_at, ended_at, model, provider, \
+                 usage_input, usage_output, usage_cache_read, usage_cache_write, \
+                 recorded_cost, recorded_cost_input, recorded_cost_output, \
+                 recorded_cost_cache_read, recorded_cost_cache_write \
+                 FROM llm_calls WHERE source = ?1 AND session_id = ?2 \
+                 ORDER BY agent_id, position",
+            )
+            .context("preparing the llm_calls query")?;
+        let rows = stmt
+            .query_map(params![source, session_id], |row| {
+                let by_kind = match (
+                    row.get::<_, Option<f64>>(10)?,
+                    row.get::<_, Option<f64>>(11)?,
+                    row.get::<_, Option<f64>>(12)?,
+                    row.get::<_, Option<f64>>(13)?,
+                ) {
+                    (Some(input), Some(output), Some(cache_read), Some(cache_write)) => {
+                        Some(TokenKindCosts {
+                            input,
+                            output,
+                            cache_read,
+                            cache_write,
+                        })
+                    }
+                    _ => None,
+                };
+                let recorded_cost = row
+                    .get::<_, Option<f64>>(9)?
+                    .map(|total| RecordedCost { total, by_kind });
+                Ok((
+                    row.get::<_, String>(0)?,
+                    LlmCallUsage {
+                        started_at: timestamp_column(row, 1)?,
+                        ended_at: timestamp_column(row, 2)?,
+                        model: row.get(3)?,
+                        provider: row.get(4)?,
+                        usage: Usage {
+                            input: row.get::<_, i64>(5)? as u64,
+                            output: row.get::<_, i64>(6)? as u64,
+                            cache_read: row.get::<_, i64>(7)? as u64,
+                            cache_write: row.get::<_, i64>(8)? as u64,
+                        },
+                        recorded_cost,
+                    },
+                ))
+            })
+            .context("querying the llm_calls")?;
+        let mut calls: HashMap<String, Vec<LlmCallUsage>> = HashMap::new();
+        for row in rows {
+            let (agent_id, call) = row.context("reading the llm_calls")?;
+            calls.entry(agent_id).or_default().push(call);
+        }
+        Ok(calls)
     }
 
     fn count_parse_issues(conn: &Connection, source: &str, session_id: &str) -> Result<u32> {
@@ -3068,7 +3142,7 @@ mod reads {
         project: Option<SessionProject>,
         agents: Vec<RawAgentRow>,
         parse_issue_count: u32,
-        prices: Option<&PriceTable>,
+        prices: &PriceHistory,
     ) -> Result<LoadedSession> {
         let main_agent_model = agents
             .iter()
@@ -3079,7 +3153,7 @@ mod reads {
         let mut ended_at: Option<DateTime<Utc>> = None;
         let mut llm_calls: u32 = 0;
         let mut usage = Usage::default();
-        let mut resolutions = Vec::with_capacity(agents.len());
+        let mut cost = CostSum::default();
 
         for agent in &agents {
             if let Some(ts) = parse_timestamp(agent.started_at.as_deref())? {
@@ -3090,13 +3164,7 @@ mod reads {
             }
             llm_calls += agent.llm_calls;
             usage += agent.usage;
-            resolutions.push(resolve_cost(
-                agent.recorded_cost,
-                agent.model.as_deref(),
-                agent.provider.as_deref(),
-                &agent.usage,
-                prices,
-            ));
+            cost += calls_cost(&agent.calls, prices);
         }
 
         Ok(LoadedSession {
@@ -3114,10 +3182,10 @@ mod reads {
                 agent_count: agents.len() as u32,
                 llm_calls,
                 usage,
-                total_cost: session_total_cost(&resolutions),
+                total_cost: cost,
                 parse_issue_count,
             },
-            resolutions,
+            cost,
         })
     }
 
@@ -3652,7 +3720,7 @@ mod tests {
     use vibetrace_core::SourceAdapter;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
-    use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+    use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, PriceTable, calls_cost};
     use vibetrace_core::{Session, Usage};
 
     use super::*;
@@ -4973,7 +5041,7 @@ mod tests {
     fn listing_an_empty_archive_returns_an_empty_list() {
         let conn = in_memory_archive();
 
-        let summaries = list_sessions(&conn, None).unwrap();
+        let summaries = list_sessions(&conn, &PriceHistory::default()).unwrap();
 
         assert_eq!(summaries, Vec::new());
     }
@@ -5004,7 +5072,7 @@ mod tests {
         }
         // ("a", "s2") has no agents row at all: no start.
 
-        let summaries = list_sessions(&conn, None).unwrap();
+        let summaries = list_sessions(&conn, &PriceHistory::default()).unwrap();
 
         let order: Vec<(&str, &str)> = summaries
             .iter()
@@ -5033,7 +5101,7 @@ mod tests {
                 agent_count: 0,
                 llm_calls: 0,
                 usage: Usage::default(),
-                total_cost: CostResolution::Unknown,
+                total_cost: CostSum::default(),
                 parse_issue_count: 0,
                 project: None,
             }
@@ -5050,7 +5118,7 @@ mod tests {
         agent_count: u32,
         llm_calls: u32,
         usage: Usage,
-        total_cost: CostResolution,
+        total_cost: CostSum,
     }
 
     /// Independently recomputes what a fixture session's summary should be
@@ -5059,21 +5127,8 @@ mod tests {
     /// from the derived tables alone (no full parse): the two must agree.
     fn expected_summary_from_full_parse(
         session: &Session,
-        prices: Option<&PriceTable>,
+        prices: &PriceHistory,
     ) -> ExpectedSummary {
-        let resolutions: Vec<CostResolution> = session
-            .agents
-            .iter()
-            .map(|a| {
-                resolve_cost(
-                    a.recorded_cost,
-                    a.model.as_deref(),
-                    a.provider.as_deref(),
-                    &a.usage,
-                    prices,
-                )
-            })
-            .collect();
         ExpectedSummary {
             cwd: session.cwd.clone(),
             started_at: session.agents.iter().filter_map(|a| a.started_at).min(),
@@ -5082,7 +5137,11 @@ mod tests {
             agent_count: session.agents.len() as u32,
             llm_calls: session.agents.iter().map(|a| a.llm_calls).sum(),
             usage: session.total_usage(),
-            total_cost: session_total_cost(&resolutions),
+            total_cost: session
+                .agents
+                .iter()
+                .map(|a| calls_cost(&a.calls, prices))
+                .sum(),
         }
     }
 
@@ -5094,11 +5153,13 @@ mod tests {
         // fixtures exercise all three cost kinds: recorded (omp, whose
         // agents carry a recorded cost), estimated (a claude-code model
         // found here) and unknown (every other model).
-        let table = PriceTable::from_litellm_json(
-            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
-                "anthropic/claude-opus-5-5": {"input_cost_per_token": 0.000005}}"#,
-        )
-        .unwrap();
+        let prices = PriceHistory::single(
+            PriceTable::from_litellm_json(
+                r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
+                    "anthropic/claude-opus-5-5": {"input_cost_per_token": 0.000005}}"#,
+            )
+            .unwrap(),
+        );
 
         let cases: [(&dyn SourceAdapter, PathBuf); 4] = [
             (
@@ -5125,12 +5186,12 @@ mod tests {
             ),
         ];
 
-        let summaries = list_sessions(&conn, Some(&table)).unwrap();
+        let summaries = list_sessions(&conn, &prices).unwrap();
         assert_eq!(summaries.len(), 4);
 
         for (adapter, path) in cases {
             let session = adapter.load_session(&path).unwrap();
-            let expected = expected_summary_from_full_parse(&session, Some(&table));
+            let expected = expected_summary_from_full_parse(&session, &prices);
             let row = summaries
                 .iter()
                 .find(|s| s.source == adapter.name() && s.session_id == session.id)
@@ -5234,7 +5295,7 @@ mod tests {
     }
 
     fn summary_of(conn: &Connection, session_id: &str) -> SessionSummary {
-        list_sessions(conn, None)
+        list_sessions(conn, &PriceHistory::default())
             .unwrap()
             .into_iter()
             .find(|s| s.source == CLAUDE_CODE && s.session_id == session_id)
@@ -5517,7 +5578,10 @@ mod tests {
         let sessions = temp.path().join("sessions");
         let mut conn = in_memory_archive();
         insert_launched_session(&conn, CLAUDE_CODE, "s1", None, Some("early"));
-        assert_eq!(list_sessions(&conn, None).unwrap(), Vec::new());
+        assert_eq!(
+            list_sessions(&conn, &PriceHistory::default()).unwrap(),
+            Vec::new()
+        );
 
         write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
         index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
@@ -5539,7 +5603,8 @@ mod tests {
         insert_launched_session(&conn, CLAUDE_CODE, "s1", None, Some("feature x"));
         let project_id = summary_of(&conn, "s1").project.unwrap().id;
 
-        let outcome = read_project(&conn, ProjectKey::Id(project_id), None).unwrap();
+        let outcome =
+            read_project(&conn, ProjectKey::Id(project_id), &PriceHistory::default()).unwrap();
 
         let ProjectReadOutcome::Found { sessions, .. } = outcome else {
             panic!("project not found");
@@ -5661,6 +5726,24 @@ mod tests {
                 ],
             )
             .unwrap();
+            // The agent's one LLM call, which is what the readers price.
+            conn.execute(
+                "INSERT INTO llm_calls (
+                     source, session_id, agent_id, position, started_at, ended_at, model, provider,
+                     usage_input, usage_output, usage_cache_read, usage_cache_write, recorded_cost
+                 ) VALUES (?1, ?2, 'a1', 0, ?3, ?4, ?5, ?6, ?7, 0, 0, 0, ?8)",
+                rusqlite::params![
+                    source,
+                    session_id,
+                    agent.started_at,
+                    agent.ended_at,
+                    agent.model,
+                    agent.provider,
+                    agent.usage_input,
+                    agent.recorded_cost,
+                ],
+            )
+            .unwrap();
         }
     }
 
@@ -5675,7 +5758,10 @@ mod tests {
     fn listing_projects_of_an_empty_archive_returns_an_empty_list() {
         let conn = in_memory_archive();
 
-        assert_eq!(list_projects(&conn, None).unwrap(), Vec::new());
+        assert_eq!(
+            list_projects(&conn, &PriceHistory::default()).unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -5710,12 +5796,14 @@ mod tests {
                 ..AgentSpec::default()
             }),
         );
-        let table = PriceTable::from_litellm_json(
-            r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003}}"#,
-        )
-        .unwrap();
+        let prices = PriceHistory::single(
+            PriceTable::from_litellm_json(
+                r#"{"anthropic/claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003}}"#,
+            )
+            .unwrap(),
+        );
 
-        let projects = list_projects(&conn, Some(&table)).unwrap();
+        let projects = list_projects(&conn, &prices).unwrap();
 
         assert_eq!(
             projects.len(),
@@ -5727,10 +5815,9 @@ mod tests {
         assert_eq!(summary.session_count, 2);
         // The estimated session has no `ended_at`: its `started_at` counts.
         assert_eq!(summary.last_activity, Some(at("2026-03-05T00:00:00+00:00")));
-        match summary.cost {
-            CostResolution::Estimated(cost) => assert!((cost - 3.5).abs() < 1e-9, "{cost}"),
-            other => panic!("expected an estimated cost, got {other:?}"),
-        }
+        assert_eq!(summary.cost.kind(), CostKind::Estimated);
+        assert!((summary.cost.usd().unwrap() - 3.5).abs() < 1e-9);
+        assert_eq!(summary.cost.unknown_calls, 0);
     }
 
     #[test]
@@ -5748,23 +5835,29 @@ mod tests {
             }),
         );
         let unknown = insert_project(&conn, "/work/unknown", false, false);
+        // A call of a model nobody prices: its cost is missing, and counted.
         insert_session(
             &conn,
             "omp",
             "o2",
             Some(unknown),
-            Some(AgentSpec::default()),
+            Some(AgentSpec {
+                model: Some("mystery-model"),
+                usage_input: 10,
+                ..AgentSpec::default()
+            }),
         );
         insert_project(&conn, "/work/declared", true, false);
 
-        let projects = list_projects(&conn, None).unwrap();
+        let projects = list_projects(&conn, &PriceHistory::default()).unwrap();
 
         assert_eq!(
             project_by_root(&projects, "/work/recorded").cost,
-            CostResolution::Recorded(0.25)
+            CostSum::recorded(0.25)
         );
         let unknown = project_by_root(&projects, "/work/unknown");
-        assert_eq!(unknown.cost, CostResolution::Unknown);
+        assert_eq!(unknown.cost.kind(), CostKind::Unknown);
+        assert_eq!(unknown.cost.unknown_calls, 1);
         assert_eq!(unknown.session_count, 1);
         // No time anywhere: no last activity.
         assert_eq!(unknown.last_activity, None);
@@ -5776,7 +5869,7 @@ mod tests {
                 root: Some("/work/declared".to_string()),
                 session_count: 0,
                 last_activity: None,
-                cost: CostResolution::Unknown,
+                cost: CostSum::default(),
                 declared: true,
                 hidden: false,
             }
@@ -5817,7 +5910,7 @@ mod tests {
             Some(active("2026-03-03T00:00:00+00:00")),
         );
 
-        let projects = list_projects(&conn, None).unwrap();
+        let projects = list_projects(&conn, &PriceHistory::default()).unwrap();
 
         let order: Vec<Option<&str>> = projects.iter().map(|p| p.root.as_deref()).collect();
         assert_eq!(
@@ -5880,7 +5973,7 @@ mod tests {
         let ProjectReadOutcome::Found {
             project: summary,
             sessions,
-        } = read_project(&conn, ProjectKey::Id(project), None).unwrap()
+        } = read_project(&conn, ProjectKey::Id(project), &PriceHistory::default()).unwrap()
         else {
             panic!("project not found");
         };
@@ -5897,7 +5990,7 @@ mod tests {
         let ProjectReadOutcome::Found {
             project: summary,
             sessions,
-        } = read_project(&conn, ProjectKey::NoProject, None).unwrap()
+        } = read_project(&conn, ProjectKey::NoProject, &PriceHistory::default()).unwrap()
         else {
             panic!("'No project' not found");
         };
@@ -5919,19 +6012,19 @@ mod tests {
         );
 
         assert_eq!(
-            read_project(&conn, ProjectKey::Id(999), None).unwrap(),
+            read_project(&conn, ProjectKey::Id(999), &PriceHistory::default()).unwrap(),
             ProjectReadOutcome::NotFound
         );
         let ProjectReadOutcome::Found {
             project: summary,
             sessions,
-        } = read_project(&conn, ProjectKey::NoProject, None).unwrap()
+        } = read_project(&conn, ProjectKey::NoProject, &PriceHistory::default()).unwrap()
         else {
             panic!("'No project' not found");
         };
         assert_eq!(summary.session_count, 0);
         assert_eq!(summary.last_activity, None);
-        assert_eq!(summary.cost, CostResolution::Unknown);
+        assert_eq!(summary.cost, CostSum::default());
         assert_eq!(sessions, Vec::new());
     }
 
@@ -5949,7 +6042,7 @@ mod tests {
         // What the declare and hide operations write.
         conn.execute("UPDATE projects SET declared = 1, hidden = 1", [])
             .unwrap();
-        let before = list_projects(&conn, None).unwrap();
+        let before = list_projects(&conn, &PriceHistory::default()).unwrap();
 
         // The session grows, then a second session arrives in the same
         // repository, then the derived rows are rebuilt.
@@ -5962,7 +6055,7 @@ mod tests {
         rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
         tx.commit().unwrap();
 
-        let after = list_projects(&conn, None).unwrap();
+        let after = list_projects(&conn, &PriceHistory::default()).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, before[0].id);
         assert_eq!(after[0].root, before[0].root);
@@ -6003,7 +6096,7 @@ mod tests {
 
         assert_eq!(attached, 1);
         let by_id = |id: &str| {
-            list_sessions(&conn, None)
+            list_sessions(&conn, &PriceHistory::default())
                 .unwrap()
                 .into_iter()
                 .find(|s| s.session_id == id)

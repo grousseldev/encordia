@@ -28,8 +28,12 @@ describe('ProjectList', () => {
 
   it('marks a cost with an estimated part ~$ and an unknown cost as unknown, never $0', () => {
     const markup = render([
-      projectRow({ id: 1, cost: { kind: 'estimated', usd: 2.25 } }),
-      projectRow({ id: 2, root: '/Users/demo/code/other', cost: { kind: 'unknown', usd: null } }),
+      projectRow({ id: 1, cost: { kind: 'estimated', usd: 2.25, unknown_calls: 0 } }),
+      projectRow({
+        id: 2,
+        root: '/Users/demo/code/other',
+        cost: { kind: 'unknown', usd: null, unknown_calls: 0 },
+      }),
     ])
 
     expect(markup).toContain('~$2.2500')

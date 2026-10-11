@@ -1,0 +1,10 @@
+---
+source: crates/vibetrace/src/render.rs
+expression: "tree(&omp_model_switch(), &PriceHistory::default())"
+---
+session 01a0d9c1-0000-7000-8000-000000000001 · OhMyPi · /Users/demo/code/calls-app
+01a0d9c1 [main] claude-opus-5-5 · 3 LLM call(s) · 1 tool call(s) · active 5s / span 39s · in 37 · out 180 · cache read 4.1k · cache write 2.5k · ctx 2.6k · $0.0198
+  ↳ claude-opus-5-5 · 2 LLM call(s) · in 22 · out 90 · cache read 2.0k · cache write 2.0k · $0.0159
+  ↳ claude-sonnet-5 · 1 LLM call(s) · in 15 · out 90 · cache read 2.1k · cache write 500 · $0.0039
+
+total · in 37 · out 180 · cache read 4.1k · cache write 2.5k · $0.0198

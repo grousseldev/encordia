@@ -1,6 +1,6 @@
 ---
 source: crates/vibetrace/src/render.rs
-expression: "tree(&session, None)"
+expression: "tree(&session, &PriceHistory::default())"
 ---
 session 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f · OhMyPi · /Users/demo/code/omp-app
 01a0d900 [main] claude-opus-5-5 · 7 LLM call(s) · 3 tool call(s) (1 failed) · active 7s / span 24s · in 60 · out 233 · cache read 25.5k · cache write 300 · ctx 4.3k · $0.0013
@@ -8,4 +8,4 @@ session 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f · OhMyPi · /Users/demo/code/omp-a
 │  └─ DemoSubagent.NestedChild [review: NestedChild] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 5s · in 8 · out 21 · cache read 1.6k · cache write 0 · ctx 803 · $0.0000
 └─ SmokeOpus [smoke: SmokeOpus] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 3s · in 9 · out 18 · cache read 0 · cache write 0 · ctx 3 · $?
 
-total · in 89 · out 310 · cache read 29.5k · cache write 300 · $0.0015
+total · in 89 · out 310 · cache read 29.5k · cache write 300 · $0.0015 +?

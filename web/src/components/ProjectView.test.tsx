@@ -62,7 +62,7 @@ describe('ProjectView', () => {
       project: projectRow({
         root: '/Users/demo/code/my-app',
         session_count: 7,
-        cost: { kind: 'estimated', usd: 3.5 },
+        cost: { kind: 'estimated', usd: 3.5, unknown_calls: 0 },
       }),
       sessions: [sessionRow()],
     })

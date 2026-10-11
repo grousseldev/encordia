@@ -22,6 +22,7 @@ function agent(overrides: Partial<Agent> & Pick<Agent, 'id'>): Agent {
     usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     recorded_cost: null,
     context: null,
+    calls: [],
     tool_calls: [],
     timeline: [],
     ...overrides,
@@ -102,7 +103,9 @@ describe('sessionToGraph', () => {
 
   it('formats each node\'s cost from agent_costs, missing entries counting as unknown', () => {
     const main = agent({ id: 'main' })
-    const costs: SessionDetail['agent_costs'] = { main: { kind: 'recorded', usd: 1.5 } }
+    const costs: SessionDetail['agent_costs'] = {
+      main: { kind: 'recorded', usd: 1.5, unknown_calls: 0 },
+    }
 
     const { nodes } = sessionToGraph(session([main]), costs)
 

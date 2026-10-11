@@ -43,7 +43,15 @@ milestones and their status: `docs/roadmap.md`.
   and, for each agent, its `calls`: every LLM call's `started_at`, `ended_at`,
   `model`, `provider`, `usage` and `recorded_cost` (`{total, by_kind}`,
   `by_kind` when the Source splits it, as oh-my-pi does; ADR 0017). The
-  agent's `llm_calls`, `usage`, `recorded_cost` and `context` derive from them)
+  agent's `llm_calls`, `usage`, `recorded_cost` and `context` derive from them).
+  `inspect` prices every call with its own model, at the current Price table
+  (or `--prices`) whatever the call's date (`PriceHistory::single`, so it never
+  needs the Archive): an agent that used several models gets, under its line,
+  one sub-line per model, `↳ <model> · <n> LLM call(s) · <usage> · <cost>`
+  (calls of `<synthetic>` messages are no model's and get none), which add up
+  to the agent's cost; a cost is `$1.2345` (recorded), `~$1.2345` (estimated)
+  or `$?` (no part known), followed by ` +?` when calls of a model the table
+  does not know are missing from it (ADR 0017)
 - `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`inspect` downloads and caches it automatically
@@ -218,7 +226,21 @@ milestones and their status: `docs/roadmap.md`.
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the
   "Context window" gauge for the main agent in the Usage sections and for the
-  selected agent in its detail panel. An
+  selected agent in its detail panel. Every cost the API gives (session and
+  project rows, `total_cost`, `agent_costs`) is a `Cost`: `{kind, usd,
+  unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
+  `vibetrace_core::pricing` rule, the same for the session list (which reads
+  the calls from `llm_calls`), the session detail (which re-parses the
+  session) and `inspect`. When the agent's recorded cost is complete (ADR
+  0002, all or nothing) each call costs its recorded total; otherwise it is
+  estimated with the price of its own model at its start (its end when it
+  has no start). A call with no token costs 0 and is known; a call with no
+  model, or a model the Price table does not know, is unknown:
+  `unknown_calls` counts them and `usd` leaves them out, never counting them
+  as 0. `kind` is `unknown` when no part is known (a sum over no call too),
+  else `estimated` when any part is, else `recorded`; `usd` is `null` only
+  for `unknown`. `serve` prices with `PriceHistory::single` of its Price
+  table (an empty history when it has none). An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
