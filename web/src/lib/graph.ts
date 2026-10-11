@@ -10,7 +10,14 @@ import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { agentLabel, formatCost, formatDuration, formatTokens, unknownCallsTitle } from './format'
+import {
+  agentLabel,
+  formatCost,
+  formatDuration,
+  formatDurationMs,
+  formatTokens,
+  unknownCallsTitle,
+} from './format'
 import { mainAgent } from './mainAgent'
 
 export interface GraphNode {
@@ -159,8 +166,12 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
   return { nodes, edges }
 }
 
+/** `SessionDetail.agent_stats`, an agent possibly missing from it. */
+type AgentStatsById = Partial<SessionDetail['agent_stats']>
+
 /**
- * One node per agent (id, label, model, formatted cost, duration, total
+ * One node per agent (id, label, model, formatted cost, duration = its
+ * Active time (its span when `agentStats` has no entry for it), total
  * tokens = sum of the four usage counters) and one edge per parent link
  * (parent -> subagent, no label).
  *
@@ -178,6 +189,7 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
 export function sessionToGraph(
   session: Session,
   agentCosts: SessionDetail['agent_costs'],
+  agentStats: AgentStatsById,
 ): GraphModel {
   const byId = new Map(session.agents.map((agent) => [agent.id, agent]))
   const childrenByParent = new Map<string, Agent[]>()
@@ -203,7 +215,7 @@ export function sessionToGraph(
   function visit(agent: Agent): void {
     if (visited.has(agent.id)) return
     visited.add(agent.id)
-    nodes.push(toGraphNode(agent, agentCosts))
+    nodes.push(toGraphNode(agent, agentCosts, agentStats))
     for (const child of childrenByParent.get(agent.id) ?? []) {
       edges.push({ source: agent.id, target: child.id })
       visit(child)
@@ -220,16 +232,25 @@ export function sessionToGraph(
   return { nodes, edges }
 }
 
-function toGraphNode(agent: Agent, agentCosts: SessionDetail['agent_costs']): GraphNode {
+function toGraphNode(
+  agent: Agent,
+  agentCosts: SessionDetail['agent_costs'],
+  agentStats: AgentStatsById,
+): GraphNode {
   const totalTokens =
     agent.usage.input + agent.usage.output + agent.usage.cache_read + agent.usage.cache_write
+  const stats = agentStats[agent.id]
   return {
     id: agent.id,
     label: agentLabel(agent),
     model: agent.model ?? '?',
     cost: formatCost(agentCosts[agent.id]),
     costTitle: unknownCallsTitle(agentCosts[agent.id]),
-    duration: formatDuration(agent.started_at, agent.ended_at),
+    // The Active time (ADR 0019); the span only for an agent the server
+    // gave no stats.
+    duration: stats
+      ? formatDurationMs(stats.active_ms)
+      : formatDuration(agent.started_at, agent.ended_at),
     tokens: formatTokens(totalTokens),
   }
 }

@@ -11,6 +11,7 @@ import {
   agentLabel,
   formatAgentId,
   formatDuration,
+  formatDurationMs,
   formatTimestamp,
   formatTokens,
 } from '../lib/format'
@@ -23,6 +24,7 @@ import { Timeline, type TimelineQueryState } from './Timeline'
 export interface DetailPanelProps {
   session: Session
   agentCosts: SessionDetail['agent_costs']
+  agentStats: SessionDetail['agent_stats']
   agentContextWindows: SessionDetail['agent_context_windows']
   totalCost: Cost
   sourceName: string
@@ -34,6 +36,7 @@ export interface DetailPanelProps {
 export function DetailPanel({
   session,
   agentCosts,
+  agentStats,
   agentContextWindows,
   totalCost,
   sourceName,
@@ -52,6 +55,7 @@ export function DetailPanel({
         <AgentDetail
           session={session}
           agentCosts={agentCosts}
+          agentStats={agentStats}
           agentContextWindows={agentContextWindows}
           agent={selectedAgent}
           timeline={timeline}
@@ -67,6 +71,7 @@ export function DetailPanel({
 function AgentDetail({
   session,
   agentCosts,
+  agentStats,
   agentContextWindows,
   agent,
   timeline,
@@ -74,12 +79,14 @@ function AgentDetail({
 }: {
   session: Session
   agentCosts: SessionDetail['agent_costs']
+  agentStats: SessionDetail['agent_stats']
   agentContextWindows: SessionDetail['agent_context_windows']
   agent: Agent
   timeline: TimelineQueryState
   onSelectAgent: (agentId: string | null) => void
 }) {
   const parent = session.agents.find((candidate) => candidate.id === agent.parent_id) ?? null
+  const stats = agentStats[agent.id] as SessionDetail['agent_stats'][string] | undefined
 
   return (
     <div className="flex flex-col gap-4">
@@ -100,7 +107,14 @@ function AgentDetail({
         <Field label="Provider" value={agent.provider ?? '?'} />
         <Field label="Start" value={formatTimestamp(agent.started_at)} />
         <Field label="End" value={formatTimestamp(agent.ended_at)} />
-        <Field label="Duration" value={formatDuration(agent.started_at, agent.ended_at)} />
+        {stats ? (
+          <Field
+            label="Active"
+            value={`${formatDurationMs(stats.active_ms)} (span ${formatDurationMs(stats.span_ms)})`}
+          />
+        ) : (
+          <Field label="Duration" value={formatDuration(agent.started_at, agent.ended_at)} />
+        )}
       </div>
 
       <div>

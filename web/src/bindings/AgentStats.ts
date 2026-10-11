@@ -3,7 +3,10 @@ import type { KindCosts } from "./KindCosts";
 import type { ModelStats } from "./ModelStats";
 
 /**
- * The cost breakdowns of one agent (spec #214): its calls by model and by
- * token kind, and its Cache hit rate (`null` on a zero denominator).
+ * The cost breakdowns and the duration of one agent (spec #214): its calls
+ * by model and by token kind, its Cache hit rate (`null` on a zero
+ * denominator), its Active time (ADR 0019: the union of its LLM call and
+ * Tool call intervals, whatever the session's Workflow) and its span
+ * (first to last timestamp, `null` without two), both in milliseconds.
  */
-export type AgentStats = { by_model: Array<ModelStats>, cost_by_kind: KindCosts, cache_hit_rate: number | null, };
+export type AgentStats = { by_model: Array<ModelStats>, cost_by_kind: KindCosts, cache_hit_rate: number | null, active_ms: number, span_ms: number | null, };

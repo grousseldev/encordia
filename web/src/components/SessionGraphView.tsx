@@ -44,7 +44,11 @@ export function SessionGraphView({
   useEffect(() => {
     if (!data?.found) return
     let cancelled = false
-    const graph = sessionToGraph(data.detail.session, data.detail.agent_costs)
+    const graph = sessionToGraph(
+      data.detail.session,
+      data.detail.agent_costs,
+      data.detail.agent_stats,
+    )
     layoutGraph(graph).then((result) => {
       if (!cancelled) setLaidOut({ key: graphKey, graph: result })
     })
@@ -104,6 +108,7 @@ export function SessionGraphView({
         <DetailPanel
           session={data.detail.session}
           agentCosts={data.detail.agent_costs}
+          agentStats={data.detail.agent_stats}
           agentContextWindows={data.detail.agent_context_windows}
           totalCost={data.detail.total_cost}
           sourceName={source}

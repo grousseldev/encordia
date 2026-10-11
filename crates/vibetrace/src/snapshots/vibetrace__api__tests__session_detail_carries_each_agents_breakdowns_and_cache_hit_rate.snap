@@ -3,6 +3,7 @@ source: crates/vibetrace/src/api.rs
 expression: stats
 ---
 01a0d9c3-0000-7000-8000-000000000003:
+  active_ms: 92000
   by_model:
     - cost:
         kind: recorded
@@ -23,7 +24,9 @@ expression: stats
     input: 0.00009
     output: 0.00195
     unsplit: 0
+  span_ms: 10864000
 WakeSub:
+  active_ms: 65000
   by_model:
     - cost:
         kind: recorded
@@ -44,3 +47,4 @@ WakeSub:
     input: 0.00212
     output: 0.00041
     unsplit: 0
+  span_ms: 10844000

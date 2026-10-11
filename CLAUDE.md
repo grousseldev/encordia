@@ -257,7 +257,13 @@ milestones and their status: `docs/roadmap.md`.
   each kind times its tokens; a call that costs 0 or is unknown adds nothing)
   and `cache_hit_rate` (`null` on a zero denominator): `Σ cache read / Σ
   (input + cache read + cache write)` over the agent's calls that are not
-  `<synthetic>` and whose size is not zero. `WorkflowStepRow` and
+  `<synthetic>` and whose size is not zero; and, for every session inside or
+  outside a Workflow (old ones included, from the session files alone;
+  ADR 0019, spec #214, ticket #222), `active_ms` (the agent's Active time,
+  `vibetrace_core::stats::agent_active_time`) and `span_ms` (first to last
+  timestamp, `null` without two), both in milliseconds. The agent panel
+  shows `Active <time> (span <time>)` and the graph nodes the Active time.
+  `WorkflowStepRow` and
   `WorkflowItemRow` carry `stats: UnitStats | null` (`null` until the unit
   first starts): the Step cost of the unit, `cost` (a `Cost`), `by_model`,
   `cost_by_kind` and `cache_hit_rate` as above, over every session of the

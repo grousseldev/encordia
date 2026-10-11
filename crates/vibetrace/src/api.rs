@@ -41,7 +41,7 @@ use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::stats::CallsStats;
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
-use vibetrace_core::{Session, TimelineEntry, Usage};
+use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
@@ -294,22 +294,29 @@ fn model_stats_json(stats: &CallsStats) -> Vec<ModelStatsJson> {
         .collect()
 }
 
-/// The cost breakdowns of one agent (spec #214): its calls by model and by
-/// token kind, and its Cache hit rate (`null` on a zero denominator).
+/// The cost breakdowns and the duration of one agent (spec #214): its calls
+/// by model and by token kind, its Cache hit rate (`null` on a zero
+/// denominator), its Active time (ADR 0019: the union of its LLM call and
+/// Tool call intervals, whatever the session's Workflow) and its span
+/// (first to last timestamp, `null` without two), both in milliseconds.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct AgentStats {
     by_model: Vec<ModelStatsJson>,
     cost_by_kind: KindCosts,
     cache_hit_rate: Option<f64>,
+    active_ms: i64,
+    span_ms: Option<i64>,
 }
 
-impl From<&CallsStats> for AgentStats {
-    fn from(stats: &CallsStats) -> Self {
+impl AgentStats {
+    fn new(stats: &CallsStats, agent: &Agent) -> Self {
         AgentStats {
             by_model: model_stats_json(stats),
             cost_by_kind: stats.cost_by_kind,
             cache_hit_rate: stats.cache_hit_rate(),
+            active_ms: vibetrace_core::stats::agent_active_time(agent).num_milliseconds(),
+            span_ms: agent.duration().map(|span| span.num_milliseconds()),
         }
     }
 }
@@ -3027,7 +3034,7 @@ async fn session_detail(
         .agents
         .iter()
         .zip(&stats)
-        .map(|(agent, stats)| (agent.id.clone(), AgentStats::from(stats)))
+        .map(|(agent, stats)| (agent.id.clone(), AgentStats::new(stats, agent)))
         .collect();
     // The window in force on the date of the call the Context size comes
     // from (ADR 0018), not today's.
@@ -7011,6 +7018,30 @@ mod tests {
         let mut stats = body["agent_stats"].take();
         round_floats(&mut stats);
         insta::assert_yaml_snapshot!(stats);
+    }
+
+    #[tokio::test]
+    async fn session_detail_gives_a_woken_up_agents_active_time_below_its_span() {
+        let (_temp, router, _) = calls_workflow();
+
+        let (status, body) = request(&router, &format!("/api/sessions/omp/{CALLS_ITEM}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let times: serde_json::Map<String, serde_json::Value> = body["agent_stats"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(agent, stats)| {
+                (
+                    agent.clone(),
+                    serde_json::json!({
+                        "active_ms": stats["active_ms"],
+                        "span_ms": stats["span_ms"],
+                    }),
+                )
+            })
+            .collect();
+        insta::assert_yaml_snapshot!(times);
     }
 
     #[tokio::test]

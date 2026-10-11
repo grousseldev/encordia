@@ -73,9 +73,14 @@ export function formatDuration(
   endedAt: string | null | undefined,
 ): string {
   if (!startedAt || !endedAt) return '?'
-  const seconds = Math.floor(
-    (new Date(endedAt).getTime() - new Date(startedAt).getTime()) / 1000,
-  )
+  return formatDurationMs(new Date(endedAt).getTime() - new Date(startedAt).getTime())
+}
+
+/** The same format from a duration in milliseconds (seconds rounded
+ * down); `?` when missing. */
+export function formatDurationMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return '?'
+  const seconds = Math.floor(ms / 1000)
   if (seconds < 60) return `${seconds}s`
   if (seconds < 3600) {
     return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
