@@ -395,6 +395,36 @@ milestones and their status: `docs/roadmap.md`.
   for every migrated row. Raw git text is stored, never parsed data, so a
   parser fix repairs old diffs without a migration; no size cap. User data:
   indexing never reads, rebuilds or deletes them.
+  Archive schema v11 (one migration from v10 in one transaction, every row
+  kept; milestone 7a, ADRs 0017 and 0018, spec #214): two new tables.
+  `llm_calls` is derived (ADR 0003): one row per LLM call of an agent, keyed
+  by `(source, session_id, agent_id, position)` (`position` is the call's
+  place in `Agent.calls`), with `started_at`, `ended_at`, `model`,
+  `provider`, the four usage counters, `recorded_cost` and the four nullable
+  per-kind recorded costs (`recorded_cost_input`, `_output`, `_cache_read`,
+  `_cache_write`, set when the Source splits its cost, as oh-my-pi does).
+  `rebuild_derived` writes it with the other derived rows and the migration
+  rebuilds the derived rows of **every** archived session from its raw layer
+  in the same transaction, so a session whose files are gone gets its calls
+  too (a session this build cannot re-parse, or of a Source it does not
+  know, is warned about on stderr and keeps its rows: opening never fails on
+  it). `model_prices` is user data, the Price history: keyed by `(model,
+  valid_from)` (`model` is the LiteLLM key, `valid_from` fixed-width UTC
+  text), with `input_cost`, `output_cost`, `cache_read_cost`,
+  `cache_write_cost` and `max_input_tokens` (null when the entry has no
+  window). Indexing and rebuilds never read, rebuild or delete it. At
+  startup, once `serve` has loaded its price table from the cache (cached or
+  just downloaded) and before it serves, it hands the table to the writer
+  thread (`WriterRequest::RecordPrices`), which records it in one
+  transaction (`archive::record_model_prices`) with `valid_from` = the cache
+  file's modification time: a key gets a row when it has none, or when its
+  prices or window differ from its newest row's and `valid_from` is later
+  than that row's; a key that disappears keeps its last row; the same table
+  twice adds nothing. A failure to record is a warning on stderr, never
+  fatal. `serve --prices <file>` records nothing; `index`, `inspect` and
+  `prices update` never touch `model_prices` (a table `prices update`
+  downloads enters the history at the next `serve` start). Nothing reads the
+  Price history yet: pricing still uses the loaded table.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

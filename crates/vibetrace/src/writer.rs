@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
+use vibetrace_core::pricing::PriceTable;
 use vibetrace_core::source::SourceAdapter;
 
 use crate::archive::{self, IndexCounts, SessionChange};
@@ -110,6 +111,14 @@ pub enum WriterRequest {
     StopWorkflowsInProgress {
         frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<Vec<archive::StoppedWorkflow>>>,
+    },
+    /// Record a price table in the Price history
+    /// ([`archive::record_model_prices`]); the reply is how many rows it
+    /// added.
+    RecordPrices {
+        table: Box<PriceTable>,
+        valid_from: chrono::DateTime<chrono::Utc>,
+        reply: Sender<Result<usize>>,
     },
     /// Re-index the watched Source of `adapter` now (nothing when it is not
     /// watched), as a [`WriterRequest::Batch`] touching its root would;
@@ -262,6 +271,13 @@ pub fn spawn(
                         chrono::Utc::now(),
                         &frozen,
                     ));
+                }
+                WriterRequest::RecordPrices {
+                    table,
+                    valid_from,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::record_model_prices(&mut conn, &table, valid_from));
                 }
                 WriterRequest::IndexNow { adapter, reply } => {
                     let roots: Vec<PathBuf> = watched
@@ -752,5 +768,43 @@ mod tests {
 
         drop(request_tx);
         handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn recording_a_price_table_adds_its_models_once_and_a_changed_price_one_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let table = |input: &str| {
+            Box::new(
+                PriceTable::from_litellm_json(&format!(
+                    r#"{{"model-a": {{"input_cost_per_token": {input}}}}}"#
+                ))
+                .unwrap(),
+            )
+        };
+        let record = |input: &str, valid_from: &str| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            request_tx
+                .send(WriterRequest::RecordPrices {
+                    table: table(input),
+                    valid_from: valid_from.parse().unwrap(),
+                    reply: reply_tx,
+                })
+                .unwrap();
+            reply_rx.recv().unwrap().unwrap()
+        };
+
+        assert_eq!(record("0.000003", "2026-10-01T09:00:00Z"), 1);
+        assert_eq!(record("0.000003", "2026-10-08T09:00:00Z"), 0);
+        assert_eq!(record("0.000002", "2026-10-15T09:00:00Z"), 1);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+        let read_conn = archive::open_read_only(&db_path).unwrap();
+        let rows: i64 = read_conn
+            .query_row("SELECT COUNT(*) FROM model_prices", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 }

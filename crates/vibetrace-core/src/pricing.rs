@@ -89,6 +89,14 @@ impl PriceTable {
             .find_map(|price| price.max_input_tokens.filter(|window| *window > 0))
     }
 
+    /// Every entry of the table, keyed by its LiteLLM key, in no
+    /// particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &ModelPrice)> {
+        self.prices
+            .iter()
+            .map(|(model, price)| (model.as_str(), price))
+    }
+
     pub fn len(&self) -> usize {
         self.prices.len()
     }

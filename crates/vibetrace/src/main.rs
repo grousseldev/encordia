@@ -424,6 +424,32 @@ fn watching_line(watched: &[watch::WatchedSource]) -> String {
     format!("watching {sources}; press Ctrl-C to stop")
 }
 
+/// Hands the price table `serve` loaded from the cache to the writer thread,
+/// which records it in the Price history (ADR 0018) with `valid_from` = the
+/// cache file's modification time, that is when the table was downloaded
+/// (now when the file's time cannot be read). A failure to record is only
+/// warned about: the history is read by pricing, never needed to serve.
+fn record_prices(request_tx: &mpsc::Sender<writer::WriterRequest>, table: &PriceTable) {
+    let valid_from = prices::cache_path()
+        .and_then(|path| prices::cache_mtime(&path))
+        .map(chrono::DateTime::<chrono::Utc>::from)
+        .unwrap_or_else(chrono::Utc::now);
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let request = writer::WriterRequest::RecordPrices {
+        table: Box::new(table.clone()),
+        valid_from,
+        reply: reply_tx,
+    };
+    if request_tx.send(request).is_err() {
+        return;
+    }
+    thread::spawn(move || {
+        if let Ok(Err(err)) = reply_rx.recv() {
+            eprintln!("warning: cannot record the price table: {err:#}");
+        }
+    });
+}
+
 /// `serve`'s startup and run loop (spec #39 / ticket #44), in the order
 /// the spec fixes: open the Archive's write connection (creating it on
 /// first use); load the price table (never fatal); start watching the
@@ -458,6 +484,7 @@ async fn run_serve(
         .join("worktrees");
     let conn = archive::open(&db_path)?;
 
+    let from_cache = prices_path.is_none();
     let prices = match prices_path {
         Some(path) => Some(load_prices(&path)?),
         None => prices::load_or_refresh(),
@@ -474,6 +501,11 @@ async fn run_serve(
     let (_watching, watched) =
         watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
     let watching = watching_line(&watched);
+    // The Price history (ADR 0018) records the table `serve` loaded from the
+    // cache, never a `--prices` file.
+    if let (true, Some(table)) = (from_cache, &prices) {
+        record_prices(&request_tx, table);
+    }
 
     let token = token::load_or_create(&token::default_path()?)?;
 

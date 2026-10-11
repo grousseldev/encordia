@@ -2,17 +2,22 @@
 //! versioning, the pure byte-level line storage the raw layer relies on,
 //! and indexing one Source's sessions into it.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom};
 use vibetrace_core::model::{Session, Usage};
-use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+use vibetrace_core::omp::OmpAdapter;
+use vibetrace_core::pricing::{
+    CostResolution, ModelPrice, PriceTable, resolve_cost, session_total_cost,
+};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 use vibetrace_core::workflow::Item;
 
@@ -67,7 +72,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -78,7 +83,13 @@ const MIGRATIONS: [&str; 10] = [
     MIGRATION_V8_SQL,
     MIGRATION_V9_SQL,
     MIGRATION_V10_SQL,
+    MIGRATION_V11_SQL,
 ];
+
+/// The schema version that added `llm_calls`: an Archive opened from an
+/// older one has the derived rows of every archived session rebuilt from
+/// its raw layer in the same transaction.
+const LLM_CALLS_VERSION: i64 = 11;
 
 /// The Archive's schema version this build of vibetrace understands
 /// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
@@ -138,6 +149,9 @@ fn migrate(conn: &mut Connection, from_version: i64) -> Result<()> {
         .context("starting the migration transaction")?;
     for sql in &MIGRATIONS[from_version as usize..] {
         tx.execute_batch(sql).context("running a migration step")?;
+    }
+    if from_version < LLM_CALLS_VERSION {
+        rebuild_all_derived(&tx).context("building the derived llm_calls rows")?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .context("recording the schema version")?;
@@ -449,6 +463,52 @@ ALTER TABLE workflow_steps ADD COLUMN diff_unavailable TEXT;
 ALTER TABLE workflow_items ADD COLUMN diff_base TEXT;
 ALTER TABLE workflow_items ADD COLUMN diff TEXT;
 ALTER TABLE workflow_items ADD COLUMN diff_unavailable TEXT;
+";
+
+/// The v10 -> v11 step (spec #214, ADR 0017 and 0018). `llm_calls` is
+/// derived (ADR 0003, written by `rebuild_derived` and rebuilt for every
+/// archived session by this very migration): one row per LLM call of an
+/// agent, `position` being its place in the agent's calls, with its start
+/// and end, model and provider, its four usage counters and what the Source
+/// recorded for it (`recorded_cost`, and the Source's own split by token
+/// kind when it writes one; NULL otherwise). `model_prices` is user data
+/// (the Price history): one row per LiteLLM key and `valid_from`, with the
+/// four per-token prices and the Context window (`max_input_tokens`, NULL
+/// when the entry has none), added only when a model's price or window
+/// changes. Indexing never reads, rebuilds or deletes it.
+const MIGRATION_V11_SQL: &str = "
+CREATE TABLE llm_calls (
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    started_at TEXT,
+    ended_at TEXT,
+    model TEXT,
+    provider TEXT,
+    usage_input INTEGER NOT NULL,
+    usage_output INTEGER NOT NULL,
+    usage_cache_read INTEGER NOT NULL,
+    usage_cache_write INTEGER NOT NULL,
+    recorded_cost REAL,
+    recorded_cost_input REAL,
+    recorded_cost_output REAL,
+    recorded_cost_cache_read REAL,
+    recorded_cost_cache_write REAL,
+    PRIMARY KEY (source, session_id, agent_id, position),
+    FOREIGN KEY (source, session_id, agent_id) REFERENCES agents (source, session_id, id)
+);
+
+CREATE TABLE model_prices (
+    model TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    input_cost REAL NOT NULL,
+    output_cost REAL NOT NULL,
+    cache_read_cost REAL NOT NULL,
+    cache_write_cost REAL NOT NULL,
+    max_input_tokens INTEGER,
+    PRIMARY KEY (model, valid_from)
+);
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1103,8 +1163,63 @@ fn rebuild_derived(
     let session = adapter
         .parse_session(&files)
         .with_context(|| format!("re-parsing archived session {source}/{session_id}"))?;
+    write_derived(tx, source, session_id, &session)
+}
 
-    for table in ["parse_issues", "tool_calls", "agents", "sessions"] {
+/// The adapter of the Source named `source` in the Archive, `None` for a
+/// name this build does not know.
+fn adapter_named(source: &str) -> Option<&'static dyn SourceAdapter> {
+    let adapters: [&'static dyn SourceAdapter; 2] = [&OmpAdapter, &ClaudeCodeAdapter];
+    adapters
+        .into_iter()
+        .find(|adapter| adapter.name() == source)
+}
+
+/// Rebuilds the derived rows of every archived session from its raw layer,
+/// in the caller's transaction: what a migration that adds derived data
+/// runs. A session this build cannot re-parse (a Source it does not know,
+/// raw lines that are no session any more) is warned about on stderr and
+/// keeps the derived rows it has: opening an Archive never fails on it.
+fn rebuild_all_derived(tx: &Transaction) -> Result<()> {
+    let sessions: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare("SELECT source, session_id FROM raw_sessions")
+            .context("preparing the archived sessions query")?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .context("querying the archived sessions")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the archived sessions")?
+    };
+    for (source, session_id) in sessions {
+        let Some(adapter) = adapter_named(&source) else {
+            eprintln!("warning: not rebuilding {source}/{session_id}: unknown source");
+            continue;
+        };
+        let files = read_archived_files(tx, &source, &session_id)?;
+        match adapter.parse_session(&files) {
+            Ok(session) => write_derived(tx, &source, &session_id, &session)?,
+            Err(err) => {
+                eprintln!("warning: not rebuilding {source}/{session_id}: {err}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replaces one session's derived rows with those of `session`.
+fn write_derived(
+    tx: &Transaction,
+    source: &str,
+    session_id: &str,
+    session: &Session,
+) -> Result<()> {
+    for table in [
+        "parse_issues",
+        "llm_calls",
+        "tool_calls",
+        "agents",
+        "sessions",
+    ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE source = ?1 AND session_id = ?2"),
             params![source, session_id],
@@ -1166,6 +1281,38 @@ fn rebuild_derived(
                 ],
             )
             .context("inserting a derived tool call row")?;
+        }
+
+        for (position, call) in agent.calls.iter().enumerate() {
+            let by_kind = call.recorded_cost.and_then(|cost| cost.by_kind);
+            tx.execute(
+                "INSERT INTO llm_calls (
+                     source, session_id, agent_id, position, started_at, ended_at, model, provider,
+                     usage_input, usage_output, usage_cache_read, usage_cache_write,
+                     recorded_cost, recorded_cost_input, recorded_cost_output,
+                     recorded_cost_cache_read, recorded_cost_cache_write
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                params![
+                    source,
+                    session_id,
+                    agent.id,
+                    position as i64,
+                    call.started_at.map(|t| t.to_rfc3339()),
+                    call.ended_at.map(|t| t.to_rfc3339()),
+                    call.model,
+                    call.provider,
+                    call.usage.input as i64,
+                    call.usage.output as i64,
+                    call.usage.cache_read as i64,
+                    call.usage.cache_write as i64,
+                    call.recorded_cost.map(|cost| cost.total),
+                    by_kind.map(|kinds| kinds.input),
+                    by_kind.map(|kinds| kinds.output),
+                    by_kind.map(|kinds| kinds.cache_read),
+                    by_kind.map(|kinds| kinds.cache_write),
+                ],
+            )
+            .context("inserting a derived LLM call row")?;
         }
     }
 
@@ -1378,6 +1525,88 @@ pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bo
         )
         .context("setting the project's hidden flag")?;
     Ok(changed > 0)
+}
+
+/// Records a price table in the Price history (spec #214, ADR 0018), in one
+/// transaction, and returns how many rows it added. A LiteLLM key gets a
+/// row stamped `valid_from` when it has none, or when its prices or Context
+/// window differ from its newest row's and `valid_from` is later than that
+/// row's. A key the table no longer holds keeps its last row. Written by
+/// the writer thread only; user data like the project flags: indexing and
+/// rebuilds never touch it. `valid_from` is stored as fixed-width UTC text,
+/// so the comparison of two stored dates is the comparison of their text.
+pub fn record_model_prices(
+    conn: &mut Connection,
+    table: &PriceTable,
+    valid_from: DateTime<Utc>,
+) -> Result<usize> {
+    let valid_from = valid_from.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let tx = conn
+        .transaction()
+        .context("starting the price recording transaction")?;
+    let newest: HashMap<String, (String, ModelPrice)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT model, valid_from, input_cost, output_cost, cache_read_cost,
+                        cache_write_cost, max_input_tokens
+                 FROM model_prices p
+                 WHERE valid_from = (SELECT MAX(valid_from) FROM model_prices WHERE model = p.model)",
+            )
+            .context("preparing the newest prices query")?;
+        stmt.query_map([], |row| {
+            let max_input_tokens: Option<i64> = row.get(6)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, String>(1)?,
+                    ModelPrice {
+                        input: row.get(2)?,
+                        output: row.get(3)?,
+                        cache_read: row.get(4)?,
+                        cache_write: row.get(5)?,
+                        max_input_tokens: max_input_tokens.map(|tokens| tokens as u64),
+                    },
+                ),
+            ))
+        })
+        .context("querying the newest prices")?
+        .collect::<rusqlite::Result<_>>()
+        .context("reading the newest prices")?
+    };
+
+    let mut added = 0;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO model_prices (
+                     model, valid_from, input_cost, output_cost, cache_read_cost,
+                     cache_write_cost, max_input_tokens
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .context("preparing the price insert")?;
+        for (model, price) in table.iter() {
+            if let Some((newest_from, newest_price)) = newest.get(model)
+                && (newest_price == price || valid_from <= *newest_from)
+            {
+                continue;
+            }
+            insert
+                .execute(params![
+                    model,
+                    valid_from,
+                    price.input,
+                    price.output,
+                    price.cache_read,
+                    price.cache_write,
+                    price.max_input_tokens.map(|tokens| tokens as i64),
+                ])
+                .context("inserting a price")?;
+            added += 1;
+        }
+    }
+    tx.commit()
+        .context("committing the price recording transaction")?;
+    Ok(added)
 }
 
 /// Records that a session ran in one of vibetrace's Terminals (spec #72,
@@ -3476,12 +3705,14 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert_eq!(
             table_names(&conn),
             vec![
                 "agents",
                 "launched_sessions",
+                "llm_calls",
+                "model_prices",
                 "parse_issues",
                 "projects",
                 "raw_files",
@@ -3524,7 +3755,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -3581,7 +3812,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3627,7 +3858,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3682,7 +3913,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -5772,7 +6003,8 @@ mod tests {
             // Turn it into what a v1 Archive holds: no project, launched
             // session or workflow tables.
             conn.execute_batch(
-                "DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
+                "DROP TABLE llm_calls; DROP TABLE model_prices; \
+                 DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
                  DROP TABLE workflow_steps; DROP TABLE workflows; \
                  DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
             )
@@ -6098,7 +6330,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert_eq!(
             workflow_session_rows(&conn),
             vec![
@@ -6230,7 +6462,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -6301,7 +6533,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let build = &workflow.steps[0];
         assert_eq!(build.input.as_deref(), Some("the text"));
@@ -6402,7 +6634,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let items = &workflow.steps[0].items;
         assert_eq!(items.len(), 2);
@@ -6512,7 +6744,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.steps.len(), 1);
         assert_eq!(workflow.steps[0].status, StepStatus::Done);
@@ -7351,5 +7583,332 @@ mod tests {
             implement.items[1].earlier_sessions[0].session_id,
             "other-item"
         );
+    }
+
+    // --- Schema v11 (spec #214, ADR 0017 and 0018): the derived `llm_calls`
+    // table and the user data `model_prices`.
+
+    fn row_count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    /// `(model, input, output, cache read, cache write, recorded total,
+    /// recorded input cost)` of the main agent's calls of `session_id`, in
+    /// call order.
+    #[allow(clippy::type_complexity)]
+    fn main_agent_call_rows(
+        conn: &Connection,
+        session_id: &str,
+    ) -> Vec<(Option<String>, i64, i64, i64, i64, Option<f64>, Option<f64>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT c.model, c.usage_input, c.usage_output, c.usage_cache_read,
+                        c.usage_cache_write, c.recorded_cost, c.recorded_cost_input
+                 FROM llm_calls c
+                 JOIN agents a ON a.source = c.source AND a.session_id = c.session_id
+                              AND a.id = c.agent_id
+                 WHERE c.session_id = ?1 AND a.parent_id IS NULL
+                 ORDER BY c.position",
+            )
+            .unwrap();
+        stmt.query_map(params![session_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    const MODEL_SWITCH_SESSION: &str = "01a0d9c1-0000-7000-8000-000000000001";
+
+    #[test]
+    fn opening_a_v10_archive_builds_llm_calls_for_every_session_even_when_its_files_are_gone() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let omp_root = temp.path().join("omp");
+        let claude_root = temp.path().join("claude");
+        copy_dir_recursive(&fixture_root("calls/omp/sessions"), &omp_root);
+        copy_dir_recursive(&fixture_root("calls/claude-code/projects"), &claude_root);
+        let path = temp.path().join("archive.db");
+        {
+            let mut conn = open(&path).unwrap();
+            index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
+            index_source(&mut conn, &ClaudeCodeAdapter, &claude_root).unwrap();
+            // An Archive as v10 left it: no per-call rows, no Price history.
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS llm_calls;
+                 DROP TABLE IF EXISTS model_prices;
+                 PRAGMA user_version = 10;",
+            )
+            .unwrap();
+        }
+        // The sessions' files are gone: only the raw layer remembers them.
+        fs::remove_dir_all(&omp_root).unwrap();
+        fs::remove_dir_all(&claude_root).unwrap();
+        let kept = [
+            "raw_sessions",
+            "raw_files",
+            "raw_lines",
+            "sessions",
+            "agents",
+            "tool_calls",
+            "session_projects",
+            "projects",
+        ];
+        let before: Vec<i64> = {
+            let conn = Connection::open(&path).unwrap();
+            kept.iter().map(|table| row_count(&conn, table)).collect()
+        };
+        assert!(before.iter().all(|count| *count > 0), "{before:?}");
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        let after: Vec<i64> = kept.iter().map(|table| row_count(&conn, table)).collect();
+        assert_eq!(after, before);
+        let from_agents: i64 = conn
+            .query_row("SELECT SUM(llm_calls) FROM agents", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(row_count(&conn, "llm_calls"), from_agents);
+        // The model-switch session: three calls, two models, the recorded
+        // cost of each one (values of the fixture file).
+        assert_eq!(
+            main_agent_call_rows(&conn, MODEL_SWITCH_SESSION),
+            vec![
+                (
+                    Some("claude-opus-5-5".to_string()),
+                    10,
+                    60,
+                    0,
+                    2000,
+                    Some(0.01405),
+                    Some(5e-05)
+                ),
+                (
+                    Some("claude-opus-5-5".to_string()),
+                    12,
+                    30,
+                    2010,
+                    0,
+                    Some(0.00181),
+                    Some(6e-05)
+                ),
+                (
+                    Some("claude-sonnet-5".to_string()),
+                    15,
+                    90,
+                    2100,
+                    500,
+                    Some(0.003925),
+                    Some(4.5e-05)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn indexing_replaces_a_sessions_llm_calls_rows() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let omp_root = temp.path().join("omp");
+        copy_dir_recursive(&fixture_root("calls/omp/sessions"), &omp_root);
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
+        let calls_before = row_count(&conn, "llm_calls");
+        assert!(calls_before > 0);
+
+        // Appending a line to the file re-indexes the session: its rows are
+        // replaced, not added to.
+        let main = omp_root.join("-Users-demo-code-calls-app").join(format!(
+            "2026-10-01T09-00-00-000Z_{MODEL_SWITCH_SESSION}.jsonl"
+        ));
+        let mut content = fs::read_to_string(&main).unwrap();
+        content.push_str(r#"{"type":"message","id":"a4","parentId":"a3","timestamp":"2026-10-01T09:01:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-5","usage":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4,"totalTokens":10},"stopReason":"stop"}}"#);
+        content.push('\n');
+        fs::write(&main, content).unwrap();
+        index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
+
+        assert_eq!(row_count(&conn, "llm_calls"), calls_before + 1);
+        let rows = main_agent_call_rows(&conn, MODEL_SWITCH_SESSION);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3].1, 1);
+        assert_eq!(rows[3].5, None);
+    }
+
+    const TWO_MODELS: &str = r#"{
+        "model-a": {"input_cost_per_token": 0.000003, "output_cost_per_token": 0.000015,
+                    "cache_read_input_token_cost": 3e-7, "cache_creation_input_token_cost": 0.00000375,
+                    "max_input_tokens": 200000},
+        "anthropic/model-b": {"input_cost_per_token": 0.000001, "output_cost_per_token": 0.000005}
+    }"#;
+
+    fn table(json: &str) -> PriceTable {
+        PriceTable::from_litellm_json(json).unwrap()
+    }
+
+    /// `(valid_from, input cost, max_input_tokens)` of `model`'s rows, oldest
+    /// first.
+    fn price_rows(conn: &Connection, model: &str) -> Vec<(String, f64, Option<i64>)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT valid_from, input_cost, max_input_tokens FROM model_prices
+                 WHERE model = ?1 ORDER BY valid_from",
+            )
+            .unwrap();
+        stmt.query_map(params![model], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn recording_a_price_table_adds_one_row_per_model_and_stores_every_price() {
+        let mut conn = in_memory_archive();
+
+        let added =
+            record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+
+        assert_eq!(added, 2);
+        assert_eq!(row_count(&conn, "model_prices"), 2);
+        let row: (f64, f64, f64, f64, Option<i64>) = conn
+            .query_row(
+                "SELECT input_cost, output_cost, cache_read_cost, cache_write_cost, max_input_tokens
+                 FROM model_prices WHERE model = 'model-a'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, (0.000003, 0.000015, 3e-7, 0.00000375, Some(200000)));
+        // A model with no window stores none; its key is LiteLLM's own.
+        assert_eq!(
+            price_rows(&conn, "anthropic/model-b")[0].2,
+            None,
+            "no Context window"
+        );
+    }
+
+    #[test]
+    fn recording_the_same_table_twice_adds_nothing() {
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+
+        let added =
+            record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-08T09:00:00Z")).unwrap();
+
+        assert_eq!(added, 0);
+        assert_eq!(row_count(&conn, "model_prices"), 2);
+    }
+
+    #[test]
+    fn a_changed_price_or_window_adds_one_row_for_that_model_only() {
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+        let cheaper = TWO_MODELS.replace("0.000003,", "0.000002,");
+        let added =
+            record_model_prices(&mut conn, &table(&cheaper), at("2026-10-08T09:00:00Z")).unwrap();
+        assert_eq!(added, 1);
+        let bigger_window = cheaper.replace("200000", "1000000");
+        let added = record_model_prices(
+            &mut conn,
+            &table(&bigger_window),
+            at("2026-10-15T09:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(added, 1);
+
+        let rows = price_rows(&conn, "model-a");
+        assert_eq!(
+            rows.iter().map(|row| row.1).collect::<Vec<_>>(),
+            vec![0.000003, 0.000002, 0.000002]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.2).collect::<Vec<_>>(),
+            vec![Some(200000), Some(200000), Some(1000000)]
+        );
+        assert_eq!(price_rows(&conn, "anthropic/model-b").len(), 1);
+    }
+
+    #[test]
+    fn a_table_that_is_not_newer_than_the_newest_row_adds_nothing_even_when_prices_differ() {
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-08T09:00:00Z")).unwrap();
+        let cheaper = TWO_MODELS.replace("0.000003,", "0.000002,");
+
+        // Older than the newest row, then the very same instant.
+        for valid_from in ["2026-10-01T09:00:00Z", "2026-10-08T09:00:00Z"] {
+            let added = record_model_prices(&mut conn, &table(&cheaper), at(valid_from)).unwrap();
+            assert_eq!(added, 0, "{valid_from}");
+        }
+
+        assert_eq!(row_count(&conn, "model_prices"), 2);
+        assert_eq!(price_rows(&conn, "model-a")[0].1, 0.000003);
+    }
+
+    #[test]
+    fn a_model_that_vanishes_from_the_table_keeps_its_last_row_and_a_returning_one_adds_a_row() {
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+        let only_a = r#"{"model-a": {"input_cost_per_token": 0.000003,
+            "output_cost_per_token": 0.000015, "cache_read_input_token_cost": 3e-7,
+            "cache_creation_input_token_cost": 0.00000375, "max_input_tokens": 200000}}"#;
+
+        let added =
+            record_model_prices(&mut conn, &table(only_a), at("2026-10-08T09:00:00Z")).unwrap();
+        assert_eq!(added, 0);
+        assert_eq!(price_rows(&conn, "anthropic/model-b").len(), 1);
+
+        // It comes back at another price: a new version, the old one kept.
+        let dearer_b = TWO_MODELS.replace("0.000001,", "0.000002,");
+        let added =
+            record_model_prices(&mut conn, &table(&dearer_b), at("2026-10-15T09:00:00Z")).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(price_rows(&conn, "anthropic/model-b").len(), 2);
+    }
+
+    #[test]
+    fn the_price_history_survives_a_reindex_and_a_rebuild_of_the_derived_rows() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let omp_root = temp.path().join("omp");
+        copy_dir_recursive(&fixture_root("calls/omp/sessions"), &omp_root);
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+
+        index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
+        let main = omp_root.join("-Users-demo-code-calls-app").join(format!(
+            "2026-10-01T09-00-00-000Z_{MODEL_SWITCH_SESSION}.jsonl"
+        ));
+        let mut content = fs::read_to_string(&main).unwrap();
+        content.push('\n');
+        fs::write(&main, content).unwrap();
+        let (_, changes) = index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
+        assert_eq!(changes.len(), 1, "the session was re-indexed");
+        let tx = conn.transaction().unwrap();
+        rebuild_all_derived(&tx).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(row_count(&conn, "model_prices"), 2);
+        assert_eq!(price_rows(&conn, "model-a").len(), 1);
     }
 }
