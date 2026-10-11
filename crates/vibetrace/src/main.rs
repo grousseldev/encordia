@@ -427,30 +427,40 @@ fn watching_line(watched: &[watch::WatchedSource]) -> String {
     format!("watching {sources}; press Ctrl-C to stop")
 }
 
-/// Hands the price table `serve` loaded from the cache to the writer thread,
-/// which records it in the Price history (ADR 0018) with `valid_from` = the
-/// cache file's modification time, that is when the table was downloaded
-/// (now when the file's time cannot be read). A failure to record is only
-/// warned about: the history is read by pricing, never needed to serve.
-fn record_prices(request_tx: &mpsc::Sender<writer::WriterRequest>, table: &PriceTable) {
-    let valid_from = prices::cache_path()
-        .and_then(|path| prices::cache_mtime(&path))
-        .map(chrono::DateTime::<chrono::Utc>::from)
-        .unwrap_or_else(chrono::Utc::now);
-    let (reply_tx, reply_rx) = mpsc::channel();
-    let request = writer::WriterRequest::RecordPrices {
-        table: Box::new(table.clone()),
-        valid_from,
-        reply: reply_tx,
-    };
-    if request_tx.send(request).is_err() {
-        return;
+/// The Price history `serve` prices with (ADR 0018). With `--prices`
+/// (`from_cache` false) it is that file as one version valid at every
+/// date, and nothing is recorded. Otherwise the table loaded from the cache,
+/// if any, is first recorded in the Archive with `valid_from` = the cache
+/// file's modification time, that is when the table was downloaded (now when
+/// the file's time cannot be read), then the history is whatever the Archive
+/// holds: offline with no cached table it is still the one an earlier run
+/// recorded. A failure to record or to read is only warned about: pricing
+/// needs the history, serving does not.
+///
+/// It runs on `serve`'s own write connection before the writer thread
+/// starts, so the history is complete before the first request and the
+/// writer's full index never delays it.
+fn serve_price_history(
+    conn: &mut rusqlite::Connection,
+    table: Option<PriceTable>,
+    from_cache: bool,
+) -> PriceHistory {
+    if !from_cache {
+        return table.map(PriceHistory::single).unwrap_or_default();
     }
-    thread::spawn(move || {
-        if let Ok(Err(err)) = reply_rx.recv() {
+    if let Some(table) = &table {
+        let valid_from = prices::cache_path()
+            .and_then(|path| prices::cache_mtime(&path))
+            .map(chrono::DateTime::<chrono::Utc>::from)
+            .unwrap_or_else(chrono::Utc::now);
+        if let Err(err) = archive::record_model_prices(conn, table, valid_from) {
             eprintln!("warning: cannot record the price table: {err:#}");
         }
-    });
+    }
+    archive::load_price_history(conn).unwrap_or_else(|err| {
+        eprintln!("warning: cannot read the price history: {err:#}");
+        PriceHistory::default()
+    })
 }
 
 /// `serve`'s startup and run loop (spec #39 / ticket #44), in the order
@@ -485,13 +495,14 @@ async fn run_serve(
         .context("no standard data directory on this system")?
         .join("vibetrace")
         .join("worktrees");
-    let conn = archive::open(&db_path)?;
+    let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
     let prices = match prices_path {
         Some(path) => Some(load_prices(&path)?),
         None => prices::load_or_refresh(),
     };
+    let price_history = serve_price_history(&mut conn, prices, from_cache);
 
     let sources = selected_sources(source);
     let home = dirs::home_dir().context("cannot find the home directory")?;
@@ -504,11 +515,6 @@ async fn run_serve(
     let (_watching, watched) =
         watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
     let watching = watching_line(&watched);
-    // The Price history (ADR 0018) records the table `serve` loaded from the
-    // cache, never a `--prices` file.
-    if let (true, Some(table)) = (from_cache, &prices) {
-        record_prices(&request_tx, table);
-    }
 
     let token = token::load_or_create(&token::default_path()?)?;
 
@@ -580,7 +586,7 @@ async fn run_serve(
     );
     let state = api::AppState {
         db_path: Arc::new(db_path.clone()),
-        prices: Arc::new(prices.map(PriceHistory::single).unwrap_or_default()),
+        prices: Arc::new(price_history),
         changes: changes_tx,
         shutdown: shutdown_rx,
         writer: request_tx.clone(),

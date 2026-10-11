@@ -1558,9 +1558,10 @@ pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bo
 /// row stamped `valid_from` when it has none, or when its prices or Context
 /// window differ from its newest row's and `valid_from` is later than that
 /// row's. A key the table no longer holds keeps its last row. Written by
-/// the writer thread only; user data like the project flags: indexing and
-/// rebuilds never touch it. `valid_from` is stored as fixed-width UTC text,
-/// so the comparison of two stored dates is the comparison of their text.
+/// `serve` at startup, on its write connection before the writer thread
+/// exists; user data like the project flags: indexing and rebuilds never
+/// touch it. `valid_from` is stored as fixed-width UTC text, so the
+/// comparison of two stored dates is the comparison of their text.
 pub fn record_model_prices(
     conn: &mut Connection,
     table: &PriceTable,
@@ -1633,6 +1634,46 @@ pub fn record_model_prices(
     tx.commit()
         .context("committing the price recording transaction")?;
     Ok(added)
+}
+
+/// The Price history the Archive holds (ADR 0018): every `model_prices` row
+/// as a version of its LiteLLM key. What `serve` prices with, so that an
+/// Archive alone, with no Price table to load, still prices every call. A
+/// row whose `valid_from` cannot be read is an error: this build writes the
+/// column, nothing else does.
+pub fn load_price_history(conn: &Connection) -> Result<PriceHistory> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT model, valid_from, input_cost, output_cost, cache_read_cost,
+                    cache_write_cost, max_input_tokens
+             FROM model_prices",
+        )
+        .context("preparing the price history query")?;
+    let rows = stmt
+        .query_map([], |row| {
+            let max_input_tokens: Option<i64> = row.get(6)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                ModelPrice {
+                    input: row.get(2)?,
+                    output: row.get(3)?,
+                    cache_read: row.get(4)?,
+                    cache_write: row.get(5)?,
+                    max_input_tokens: max_input_tokens.map(|tokens| tokens as u64),
+                },
+            ))
+        })
+        .context("querying the price history")?;
+    let mut versions = Vec::new();
+    for row in rows {
+        let (model, valid_from, price) = row.context("reading the price history")?;
+        let valid_from = DateTime::parse_from_rfc3339(&valid_from)
+            .with_context(|| format!("price of {model} has an invalid valid_from {valid_from:?}"))?
+            .with_timezone(&Utc);
+        versions.push((model, valid_from, price));
+    }
+    Ok(PriceHistory::from_versions(versions))
 }
 
 /// Records that a session ran in one of vibetrace's Terminals (spec #72,
@@ -8097,6 +8138,50 @@ mod tests {
             vec![Some(200000), Some(200000), Some(1000000)]
         );
         assert_eq!(price_rows(&conn, "anthropic/model-b").len(), 1);
+    }
+
+    #[test]
+    fn the_price_history_read_back_gives_each_date_its_version_of_every_price() {
+        let mut conn = in_memory_archive();
+        record_model_prices(&mut conn, &table(TWO_MODELS), at("2026-10-01T09:00:00Z")).unwrap();
+        let cheaper = TWO_MODELS.replace("0.000003,", "0.000002,");
+        record_model_prices(&mut conn, &table(&cheaper), at("2026-10-08T09:00:00Z")).unwrap();
+
+        let history = load_price_history(&conn).unwrap();
+
+        let first = ModelPrice {
+            input: 0.000003,
+            output: 0.000015,
+            cache_read: 3e-7,
+            cache_write: 0.00000375,
+            max_input_tokens: Some(200000),
+        };
+        let second = ModelPrice {
+            input: 0.000002,
+            ..first
+        };
+        for (when, expected) in [
+            (Some("2026-09-01T00:00:00Z"), first),
+            (Some("2026-10-05T00:00:00Z"), first),
+            (Some("2026-10-09T00:00:00Z"), second),
+            (None, second),
+        ] {
+            assert_eq!(
+                history.price_at("model-a", None, when.map(at)),
+                Some(expected),
+                "{when:?}"
+            );
+        }
+        assert_eq!(
+            history.context_window_at("model-a", None, None),
+            Some(200000)
+        );
+        // A key with a provider prefix is found through the call's provider.
+        assert!(
+            history
+                .price_at("model-b", Some("anthropic"), None)
+                .is_some()
+        );
     }
 
     #[test]

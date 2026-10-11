@@ -217,11 +217,12 @@ milestones and their status: `docs/roadmap.md`.
   unless the session belongs to a Workflow and has a Marked reply. The
   session detail also carries `agent_context_windows` (agent id → Context
   window, a number of tokens; milestone 6 bis, spec #206, ADR 0016), next to
-  `agent_costs`: the Price table's `max_input_tokens` for the model and
-  provider of the agent's last LLM call (`context.model`, `context.provider`),
-  resolved at each read and never stored (no Archive change); the key is
-  absent when the agent has no Context size, when no Price table is loaded or
-  when it does not know the model. Each agent carries its `context`
+  `agent_costs`: the Price history's `max_input_tokens` for the model and
+  provider of the agent's last LLM call (`context.model`, `context.provider`)
+  at that call's date (ADR 0018), resolved at each read and never stored (no
+  Archive change); the key is absent when the agent has no Context size, when
+  the Price history is empty or when it does not know the model. Each agent
+  carries its `context`
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the
@@ -239,8 +240,8 @@ milestones and their status: `docs/roadmap.md`.
   `unknown_calls` counts them and `usd` leaves them out, never counting them
   as 0. `kind` is `unknown` when no part is known (a sum over no call too),
   else `estimated` when any part is, else `recorded`; `usd` is `null` only
-  for `unknown`. `serve` prices with `PriceHistory::single` of its Price
-  table (an empty history when it has none). An
+  for `unknown`. `serve` prices with its Price history (below, schema v11;
+  an empty history when it has none). An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
@@ -440,18 +441,28 @@ milestones and their status: `docs/roadmap.md`.
   text), with `input_cost`, `output_cost`, `cache_read_cost`,
   `cache_write_cost` and `max_input_tokens` (null when the entry has no
   window). Indexing and rebuilds never read, rebuild or delete it. At
-  startup, once `serve` has loaded its price table from the cache (cached or
-  just downloaded) and before it serves, it hands the table to the writer
-  thread (`WriterRequest::RecordPrices`), which records it in one
-  transaction (`archive::record_model_prices`) with `valid_from` = the cache
+  startup, `serve` loads its price table from the cache (cached or just
+  downloaded) and records it in one transaction
+  (`archive::record_model_prices`, on its own write connection, before the
+  writer thread exists and before it serves) with `valid_from` = the cache
   file's modification time: a key gets a row when it has none, or when its
   prices or window differ from its newest row's and `valid_from` is later
   than that row's; a key that disappears keeps its last row; the same table
   twice adds nothing. A failure to record is a warning on stderr, never
   fatal. `serve --prices <file>` records nothing; `index`, `inspect` and
   `prices update` never touch `model_prices` (a table `prices update`
-  downloads enters the history at the next `serve` start). Nothing reads the
-  Price history yet: pricing still uses the loaded table.
+  downloads enters the history at the next `serve` start). Then `serve`
+  builds its `PriceHistory` from `model_prices` (`archive::load_price_history`;
+  ADR 0018): a call is priced at the price in force on its date, so a later
+  LiteLLM price change never rewrites a past session's cost, and offline
+  with no cached table the Archive alone still prices every call. A call
+  dated before every known version of its model, or of a model the history
+  learned later, takes the model's oldest known version (documented
+  approximation); the first `serve` after the upgrade starts the history at
+  the cached table's download date. `serve --prices <file>` uses
+  `PriceHistory::single` of that file instead, one version valid at every
+  date. `agent_context_windows` is looked up with `context_window_at` at the
+  date of the call the agent's Context size comes from.
   Archive schema v12 (one migration from v11 in one transaction, every row
   kept; ADR 0019, spec #214): `tool_calls` gains `ended_at` (derived: the
   timestamp of the call's Tool result, null without one; the migration

@@ -10,3 +10,5 @@ Sources delete their own session files (Claude Code drops transcripts after `cle
 ## Consequences
 
 The normalized schema mirrors the current model (usage aggregated per agent) and can change freely: a schema change is a rebuild from the raw lines. The estimated cost is never stored: only usage and the recorded cost are, and the estimate is computed at read time from the current price table, so a corrected LiteLLM price fixes past sessions too (ADR 0002 unchanged).
+
+Amended by [ADR 0018](0018-an-llm-call-is-estimated-at-the-price-in-force-on-its-date-from-a-price-history-kept-in-the-archive.md): the estimate is still computed at read time and never stored, but each call is priced at the price in force on its date, from a Price history kept in the Archive, so a later LiteLLM price change no longer rewrites past sessions (the last sentence above no longer holds).

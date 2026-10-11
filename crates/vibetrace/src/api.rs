@@ -2843,15 +2843,17 @@ async fn session_detail(
         .zip(&costs)
         .map(|(agent, cost)| (agent.id.clone(), CostJson::from(*cost)))
         .collect();
+    // The window in force on the date of the call the Context size comes
+    // from (ADR 0018), not today's.
     let agent_context_windows: HashMap<String, u64> = session
         .agents
         .iter()
         .filter_map(|agent| {
-            let context = agent.context.as_ref()?;
+            let call = vibetrace_core::model::context_call(&agent.calls)?;
             let window = prices.context_window_at(
-                context.model.as_deref()?,
-                context.provider.as_deref(),
-                None,
+                call.model.as_deref()?,
+                call.provider.as_deref(),
+                call.started_at.or(call.ended_at),
             )?;
             Some((agent.id.clone(), window))
         })
@@ -3015,7 +3017,7 @@ mod tests {
     use tower::ServiceExt;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
-    use vibetrace_core::pricing::PriceTable;
+    use vibetrace_core::pricing::{ModelPrice, PriceTable};
 
     use super::*;
     use crate::archive::index_source;
@@ -3341,6 +3343,104 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["agent_context_windows"], serde_json::json!({}));
         assert_eq!(body["session"]["agents"][0]["context"]["tokens"], 19308);
+    }
+
+    /// The fixtures' sonnet model in three Price history versions. The
+    /// first claude-code session's main agent starts its LLM calls at
+    /// 10:00:00, 10:01:10 and 10:01:16 on 2026-09-20: the second version
+    /// lands between the second and the third, the third after the session.
+    fn sonnet_history() -> PriceHistory {
+        let version = |valid_from: &str, input: f64, window: u64| {
+            (
+                "anthropic/claude-sonnet-4-5-20250929".to_string(),
+                valid_from.parse().unwrap(),
+                ModelPrice {
+                    input,
+                    max_input_tokens: Some(window),
+                    ..ModelPrice::default()
+                },
+            )
+        };
+        PriceHistory::from_versions([
+            version("2026-09-01T00:00:00Z", 0.000003, 200_000),
+            version("2026-09-20T10:01:12Z", 0.000005, 1_000_000),
+            version("2026-10-01T00:00:00Z", 0.000005, 2_000_000),
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_session_is_priced_at_the_dates_of_its_calls_from_the_price_history() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(AppState {
+            prices: Arc::new(sonnet_history()),
+            ..state_at(&path, None)
+        });
+        let session_id = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
+        // Main agent: 12 + 20 input tokens at the first price, 8 at the
+        // second (the cache and output tokens have no price). Today's price
+        // alone would give 40 tokens * 0.000005 = 0.0002.
+        let expected_usd = 32.0 * 0.000003 + 8.0 * 0.000005;
+        let rounded = |usd: &Value| (usd.as_f64().unwrap() * 1e9).round() / 1e9;
+
+        let (status, list) = request(&router, "/api/sessions").await;
+        assert_eq!(status, StatusCode::OK);
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == session_id)
+            .expect("the session is listed");
+        assert_eq!(row["cost"]["kind"], "estimated");
+        assert_eq!(rounded(&row["cost"]["usd"]), expected_usd);
+        // The five calls of the two haiku subagents have no price.
+        assert_eq!(row["cost"]["unknown_calls"], 5);
+
+        let (status, detail) =
+            request(&router, &format!("/api/sessions/claude-code/{session_id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            rounded(&detail["agent_costs"][session_id]["usd"]),
+            expected_usd
+        );
+        // The window in force at the main agent's last call, not the newest.
+        assert_eq!(
+            detail["agent_context_windows"],
+            serde_json::json!({ session_id: 1_000_000 })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_archive_alone_prices_calls_older_than_every_recorded_version() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        // An earlier `serve` recorded the table after the session ran; this
+        // one is offline with no cached table, so only the Archive is left.
+        let mut conn = Connection::open(&path).unwrap();
+        archive::record_model_prices(
+            &mut conn,
+            &test_prices(),
+            "2026-10-01T00:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let history = archive::load_price_history(&conn).unwrap();
+        drop(conn);
+        let router = router(AppState {
+            prices: Arc::new(history),
+            ..state_at(&path, None)
+        });
+
+        let (status, list) = request(&router, "/api/sessions").await;
+
+        assert_eq!(status, StatusCode::OK);
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f")
+            .expect("the session is listed");
+        assert_eq!(row["cost"]["kind"], "estimated");
+        assert_eq!(row["cost"]["unknown_calls"], 5);
     }
 
     #[tokio::test]
