@@ -34,7 +34,11 @@ milestones and their status: `docs/roadmap.md`.
   (default source is `omp`; use `--source claude-code` for Claude Code sessions;
   each agent line ends with `ctx <size>/<window> <pct>%` before the cost,
   `ctx <size>` when the Price table has no window for the model of its last
-  call, nothing for an agent with no Context size; `--json` carries `context`)
+  call, nothing for an agent with no Context size; `--json` carries `context`
+  and, for each agent, its `calls`: every LLM call's `started_at`, `ended_at`,
+  `model`, `provider`, `usage` and `recorded_cost` (`{total, by_kind}`,
+  `by_kind` when the Source splits it, as oh-my-pi does; ADR 0017). The
+  agent's `llm_calls`, `usage`, `recorded_cost` and `context` derive from them)
 - `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`inspect` downloads and caches it automatically

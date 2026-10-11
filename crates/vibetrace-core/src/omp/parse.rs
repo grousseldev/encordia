@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 use std::io::BufRead;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
-use super::raw::{RawBlock, RawContent, RawLine, RawMessage};
-use crate::model::{Agent, ContextSize, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use super::raw::{RawAssistantMessage, RawBlock, RawContent, RawLine, RawMessage};
+use crate::model::{
+    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, TokenKindCosts, ToolCall,
+    ToolResult, Usage,
+};
 use crate::tool_result::tool_result_text;
 
 /// Result of reading one transcript file.
@@ -114,16 +117,15 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         usage: Usage::default(),
         recorded_cost: None,
         context: None,
+        calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
     };
     let mut spawns = Spawns::default();
 
-    // All-or-nothing recorded cost (ADR 0002): summed while every billed
-    // assistant message carries a `cost`; forced to `None` for good as soon
-    // as one with non-zero usage doesn't.
-    let mut cost_sum = 0.0;
-    let mut cost_known = true;
+    // Every assistant message, in file order whatever its branch, is one
+    // LLM call; the agent's totals derive from them (ADR 0017).
+    let mut calls: Vec<LlmCallUsage> = Vec::new();
     // tool call id → its index in `agent.tool_calls`, to attach its result.
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     // tool call id → its index in `agent.timeline`, same matching rule as
@@ -162,29 +164,10 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 // One entry per completed call: no dedup by message id
                 // (unlike Claude Code, which can split one response over
                 // several lines).
-                agent.llm_calls += 1;
+                calls.push(call_of(assistant, entry.timestamp));
                 if agent.model.is_none() {
                     agent.model = assistant.model.clone();
                     agent.provider = assistant.provider.clone();
-                }
-
-                let usage: Usage = assistant.usage.map(Usage::from).unwrap_or_default();
-                agent.usage += usage;
-                // The last call of non-zero size, in file order whatever its
-                // branch, gives the Context size (ADR 0016).
-                let tokens = usage.prompt_tokens();
-                if tokens > 0 {
-                    agent.context = Some(ContextSize {
-                        tokens,
-                        model: assistant.model.clone(),
-                        provider: assistant.provider.clone(),
-                    });
-                }
-
-                match assistant.usage.and_then(|u| u.cost) {
-                    Some(cost) => cost_sum += cost.total,
-                    None if usage.total() > 0 => cost_known = false,
-                    None => {}
                 }
 
                 for block in &assistant.content {
@@ -256,13 +239,65 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         }
     }
 
-    agent.recorded_cost = if agent.llm_calls > 0 && cost_known {
-        Some(cost_sum)
-    } else {
-        None
-    };
+    agent.set_calls(calls);
 
     (agent, spawns)
+}
+
+/// One assistant message as an LLM call. It starts at `message.timestamp`
+/// (epoch ms), else at the entry's timestamp; it ends at
+/// `message.completedAt`, else at its start plus `message.duration` (ms),
+/// else at the entry's timestamp. A missing counter counts as 0 and a
+/// missing date stays `None`.
+fn call_of(
+    assistant: &RawAssistantMessage,
+    entry_timestamp: Option<DateTime<Utc>>,
+) -> LlmCallUsage {
+    let started_at = assistant
+        .timestamp
+        .and_then(from_epoch_millis)
+        .or(entry_timestamp);
+    let ended_at = assistant
+        .completed_at
+        .and_then(from_epoch_millis)
+        .or_else(|| {
+            let start = assistant.timestamp.and_then(from_epoch_millis)?;
+            let micros = (assistant.duration? * 1000.0).round();
+            Some(start + TimeDelta::microseconds(micros as i64))
+        })
+        .or(entry_timestamp);
+
+    let usage: Usage = assistant.usage.map(Usage::from).unwrap_or_default();
+    let recorded_cost = assistant.usage.and_then(|u| u.cost).map(|cost| {
+        let by_kind = match (cost.input, cost.output, cost.cache_read, cost.cache_write) {
+            (Some(input), Some(output), Some(cache_read), Some(cache_write)) => {
+                Some(TokenKindCosts {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                })
+            }
+            _ => None,
+        };
+        RecordedCost {
+            total: cost.total,
+            by_kind,
+        }
+    });
+
+    LlmCallUsage {
+        started_at,
+        ended_at,
+        model: assistant.model.clone(),
+        provider: assistant.provider.clone(),
+        usage,
+        recorded_cost,
+    }
+}
+
+fn from_epoch_millis(millis: f64) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(millis as i64)
 }
 
 /// A `user` message's `content`: one Prompt per `text` block, one Prompt

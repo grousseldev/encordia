@@ -25,7 +25,7 @@ pub enum RawLine {
     Session(RawSession),
     /// One turn: `{"type":"message","id","parentId","timestamp","message"}`.
     #[serde(rename = "message")]
-    Message(RawEntry),
+    Message(Box<RawEntry>),
     /// `{"type":"compaction","id","parentId","timestamp","summary"}`: a
     /// context compaction, whose `summary` becomes a compaction summary
     /// entry (spec #54).
@@ -120,6 +120,12 @@ pub struct RawAssistantMessage {
     pub content: Vec<RawBlock>,
     pub usage: Option<RawUsage>,
     pub stop_reason: Option<String>,
+    /// When the call started, in epoch milliseconds.
+    pub timestamp: Option<f64>,
+    /// When the call completed, in epoch milliseconds.
+    pub completed_at: Option<f64>,
+    /// How long the call took, in milliseconds.
+    pub duration: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,7 +217,14 @@ impl From<RawUsage> for crate::model::Usage {
     }
 }
 
+/// What oh-my-pi billed for a call: the total and, when it writes them, the
+/// four parts.
 #[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RawCost {
     pub total: f64,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
 }

@@ -26,6 +26,37 @@ agents:
       tokens: 19308
       model: claude-sonnet-4-5-20250929
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:00Z"
+        ended_at: "2026-09-20T10:00:05Z"
+        model: claude-sonnet-4-5-20250929
+        provider: anthropic
+        usage:
+          input: 12
+          output: 80
+          cache_read: 15000
+          cache_write: 4000
+        recorded_cost: ~
+      - started_at: "2026-09-20T10:01:10Z"
+        ended_at: "2026-09-20T10:01:15Z"
+        model: claude-sonnet-4-5-20250929
+        provider: anthropic
+        usage:
+          input: 20
+          output: 150
+          cache_read: 19000
+          cache_write: 300
+        recorded_cost: ~
+      - started_at: "2026-09-20T10:01:16Z"
+        ended_at: "2026-09-20T10:01:20Z"
+        model: claude-sonnet-4-5-20250929
+        provider: anthropic
+        usage:
+          input: 8
+          output: 40
+          cache_read: 19300
+          cache_write: 0
+        recorded_cost: ~
     tool_calls:
       - id: toolu_task1
         name: Task
@@ -87,6 +118,47 @@ agents:
       tokens: 4100
       model: claude-haiku-4-5-20251001
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:06Z"
+        ended_at: "2026-09-20T10:00:09Z"
+        model: claude-haiku-4-5-20251001
+        provider: anthropic
+        usage:
+          input: 900
+          output: 60
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
+      - started_at: "2026-09-20T10:00:10Z"
+        ended_at: "2026-09-20T10:00:30Z"
+        model: claude-haiku-4-5-20251001
+        provider: anthropic
+        usage:
+          input: 1500
+          output: 45
+          cache_read: 900
+          cache_write: 0
+        recorded_cost: ~
+      - started_at: "2026-09-20T10:00:31Z"
+        ended_at: "2026-09-20T10:00:35Z"
+        model: claude-haiku-4-5-20251001
+        provider: anthropic
+        usage:
+          input: 1600
+          output: 70
+          cache_read: 1500
+          cache_write: 0
+        recorded_cost: ~
+      - started_at: "2026-09-20T10:00:52Z"
+        ended_at: "2026-09-20T10:01:08Z"
+        model: claude-haiku-4-5-20251001
+        provider: anthropic
+        usage:
+          input: 1700
+          output: 120
+          cache_read: 2400
+          cache_write: 0
+        recorded_cost: ~
     tool_calls:
       - id: toolu_grep1
         name: Grep
@@ -156,6 +228,17 @@ agents:
       tokens: 800
       model: claude-haiku-4-5-20251001
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:36Z"
+        ended_at: "2026-09-20T10:00:50Z"
+        model: claude-haiku-4-5-20251001
+        provider: anthropic
+        usage:
+          input: 800
+          output: 40
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
     tool_calls: []
     timeline:
       - kind: prompt

@@ -629,3 +629,122 @@ fn the_last_call_in_file_order_counts_even_on_an_abandoned_branch() {
     let context = session.agents[0].context.as_ref().unwrap();
     assert_eq!(context.tokens, 40);
 }
+
+// --- Calls (spec #214, ticket #215) -------------------------------------
+
+fn calls_fixture(name: &str) -> Session {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/calls/omp/sessions/-Users-demo-code-calls-app")
+        .join(name);
+    OmpAdapter.load_session(&path).unwrap()
+}
+
+fn at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    Some(text.parse().unwrap())
+}
+
+#[test]
+fn a_model_switch_inside_one_agent_gives_each_call_its_own_model_time_and_recorded_cost() {
+    let session =
+        calls_fixture("2026-10-01T09-00-00-000Z_01a0d9c1-0000-7000-8000-000000000001.jsonl");
+    let agent = &session.agents[0];
+
+    let models: Vec<_> = agent.calls.iter().map(|c| c.model.as_deref()).collect();
+    assert_eq!(
+        models,
+        [
+            Some("claude-opus-5-5"),
+            Some("claude-opus-5-5"),
+            Some("claude-sonnet-5")
+        ]
+    );
+    // message.timestamp (epoch ms) then completedAt.
+    assert_eq!(agent.calls[0].started_at, at("2026-10-01T09:00:03.200Z"));
+    assert_eq!(agent.calls[0].ended_at, at("2026-10-01T09:00:04.900Z"));
+    // message.timestamp then timestamp + duration (ms).
+    assert_eq!(agent.calls[1].started_at, at("2026-10-01T09:00:09Z"));
+    assert_eq!(agent.calls[1].ended_at, at("2026-10-01T09:00:11.500Z"));
+    // Neither: the entry's timestamp gives both ends.
+    assert_eq!(agent.calls[2].started_at, at("2026-10-01T09:00:40Z"));
+    assert_eq!(agent.calls[2].ended_at, at("2026-10-01T09:00:40Z"));
+
+    let cost = agent.calls[0].recorded_cost.expect("a recorded cost");
+    assert_eq!(cost.total, 0.01405);
+    let split = cost.by_kind.expect("oh-my-pi's own split");
+    assert_eq!(
+        (
+            split.input,
+            split.output,
+            split.cache_read,
+            split.cache_write
+        ),
+        (0.00005, 0.0015, 0.0, 0.0125)
+    );
+
+    // The agent's totals derive from its calls.
+    assert_eq!(agent.llm_calls, 3);
+    assert_eq!(agent.usage.input, 37);
+    assert_eq!(agent.usage.output, 180);
+    assert_eq!(agent.model.as_deref(), Some("claude-opus-5-5"));
+    let recorded = agent.recorded_cost.expect("a recorded cost");
+    assert!((recorded - 0.019785).abs() < 1e-12, "{recorded}");
+    let context = agent.context.as_ref().unwrap();
+    assert_eq!(context.tokens, 2615);
+    assert_eq!(context.model.as_deref(), Some("claude-sonnet-5"));
+}
+
+#[test]
+fn a_compaction_shows_as_a_drop_of_the_context_size_between_two_calls() {
+    let session =
+        calls_fixture("2026-10-01T10-00-00-000Z_01a0d9c2-0000-7000-8000-000000000002.jsonl");
+    let agent = &session.agents[0];
+
+    let sizes: Vec<u64> = agent
+        .calls
+        .iter()
+        .map(|c| c.usage.prompt_tokens())
+        .collect();
+    assert_eq!(sizes, [150_020, 152_008, 9_006]);
+    assert_eq!(agent.context.as_ref().unwrap().tokens, 9_006);
+}
+
+#[test]
+fn a_subagent_woken_up_twice_keeps_both_bursts_of_calls_apart() {
+    let session =
+        calls_fixture("2026-10-01T11-00-00-000Z_01a0d9c3-0000-7000-8000-000000000003.jsonl");
+    let sub = session
+        .agents
+        .iter()
+        .find(|a| a.parent_id.is_some())
+        .expect("a subagent");
+
+    let spans: Vec<_> = sub
+        .calls
+        .iter()
+        .map(|c| (c.started_at, c.ended_at))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (at("2026-10-01T11:00:07Z"), at("2026-10-01T11:00:10Z")),
+            (at("2026-10-01T11:00:13Z"), at("2026-10-01T11:00:30Z")),
+            (at("2026-10-01T14:00:06Z"), at("2026-10-01T14:00:20Z")),
+            (at("2026-10-01T14:00:26Z"), at("2026-10-01T14:00:50Z")),
+        ]
+    );
+    assert_eq!(sub.llm_calls, 4);
+}
+
+#[test]
+fn a_call_with_no_timestamp_at_all_leaves_none_and_a_missing_counter_counts_as_zero() {
+    let lines = format!(
+        "{SESSION_HEADER}{}",
+        "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"provider\":\"p\",\"usage\":{\"input\":30}}}\n",
+    );
+    let session = load_synthetic_session("calls-no-timestamp", &lines);
+
+    let call = &session.agents[0].calls[0];
+    assert_eq!((call.started_at, call.ended_at), (None, None));
+    assert_eq!(call.usage.total(), 30);
+    assert_eq!(call.recorded_cost, None);
+}
