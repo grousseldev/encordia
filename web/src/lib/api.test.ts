@@ -30,7 +30,7 @@ const project: ProjectRow = {
   root: '/Users/demo/code/my-app',
   session_count: 3,
   last_activity: '2026-01-01T00:00:00Z',
-  cost: { kind: 'recorded', usd: 1.5 },
+  cost: { kind: 'recorded', usd: 1.5, unknown_calls: 0 },
   declared: false,
   hidden: false,
 }

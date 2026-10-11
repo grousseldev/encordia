@@ -22,7 +22,7 @@ export function projectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
     root: '/Users/demo/code/my-app',
     session_count: 3,
     last_activity: '2026-01-01T10:00:00Z',
-    cost: { kind: 'recorded', usd: 1.5 },
+    cost: { kind: 'recorded', usd: 1.5, unknown_calls: 0 },
     declared: false,
     hidden: false,
     ...overrides,
@@ -40,7 +40,7 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     agent_count: 2,
     llm_calls: 4,
     usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 },
-    cost: { kind: 'recorded', usd: 0.25 },
+    cost: { kind: 'recorded', usd: 0.25, unknown_calls: 0 },
     parse_issue_count: 0,
     project: { id: 1, root: '/Users/demo/code/my-app', worktree: null },
     launched: false,
@@ -198,6 +198,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
           usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 },
           recorded_cost: null,
           context: null,
+          calls: [],
           tool_calls: [],
           timeline: [],
         },
@@ -211,7 +212,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     deliverable: null,
     agent_costs: {},
     agent_context_windows: {},
-    total_cost: { kind: 'recorded', usd: 0.25 },
+    total_cost: { kind: 'recorded', usd: 0.25, unknown_calls: 0 },
     ...overrides,
   }
 }
@@ -219,7 +220,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
 /** A session detail with a main agent and a subagent that ends after it
  * (10:00 to 10:07:30): its Usage fields are their sum. */
 export function twoAgentDetail({ cost = 0.5, mainInput = 1_000 } = {}): SessionDetail {
-  const detail = sessionDetail({ total_cost: { kind: 'estimated', usd: cost } })
+  const detail = sessionDetail({ total_cost: { kind: 'estimated', usd: cost, unknown_calls: 0 } })
   const main = detail.session.agents[0]
   detail.session.agents = [
     { ...main, usage: { input: mainInput, output: 200, cache_read: 3_000, cache_write: 40 }, llm_calls: 3 },

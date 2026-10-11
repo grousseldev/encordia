@@ -2,46 +2,32 @@
 
 use std::fmt::Write;
 
-use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+use vibetrace_core::model::SYNTHETIC_MODEL;
+use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, call_costs, calls_cost};
 use vibetrace_core::stats;
 use vibetrace_core::{Agent, Session, Usage};
 
-pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
+pub fn tree(session: &Session, prices: &PriceHistory) -> String {
     let mut out = String::new();
     let cwd = session.cwd.as_deref().unwrap_or("?");
     let _ = writeln!(out, "session {} · {:?} · {cwd}", session.id, session.source);
 
     if let Some(main) = session.main_agent() {
         let _ = writeln!(out, "{}", agent_line(main, "main", prices));
+        write_model_lines(main, "", prices, &mut out);
         render_children(session, &main.id, "", prices, &mut out);
     }
 
     let total = session.total_usage();
     let _ = write!(out, "\ntotal · {}", usage(&total));
-    // Agents can use different models, so the total is the sum of each
-    // agent's resolved cost (ADR 0002): an unknown-cost agent counts as 0.
-    let resolutions: Vec<CostResolution> = session
+    // Agents can use different models, so the total is the sum of the cost
+    // of every call, each priced with its own model (ADR 0017).
+    let total_cost: CostSum = session
         .agents
         .iter()
-        .map(|a| {
-            resolve_cost(
-                a.recorded_cost,
-                a.model.as_deref(),
-                a.provider.as_deref(),
-                &a.usage,
-                prices,
-            )
-        })
-        .collect();
-    match session_total_cost(&resolutions) {
-        CostResolution::Unknown => out.push_str(" · $?"),
-        CostResolution::Estimated(total_cost) => {
-            let _ = write!(out, " · ~${total_cost:.4}");
-        }
-        CostResolution::Recorded(total_cost) => {
-            let _ = write!(out, " · ${total_cost:.4}");
-        }
-    }
+        .map(|agent| calls_cost(&agent.calls, prices))
+        .sum();
+    let _ = write!(out, " · {}", cost_text(&total_cost));
     out.push('\n');
 
     if !session.issues.is_empty() {
@@ -62,7 +48,7 @@ fn render_children(
     session: &Session,
     parent_id: &str,
     indent: &str,
-    prices: Option<&PriceTable>,
+    prices: &PriceHistory,
     out: &mut String,
 ) {
     let children = session.children_of(parent_id);
@@ -76,11 +62,12 @@ fn render_children(
         };
         let _ = writeln!(out, "{indent}{branch}{}", agent_line(child, &label, prices));
         let next_indent = format!("{indent}{}", if last { "   " } else { "│  " });
+        write_model_lines(child, &next_indent, prices, out);
         render_children(session, &child.id, &next_indent, prices, out);
     }
 }
 
-fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String {
+fn agent_line(agent: &Agent, label: &str, prices: &PriceHistory) -> String {
     let model = agent.model.as_deref().unwrap_or("?");
     let errors = agent.tool_calls.iter().filter(|t| t.is_error).count();
     // Active time (ADR 0019) replaces the first-to-last span as the
@@ -108,33 +95,72 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
     if let Some(context) = &agent.context {
         let _ = write!(line, " · ctx {}", compact(context.tokens));
         // The window is that of the model of the last call, not of the
-        // agent, and never stored: read from the table now.
+        // agent, and never stored: read from the history now.
         let window = context
             .model
             .as_deref()
-            .zip(prices)
-            .and_then(|(model, table)| table.context_window(model, context.provider.as_deref()));
+            .and_then(|model| prices.context_window_at(model, context.provider.as_deref(), None));
         if let Some(window) = window {
             let percent = (context.tokens as f64 * 100.0 / window as f64).round();
             let _ = write!(line, "/{} {percent}%", compact(window));
         }
     }
-    match resolve_cost(
-        agent.recorded_cost,
-        agent.model.as_deref(),
-        agent.provider.as_deref(),
-        &agent.usage,
-        prices,
-    ) {
-        CostResolution::Recorded(cost) => {
-            let _ = write!(line, " · ${cost:.4}");
-        }
-        CostResolution::Estimated(cost) => {
-            let _ = write!(line, " · ~${cost:.4}");
-        }
-        CostResolution::Unknown => line.push_str(" · $?"),
-    }
+    let _ = write!(line, " · {}", cost_text(&calls_cost(&agent.calls, prices)));
     line
+}
+
+/// One line per model under an agent that used several: the model, its
+/// calls, their tokens and their cost. The agent's cost rule applies to
+/// each call (ADR 0002), so the lines add up to the agent's cost. Calls of
+/// `<synthetic>` messages are no model's and get no line. `indent` is the
+/// one the agent's own children use.
+fn write_model_lines(agent: &Agent, indent: &str, prices: &PriceHistory, out: &mut String) {
+    let costs = call_costs(&agent.calls, prices);
+    let mut models: Vec<(&str, u32, Usage, CostSum)> = Vec::new();
+    for (call, cost) in agent.calls.iter().zip(costs) {
+        let model = call.model.as_deref().unwrap_or("?");
+        if model == SYNTHETIC_MODEL {
+            continue;
+        }
+        let position = match models.iter().position(|entry| entry.0 == model) {
+            Some(position) => position,
+            None => {
+                models.push((model, 0, Usage::default(), CostSum::default()));
+                models.len() - 1
+            }
+        };
+        let entry = &mut models[position];
+        entry.1 += 1;
+        entry.2 += call.usage;
+        entry.3 += cost;
+    }
+    if models.len() < 2 {
+        return;
+    }
+    for (model, calls, tokens, cost) in &models {
+        let _ = writeln!(
+            out,
+            "{indent}  ↳ {model} · {calls} LLM call(s) · {} · {}",
+            usage(tokens),
+            cost_text(cost)
+        );
+    }
+}
+
+/// `$1.2345` when recorded, `~$1.2345` when estimated, `$?` when unknown,
+/// followed by ` +?` when calls of an unknown model are missing from the
+/// amount.
+fn cost_text(cost: &CostSum) -> String {
+    let Some(usd) = cost.usd() else {
+        return "$?".to_string();
+    };
+    let tilde = if cost.kind() == CostKind::Estimated {
+        "~"
+    } else {
+        ""
+    };
+    let mark = if cost.unknown_calls > 0 { " +?" } else { "" };
+    format!("{tilde}${usd:.4}{mark}")
 }
 
 fn usage(u: &Usage) -> String {
@@ -185,34 +211,101 @@ mod tests {
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::model::Session;
     use vibetrace_core::omp::OmpAdapter;
-    use vibetrace_core::pricing::PriceTable;
+    use vibetrace_core::pricing::{PriceHistory, PriceTable};
 
     use super::tree;
+
+    fn history(json: &str) -> PriceHistory {
+        PriceHistory::single(PriceTable::from_litellm_json(json).unwrap())
+    }
+
+    fn fixture(relative: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(relative)
+    }
 
     /// The synthetic Claude Code session: a sonnet main agent (Context size
     /// 19308) and two haiku subagents (4100 and 800).
     fn claude_code_fixture() -> Session {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+        let path = fixture(
+            "claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
         );
         ClaudeCodeAdapter.load_session(&path).unwrap()
     }
 
+    /// A Claude Code main agent that starts on sonnet, switches to opus and
+    /// ends on a `<synthetic>` message.
+    fn claude_code_model_switch() -> Session {
+        let path = fixture(
+            "calls/claude-code/projects/-Users-demo-code-calls-app/ca110001-0000-4000-8000-000000000001.jsonl",
+        );
+        ClaudeCodeAdapter.load_session(&path).unwrap()
+    }
+
+    /// An oh-my-pi main agent that starts on opus and switches to sonnet,
+    /// every call with its recorded cost.
+    fn omp_model_switch() -> Session {
+        let path = fixture(
+            "calls/omp/sessions/-Users-demo-code-calls-app/2026-10-01T09-00-00-000Z_01a0d9c1-0000-7000-8000-000000000001.jsonl",
+        );
+        OmpAdapter.load_session(&path).unwrap()
+    }
+
     #[test]
     fn renders_the_omp_fixture_tree() {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../fixtures/omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
+        let path = fixture(
+            "omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
         );
         let session = OmpAdapter.load_session(&path).unwrap();
 
-        insta::assert_snapshot!(tree(&session, None));
+        insta::assert_snapshot!(tree(&session, &PriceHistory::default()));
     }
 
     #[test]
     fn renders_the_claude_code_fixture_tree() {
         let session = claude_code_fixture();
 
-        insta::assert_snapshot!(tree(&session, None));
+        insta::assert_snapshot!(tree(&session, &PriceHistory::default()));
+    }
+
+    #[test]
+    fn an_agent_that_used_several_models_gets_one_sub_line_per_model() {
+        // oh-my-pi recorded the cost of every call: each sub-line shows
+        // the recorded cost of its own calls.
+        insta::assert_snapshot!(tree(&omp_model_switch(), &PriceHistory::default()));
+    }
+
+    #[test]
+    fn each_call_of_a_mixed_agent_is_priced_with_its_own_model() {
+        let prices = history(
+            r#"{"claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003},
+                "claude-opus-5-5": {"input_cost_per_token": 0.000020}}"#,
+        );
+
+        insta::assert_snapshot!(tree(&claude_code_model_switch(), &prices));
+    }
+
+    #[test]
+    fn a_sum_with_calls_of_an_unknown_model_is_marked_with_a_question_mark() {
+        // Only sonnet is priced: the opus call is missing from the cost.
+        let prices =
+            history(r#"{"claude-sonnet-4-5-20250929": {"input_cost_per_token": 0.000003}}"#);
+
+        let text = tree(&claude_code_model_switch(), &prices);
+
+        // The agent line and the total end with the mark; the sub-line of
+        // the opus calls is fully unknown, so it shows `$?` alone.
+        let marked: Vec<&str> = text.lines().filter(|line| line.ends_with(" +?")).collect();
+        assert_eq!(marked.len(), 2, "{text}");
+        assert!(marked.iter().all(|line| line.contains(" · ~$")), "{text}");
+    }
+
+    #[test]
+    fn an_agent_with_one_model_has_no_sub_line() {
+        let text = tree(&claude_code_fixture(), &PriceHistory::default());
+
+        assert!(!text.contains('↳'), "{text}");
     }
 
     #[test]
@@ -220,7 +313,7 @@ mod tests {
         let mut session = claude_code_fixture();
         session.agents[1].context = None;
 
-        let text = tree(&session, None);
+        let text = tree(&session, &PriceHistory::default());
         let lines: Vec<&str> = text.lines().collect();
 
         assert!(lines[1].contains(" · ctx 19.3k"), "{}", lines[1]);
@@ -233,12 +326,9 @@ mod tests {
         let session = claude_code_fixture();
         // The window follows the model of the agent's last call; the
         // haiku subagents are not in this table.
-        let prices = PriceTable::from_litellm_json(
-            r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 200000}}"#,
-        )
-        .unwrap();
+        let prices = history(r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 200000}}"#);
 
-        let with_window = tree(&session, Some(&prices));
+        let with_window = tree(&session, &prices);
         let lines: Vec<&str> = with_window.lines().collect();
         // 19308 / 200000 = 9.65%, rounded to 10.
         assert!(
@@ -248,7 +338,7 @@ mod tests {
         );
         assert!(lines[2].contains(" · ctx 4.1k · "), "{}", lines[2]);
 
-        let without_table = tree(&session, None);
+        let without_table = tree(&session, &PriceHistory::default());
         assert!(
             without_table
                 .lines()
@@ -261,12 +351,9 @@ mod tests {
     #[test]
     fn the_context_percentage_is_never_capped() {
         let session = claude_code_fixture();
-        let prices = PriceTable::from_litellm_json(
-            r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 10000}}"#,
-        )
-        .unwrap();
+        let prices = history(r#"{"claude-sonnet-4-5-20250929": {"max_input_tokens": 10000}}"#);
 
-        let text = tree(&session, Some(&prices));
+        let text = tree(&session, &prices);
         // 19308 / 10000 = 193%.
         assert!(
             text.lines()
@@ -279,7 +366,7 @@ mod tests {
     /// The line of the only subagent of a `calls` fixture, woken up twice
     /// by its parent, three hours apart.
     fn woken_subagent_line(session: &Session) -> String {
-        let text = tree(session, None);
+        let text = tree(session, &PriceHistory::default());
         text.lines().nth(2).expect("the subagent line").to_string()
     }
 

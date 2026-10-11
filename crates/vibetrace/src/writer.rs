@@ -306,6 +306,7 @@ mod tests {
 
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::pricing::PriceHistory;
 
     use super::*;
     use crate::archive::SessionChangeKind;
@@ -561,7 +562,7 @@ mod tests {
         handle.join().unwrap().unwrap();
 
         let read_conn = archive::open_read_only(&setup.db_path).unwrap();
-        let sessions = archive::list_sessions(&read_conn, None).unwrap();
+        let sessions = archive::list_sessions(&read_conn, &PriceHistory::default()).unwrap();
         assert_eq!(sessions.len(), 1);
         let project = sessions[0].project.as_ref().expect("session is attached");
         assert_eq!(project.root, "/no/such/dir/app");
@@ -612,7 +613,7 @@ mod tests {
         drop(request_tx);
         handle.join().unwrap().unwrap();
         let read_conn = archive::open_read_only(&db_path).unwrap();
-        let projects = archive::list_projects(&read_conn, None).unwrap();
+        let projects = archive::list_projects(&read_conn, &PriceHistory::default()).unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, Some(first.id));
         assert_eq!(
@@ -647,7 +648,11 @@ mod tests {
         drop(request_tx);
         handle.join().unwrap().unwrap();
         let read_conn = archive::open_read_only(&db_path).unwrap();
-        assert!(archive::list_projects(&read_conn, None).unwrap().is_empty());
+        assert!(
+            archive::list_projects(&read_conn, &PriceHistory::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn set_hidden(
@@ -676,7 +681,8 @@ mod tests {
         let (request_tx, handle) = spawn_idle_writer(&db_path);
         let read_project = || {
             let read_conn = archive::open_read_only(&db_path).unwrap();
-            let mut projects = archive::list_projects(&read_conn, None).unwrap();
+            let mut projects =
+                archive::list_projects(&read_conn, &PriceHistory::default()).unwrap();
             assert_eq!(projects.len(), 1);
             projects.remove(0)
         };

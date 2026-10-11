@@ -225,14 +225,9 @@ impl Agent {
             self.usage += call.usage;
         }
 
-        // All or nothing (ADR 0002): the sum of the totals when at least
-        // one call has one and every call that used a token has one (a
-        // call with no token needs none).
-        let billed_without_cost = calls
-            .iter()
-            .any(|call| call.recorded_cost.is_none() && call.usage.total() > 0);
-        let any_cost = calls.iter().any(|call| call.recorded_cost.is_some());
-        self.recorded_cost = if any_cost && !billed_without_cost {
+        // All or nothing (ADR 0002): the sum of the totals when every
+        // billed call has one.
+        self.recorded_cost = if recorded_cost_is_complete(&calls) {
             Some(
                 calls
                     .iter()
@@ -320,6 +315,18 @@ impl Session {
         }
         total
     }
+}
+
+/// Whether an agent's recorded cost is complete (ADR 0002, all or nothing):
+/// at least one call has one and every call that used a token has one (a
+/// call with no token needs none). Only then does the recorded cost win;
+/// otherwise every call is estimated.
+pub fn recorded_cost_is_complete(calls: &[LlmCallUsage]) -> bool {
+    let billed_without_cost = calls
+        .iter()
+        .any(|call| call.recorded_cost.is_none() && call.usage.total() > 0);
+    let any_cost = calls.iter().any(|call| call.recorded_cost.is_some());
+    any_cost && !billed_without_cost
 }
 
 #[cfg(test)]

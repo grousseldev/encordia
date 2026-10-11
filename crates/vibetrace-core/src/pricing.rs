@@ -1,14 +1,19 @@
 //! API-equivalent cost and model Context windows, from the LiteLLM price
-//! table (`model_prices_and_context_window.json`, community maintained).
+//! table (`model_prices_and_context_window.json`, community maintained),
+//! seen through a [`PriceHistory`]: the price in force at the date of each
+//! LLM call (ADR 0017 and 0018).
 //!
 //! No price or window is hard-coded here: they change, so they always
 //! come from a table loaded at runtime.
 
 use std::collections::HashMap;
+use std::iter::Sum;
+use std::ops::AddAssign;
 
-use serde::Deserialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
-use crate::model::Usage;
+use crate::model::{LlmCallUsage, Usage, recorded_cost_is_complete};
 
 /// Prices in USD per token, as in the LiteLLM file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -63,32 +68,6 @@ impl PriceTable {
         Ok(Self { prices })
     }
 
-    /// The entries a model may have, in lookup order: its exact name, then,
-    /// when a provider is known, `<provider>/<model>` (e.g. "openai/gpt-4").
-    /// The provider comes from the agent, never hard-coded here.
-    fn entries(&self, model: &str, provider: Option<&str>) -> impl Iterator<Item = &ModelPrice> {
-        let prefixed =
-            provider.and_then(|provider| self.prices.get(&format!("{provider}/{model}")));
-        self.prices.get(model).into_iter().chain(prefixed)
-    }
-
-    /// The estimated cost, from the first entry of the model that has a
-    /// price. `None` for an unknown model and for one whose entries have a
-    /// window but no price.
-    pub fn cost(&self, model: &str, provider: Option<&str>, usage: &Usage) -> Option<f64> {
-        self.entries(model, provider)
-            .find(|price| price.has_cost())
-            .map(|price| price.cost(usage))
-    }
-
-    /// The Context window of a model: the `max_input_tokens` of its first
-    /// entry that has one, looked up with the same keys as the price. A
-    /// window of 0 is no window.
-    pub fn context_window(&self, model: &str, provider: Option<&str>) -> Option<u64> {
-        self.entries(model, provider)
-            .find_map(|price| price.max_input_tokens.filter(|window| *window > 0))
-    }
-
     /// Every entry of the table, keyed by its LiteLLM key, in no
     /// particular order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ModelPrice)> {
@@ -106,79 +85,247 @@ impl PriceTable {
     }
 }
 
-/// The one cost shown for an agent (ADR 0002): the source's own recorded
-/// cost, an estimate from a `PriceTable`, or nothing when neither applies.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CostResolution {
-    /// Cost as recorded by the source itself (e.g. oh-my-pi), verbatim.
-    Recorded(f64),
-    /// Cost estimated from a `PriceTable`, used only when there is no
-    /// recorded cost.
-    Estimated(f64),
-    /// Neither a recorded cost nor a price table match: no cost to show.
+/// The versions of every model's price: per LiteLLM key, each `(valid_from,
+/// price)` the key had (ADR 0018). Every read names a date and gets the
+/// price in force then, so a later price change never rewrites a past cost.
+#[derive(Debug, Clone, Default)]
+pub struct PriceHistory {
+    /// Per key, oldest version first.
+    versions: HashMap<String, Vec<(DateTime<Utc>, ModelPrice)>>,
+}
+
+impl PriceHistory {
+    /// A history from stored versions `(LiteLLM key, valid_from, price)`,
+    /// given in any order.
+    pub fn from_versions(
+        versions: impl IntoIterator<Item = (String, DateTime<Utc>, ModelPrice)>,
+    ) -> Self {
+        let mut by_key: HashMap<String, Vec<(DateTime<Utc>, ModelPrice)>> = HashMap::new();
+        for (key, valid_from, price) in versions {
+            by_key.entry(key).or_default().push((valid_from, price));
+        }
+        for list in by_key.values_mut() {
+            list.sort_by_key(|(valid_from, _)| *valid_from);
+        }
+        Self { versions: by_key }
+    }
+
+    /// One table as a history of one version per key, valid at every date:
+    /// what `inspect` and `serve --prices` price with.
+    pub fn single(table: PriceTable) -> Self {
+        Self::from_versions(
+            table
+                .prices
+                .into_iter()
+                .map(|(key, price)| (key, DateTime::<Utc>::MIN_UTC, price)),
+        )
+    }
+
+    /// The version of `key` in force at `at`: the latest `valid_from` not
+    /// after it, the oldest version when `at` is before all of them, the
+    /// newest when there is no date.
+    fn version_at(&self, key: &str, at: Option<DateTime<Utc>>) -> Option<&ModelPrice> {
+        let versions = self.versions.get(key)?;
+        let version = match at {
+            None => versions.last(),
+            Some(at) => versions
+                .iter()
+                .rev()
+                .find(|(valid_from, _)| *valid_from <= at)
+                .or(versions.first()),
+        };
+        version.map(|(_, price)| price)
+    }
+
+    /// The versions a model may have at `at`, in lookup order: its exact
+    /// name, then, when a provider is known, `<provider>/<model>` (e.g.
+    /// "openai/gpt-4"). The provider comes from the call, never hard-coded
+    /// here.
+    fn candidates(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+        at: Option<DateTime<Utc>>,
+    ) -> impl Iterator<Item = &ModelPrice> {
+        let bare = self.version_at(model, at);
+        let prefixed =
+            provider.and_then(|provider| self.version_at(&format!("{provider}/{model}"), at));
+        bare.into_iter().chain(prefixed)
+    }
+
+    /// The price of a model at `at`, from the first key whose version in
+    /// force has a price. `None` for an unknown model and for one whose
+    /// entries have a window but no price.
+    pub fn price_at(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+        at: Option<DateTime<Utc>>,
+    ) -> Option<ModelPrice> {
+        self.candidates(model, provider, at)
+            .find(|price| price.has_cost())
+            .copied()
+    }
+
+    /// The Context window of a model at `at`: the `max_input_tokens` of the
+    /// first key whose version in force has one, looked up with the same
+    /// keys as the price. A window of 0 is no window.
+    pub fn context_window_at(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+        at: Option<DateTime<Utc>>,
+    ) -> Option<u64> {
+        self.candidates(model, provider, at)
+            .find_map(|price| price.max_input_tokens.filter(|window| *window > 0))
+    }
+}
+
+/// What a [`CostSum`] amounts to, as the API serializes it and TypeScript
+/// sees it: the Source's own recorded cost, an estimate from a price, or
+/// nothing when no part is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CostKind {
+    /// Every known part is a cost recorded by the Source (e.g. oh-my-pi),
+    /// verbatim.
+    Recorded,
+    /// At least one known part is estimated from a price.
+    Estimated,
+    /// No part is known: no cost to show.
     Unknown,
 }
 
-/// Resolves the one cost to show for an agent (ADR 0002): the recorded
-/// cost wins when present, otherwise the price table estimate when a
-/// table is given and the model is found in it, otherwise unknown.
-///
-/// Takes only what the rule needs, not a full `Agent`: a caller with just
-/// a derived Archive row (no full parse) shares this exact code path
-/// with one that has a parsed `Agent`.
-pub fn resolve_cost(
-    recorded_cost: Option<f64>,
-    model: Option<&str>,
-    provider: Option<&str>,
-    usage: &Usage,
-    prices: Option<&PriceTable>,
-) -> CostResolution {
-    if let Some(cost) = recorded_cost {
-        return CostResolution::Recorded(cost);
+/// The cost of one or more LLM calls (ADR 0017): the one type of every
+/// aggregate (agent, session, project). Its amount holds the known parts
+/// only; the calls priced unknown are counted next to it, never silently
+/// taken for 0. `Default` is the sum over no call: unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CostSum {
+    usd: f64,
+    known: bool,
+    estimated: bool,
+    /// Calls whose model the price history does not know (or that have no
+    /// model): their cost is missing from the amount.
+    pub unknown_calls: u32,
+}
+
+impl CostSum {
+    /// A part the Source recorded.
+    pub fn recorded(usd: f64) -> Self {
+        Self {
+            usd,
+            known: true,
+            estimated: false,
+            unknown_calls: 0,
+        }
     }
-    let estimated =
-        model.and_then(|model| prices.and_then(|table| table.cost(model, provider, usage)));
-    match estimated {
-        Some(cost) => CostResolution::Estimated(cost),
-        None => CostResolution::Unknown,
+
+    /// A part estimated from a price.
+    pub fn estimated(usd: f64) -> Self {
+        Self {
+            usd,
+            known: true,
+            estimated: true,
+            unknown_calls: 0,
+        }
+    }
+
+    /// One call that could not be priced.
+    pub fn unknown_call() -> Self {
+        Self {
+            unknown_calls: 1,
+            ..Self::default()
+        }
+    }
+
+    /// Unknown when no part is known, else estimated when any part is,
+    /// else recorded.
+    pub fn kind(&self) -> CostKind {
+        if !self.known {
+            CostKind::Unknown
+        } else if self.estimated {
+            CostKind::Estimated
+        } else {
+            CostKind::Recorded
+        }
+    }
+
+    /// The amount of the known parts; `None` only for an unknown sum.
+    pub fn usd(&self) -> Option<f64> {
+        self.known.then_some(self.usd)
     }
 }
 
-/// Combines every agent's resolved cost (ADR 0002) into one session total.
-/// An unknown-cost agent counts as 0 towards the sum. The result's kind
-/// tells the whole story: unknown when no agent cost is known, estimated
-/// when at least one known cost is an estimate, recorded when every known
-/// cost is recorded.
-pub fn session_total_cost(resolutions: &[CostResolution]) -> CostResolution {
-    let mut total = 0.0;
-    let mut any_known = false;
-    let mut any_estimated = false;
-    for resolution in resolutions {
-        match resolution {
-            CostResolution::Recorded(cost) => {
-                total += cost;
-                any_known = true;
-            }
-            CostResolution::Estimated(cost) => {
-                total += cost;
-                any_known = true;
-                any_estimated = true;
-            }
-            CostResolution::Unknown => {}
-        }
+impl AddAssign for CostSum {
+    fn add_assign(&mut self, other: Self) {
+        self.usd += other.usd;
+        self.known |= other.known;
+        self.estimated |= other.estimated;
+        self.unknown_calls += other.unknown_calls;
     }
-    if !any_known {
-        CostResolution::Unknown
-    } else if any_estimated {
-        CostResolution::Estimated(total)
-    } else {
-        CostResolution::Recorded(total)
+}
+
+impl Sum for CostSum {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), |mut total, part| {
+            total += part;
+            total
+        })
+    }
+}
+
+/// The cost of each call of one agent, in the order of `calls` (ADR 0002,
+/// ADR 0017). When the agent's recorded cost is complete every call costs
+/// its recorded total. Otherwise each call is estimated at the price in
+/// force at its start, falling back to its end, and is unknown when its
+/// model is missing or not in the history; a call with no token costs 0
+/// and is known.
+///
+/// The rule is the agent's, so `calls` must be all of an agent's calls.
+pub fn call_costs(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<CostSum> {
+    let recorded = recorded_cost_is_complete(calls);
+    calls
+        .iter()
+        .map(|call| call_cost(call, recorded, history))
+        .collect()
+}
+
+/// The cost of one agent: the sum of [`call_costs`].
+pub fn calls_cost(calls: &[LlmCallUsage], history: &PriceHistory) -> CostSum {
+    let recorded = recorded_cost_is_complete(calls);
+    calls
+        .iter()
+        .map(|call| call_cost(call, recorded, history))
+        .sum()
+}
+
+fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHistory) -> CostSum {
+    if recorded_is_complete {
+        return CostSum::recorded(call.recorded_cost.map_or(0.0, |cost| cost.total));
+    }
+    if call.usage.total() == 0 {
+        return CostSum::estimated(0.0);
+    }
+    let price = call.model.as_deref().and_then(|model| {
+        history.price_at(
+            model,
+            call.provider.as_deref(),
+            call.started_at.or(call.ended_at),
+        )
+    });
+    match price {
+        Some(price) => CostSum::estimated(price.cost(&call.usage)),
+        None => CostSum::unknown_call(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
+
     use super::*;
+    use crate::model::RecordedCost;
 
     // Made-up prices, only to test the arithmetic.
     const TABLE: &str = r#"{
@@ -191,240 +338,435 @@ mod tests {
         }
     }"#;
 
-    #[test]
-    fn computes_cost_from_litellm_table() {
-        let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        assert_eq!(table.len(), 1);
-
-        let usage = Usage {
-            input: 1_000,
-            output: 100,
-            cache_read: 10_000,
-            cache_write: 500,
-        };
-        let cost = table.cost("fake-model", None, &usage).unwrap();
-        // 0.001 + 0.001 + 0.001 + 0.001
-        assert!((cost - 0.004).abs() < 1e-9);
-        assert!(table.cost("unknown", None, &usage).is_none());
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
     }
 
-    #[test]
-    fn bare_model_key_wins_and_unknown_model_stays_unknown() {
-        let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        let usage = Usage {
-            input: 1_000,
+    fn input(tokens: u64) -> Usage {
+        Usage {
+            input: tokens,
             ..Usage::default()
+        }
+    }
+
+    fn input_price(per_token: f64, window: Option<u64>) -> ModelPrice {
+        ModelPrice {
+            input: per_token,
+            max_input_tokens: window,
+            ..ModelPrice::default()
+        }
+    }
+
+    /// A history from `(key, valid_from, input price per token, window)`.
+    fn history(versions: &[(&str, &str, f64, Option<u64>)]) -> PriceHistory {
+        PriceHistory::from_versions(versions.iter().map(|(key, valid_from, price, window)| {
+            (
+                key.to_string(),
+                at(valid_from),
+                input_price(*price, *window),
+            )
+        }))
+    }
+
+    fn price_of(history: &PriceHistory, model: &str, when: Option<&str>) -> Option<f64> {
+        history
+            .price_at(model, None, when.map(at))
+            .map(|price| price.input)
+    }
+
+    fn call(model: Option<&str>, when: Option<&str>, usage: Usage) -> LlmCallUsage {
+        LlmCallUsage {
+            started_at: when.map(at),
+            ended_at: None,
+            model: model.map(str::to_string),
+            provider: None,
+            usage,
+            recorded_cost: None,
+        }
+    }
+
+    fn recorded(mut call: LlmCallUsage, total: f64) -> LlmCallUsage {
+        call.recorded_cost = Some(RecordedCost {
+            total,
+            by_kind: None,
+        });
+        call
+    }
+
+    fn usd(sum: CostSum) -> f64 {
+        sum.usd().expect("a known cost")
+    }
+
+    // --- PriceHistory
+
+    #[test]
+    fn price_at_takes_the_version_in_force_at_the_date() {
+        let history = history(&[
+            ("fake-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("fake-model", "2026-06-01T00:00:00Z", 0.000002, None),
+        ]);
+
+        // Before the first version: the oldest.
+        assert_eq!(
+            price_of(&history, "fake-model", Some("2025-12-01T00:00:00Z")),
+            Some(0.000001)
+        );
+        // Between two versions.
+        assert_eq!(
+            price_of(&history, "fake-model", Some("2026-03-01T00:00:00Z")),
+            Some(0.000001)
+        );
+        // A version is in force from its own `valid_from`.
+        assert_eq!(
+            price_of(&history, "fake-model", Some("2026-06-01T00:00:00Z")),
+            Some(0.000002)
+        );
+        // After the last one.
+        assert_eq!(
+            price_of(&history, "fake-model", Some("2027-01-01T00:00:00Z")),
+            Some(0.000002)
+        );
+        // No date: the newest.
+        assert_eq!(price_of(&history, "fake-model", None), Some(0.000002));
+        assert_eq!(price_of(&history, "unknown", None), None);
+    }
+
+    #[test]
+    fn the_order_the_versions_are_given_in_does_not_matter() {
+        let history = history(&[
+            ("fake-model", "2026-06-01T00:00:00Z", 0.000002, None),
+            ("fake-model", "2026-01-01T00:00:00Z", 0.000001, None),
+        ]);
+
+        assert_eq!(
+            price_of(&history, "fake-model", Some("2026-03-01T00:00:00Z")),
+            Some(0.000001)
+        );
+        assert_eq!(price_of(&history, "fake-model", None), Some(0.000002));
+    }
+
+    #[test]
+    fn a_model_added_in_a_later_version_prices_an_earlier_call_with_its_oldest_version() {
+        let history = history(&[
+            ("old-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("new-model", "2026-06-01T00:00:00Z", 0.000003, None),
+        ]);
+
+        assert_eq!(
+            price_of(&history, "new-model", Some("2026-02-01T00:00:00Z")),
+            Some(0.000003)
+        );
+    }
+
+    #[test]
+    fn the_provider_prefixed_key_is_looked_up_version_by_version() {
+        let history = history(&[
+            ("acme/fake-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("acme/fake-model", "2026-06-01T00:00:00Z", 0.000002, None),
+        ]);
+        let price = |provider: Option<&str>, when: &str| {
+            history
+                .price_at("fake-model", provider, Some(at(when)))
+                .map(|price| price.input)
         };
-        // "fake-model" only exists under the bare key: no provider needed.
-        assert!(table.cost("fake-model", Some("acme"), &usage).is_some());
-        // No key at all, bare or prefixed: still unknown.
-        assert!(table.cost("unknown", Some("acme"), &usage).is_none());
+
+        assert_eq!(price(Some("acme"), "2026-03-01T00:00:00Z"), Some(0.000001));
+        assert_eq!(price(Some("acme"), "2026-07-01T00:00:00Z"), Some(0.000002));
+        // Without the provider, or with another one, no key matches.
+        assert_eq!(price(None, "2026-07-01T00:00:00Z"), None);
+        assert_eq!(price(Some("other"), "2026-07-01T00:00:00Z"), None);
     }
 
     #[test]
-    fn resolve_cost_prefers_the_recorded_cost_even_with_a_price_table() {
-        let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
+    fn the_bare_key_wins_over_the_prefixed_one_and_a_window_only_entry_has_no_price() {
+        let history = PriceHistory::single(
+            PriceTable::from_litellm_json(
+                r#"{"fake-model": {"input_cost_per_token": 0.000001},
+                    "acme/fake-model": {"input_cost_per_token": 0.000002},
+                    "free-model": {"max_input_tokens": 32000},
+                    "acme/free-model": {"input_cost_per_token": 0.000004}}"#,
+            )
+            .unwrap(),
+        );
+        let price = |model: &str| {
+            history
+                .price_at(model, Some("acme"), None)
+                .map(|price| price.input)
         };
+
+        assert_eq!(price("fake-model"), Some(0.000001));
+        // The bare entry has a window but no price: the prefixed one prices.
+        assert_eq!(price("free-model"), Some(0.000004));
         assert_eq!(
-            resolve_cost(Some(1.23), Some("fake-model"), None, &usage, Some(&table)),
-            CostResolution::Recorded(1.23)
+            history.price_at("free-model", None, None),
+            None,
+            "a window-only entry estimates no cost"
         );
     }
 
     #[test]
-    fn resolve_cost_estimates_from_the_table_when_no_recorded_cost() {
-        let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
+    fn context_window_at_follows_the_version_the_key_and_ignores_a_zero_window() {
+        let history = history(&[
+            (
+                "fake-model",
+                "2026-01-01T00:00:00Z",
+                0.000001,
+                Some(100_000),
+            ),
+            (
+                "fake-model",
+                "2026-06-01T00:00:00Z",
+                0.000001,
+                Some(200_000),
+            ),
+            ("zero-model", "2026-01-01T00:00:00Z", 0.000001, Some(0)),
+            // The bare entry has no window: the prefixed one gives it.
+            ("bare-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            (
+                "acme/bare-model",
+                "2026-01-01T00:00:00Z",
+                0.000001,
+                Some(64_000),
+            ),
+        ]);
+        let window = |model: &str, provider: Option<&str>, when: Option<&str>| {
+            history.context_window_at(model, provider, when.map(at))
         };
-        // 1_000 input tokens * 0.000001 $/token = 0.001 $.
+
         assert_eq!(
-            resolve_cost(None, Some("fake-model"), None, &usage, Some(&table)),
-            CostResolution::Estimated(0.001)
-        );
-    }
-
-    #[test]
-    fn resolve_cost_is_unknown_without_a_recorded_cost_or_a_price_table() {
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
-        };
-        assert_eq!(
-            resolve_cost(None, Some("fake-model"), None, &usage, None),
-            CostResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn resolve_cost_estimates_via_the_provider_prefixed_model_key() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"acme/fake-model": {"input_cost_per_token": 0.000001}}"#,
-        )
-        .unwrap();
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
-        };
-        assert_eq!(
-            resolve_cost(None, Some("fake-model"), Some("acme"), &usage, Some(&table)),
-            CostResolution::Estimated(0.001)
-        );
-    }
-
-    #[test]
-    fn context_window_is_the_max_input_tokens_not_the_output_limit() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"fake-model": {"input_cost_per_token": 0.000001,
-                               "max_tokens": 64000,
-                               "max_input_tokens": 1000000}}"#,
-        )
-        .unwrap();
-        assert_eq!(table.context_window("fake-model", None), Some(1_000_000));
-    }
-
-    #[test]
-    fn an_entry_without_max_input_tokens_has_no_context_window() {
-        let table = PriceTable::from_litellm_json(TABLE).unwrap();
-        assert_eq!(table.context_window("fake-model", None), None);
-        assert_eq!(table.context_window("unknown", Some("acme")), None);
-    }
-
-    #[test]
-    fn an_entry_with_only_a_window_is_kept_and_has_no_cost() {
-        let table = PriceTable::from_litellm_json(r#"{"free-model": {"max_input_tokens": 32000}}"#)
-            .unwrap();
-        assert_eq!(table.len(), 1);
-        assert_eq!(table.context_window("free-model", None), Some(32_000));
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
-        };
-        assert!(table.cost("free-model", None, &usage).is_none());
-        assert_eq!(
-            resolve_cost(None, Some("free-model"), None, &usage, Some(&table)),
-            CostResolution::Unknown
-        );
-    }
-
-    #[test]
-    fn an_entry_with_neither_a_price_nor_a_window_is_dropped() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"empty-model": {"max_tokens": 4096, "mode": "chat"}}"#,
-        )
-        .unwrap();
-        assert!(table.is_empty());
-        assert_eq!(table.context_window("empty-model", None), None);
-    }
-
-    #[test]
-    fn context_window_is_found_via_the_provider_prefixed_key() {
-        let table =
-            PriceTable::from_litellm_json(r#"{"acme/fake-model": {"max_input_tokens": 200000}}"#)
-                .unwrap();
-        assert_eq!(
-            table.context_window("fake-model", Some("acme")),
-            Some(200_000)
-        );
-        assert_eq!(table.context_window("fake-model", None), None);
-        assert_eq!(table.context_window("fake-model", Some("other")), None);
-    }
-
-    #[test]
-    fn a_window_of_zero_is_no_context_window() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"fake-model": {"input_cost_per_token": 0.000001, "max_input_tokens": 0},
-                "acme/fake-model": {"max_input_tokens": 200000}}"#,
-        )
-        .unwrap();
-        assert_eq!(table.context_window("fake-model", None), None);
-        assert_eq!(
-            table.context_window("fake-model", Some("acme")),
-            Some(200_000)
-        );
-    }
-
-    #[test]
-    fn a_bare_entry_with_only_a_window_does_not_hide_the_price_of_the_prefixed_one() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"fake-model": {"max_input_tokens": 128000},
-                "acme/fake-model": {"input_cost_per_token": 0.000001}}"#,
-        )
-        .unwrap();
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
-        };
-        assert_eq!(
-            resolve_cost(None, Some("fake-model"), Some("acme"), &usage, Some(&table)),
-            CostResolution::Estimated(0.001)
+            window("fake-model", None, Some("2026-03-01T00:00:00Z")),
+            Some(100_000)
         );
         assert_eq!(
-            table.context_window("fake-model", Some("acme")),
-            Some(128_000)
+            window("fake-model", None, Some("2025-01-01T00:00:00Z")),
+            Some(100_000)
         );
+        assert_eq!(window("fake-model", None, None), Some(200_000));
+        assert_eq!(window("zero-model", None, None), None);
+        assert_eq!(window("bare-model", None, None), None);
+        assert_eq!(window("bare-model", Some("acme"), None), Some(64_000));
+        assert_eq!(window("unknown", Some("acme"), None), None);
     }
 
     #[test]
-    fn a_bare_entry_without_a_window_does_not_hide_the_window_of_the_prefixed_one() {
-        let table = PriceTable::from_litellm_json(
-            r#"{"fake-model": {"input_cost_per_token": 0.000001},
-                "acme/fake-model": {"input_cost_per_token": 0.000002,
-                                    "max_input_tokens": 200000}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            table.context_window("fake-model", Some("acme")),
-            Some(200_000)
-        );
-        assert_eq!(table.context_window("fake-model", None), None);
-        let usage = Usage {
-            input: 1_000,
-            ..Usage::default()
-        };
-        assert_eq!(table.cost("fake-model", Some("acme"), &usage), Some(0.001));
+    fn a_single_table_is_valid_at_every_date() {
+        let history = PriceHistory::single(PriceTable::from_litellm_json(TABLE).unwrap());
+
+        for when in [
+            None,
+            Some("0001-01-01T00:00:00Z"),
+            Some("2026-03-01T00:00:00Z"),
+            Some("9000-01-01T00:00:00Z"),
+        ] {
+            assert_eq!(price_of(&history, "fake-model", when), Some(0.000001));
+        }
+        // The sample entry of the file is not a model.
+        assert_eq!(price_of(&history, "sample_spec", None), None);
     }
 
     #[test]
-    fn session_total_cost_sums_every_agent_when_all_are_recorded() {
-        let resolutions = [
-            CostResolution::Recorded(1.5),
-            CostResolution::Recorded(2.25),
+    fn an_empty_history_knows_no_model() {
+        let history = PriceHistory::default();
+
+        assert_eq!(price_of(&history, "fake-model", None), None);
+        assert_eq!(history.context_window_at("fake-model", None, None), None);
+    }
+
+    // --- The cost of calls
+
+    #[test]
+    fn a_call_is_estimated_with_the_price_of_the_date_it_started() {
+        let history = history(&[
+            ("fake-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("fake-model", "2026-06-01T00:00:00Z", 0.000002, None),
+        ]);
+        let calls = [
+            call(
+                Some("fake-model"),
+                Some("2026-03-01T00:00:00Z"),
+                input(1_000),
+            ),
+            call(
+                Some("fake-model"),
+                Some("2026-07-01T00:00:00Z"),
+                input(1_000),
+            ),
         ];
-        assert_eq!(
-            session_total_cost(&resolutions),
-            CostResolution::Recorded(3.75)
-        );
+
+        let costs = call_costs(&calls, &history);
+
+        assert!((usd(costs[0]) - 0.001).abs() < 1e-12);
+        assert!((usd(costs[1]) - 0.002).abs() < 1e-12);
     }
 
     #[test]
-    fn session_total_cost_is_estimated_when_one_known_cost_is_estimated() {
-        let resolutions = [
-            CostResolution::Recorded(1.0),
-            CostResolution::Estimated(0.5),
+    fn a_call_with_no_start_is_priced_at_its_end() {
+        let history = history(&[
+            ("fake-model", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("fake-model", "2026-06-01T00:00:00Z", 0.000002, None),
+        ]);
+        let mut only_ended = call(Some("fake-model"), None, input(1_000));
+        only_ended.ended_at = Some(at("2026-03-01T00:00:00Z"));
+        // No date at all: the newest version.
+        let undated = call(Some("fake-model"), None, input(1_000));
+
+        let costs = call_costs(&[only_ended, undated], &history);
+
+        assert!((usd(costs[0]) - 0.001).abs() < 1e-12);
+        assert!((usd(costs[1]) - 0.002).abs() < 1e-12);
+    }
+
+    #[test]
+    fn two_models_in_one_agent_are_priced_each_with_its_own() {
+        let history = history(&[
+            ("model-a", "2026-01-01T00:00:00Z", 0.000001, None),
+            ("model-b", "2026-01-01T00:00:00Z", 0.000010, None),
+        ]);
+        let calls = [
+            call(Some("model-a"), None, input(1_000)),
+            call(Some("model-b"), None, input(1_000)),
         ];
-        assert_eq!(
-            session_total_cost(&resolutions),
-            CostResolution::Estimated(1.5)
-        );
+
+        let total = calls_cost(&calls, &history);
+
+        assert_eq!(total.kind(), CostKind::Estimated);
+        assert!((usd(total) - 0.011).abs() < 1e-12);
+        assert_eq!(total.unknown_calls, 0);
     }
 
     #[test]
-    fn session_total_cost_is_unknown_when_no_agent_cost_is_known() {
-        let resolutions = [CostResolution::Unknown, CostResolution::Unknown];
-        assert_eq!(session_total_cost(&resolutions), CostResolution::Unknown);
+    fn recorded_costs_win_when_every_billed_call_has_one() {
+        let history = history(&[("fake-model", "2026-01-01T00:00:00Z", 0.000001, None)]);
+        let calls = [
+            recorded(call(Some("fake-model"), None, input(1_000)), 1.25),
+            recorded(call(Some("fake-model"), None, input(1_000)), 2.5),
+            // No token: needs no recorded cost, and costs 0.
+            call(None, None, Usage::default()),
+        ];
+
+        let total = calls_cost(&calls, &history);
+
+        assert_eq!(total.kind(), CostKind::Recorded);
+        assert_eq!(usd(total), 3.75);
+        assert_eq!(total.unknown_calls, 0);
     }
 
     #[test]
-    fn session_total_cost_counts_unknown_agents_as_zero_and_stays_recorded() {
-        let resolutions = [CostResolution::Recorded(2.0), CostResolution::Unknown];
-        assert_eq!(
-            session_total_cost(&resolutions),
-            CostResolution::Recorded(2.0)
+    fn recorded_costs_are_all_or_nothing_per_agent() {
+        let history = history(&[("fake-model", "2026-01-01T00:00:00Z", 0.000001, None)]);
+        // One billed call has no recorded cost: no call uses its recorded
+        // cost, every call is estimated (ADR 0002).
+        let calls = [
+            recorded(call(Some("fake-model"), None, input(1_000)), 100.0),
+            call(Some("fake-model"), None, input(1_000)),
+        ];
+
+        let total = calls_cost(&calls, &history);
+
+        assert_eq!(total.kind(), CostKind::Estimated);
+        assert!((usd(total) - 0.002).abs() < 1e-12);
+    }
+
+    #[test]
+    fn recorded_costs_are_known_without_any_price_history() {
+        let calls = [recorded(call(Some("mystery"), None, input(1_000)), 0.75)];
+
+        let total = calls_cost(&calls, &PriceHistory::default());
+
+        assert_eq!(total.kind(), CostKind::Recorded);
+        assert_eq!(usd(total), 0.75);
+    }
+
+    #[test]
+    fn a_call_with_no_token_costs_zero_and_is_never_unknown() {
+        // No model, no price in the history: still known.
+        let total = calls_cost(
+            &[call(None, None, Usage::default())],
+            &PriceHistory::default(),
         );
+
+        assert_eq!(total.usd(), Some(0.0));
+        assert_eq!(total.unknown_calls, 0);
+    }
+
+    #[test]
+    fn a_call_of_an_unknown_model_is_counted_and_adds_nothing() {
+        let history = history(&[("fake-model", "2026-01-01T00:00:00Z", 0.000001, None)]);
+        let calls = [
+            call(Some("fake-model"), None, input(1_000)),
+            call(Some("mystery"), None, input(1_000)),
+            // A call with no model at all is unknown too.
+            call(None, None, input(1_000)),
+        ];
+
+        let total = calls_cost(&calls, &history);
+
+        assert_eq!(total.kind(), CostKind::Estimated);
+        assert!((usd(total) - 0.001).abs() < 1e-12);
+        assert_eq!(total.unknown_calls, 2);
+    }
+
+    #[test]
+    fn a_sum_with_only_unknown_calls_is_unknown() {
+        let total = calls_cost(
+            &[call(Some("mystery"), None, input(1_000))],
+            &PriceHistory::default(),
+        );
+
+        assert_eq!(total.kind(), CostKind::Unknown);
+        assert_eq!(total.usd(), None);
+        assert_eq!(total.unknown_calls, 1);
+    }
+
+    #[test]
+    fn a_sum_over_no_call_is_unknown() {
+        let total = calls_cost(&[], &PriceHistory::default());
+
+        assert_eq!(total.kind(), CostKind::Unknown);
+        assert_eq!(total.unknown_calls, 0);
+    }
+
+    // --- Sums
+
+    #[test]
+    fn a_sum_is_recorded_when_every_known_part_is() {
+        let total: CostSum = [CostSum::recorded(1.5), CostSum::recorded(2.25)]
+            .into_iter()
+            .sum();
+
+        assert_eq!(total.kind(), CostKind::Recorded);
+        assert_eq!(total.usd(), Some(3.75));
+    }
+
+    #[test]
+    fn a_sum_is_estimated_as_soon_as_one_part_is() {
+        let total: CostSum = [CostSum::recorded(1.0), CostSum::estimated(0.5)]
+            .into_iter()
+            .sum();
+
+        assert_eq!(total.kind(), CostKind::Estimated);
+        assert_eq!(total.usd(), Some(1.5));
+    }
+
+    #[test]
+    fn a_sum_with_no_known_part_is_unknown_and_keeps_its_unknown_calls() {
+        let total: CostSum = [CostSum::unknown_call(), CostSum::unknown_call()]
+            .into_iter()
+            .sum();
+
+        assert_eq!(total.kind(), CostKind::Unknown);
+        assert_eq!(total.usd(), None);
+        assert_eq!(total.unknown_calls, 2);
+    }
+
+    #[test]
+    fn unknown_calls_add_up_next_to_a_known_amount_without_changing_its_kind() {
+        let total: CostSum = [CostSum::recorded(2.0), CostSum::unknown_call()]
+            .into_iter()
+            .sum();
+
+        assert_eq!(total.kind(), CostKind::Recorded);
+        assert_eq!(total.usd(), Some(2.0));
+        assert_eq!(total.unknown_calls, 1);
     }
 }

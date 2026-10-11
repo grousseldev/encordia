@@ -399,7 +399,7 @@ impl Setup {
         );
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
-            prices: None,
+            prices: std::sync::Arc::default(),
             changes: broadcast::channel(16).0,
             shutdown: shutdown_rx,
             writer: request_tx.clone(),
