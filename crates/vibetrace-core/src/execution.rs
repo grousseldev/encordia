@@ -158,6 +158,65 @@ pub fn waiting_for(step: &Step, status: StepStatus, taken_over: bool) -> Option<
     }
 }
 
+/// What a step or item spent a dated interval doing (the Status history,
+/// ADR 0019, spec #214): the causes of its Waiting time, told apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitState {
+    /// Its session works: its process runs.
+    Running,
+    /// Waiting for the user's Approve or Refuse of its deliverable.
+    Gate,
+    /// Waiting for the user: an interactive step's Terminal, a Takeover.
+    User,
+    /// A ready item of a parallel step, waiting for a place.
+    Queue,
+    /// Stopped by a Stop or `serve`'s shutdown, until a Resume.
+    Stopped,
+}
+
+const UNIT_STATES: [(&str, UnitState); 5] = [
+    ("running", UnitState::Running),
+    ("gate", UnitState::Gate),
+    ("user", UnitState::User),
+    ("queue", UnitState::Queue),
+    ("stopped", UnitState::Stopped),
+];
+
+impl UnitState {
+    /// The name the Archive stores.
+    pub fn as_str(self) -> &'static str {
+        UNIT_STATES
+            .iter()
+            .find(|(_, state)| *state == self)
+            .map(|(name, _)| *name)
+            .expect("every state is in the table")
+    }
+
+    /// The state an Archive name stands for; `None` for any other text.
+    pub fn parse(name: &str) -> Option<UnitState> {
+        UNIT_STATES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, state)| *state)
+    }
+}
+
+/// The state a unit enters when its status changes to `status`, `waiting_for`
+/// being what it then waits for ([`waiting_for`]): `running`, a gate or the
+/// user while `waiting`, `stopped`. `None` for `pending`, `done` and
+/// `failed`: the change only closes the unit's open interval. The `queue`
+/// state is no status change (an item queued stays `pending`): the engine
+/// opens it itself.
+pub fn unit_state(status: StepStatus, waiting_for: Option<WaitingFor>) -> Option<UnitState> {
+    match (status, waiting_for) {
+        (StepStatus::Running, _) => Some(UnitState::Running),
+        (StepStatus::Waiting, Some(WaitingFor::Gate)) => Some(UnitState::Gate),
+        (StepStatus::Waiting, _) => Some(UnitState::User),
+        (StepStatus::Stopped, _) => Some(UnitState::Stopped),
+        (StepStatus::Pending | StepStatus::Done | StepStatus::Failed, _) => None,
+    }
+}
+
 /// Why the user cannot take a step over, the first that applies (see
 /// [`takeover_refusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

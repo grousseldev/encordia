@@ -5042,6 +5042,7 @@ mod tests {
                     item: None,
                     diff: archive::DiffUpdate::default(),
                     freeze: Vec::new(),
+                    state: None,
                 },
                 "2026-09-20T09:01:00Z".parse().unwrap(),
             )

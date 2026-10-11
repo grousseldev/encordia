@@ -2268,7 +2268,7 @@ fn seed_workflow(
     interactive: &[&str],
     ended: bool,
 ) -> i64 {
-    use vibetrace_core::execution::StepStatus;
+    use vibetrace_core::execution::{StepStatus, UnitState};
     // Each step needs the one before: a pending step cannot start while the
     // one before it is not done.
     let steps: Vec<String> = statuses
@@ -2330,6 +2330,14 @@ fn seed_workflow(
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                // What the engine writes for the status it left it in.
+                state: match status {
+                    StepStatus::Running => Some(UnitState::Running),
+                    StepStatus::Waiting if interactive.contains(step_id) => Some(UnitState::User),
+                    StepStatus::Waiting => Some(UnitState::Gate),
+                    StepStatus::Stopped => Some(UnitState::Stopped),
+                    _ => None,
+                },
             },
             now,
         )
@@ -2608,6 +2616,7 @@ impl Setup {
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                state: None,
             },
             now,
         )
@@ -7272,6 +7281,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                state: None,
             },
             now,
         )
@@ -7936,6 +7946,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                state: None,
             },
             now,
         )
@@ -8361,6 +8372,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                state: None,
             },
             now,
         )
@@ -8837,6 +8849,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 item: None,
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
+                state: None,
             },
             now,
         )
@@ -11622,6 +11635,7 @@ fn seed_running_step_in_repo(
                 ..archive::DiffUpdate::default()
             },
             freeze: Vec::new(),
+            state: None,
         },
         now,
     )
@@ -12606,4 +12620,402 @@ async fn overlaps_are_given_even_when_the_diff_is_unavailable() {
     assert_eq!(overlap_names(&left), ["right"], "{left:#}");
     std::fs::write(&release, "").unwrap();
     setup.finished(id).await;
+}
+
+// --- The Status history (ticket #223, spec #214, ADR 0019).
+
+/// One row of `workflow_unit_states`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Interval {
+    state: String,
+    started_at: chrono::DateTime<chrono::FixedOffset>,
+    ended_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+}
+
+impl Interval {
+    /// Whether the interval ended at the very instant `next` started: the
+    /// two were written in the same write.
+    fn is_followed_by(&self, next: &Interval) -> bool {
+        self.ended_at == Some(next.started_at)
+    }
+}
+
+impl Setup {
+    /// The Status history of `unit` (`step`, or `step/item`) in write order.
+    fn history(&self, id: i64, unit: &str) -> Vec<Interval> {
+        let (step, item) = match unit.split_once('/') {
+            Some((step, item)) => (step, Some(item)),
+            None => (unit, None),
+        };
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        let mut statement = conn
+            .prepare(
+                "SELECT state, started_at, ended_at FROM workflow_unit_states
+                 WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3 ORDER BY rowid",
+            )
+            .unwrap();
+        let date = |text: String| chrono::DateTime::parse_from_rfc3339(&text).unwrap();
+        statement
+            .query_map(rusqlite::params![id, step, item], |row| {
+                Ok(Interval {
+                    state: row.get(0)?,
+                    started_at: date(row.get(1)?),
+                    ended_at: row.get::<_, Option<String>>(2)?.map(date),
+                })
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The states of [`Setup::history`], in order.
+    fn states(&self, id: i64, unit: &str) -> Vec<String> {
+        self.history(id, unit)
+            .into_iter()
+            .map(|interval| interval.state)
+            .collect()
+    }
+
+    /// The Status history of `unit` once its states are `expected`: the
+    /// write of a state that follows no status change (the queue) comes a
+    /// moment after the status of the Workflow shows.
+    async fn history_is(&self, id: i64, unit: &str, expected: &[&str]) -> Vec<Interval> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let states = self.states(id, unit);
+            if states == expected {
+                return self.history(id, unit);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the states {expected:?} of {unit}, got {states:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_gated_step_records_running_then_gate_and_approving_it_closes_the_gate() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("spec", "omp", "Write the spec.", "gate: true"),
+            step_with("build", "omp", "Build it.", "needs: [spec]"),
+        ])
+        .await;
+
+    setup.waiting(id, "spec").await;
+
+    // One write per change: running ended where the gate began, the gate
+    // is open, the step that did not start has no row.
+    let spec = setup.history(id, "spec");
+    assert_eq!(setup.states(id, "spec"), ["running", "gate"]);
+    assert!(spec[0].is_followed_by(&spec[1]), "{spec:?}");
+    assert_eq!(spec[1].ended_at, None);
+    assert!(setup.states(id, "build").is_empty());
+
+    let (status, body) = setup.approve(id, "spec").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.finished(id).await["status"], "done");
+
+    // Done only closes: the gate ended before `build` began, and nothing is
+    // left open.
+    let spec = setup.history(id, "spec");
+    assert_eq!(setup.states(id, "spec"), ["running", "gate"]);
+    let gate_end = spec[1].ended_at.expect("the approved gate is closed");
+    let build = setup.history(id, "build");
+    assert_eq!(setup.states(id, "build"), ["running"]);
+    assert!(gate_end <= build[0].started_at, "{spec:?} {build:?}");
+    assert!(build[0].ended_at.is_some(), "{build:?}");
+}
+
+#[tokio::test]
+async fn a_refused_gate_records_running_again_and_a_second_gate() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    let first = deliverable(&setup.waiting(id, "draft").await, "draft");
+
+    let (status, body) = setup.refuse(id, "draft", "shorter").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "the reworked deliverable", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting" && step["deliverable"] != json!(first)
+        })
+        .await;
+
+    // Only a Refuse goes from the gate back to running.
+    let draft = setup.history(id, "draft");
+    assert_eq!(
+        setup.states(id, "draft"),
+        ["running", "gate", "running", "gate"]
+    );
+    assert!(draft[0].is_followed_by(&draft[1]), "{draft:?}");
+    assert!(draft[1].is_followed_by(&draft[2]), "{draft:?}");
+    assert!(draft[2].is_followed_by(&draft[3]), "{draft:?}");
+    assert_eq!(draft[3].ended_at, None);
+
+    let (status, _) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(setup.finished(id).await["status"], "done");
+    let draft = setup.history(id, "draft");
+    assert_eq!(draft.len(), 4);
+    assert!(draft[3].ended_at.is_some(), "{draft:?}");
+}
+
+#[tokio::test]
+async fn an_interactive_step_records_one_user_interval_that_reopen_and_step_done_do_not_split() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step(
+            "talk",
+            "omp",
+            "Talk it over.",
+            "permissions: edits",
+        )])
+        .await;
+    setup.exit_source(id, "talk", "omp").await;
+    assert_eq!(setup.states(id, "talk"), ["user"]);
+
+    // Reopen terminal changes no state.
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.running_in(id, "talk", &reopened).await;
+    let talk = setup.history(id, "talk");
+    assert_eq!(setup.states(id, "talk"), ["user"]);
+    assert_eq!(talk[0].ended_at, None);
+
+    setup
+        .say_and_end_step(id, "talk", &reopened, "the finished talk")
+        .await;
+    assert_eq!(setup.finished(id).await["status"], "done");
+    let talk = setup.history(id, "talk");
+    assert_eq!(setup.states(id, "talk"), ["user"]);
+    assert!(talk[0].ended_at.is_some(), "{talk:?}");
+}
+
+#[tokio::test]
+async fn an_item_that_waits_for_a_place_records_queue_until_it_starts() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {}", hold(&release))),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup.item_is(id, "t1", "running").await;
+
+    // t2 is ready and has no place: it queues. t1 got its place at once and
+    // never queued. The repeated step has no row of its own.
+    let queued = setup.history_is(id, "implement/t2", &["queue"]).await;
+    assert_eq!(queued[0].ended_at, None);
+    assert_eq!(setup.states(id, "implement/t1"), ["running"]);
+    assert!(setup.states(id, "implement").is_empty());
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+
+    // The queue interval ended where the item started running.
+    let t2 = setup.history(id, "implement/t2");
+    assert_eq!(setup.states(id, "implement/t2"), ["queue", "running"]);
+    assert!(t2[0].is_followed_by(&t2[1]), "{t2:?}");
+    assert!(t2[1].ended_at.is_some(), "{t2:?}");
+    assert!(
+        at(&maybe_item(&detail, "implement", "t2")["started_at"]) >= t2[0].started_at,
+        "{t2:?}"
+    );
+}
+
+#[tokio::test]
+async fn stop_then_resume_closes_the_open_interval_into_stopped_and_resuming_opens_the_next() {
+    // A killed step runs again.
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.wait_until("work");
+    let id = setup
+        .run(&[step_with("work", "omp", &format!("{marker} Do it."), "")])
+        .await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let work = setup.history(id, "work");
+    assert_eq!(setup.states(id, "work"), ["running", "stopped"]);
+    assert!(work[0].is_followed_by(&work[1]), "{work:?}");
+    assert_eq!(work[1].ended_at, None);
+
+    std::fs::write(&release, "").unwrap();
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.finished(id).await["status"], "done");
+    let work = setup.history(id, "work");
+    assert_eq!(setup.states(id, "work"), ["running", "stopped", "running"]);
+    assert!(work[1].is_followed_by(&work[2]), "{work:?}");
+    assert!(work[2].ended_at.is_some(), "{work:?}");
+
+    // A step stopped at its gate waits for it again.
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.states(id, "draft"), ["running", "gate", "stopped"]);
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let draft = setup.history(id, "draft");
+    assert_eq!(
+        setup.states(id, "draft"),
+        ["running", "gate", "stopped", "gate"]
+    );
+    assert!(draft[2].is_followed_by(&draft[3]), "{draft:?}");
+    assert_eq!(draft[3].ended_at, None);
+}
+
+#[tokio::test]
+async fn a_takeover_records_a_user_interval_after_the_failed_one_that_only_closed() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "omp",
+            "FAKE_EXIT_LATE Write.",
+            "permissions: edits",
+        )])
+        .await;
+    assert_eq!(setup.finished(id).await["status"], "failed");
+    let failed = setup.history(id, "draft");
+    assert_eq!(setup.states(id, "draft"), ["running"]);
+    assert!(failed[0].ended_at.is_some(), "{failed:?}");
+
+    let (status, body) = setup.takeover(id, "draft").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    setup.running_in(id, "draft", &terminal).await;
+
+    let draft = setup.history(id, "draft");
+    assert_eq!(setup.states(id, "draft"), ["running", "user"]);
+    assert!(
+        draft[0].ended_at.unwrap() <= draft[1].started_at,
+        "{draft:?}"
+    );
+    assert_eq!(draft[1].ended_at, None);
+
+    setup
+        .say_and_end_step(id, "draft", &terminal, "the finished draft")
+        .await;
+    assert_eq!(setup.finished(id).await["status"], "done");
+    let draft = setup.history(id, "draft");
+    assert_eq!(draft.len(), 2);
+    assert!(draft[1].ended_at.is_some(), "{draft:?}");
+}
+
+#[tokio::test]
+async fn the_startup_stop_closes_the_open_intervals_and_opens_stopped_ones_in_the_same_write() {
+    use vibetrace_core::execution::StepStatus::{self, Done, Pending, Running, Waiting};
+    let ids = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::faked_after(|conn, project| {
+        let mut seed = |name: &str, statuses: &[(&str, StepStatus)], interactive: &[&str]| {
+            ids.borrow_mut().push(seed_workflow(
+                conn,
+                project,
+                name,
+                statuses,
+                interactive,
+                false,
+            ));
+        };
+        seed(
+            "running",
+            &[("a", Done), ("b", Running), ("c", Pending)],
+            &[],
+        );
+        seed("waiting", &[("a", Waiting), ("b", Pending)], &[]);
+        seed("talking", &[("talk", Waiting), ("b", Pending)], &["talk"]);
+    })
+    .await;
+    let ids = ids.into_inner();
+    let (running, waiting, talking) = (ids[0], ids[1], ids[2]);
+    setup.stopped(running).await;
+    setup.stopped(waiting).await;
+    setup.stopped(talking).await;
+
+    for (id, unit, before) in [
+        (running, "b", "running"),
+        (waiting, "a", "gate"),
+        (talking, "talk", "user"),
+    ] {
+        let states = setup.history(id, unit);
+        assert_eq!(setup.states(id, unit), [before, "stopped"], "{unit}");
+        assert!(states[0].is_followed_by(&states[1]), "{unit}: {states:?}");
+        assert_eq!(states[1].ended_at, None, "{unit}");
+    }
+    // Done and pending units have nothing to stop.
+    assert!(setup.states(running, "a").is_empty());
+    assert!(setup.states(running, "c").is_empty());
+}
+
+#[tokio::test]
+async fn a_workflow_with_no_status_history_stops_resumes_and_finishes_as_before() {
+    use vibetrace_core::execution::StepStatus::{Pending, Waiting};
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project| {
+        id = seed_workflow(
+            conn,
+            project,
+            "migrated",
+            &[("draft", Waiting), ("last", Pending)],
+            &[],
+            false,
+        );
+        // What a Workflow launched before schema v12 holds.
+        conn.execute("DELETE FROM workflow_unit_states", [])
+            .unwrap();
+    })
+    .await;
+    let stopped = setup.stopped(id).await;
+    assert_eq!(stopped["stop_reason"], "serve");
+
+    let (status, body) = setup.resume(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let resumed = setup.detail(id).await;
+    assert_eq!(row(&resumed, "draft")["waiting_for"], "gate");
+    let draft = setup.history(id, "draft");
+    assert_eq!(setup.states(id, "draft"), ["stopped", "gate"]);
+    assert!(draft[0].is_followed_by(&draft[1]), "{draft:?}");
+
+    let (status, body) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.finished(id).await["status"], "done");
+}
+
+#[tokio::test]
+async fn stopping_a_repeated_step_stops_its_items_rows_and_the_step_has_none() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {}", hold(&release))),
+        ("t2", &["t1"], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup.item_is(id, "t1", "running").await;
+    setup.hanging(1).await;
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.stopped(id).await;
+
+    let t1 = setup.history(id, "implement/t1");
+    assert_eq!(setup.states(id, "implement/t1"), ["running", "stopped"]);
+    assert!(t1[0].is_followed_by(&t1[1]), "{t1:?}");
+    assert_eq!(t1[1].ended_at, None);
+    // t2 is pending, and the repeated step has no row of its own.
+    assert!(setup.states(id, "implement/t2").is_empty());
+    assert!(setup.states(id, "implement").is_empty());
 }

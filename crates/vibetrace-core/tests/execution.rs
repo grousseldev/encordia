@@ -11,10 +11,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::diff::DiffOverlap;
 use vibetrace_core::execution::{
     ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
-    StoppedFrom, TakeoverRefusal, UnitWindow, WaitingFor, WorkflowStatus, build_prompt, can_retry,
-    can_take_over, deliverable, diff_overlaps, item_order, marked_reply_count, other_active_item,
-    ready_items, repeated_deliverable, repeated_step_status, resume_action, retry_refusal,
-    startable_steps, takeover_refusal, waiting_for, workflow_status,
+    StoppedFrom, TakeoverRefusal, UnitState, UnitWindow, WaitingFor, WorkflowStatus, build_prompt,
+    can_retry, can_take_over, deliverable, diff_overlaps, item_order, marked_reply_count,
+    other_active_item, ready_items, repeated_deliverable, repeated_step_status, resume_action,
+    retry_refusal, startable_steps, takeover_refusal, unit_state, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -1423,4 +1423,59 @@ fn overlaps_keep_the_order_of_the_units_given() {
             overlap("a", Some("one"))
         ]
     );
+}
+
+#[test]
+fn a_status_change_opens_the_state_it_puts_the_unit_in_and_done_failed_pending_only_close() {
+    let cases = [
+        (Running, None, Some(UnitState::Running)),
+        (Waiting, Some(WaitingFor::Gate), Some(UnitState::Gate)),
+        (Waiting, Some(WaitingFor::User), Some(UnitState::User)),
+        (Stopped, None, Some(UnitState::Stopped)),
+        (Pending, None, None),
+        (Done, None, None),
+        (Failed, None, None),
+    ];
+    for (status, waiting_for, expected) in cases {
+        assert_eq!(
+            unit_state(status, waiting_for),
+            expected,
+            "{status:?}, waiting for {waiting_for:?}"
+        );
+    }
+}
+
+#[test]
+fn unit_states_are_stored_under_their_names_and_nothing_else_parses() {
+    for (state, name) in [
+        (UnitState::Running, "running"),
+        (UnitState::Gate, "gate"),
+        (UnitState::User, "user"),
+        (UnitState::Queue, "queue"),
+        (UnitState::Stopped, "stopped"),
+    ] {
+        assert_eq!(state.as_str(), name);
+        assert_eq!(UnitState::parse(name), Some(state));
+    }
+    assert_eq!(UnitState::parse("waiting"), None);
+    assert_eq!(UnitState::parse("Gate"), None);
+}
+
+#[test]
+fn the_waiting_a_unit_does_decides_its_state_with_the_same_rule_as_waiting_for() {
+    let autonomous = last_step("");
+    let interactive = last_interactive_step("");
+    // A gate for an autonomous step, the user for an interactive or taken-over one.
+    for (step, taken_over, expected) in [
+        (&autonomous, false, UnitState::Gate),
+        (&autonomous, true, UnitState::User),
+        (&interactive, false, UnitState::User),
+    ] {
+        assert_eq!(
+            unit_state(Waiting, waiting_for(step, Waiting, taken_over)),
+            Some(expected),
+            "interactive: {}, taken over: {taken_over}",
+            step.interactive
+        );
+    }
 }
