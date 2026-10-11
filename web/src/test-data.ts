@@ -11,6 +11,7 @@ import type { Step } from './bindings/Step'
 import type { StepDiff } from './bindings/StepDiff'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TerminalRow } from './bindings/TerminalRow'
+import type { UnitStats } from './bindings/UnitStats'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
 import type { WorkflowItemRow } from './bindings/WorkflowItemRow'
 import type { WorkflowRow } from './bindings/WorkflowRow'
@@ -132,6 +133,33 @@ export function workflowStepRow(
     stats: null,
     earlier_sessions: [],
     ...row,
+  }
+}
+
+/** The Step cost figures of a unit that cost `$0.50` over two models, overridden
+ * field by field. */
+export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
+  return {
+    cost: { kind: 'estimated', usd: 0.5, unknown_calls: 0 },
+    by_model: [
+      {
+        model: 'claude-opus-5-5',
+        provider: 'anthropic',
+        llm_calls: 3,
+        usage: { input: 1_000, output: 200, cache_read: 3_000, cache_write: 40 },
+        cost: { kind: 'estimated', usd: 0.4, unknown_calls: 0 },
+      },
+      {
+        model: 'claude-sonnet-5',
+        provider: 'anthropic',
+        llm_calls: 2,
+        usage: { input: 500, output: 100, cache_read: 1_000, cache_write: 10 },
+        cost: { kind: 'estimated', usd: 0.1, unknown_calls: 0 },
+      },
+    ],
+    cost_by_kind: { input: 0.1, output: 0.25, cache_read: 0.05, cache_write: 0.1, unsplit: 0 },
+    cache_hit_rate: 0.75,
+    ...overrides,
   }
 }
 

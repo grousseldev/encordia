@@ -12,7 +12,8 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
-import { formatCost, formatProject, formatTimestamp } from '../lib/format'
+import { formatProject, formatTimestamp } from '../lib/format'
+import { CostText } from './CostText'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryProps } from './ProjectRepository'
@@ -133,7 +134,9 @@ export function ProjectView({
       <p className="mt-4 flex gap-6 text-sm">
         <span>{`${count} session${count === 1 ? '' : 's'}`}</span>
         <span>{`Last activity ${formatTimestamp(project.last_activity)}`}</span>
-        <span>{`Cost ${formatCost(project.cost)}`}</span>
+        <span>
+          Cost <CostText cost={project.cost} />
+        </span>
       </p>
 
       {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}

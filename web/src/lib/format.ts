@@ -6,13 +6,34 @@ import type { Cost } from '../bindings/Cost'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 
 /** `$` + 4 decimals for a recorded cost, `~$` + 4 decimals for an estimate,
- * `$?` when unknown. An agent missing from `agent_costs` counts as unknown. */
+ * `$?` when unknown, followed by ` +?` when calls of a model the Price
+ * history does not know are missing from the amount (ADR 0017; `$?` has no
+ * amount to complete, like the CLI's). An agent missing from `agent_costs`
+ * counts as unknown. */
 export function formatCost(cost: Cost | undefined): string {
   if (cost === undefined || cost.kind === 'unknown' || cost.usd === null) {
     return '$?'
   }
   const prefix = cost.kind === 'recorded' ? '$' : '~$'
-  return `${prefix}${toFixedHalfEven(cost.usd, 4)}`
+  const mark = cost.unknown_calls > 0 ? ' +?' : ''
+  return `${prefix}${toFixedHalfEven(cost.usd, 4)}${mark}`
+}
+
+/** The tooltip of the `+?` mark: how many calls are missing from the cost.
+ * `undefined` when the cost shows no mark. */
+export function unknownCallsTitle(cost: Cost | undefined): string | undefined {
+  if (cost === undefined || cost.kind === 'unknown' || cost.usd === null) return undefined
+  const n = cost.unknown_calls
+  if (n === 0) return undefined
+  return n === 1
+    ? '1 LLM call of a model the price table does not know is missing from this cost'
+    : `${n} LLM calls of a model the price table does not know are missing from this cost`
+}
+
+/** A Cache hit rate (`0..=1`) as a percentage with one decimal; a dash when
+ * there was nothing to divide (`null`). */
+export function formatCacheHitRate(rate: number | null): string {
+  return rate === null ? '—' : `${toFixedHalfEven(rate * 100, 1)}%`
 }
 
 /** Compact token count: plain below 1 000, `12.3k` below 1 000 000, `1.2M`

@@ -5,8 +5,8 @@
 
 import { Link, useNavigate } from 'react-router'
 import type { SessionRow } from '../bindings/SessionRow'
+import { CostText } from './CostText'
 import {
-  formatCost,
   formatDuration,
   formatProject,
   formatTimestamp,
@@ -84,7 +84,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
               <td className="py-2 pr-4">{formatDuration(row.started_at, row.ended_at)}</td>
               <td className="py-2 pr-4">{row.main_agent_model ?? '?'}</td>
               <td className="py-2 pr-4">{row.agent_count}</td>
-              <td className="py-2 pr-4">{formatCost(row.cost)}</td>
+              <td className="py-2 pr-4"><CostText cost={row.cost} /></td>
             </tr>
           )
         })}

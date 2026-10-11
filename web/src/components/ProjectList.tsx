@@ -5,7 +5,8 @@
 
 import { Link, useNavigate } from 'react-router'
 import type { ProjectRow } from '../bindings/ProjectRow'
-import { formatCost, formatProject, formatTimestamp, projectPath } from '../lib/format'
+import { CostText } from './CostText'
+import { formatProject, formatTimestamp, projectPath } from '../lib/format'
 
 export interface ProjectListProps {
   projects: ProjectRow[]
@@ -67,7 +68,7 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
               <td className="py-2 pr-4 text-neutral-500">{project.root ?? ''}</td>
               <td className="py-2 pr-4">{project.session_count}</td>
               <td className="py-2 pr-4">{formatTimestamp(project.last_activity)}</td>
-              <td className="py-2 pr-4">{formatCost(project.cost)}</td>
+              <td className="py-2 pr-4"><CostText cost={project.cost} /></td>
             </tr>
           )
         })}

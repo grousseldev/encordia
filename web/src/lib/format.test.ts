@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   agentLabel,
   formatAgentId,
+  formatCacheHitRate,
   formatCost,
   formatDuration,
   formatProject,
@@ -12,6 +13,7 @@ import {
   workflowLabel,
   workflowPath,
   workflowStepPath,
+  unknownCallsTitle,
 } from './format'
 
 describe('formatCost', () => {
@@ -34,6 +36,44 @@ describe('formatCost', () => {
   it('rounds an exact tie to the even digit, like the CLI', () => {
     expect(formatCost({ kind: 'recorded', usd: 0.03125, unknown_calls: 0 })).toBe('$0.0312')
     expect(formatCost({ kind: 'estimated', usd: 0.09375, unknown_calls: 0 })).toBe('~$0.0938')
+  })
+})
+
+describe('the +? mark of a cost with unknown calls', () => {
+  it('follows the amount of a recorded or estimated cost, like the CLI', () => {
+    expect(formatCost({ kind: 'recorded', usd: 1.5, unknown_calls: 2 })).toBe('$1.5000 +?')
+    expect(formatCost({ kind: 'estimated', usd: 0.5, unknown_calls: 1 })).toBe('~$0.5000 +?')
+  })
+
+  it('is left out of an unknown cost, which has no amount to complete', () => {
+    expect(formatCost({ kind: 'unknown', usd: null, unknown_calls: 3 })).toBe('$?')
+  })
+
+  it('has a tooltip giving the number of unknown calls', () => {
+    expect(unknownCallsTitle({ kind: 'estimated', usd: 0.5, unknown_calls: 1 })).toBe(
+      '1 LLM call of a model the price table does not know is missing from this cost',
+    )
+    expect(unknownCallsTitle({ kind: 'estimated', usd: 0.5, unknown_calls: 4 })).toBe(
+      '4 LLM calls of a model the price table does not know are missing from this cost',
+    )
+  })
+
+  it('has no tooltip when every call is priced', () => {
+    expect(unknownCallsTitle({ kind: 'recorded', usd: 1, unknown_calls: 0 })).toBeUndefined()
+    expect(unknownCallsTitle(undefined)).toBeUndefined()
+  })
+})
+
+describe('formatCacheHitRate', () => {
+  it('shows a percentage with one decimal', () => {
+    expect(formatCacheHitRate(0.75)).toBe('75.0%')
+    expect(formatCacheHitRate(0.87654)).toBe('87.7%')
+    expect(formatCacheHitRate(0)).toBe('0.0%')
+    expect(formatCacheHitRate(1)).toBe('100.0%')
+  })
+
+  it('shows a dash when there is nothing to divide (null)', () => {
+    expect(formatCacheHitRate(null)).toBe('—')
   })
 })
 

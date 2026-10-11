@@ -29,12 +29,20 @@ The cost of an LLM call as written in the session file by the source itself, whe
 _Avoid_: real cost, actual cost
 
 **Estimated cost**:
-The API-equivalent cost vibetrace computes from token usage and the LiteLLM price table.
+The API-equivalent cost vibetrace computes from token usage and the Price history, for each LLM call at the price in force on the call's date and with the call's own model. Never stored: it is computed at read time, so a corrected price version fixes past figures. A sum is estimated as soon as one of its parts is. An LLM call whose model the Price history does not know is not counted as zero: the sum carries its number of unknown calls, shown as `+?` (a call that used no token costs 0 and is never unknown).
 _Avoid_: computed cost, API cost
 
 **Price table**:
-The LiteLLM table of per-token model prices and context windows, downloaded and kept locally by vibetrace; the only input of the estimated cost and of a model's Context window.
+The LiteLLM table of per-token model prices and context windows, downloaded and kept locally by vibetrace; the only source of new prices and of a model's Context window. `serve` records it in the Price history each time it loads one.
 _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
+
+**Price history**:
+The versions of each model's prices and Context window that vibetrace has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `inspect` and `serve --prices` use one version of the current table, valid at every date instead.
+_Avoid_: price archive, price log, rate card
+
+**Cache hit rate**:
+The share of the prompt tokens that were read from the prompt cache: cache read over input, cache read and cache write, over the LLM calls whose size is not zero and that are not `<synthetic>`. Shown for a step, an item and an agent; a dash when there is nothing to divide.
+_Avoid_: cache ratio, cache efficiency
 
 ### Sessions and storage
 
@@ -173,6 +181,10 @@ _Avoid_: rerun, restart, relaunch
 **Resume**:
 Putting a stopped workflow back in progress, so its steps continue from where the stop left them. Not to be confused with a Source resuming a session (`--resume`), which is how a gate refusal, a reopen or a takeover continues one session.
 _Avoid_: restart, unpause, continue
+
+**Step cost**:
+What a step or an item cost: the cost of every LLM call of every session it ran (the current one and the earlier ones replaced by a Retry or a Resume), with all their agents, subagents included. For a repeated step, the sum of its items; for a Workflow, the sum of its steps. Shown with its breakdown by model and by token kind and its Cache hit rate.
+_Avoid_: step price, workflow cost (that is the sum of the Step costs), usage
 
 ### Agents
 
