@@ -300,6 +300,18 @@ pub fn calls_cost(calls: &[LlmCallUsage], history: &PriceHistory) -> CostSum {
         .sum()
 }
 
+/// The price a call is estimated at: that in force at its start, falling
+/// back to its end; `None` for a call with no model or a model the history
+/// does not know.
+fn call_price(call: &LlmCallUsage, history: &PriceHistory) -> Option<ModelPrice> {
+    let model = call.model.as_deref()?;
+    history.price_at(
+        model,
+        call.provider.as_deref(),
+        call.started_at.or(call.ended_at),
+    )
+}
+
 fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHistory) -> CostSum {
     if recorded_is_complete {
         return CostSum::recorded(call.recorded_cost.map_or(0.0, |cost| cost.total));
@@ -307,16 +319,82 @@ fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHis
     if call.usage.total() == 0 {
         return CostSum::estimated(0.0);
     }
-    let price = call.model.as_deref().and_then(|model| {
-        history.price_at(
-            model,
-            call.provider.as_deref(),
-            call.started_at.or(call.ended_at),
-        )
-    });
-    match price {
+    match call_price(call, history) {
         Some(price) => CostSum::estimated(price.cost(&call.usage)),
         None => CostSum::unknown_call(),
+    }
+}
+
+/// A cost split by token kind, in USD (spec #214). `unsplit` is the part of
+/// a recorded total the Source did not split by kind: vibetrace never
+/// invents a split.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct KindCosts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub unsplit: f64,
+}
+
+impl AddAssign for KindCosts {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.unsplit += other.unsplit;
+    }
+}
+
+/// The split by token kind of the cost of each call of one agent, in the
+/// order of `calls`, under the same rule as [`call_costs`] (so the parts of
+/// a call add up to its cost). A recorded cost is split as the Source wrote
+/// it, or is all `unsplit`; an estimate is the price of each kind times its
+/// tokens; a call that costs nothing or is unknown splits into nothing.
+///
+/// The rule is the agent's, so `calls` must be all of an agent's calls.
+pub fn call_kind_costs(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<KindCosts> {
+    let recorded = recorded_cost_is_complete(calls);
+    calls
+        .iter()
+        .map(|call| call_kind_cost(call, recorded, history))
+        .collect()
+}
+
+fn call_kind_cost(
+    call: &LlmCallUsage,
+    recorded_is_complete: bool,
+    history: &PriceHistory,
+) -> KindCosts {
+    if recorded_is_complete {
+        let Some(recorded) = call.recorded_cost else {
+            return KindCosts::default();
+        };
+        return match recorded.by_kind {
+            Some(split) => KindCosts {
+                input: split.input,
+                output: split.output,
+                cache_read: split.cache_read,
+                cache_write: split.cache_write,
+                unsplit: 0.0,
+            },
+            None => KindCosts {
+                unsplit: recorded.total,
+                ..KindCosts::default()
+            },
+        };
+    }
+    let Some(price) = call_price(call, history) else {
+        return KindCosts::default();
+    };
+    KindCosts {
+        input: call.usage.input as f64 * price.input,
+        output: call.usage.output as f64 * price.output,
+        cache_read: call.usage.cache_read as f64 * price.cache_read,
+        cache_write: call.usage.cache_write as f64 * price.cache_write,
+        unsplit: 0.0,
     }
 }
 
@@ -325,7 +403,7 @@ mod tests {
     use chrono::{DateTime, Utc};
 
     use super::*;
-    use crate::model::RecordedCost;
+    use crate::model::{RecordedCost, TokenKindCosts};
 
     // Made-up prices, only to test the arithmetic.
     const TABLE: &str = r#"{
@@ -768,5 +846,119 @@ mod tests {
         assert_eq!(total.kind(), CostKind::Recorded);
         assert_eq!(total.usd(), Some(2.0));
         assert_eq!(total.unknown_calls, 1);
+    }
+
+    // --- The split of a cost by token kind
+
+    fn kinds_history() -> PriceHistory {
+        PriceHistory::from_versions([(
+            "fake-model".to_string(),
+            at("2026-01-01T00:00:00Z"),
+            ModelPrice {
+                input: 1.0,
+                output: 10.0,
+                cache_read: 0.5,
+                cache_write: 2.0,
+                max_input_tokens: None,
+            },
+        )])
+    }
+
+    fn usage_of(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Usage {
+        Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        }
+    }
+
+    #[test]
+    fn an_estimated_call_splits_into_the_price_of_each_kind_times_its_tokens() {
+        let calls = [call(
+            Some("fake-model"),
+            Some("2026-02-01T00:00:00Z"),
+            usage_of(3, 2, 4, 5),
+        )];
+
+        let split = call_kind_costs(&calls, &kinds_history());
+
+        assert_eq!(
+            split,
+            vec![KindCosts {
+                input: 3.0,
+                output: 20.0,
+                cache_read: 2.0,
+                cache_write: 10.0,
+                unsplit: 0.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_recorded_call_takes_the_split_the_source_wrote() {
+        let mut one = recorded(call(Some("m"), None, usage_of(1, 1, 1, 1)), 10.0);
+        one.recorded_cost.as_mut().unwrap().by_kind = Some(TokenKindCosts {
+            input: 1.0,
+            output: 6.0,
+            cache_read: 0.5,
+            cache_write: 2.5,
+        });
+
+        let split = call_kind_costs(&[one], &PriceHistory::default());
+
+        assert_eq!(
+            split,
+            vec![KindCosts {
+                input: 1.0,
+                output: 6.0,
+                cache_read: 0.5,
+                cache_write: 2.5,
+                unsplit: 0.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_recorded_total_the_source_did_not_split_is_unsplit() {
+        let calls = [recorded(call(Some("m"), None, usage_of(1, 1, 1, 1)), 4.0)];
+
+        let split = call_kind_costs(&calls, &PriceHistory::default());
+
+        assert_eq!(
+            split,
+            vec![KindCosts {
+                unsplit: 4.0,
+                ..KindCosts::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_zero_token_call_and_an_unknown_call_split_into_nothing() {
+        let calls = [
+            call(Some("fake-model"), None, Usage::default()),
+            call(Some("mystery"), None, usage_of(9, 9, 9, 9)),
+        ];
+
+        let split = call_kind_costs(&calls, &kinds_history());
+
+        assert_eq!(split, vec![KindCosts::default(), KindCosts::default()]);
+    }
+
+    #[test]
+    fn an_agent_with_an_incomplete_recorded_cost_is_split_by_estimate_for_every_call() {
+        // One call has a recorded cost, the other used tokens and has none:
+        // all or nothing, so the recorded one is estimated too.
+        let calls = [
+            recorded(call(Some("fake-model"), None, usage_of(1, 0, 0, 0)), 99.0),
+            call(Some("fake-model"), None, usage_of(2, 0, 0, 0)),
+        ];
+
+        let split = call_kind_costs(&calls, &kinds_history());
+
+        assert_eq!(split[0].input, 1.0);
+        assert_eq!(split[0].unsplit, 0.0);
+        assert_eq!(split[1].input, 2.0);
     }
 }

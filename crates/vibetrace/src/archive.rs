@@ -3208,6 +3208,22 @@ mod reads {
         .transpose()
     }
 
+    /// The LLM calls of each agent of an archived session, read from
+    /// `llm_calls` with no re-parse: one list per agent, in the order the
+    /// agents were archived (the main agent first), each in file order.
+    /// What a Workflow unit's Step cost sums (spec #214). A session that is
+    /// not archived, or has no calls, gives no list.
+    pub fn read_session_agent_calls(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Vec<Vec<LlmCallUsage>>> {
+        Ok(summary_agent_rows(conn, source, session_id)?
+            .into_iter()
+            .map(|agent| agent.calls)
+            .collect())
+    }
+
     /// The rows of `llm_calls` of one session, as the calls the common
     /// model carries, per agent id, each agent's in file order. What the
     /// session list prices: the same calls the detail re-parses.
@@ -3868,9 +3884,10 @@ mod reads {
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
-    StoredWorkflowStep, list_projects, list_sessions, list_workflows, newest_frozen_template,
-    open_read_only, project_root, read_project, read_session, read_unit_diff, read_workflow,
-    session_launch, session_project, session_resume_target, session_workflow,
+    StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions, list_workflows,
+    newest_frozen_template, open_read_only, project_root, read_project, read_session,
+    read_session_agent_calls, read_unit_diff, read_workflow, session_launch, session_project,
+    session_resume_target, session_workflow,
 };
 
 #[cfg(test)]

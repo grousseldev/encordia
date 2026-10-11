@@ -37,8 +37,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
-use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, calls_cost};
+use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::source::SourceAdapter;
+use vibetrace_core::stats::CallsStats;
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
@@ -266,6 +267,76 @@ impl From<CostSum> for CostJson {
     }
 }
 
+/// One model's share of a set of LLM calls, as the API serializes it and
+/// TypeScript sees it (`ModelStats`): `model` is `null` for calls that
+/// name none.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "ModelStats")]
+struct ModelStatsJson {
+    model: Option<String>,
+    provider: Option<String>,
+    llm_calls: u32,
+    usage: Usage,
+    cost: CostJson,
+}
+
+fn model_stats_json(stats: &CallsStats) -> Vec<ModelStatsJson> {
+    stats
+        .by_model
+        .iter()
+        .map(|entry| ModelStatsJson {
+            model: entry.model.clone(),
+            provider: entry.provider.clone(),
+            llm_calls: entry.llm_calls,
+            usage: entry.usage,
+            cost: CostJson::from(entry.cost),
+        })
+        .collect()
+}
+
+/// The cost breakdowns of one agent (spec #214): its calls by model and by
+/// token kind, and its Cache hit rate (`null` on a zero denominator).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct AgentStats {
+    by_model: Vec<ModelStatsJson>,
+    cost_by_kind: KindCosts,
+    cache_hit_rate: Option<f64>,
+}
+
+impl From<&CallsStats> for AgentStats {
+    fn from(stats: &CallsStats) -> Self {
+        AgentStats {
+            by_model: model_stats_json(stats),
+            cost_by_kind: stats.cost_by_kind,
+            cache_hit_rate: stats.cache_hit_rate(),
+        }
+    }
+}
+
+/// The figures of a Workflow unit, a step that does not repeat or one item
+/// (spec #214): `cost` is its Step cost, with the breakdowns of
+/// [`AgentStats`] over every session of the unit.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct UnitStats {
+    cost: CostJson,
+    by_model: Vec<ModelStatsJson>,
+    cost_by_kind: KindCosts,
+    cache_hit_rate: Option<f64>,
+}
+
+impl From<&CallsStats> for UnitStats {
+    fn from(stats: &CallsStats) -> Self {
+        UnitStats {
+            cost: CostJson::from(stats.cost),
+            by_model: model_stats_json(stats),
+            cost_by_kind: stats.cost_by_kind,
+            cache_hit_rate: stats.cache_hit_rate(),
+        }
+    }
+}
+
 /// One row of `GET /api/sessions`: [`SessionSummary`] renamed and shaped
 /// for JSON (`total_cost` -> `cost`, resolved cost as [`CostJson`]).
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -449,6 +520,8 @@ struct SessionDetail {
     /// no window for that model: a front shows then the raw size only.
     #[ts(type = "{ [key in string]?: number }")]
     agent_context_windows: HashMap<String, u64>,
+    /// Every agent's cost breakdowns and Cache hit rate (spec #214).
+    agent_stats: HashMap<String, AgentStats>,
     total_cost: CostJson,
 }
 
@@ -1512,6 +1585,10 @@ struct WorkflowStepRow {
     taken_over_at: Option<DateTime<Utc>>,
     terminal: Option<WorkflowStepTerminal>,
     items: Option<Vec<WorkflowItemRow>>,
+    /// The Step cost and its breakdowns (spec #214): every session of the
+    /// step, current and earlier, with all their agents; for a repeated
+    /// step the sums over its items. `null` until the step first starts.
+    stats: Option<UnitStats>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
@@ -1546,6 +1623,8 @@ struct WorkflowItemRow {
     worktree: Option<String>,
     branch: Option<String>,
     merge: Option<WorkflowItemMerge>,
+    /// `null` until the item first starts.
+    stats: Option<UnitStats>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
 }
 
@@ -1684,14 +1763,107 @@ fn earlier_sessions_json(
         .collect()
 }
 
+/// The figures of the LLM calls of each session a Workflow ran, by Source
+/// and session id: what its units' Step costs sum.
+type SessionStats = HashMap<(String, String), CallsStats>;
+
+/// Reads, from `llm_calls`, the figures of every session the steps and
+/// items of `stored` ran, current and earlier ones. A session missing from
+/// the Archive has none.
+fn workflow_session_stats(
+    conn: &rusqlite::Connection,
+    stored: &archive::StoredWorkflow,
+    prices: &PriceHistory,
+) -> anyhow::Result<SessionStats> {
+    let mut sessions = SessionStats::new();
+    for row in &stored.steps {
+        let unit_sessions = row_session_ids(row)
+            .chain(row.items.iter().flat_map(item_session_ids))
+            .map(|session_id| (row.source.clone(), session_id));
+        for key in unit_sessions {
+            if sessions.contains_key(&key) {
+                continue;
+            }
+            let mut stats = CallsStats::default();
+            for calls in archive::read_session_agent_calls(conn, &key.0, &key.1)? {
+                stats.merge(&CallsStats::of_agent(&calls, prices));
+            }
+            sessions.insert(key, stats);
+        }
+    }
+    Ok(sessions)
+}
+
+/// The sessions a step ran itself, in the order they ran: its earlier ones,
+/// then its current one.
+fn row_session_ids(row: &archive::StoredWorkflowStep) -> impl Iterator<Item = String> {
+    row.earlier_sessions
+        .iter()
+        .map(|earlier| earlier.session_id.clone())
+        .chain(row.session_id.clone())
+}
+
+/// The sessions an item ran, in the order they ran: its earlier ones, then
+/// its current one.
+fn item_session_ids(item: &archive::StoredWorkflowItem) -> impl Iterator<Item = String> {
+    item.earlier_sessions
+        .iter()
+        .map(|earlier| earlier.session_id.clone())
+        .chain(item.session_id.clone())
+}
+
+/// The Step cost of a unit and its breakdowns: the sum over `session_ids`,
+/// every session of the unit with all its agents.
+fn unit_calls_stats(
+    source: &str,
+    session_ids: impl Iterator<Item = String>,
+    sessions: &SessionStats,
+) -> CallsStats {
+    let mut stats = CallsStats::default();
+    for session_id in session_ids {
+        if let Some(session) = sessions.get(&(source.to_string(), session_id)) {
+            stats.merge(session);
+        }
+    }
+    stats
+}
+
+/// The [`UnitStats`] of a step: `null` until it first starts. A repeated
+/// step has no session of its own, so its figures are the sums over its
+/// items'.
+fn step_stats(row: &archive::StoredWorkflowStep, sessions: &SessionStats) -> Option<UnitStats> {
+    row.started_at?;
+    let mut stats = unit_calls_stats(&row.source, row_session_ids(row), sessions);
+    for item in &row.items {
+        stats.merge(&unit_calls_stats(
+            &row.source,
+            item_session_ids(item),
+            sessions,
+        ));
+    }
+    Some(UnitStats::from(&stats))
+}
+
+/// The [`UnitStats`] of an item: `null` until it first starts.
+fn item_stats(
+    source: &str,
+    item: &archive::StoredWorkflowItem,
+    sessions: &SessionStats,
+) -> Option<UnitStats> {
+    item.started_at?;
+    let stats = unit_calls_stats(source, item_session_ids(item), sessions);
+    Some(UnitStats::from(&stats))
+}
+
 /// The items of a repeated step in run order ([`execution::item_order`]);
 /// `None` until they are frozen. `terminals` are the step Terminals open
-/// now.
+/// now, `sessions` the figures of the Workflow's sessions.
 fn items_json(
     stored: &archive::StoredWorkflow,
     step: &Step,
     row: &archive::StoredWorkflowStep,
     terminals: &[terminal::TerminalInfo],
+    sessions: &SessionStats,
 ) -> Option<Vec<WorkflowItemRow>> {
     if row.items.is_empty() {
         return None;
@@ -1739,6 +1911,7 @@ fn items_json(
                     .as_ref()
                     .map(|worktree| worktree.branch.clone()),
                 merge: item.merge.as_ref().map(WorkflowItemMerge::from),
+                stats: item_stats(&row.source, item, sessions),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
         })
@@ -1747,10 +1920,12 @@ fn items_json(
 }
 
 /// A Workflow read through its frozen template, with the step Terminals
-/// that are open now (`terminals`, from the Terminals handle).
+/// that are open now (`terminals`, from the Terminals handle) and the
+/// figures of the sessions its units ran (`sessions`).
 fn workflow_detail_json(
     stored: &archive::StoredWorkflow,
     terminals: &[terminal::TerminalInfo],
+    sessions: &SessionStats,
 ) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
     Ok(WorkflowDetail {
@@ -1791,7 +1966,8 @@ fn workflow_detail_json(
                     failure: row.failure.clone(),
                     taken_over_at: row.taken_over_at.filter(|_| own),
                     terminal: step_terminal(terminals, stored.id, &step.id, None),
-                    items: items_json(stored, &step, &row, terminals),
+                    items: items_json(stored, &step, &row, terminals, sessions),
+                    stats: step_stats(&row, sessions),
                     earlier_sessions: if own {
                         earlier_sessions_json(&row.source, &row.earlier_sessions)
                     } else {
@@ -2040,7 +2216,8 @@ async fn list_workflows(
 
 /// `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
 /// frozen template's order, each interactive step with its open Terminal
-/// (`terminal`); `404` for an unknown id.
+/// (`terminal`) and each started unit with its [`UnitStats`]; `404` for an
+/// unknown id.
 async fn workflow_detail(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,
@@ -2050,12 +2227,14 @@ async fn workflow_detail(
     };
     let terminals = state.terminals.list(None).await;
     let db_path = Arc::clone(&state.db_path);
+    let prices = Arc::clone(&state.prices);
     let detail = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::read_workflow(&conn, id)?
-            .as_ref()
-            .map(|stored| workflow_detail_json(stored, &terminals))
-            .transpose()
+        let Some(stored) = archive::read_workflow(&conn, id)? else {
+            return Ok(None);
+        };
+        let sessions = workflow_session_stats(&conn, &stored, &prices)?;
+        workflow_detail_json(&stored, &terminals, &sessions).map(Some)
     })
     .await;
     match detail {
@@ -2832,16 +3011,23 @@ async fn session_detail(
     }
 
     let prices = &state.prices;
-    let costs: Vec<CostSum> = session
+    let stats: Vec<CallsStats> = session
         .agents
         .iter()
-        .map(|agent| calls_cost(&agent.calls, prices))
+        .map(|agent| CallsStats::of_agent(&agent.calls, prices))
         .collect();
+    let costs: Vec<CostSum> = stats.iter().map(|stats| stats.cost).collect();
     let agent_costs: HashMap<String, CostJson> = session
         .agents
         .iter()
         .zip(&costs)
         .map(|(agent, cost)| (agent.id.clone(), CostJson::from(*cost)))
+        .collect();
+    let agent_stats: HashMap<String, AgentStats> = session
+        .agents
+        .iter()
+        .zip(&stats)
+        .map(|(agent, stats)| (agent.id.clone(), AgentStats::from(stats)))
         .collect();
     // The window in force on the date of the call the Context size comes
     // from (ADR 0018), not today's.
@@ -2869,6 +3055,7 @@ async fn session_detail(
         deliverable,
         agent_costs,
         agent_context_windows,
+        agent_stats,
         total_cost,
     })
     .into_response()
@@ -6700,5 +6887,173 @@ mod tests {
 
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
         }
+    }
+
+    /// Rounds every float of `value` to 9 decimals (in place): far more
+    /// precision than a USD figure needs, but it drops the last-bit noise
+    /// a sum carries, as [`round_every_cost_usd`] does for the list.
+    fn round_floats(value: &mut Value) {
+        match value {
+            Value::Number(number) if number.is_f64() => {
+                let rounded = (number.as_f64().unwrap() * 1e9).round() / 1e9;
+                *value = serde_json::json!(rounded);
+            }
+            Value::Array(items) => items.iter_mut().for_each(round_floats),
+            Value::Object(map) => map.values_mut().for_each(round_floats),
+            _ => {}
+        }
+    }
+
+    const CALLS_MAIN: &str = "01a0d9c1-0000-7000-8000-000000000001";
+    const CALLS_RETRY: &str = "01a0d9c2-0000-7000-8000-000000000002";
+    const CALLS_ITEM: &str = "01a0d9c3-0000-7000-8000-000000000003";
+
+    /// A Workflow over the synthetic oh-my-pi sessions of `fixtures/calls`:
+    /// `plan` failed on the first session, was retried on the second and is
+    /// done; `build` repeats over it, its item `t1` runs the third session
+    /// (a subagent included) and `t2` has not started. Returns the router
+    /// and the Workflow's id.
+    fn calls_workflow() -> (tempfile::TempDir, Router, i64) {
+        let (temp, path) = temp_archive();
+        let id = {
+            let mut conn = Connection::open(&path).unwrap();
+            index_source(&mut conn, &OmpAdapter, &fixture_root("calls/omp/sessions")).unwrap();
+            let project_id: i64 = conn
+                .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+                .unwrap();
+            let id = archive::create_workflow(
+                &mut conn,
+                &archive::NewWorkflow {
+                    project_id,
+                    template_name: "flow".to_string(),
+                    template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
+                    name: "Calls".to_string(),
+                    cwd: "/tmp".to_string(),
+                    steps: ["plan", "build"]
+                        .map(|step_id| archive::NewWorkflowStep {
+                            step_id: step_id.to_string(),
+                            source: "omp".to_string(),
+                            input: None,
+                        })
+                        .to_vec(),
+                },
+                "2026-10-01T08:00:00Z".parse().unwrap(),
+            )
+            .unwrap();
+            let update =
+                |step_id: &str, status: StepStatus, session: Option<&str>| archive::StepUpdate {
+                    workflow_id: id,
+                    step_id: step_id.to_string(),
+                    status,
+                    session_id: session.map(str::to_string),
+                    deliverable: None,
+                    failure: None,
+                    workflow_ends: false,
+                    taken_over: false,
+                    retried: false,
+                    item: None,
+                    diff: archive::DiffUpdate::default(),
+                    freeze: Vec::new(),
+                    state: None,
+                };
+            let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+            archive::update_workflow_step(
+                &mut conn,
+                &update("plan", StepStatus::Running, Some(CALLS_MAIN)),
+                at("2026-10-01T09:00:00Z"),
+            )
+            .unwrap();
+            let mut failed = update("plan", StepStatus::Failed, None);
+            failed.failure = Some("boom".to_string());
+            archive::update_workflow_step(&mut conn, &failed, at("2026-10-01T09:30:00Z")).unwrap();
+            let mut retry = update("plan", StepStatus::Running, Some(CALLS_RETRY));
+            retry.retried = true;
+            archive::update_workflow_step(&mut conn, &retry, at("2026-10-01T10:00:00Z")).unwrap();
+            let mut done = update("plan", StepStatus::Done, None);
+            done.freeze = vec![archive::ItemsToFreeze {
+                step_id: "build".to_string(),
+                items: ["t1", "t2"]
+                    .map(|item| Item {
+                        id: item.to_string(),
+                        needs: Vec::new(),
+                        prompt: "Do it.".to_string(),
+                    })
+                    .to_vec(),
+            }];
+            archive::update_workflow_step(&mut conn, &done, at("2026-10-01T10:30:00Z")).unwrap();
+            let mut build = update("build", StepStatus::Running, None);
+            build.item = Some(archive::ItemUpdate {
+                item_id: "t1".to_string(),
+                status: StepStatus::Running,
+                session_id: Some(CALLS_ITEM.to_string()),
+                deliverable: None,
+                failure: None,
+                taken_over: false,
+                retried: false,
+                worktree: None,
+                merge: None,
+                diff: archive::DiffUpdate::default(),
+            });
+            archive::update_workflow_step(&mut conn, &build, at("2026-10-01T11:00:00Z")).unwrap();
+            id
+        };
+        let router = router(state_at(&path, Some(test_prices())));
+        (temp, router, id)
+    }
+
+    #[tokio::test]
+    async fn session_detail_carries_each_agents_breakdowns_and_cache_hit_rate() {
+        let (_temp, router, _) = calls_workflow();
+
+        let (status, mut body) = request(&router, &format!("/api/sessions/omp/{CALLS_ITEM}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let mut stats = body["agent_stats"].take();
+        round_floats(&mut stats);
+        insta::assert_yaml_snapshot!(stats);
+    }
+
+    #[tokio::test]
+    async fn a_workflows_units_carry_their_step_cost_over_every_session_and_item() {
+        let (_temp, router, id) = calls_workflow();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // The Step cost of `plan` is its two sessions' costs, the one the
+        // Retry replaced included; `build`'s is its only started item's,
+        // a subagent included.
+        let mut session_usd = Vec::new();
+        for session in [CALLS_MAIN, CALLS_RETRY, CALLS_ITEM] {
+            let (_, body) = request(&router, &format!("/api/sessions/omp/{session}")).await;
+            session_usd.push(body["total_cost"]["usd"].as_f64().unwrap());
+        }
+        let usd = |unit: &Value| unit["stats"]["cost"]["usd"].as_f64().unwrap();
+        let plan = &detail["steps"][0];
+        let build = &detail["steps"][1];
+        assert!((usd(plan) - (session_usd[0] + session_usd[1])).abs() < 1e-9);
+        assert!((usd(&build["items"][0]) - session_usd[2]).abs() < 1e-9);
+        assert!((usd(build) - session_usd[2]).abs() < 1e-9);
+        assert_eq!(build["items"][1]["stats"], Value::Null);
+
+        let mut units: Vec<Value> = detail["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                serde_json::json!({
+                    "step": step["step"]["id"],
+                    "stats": step["stats"],
+                    "items": step["items"].as_array().map(|items| {
+                        items
+                            .iter()
+                            .map(|item| serde_json::json!({"id": item["id"], "stats": item["stats"]}))
+                            .collect::<Vec<_>>()
+                    }),
+                })
+            })
+            .collect();
+        units.iter_mut().for_each(round_floats);
+        insta::assert_yaml_snapshot!(units);
     }
 }

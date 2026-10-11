@@ -31,6 +31,7 @@ function sessionDetail(
     ...extra,
     agent_costs: {},
     agent_context_windows: {},
+    agent_stats: {},
     total_cost: { kind: 'recorded', usd: 0, unknown_calls: 0 },
   }
 }
