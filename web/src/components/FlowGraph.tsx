@@ -40,7 +40,7 @@ function AgentNodeView({ data, selected }: NodeProps<AgentFlowNode>) {
         {data.model}
       </div>
       <div className="flex justify-between gap-2 text-neutral-500">
-        <span>{data.cost}</span>
+        <span title={data.costTitle}>{data.cost}</span>
         <span>{data.duration}</span>
         <span>{data.tokens}</span>
       </div>

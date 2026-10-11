@@ -10,7 +10,7 @@ import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
-import { agentLabel, formatCost, formatDuration, formatTokens } from './format'
+import { agentLabel, formatCost, formatDuration, formatTokens, unknownCallsTitle } from './format'
 import { mainAgent } from './mainAgent'
 
 export interface GraphNode {
@@ -18,6 +18,8 @@ export interface GraphNode {
   label: string
   model: string
   cost: string
+  /** The tooltip of the cost's `+?` mark; `undefined` without a mark. */
+  costTitle: string | undefined
   duration: string
   tokens: string
 }
@@ -226,6 +228,7 @@ function toGraphNode(agent: Agent, agentCosts: SessionDetail['agent_costs']): Gr
     label: agentLabel(agent),
     model: agent.model ?? '?',
     cost: formatCost(agentCosts[agent.id]),
+    costTitle: unknownCallsTitle(agentCosts[agent.id]),
     duration: formatDuration(agent.started_at, agent.ended_at),
     tokens: formatTokens(totalTokens),
   }

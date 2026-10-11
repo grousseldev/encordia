@@ -17,6 +17,7 @@ import {
   sessionDetail,
   stepDiff,
   twoAgentDetail,
+  unitStats,
   workflowItemRow,
   workflowStepRow,
 } from '../test-data'
@@ -823,6 +824,149 @@ describe('WorkflowStepPanel, Usage tab', () => {
     expect(fieldValue(renderUsage(row, itemSessions, 't1'), 'Cost')).toBe('~$0.1000')
     expect(fieldValue(renderUsage(row, itemSessions, 't2'), 'Cost')).toBe('~$2.0000')
     expect(renderUsage(row, itemSessions, null)).toContain('No session yet.')
+  })
+
+  describe('Step cost', () => {
+    const row = (stats: ReturnType<typeof unitStats> | null) =>
+      workflowStepRow({ status: 'done', session: { source: 'omp', session_id: 's1' }, stats })
+
+    it("shows the unit's cost, Cache hit rate and the tables by model and by token kind", () => {
+      const markup = renderUsage(row(unitStats()), { s1: twoAgentDetail() })
+
+      expect(fieldValue(markup, 'Step cost')).toBe('~$0.5000')
+      expect(fieldValue(markup, 'Cache hit rate')).toBe('75.0%')
+      // by model: a row per model with its calls, tokens and cost
+      expect(markup).toContain('>claude-opus-5-5<')
+      expect(markup).toContain('>~$0.4000<')
+      expect(markup).toContain('>claude-sonnet-5<')
+      expect(markup).toContain('>~$0.1000<')
+      // by token kind
+      expect(fieldValue(markup, 'Input cost')).toBe('~$0.1000')
+      expect(fieldValue(markup, 'Output cost')).toBe('~$0.2500')
+      expect(fieldValue(markup, 'Cache read cost')).toBe('~$0.0500')
+      expect(fieldValue(markup, 'Cache write cost')).toBe('~$0.1000')
+      // nothing unsplit: no row for it
+      expect(markup).not.toContain('Unsplit cost')
+    })
+
+    it('shows the part of a recorded cost the Source did not split as unsplit', () => {
+      const markup = renderUsage(
+        row(
+          unitStats({
+            cost: { kind: 'recorded', usd: 0.5, unknown_calls: 0 },
+            cost_by_kind: { input: 0, output: 0, cache_read: 0, cache_write: 0, unsplit: 0.5 },
+          }),
+        ),
+        { s1: twoAgentDetail() },
+      )
+
+      expect(fieldValue(markup, 'Unsplit cost')).toBe('$0.5000')
+    })
+
+    it('shows a dash for a Cache hit rate with nothing to divide', () => {
+      const markup = renderUsage(row(unitStats({ cache_hit_rate: null })), { s1: twoAgentDetail() })
+
+      expect(fieldValue(markup, 'Cache hit rate')).toBe('—')
+    })
+
+    it('marks a cost with unknown calls +? and explains it in a tooltip', () => {
+      const markup = renderUsage(
+        row(
+          unitStats({
+            cost: { kind: 'estimated', usd: 0.5, unknown_calls: 2 },
+            by_model: [
+              {
+                model: 'mystery-model',
+                provider: null,
+                llm_calls: 2,
+                usage: { input: 10, output: 0, cache_read: 0, cache_write: 0 },
+                cost: { kind: 'unknown', usd: null, unknown_calls: 2 },
+              },
+            ],
+          }),
+        ),
+        { s1: twoAgentDetail() },
+      )
+
+      const title =
+        '2 LLM calls of a model the price table does not know are missing from this cost'
+      expect(markup).toContain(`<span title="${title}">~$0.5000 +?</span>`)
+      // a model whose every call is unknown shows $? alone, no mark
+      expect(markup).toContain('>$?<')
+    })
+
+    it('shows nothing of it for a unit that has not started (stats null)', () => {
+      const markup = renderUsage(row(null), { s1: twoAgentDetail() })
+
+      expect(markup).not.toContain('Step cost')
+    })
+
+    it("shows the item's own figures, not the step's", () => {
+      const step = workflowStepRow({
+        step: { id: 'implement', for_each: 'tickets' },
+        status: 'running',
+        stats: unitStats({ cost: { kind: 'estimated', usd: 2.1, unknown_calls: 0 } }),
+        items: [
+          workflowItemRow({
+            id: 't1',
+            status: 'done',
+            session: { source: 'omp', session_id: 'sess-1' },
+            stats: unitStats({ cost: { kind: 'estimated', usd: 0.1, unknown_calls: 0 } }),
+          }),
+          workflowItemRow({
+            id: 't2',
+            status: 'running',
+            session: { source: 'omp', session_id: 'sess-2' },
+            stats: unitStats({ cost: { kind: 'estimated', usd: 2, unknown_calls: 0 } }),
+          }),
+        ],
+      })
+
+      expect(fieldValue(renderUsage(step, itemSessions, 't1'), 'Step cost')).toBe('~$0.1000')
+      expect(fieldValue(renderUsage(step, itemSessions, 't2'), 'Step cost')).toBe('~$2.0000')
+    })
+
+    it('shows a repeated step\'s total with the detail per item, with no session of its own', () => {
+      const step = workflowStepRow({
+        step: { id: 'implement', for_each: 'tickets' },
+        status: 'running',
+        stats: unitStats({
+          cost: { kind: 'estimated', usd: 2.1, unknown_calls: 1 },
+          cache_hit_rate: 0.5,
+        }),
+        items: [
+          workflowItemRow({
+            id: 't1',
+            status: 'done',
+            stats: unitStats({
+              cost: { kind: 'recorded', usd: 0.1, unknown_calls: 0 },
+              cache_hit_rate: 0.25,
+            }),
+          }),
+          workflowItemRow({
+            id: 't2',
+            status: 'running',
+            stats: unitStats({ cost: { kind: 'estimated', usd: 2, unknown_calls: 1 } }),
+          }),
+          workflowItemRow({ id: 't3', status: 'pending', stats: null }),
+        ],
+      })
+
+      const markup = renderUsage(step, {}, null)
+
+      expect(markup).toContain('<dt class="text-neutral-500">Step cost</dt><dd><span title=')
+      expect(markup).toContain('>~$2.1000 +?</span>')
+      expect(markup).toContain('>Per item<')
+      const rows = [...markup.matchAll(/<tr[^>]*data-item="([^"]+)"[^>]*>(.*?)<\/tr>/g)].map(
+        (match) => [match[1], match[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()],
+      )
+      // an item that never started has no figures and no row
+      expect(rows.map(([id]) => id)).toEqual(['t1', 't2'])
+      expect(rows[0][1]).toContain('$0.1000')
+      expect(rows[0][1]).toContain('25.0%')
+      expect(rows[1][1]).toContain('~$2.0000 +?')
+      expect(markup).not.toContain('No session yet.')
+    })
   })
 
   describe('Elapsed', () => {

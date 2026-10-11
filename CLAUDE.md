@@ -17,7 +17,11 @@ execution of a Template, run inside `serve`. A project's page also shows
 directories (the Repository status, read from git on demand, never written).
 Each agent also shows (milestone 6 bis, ADR 0016) its Context size, the prompt
 of its last LLM call, against its model's Context window from the Price
-table, as a "Context window" gauge and in `inspect`. Design
+table, as a "Context window" gauge and in `inspect`. Each LLM call is priced
+(milestone 7a, ADRs 0017 and 0018) with its own model at the price in force
+on its date, from a Price history kept in the Archive, and a step's or item's
+Usage tab shows its Step cost by model and by token kind with its Cache hit
+rate. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -262,7 +266,12 @@ milestones and their status: `docs/roadmap.md`.
   re-parse); for a repeated step the sums over its items (its Cache hit
   rate recomputed over all their calls, a rate not being summed). The pure
   rules are `vibetrace_core::stats::CallsStats` (`of_agent`, `merge`,
-  `cache_hit_rate`) and `pricing::call_kind_costs`. An
+  `cache_hit_rate`) and `pricing::call_kind_costs`. The web Usage tab of a
+  step or item (`StepCost`) shows them: Step cost, Cache hit rate, the by-model
+  and by-token-kind tables (an "Unsplit" row only when a recorded cost has
+  some) and, for a repeated step shown without an item, the detail per item;
+  every cost display (`formatCost`, `CostText`) ends with ` +?` and a tooltip
+  of the number of unknown calls when `unknown_calls > 0`, as `inspect`'s. An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are

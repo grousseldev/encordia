@@ -28,7 +28,9 @@ import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
+import type { UnitStats } from '../bindings/UnitStats'
 import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
+import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
 import { formatTimestamp, sessionPath } from '../lib/format'
@@ -41,6 +43,7 @@ import { MarkdownText } from './MarkdownText'
 import { ResizablePanel } from './ResizablePanel'
 import { SessionUsage } from './SessionUsagePanel'
 import { StatusBadge } from './StatusBadge'
+import { StepCost } from './StepCost'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
 import { Timeline } from './Timeline'
@@ -76,6 +79,8 @@ interface Unit {
   startedAt: string | null
   endedAt: string | null
   session: WorkflowSession | null
+  /** The Step cost figures; `null` until the unit first starts. */
+  stats: UnitStats | null
   failure: string | null
   deliverable: string | null
   /** The item's prompt; `null` for a step. */
@@ -105,6 +110,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       startedAt: row.started_at,
       endedAt: row.ended_at,
       session: acting?.session ?? null,
+      stats: row.stats,
       failure: row.failure,
       deliverable: row.deliverable,
       prompt: null,
@@ -123,6 +129,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     startedAt: item.started_at,
     endedAt: item.ended_at,
     session: item.session,
+    stats: item.stats,
     failure: item.failure,
     deliverable: item.deliverable,
     prompt: item.prompt,
@@ -176,6 +183,8 @@ export function WorkflowStepPanel({
       ) : tab === 'usage' ? (
         <UsageTab
           session={unit.session}
+          stats={unit.stats}
+          items={unit.itemId === null ? row.items : null}
           running={unit.status === 'running' || runningStepTerminal(row, unit.itemId) !== null}
         />
       ) : tab === 'diff' ? (
@@ -353,13 +362,35 @@ function SessionTab({
   )
 }
 
-/** The Usage tab: what the step's (or item's) current session used, summed
- * over its agents. Live: `live.ts` refreshes the session on screen, and the
- * elapsed time ticks while `running`. */
-function UsageTab({ session, running }: { session: WorkflowSession | null; running: boolean }) {
-  if (session === null) return <p className="mt-4 text-neutral-500">No session yet.</p>
+/** The Usage tab: the Step cost of the step or item over every session it
+ * ran (`stats`, with the detail per item for a repeated step shown without
+ * an item), then what its current session used so far, summed over its
+ * agents. Live: `live.ts` refreshes the session on screen, and the elapsed
+ * time ticks while `running`. */
+function UsageTab({
+  session,
+  stats,
+  items,
+  running,
+}: {
+  session: WorkflowSession | null
+  stats: UnitStats | null
+  items: WorkflowItemRow[] | null
+  running: boolean
+}) {
+  if (session === null && stats === null) {
+    return <p className="mt-4 text-neutral-500">No session yet.</p>
+  }
   return (
-    <SessionUsage source={session.source} sessionId={session.session_id} running={running} />
+    <>
+      {stats !== null && <StepCost stats={stats} items={items ?? undefined} />}
+      {session !== null && (
+        <>
+          {stats !== null && <h3 className="mt-4 font-medium">Current session</h3>}
+          <SessionUsage source={session.source} sessionId={session.session_id} running={running} />
+        </>
+      )}
+    </>
   )
 }
 

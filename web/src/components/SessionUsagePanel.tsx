@@ -5,12 +5,13 @@
 // query, which `live.ts` refreshes on every `session-change` naming the
 // session; while `running`, the elapsed time also ticks every second.
 
-import { useEffect, useState } from 'react'
-import { formatCost, formatDuration, formatTokens } from '../lib/format'
+import { useEffect, useState, type ReactNode } from 'react'
+import { formatDuration, formatTokens } from '../lib/format'
 import { mainAgent } from '../lib/mainAgent'
 import { sessionUsage } from '../lib/sessionUsage'
 import { useSessionDetail } from '../lib/useSessionDetail'
 import { ContextGauge } from './ContextGauge'
+import { CostText } from './CostText'
 
 export interface SessionUsageProps {
   source: string
@@ -44,14 +45,14 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
   const main = mainAgent(detail.data.detail.session)
   return (
     <dl className="mt-2">
-      <Field label="Cost" value={formatCost(detail.data.detail.total_cost)} />
-      <Field label="Elapsed" value={formatDuration(used.startedAt, until)} />
-      <Field label="Input tokens" value={formatTokens(used.usage.input)} />
-      <Field label="Output tokens" value={formatTokens(used.usage.output)} />
-      <Field label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
-      <Field label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
-      <Field label="LLM calls" value={`${used.llmCalls}`} />
-      <Field label="Agents" value={`${used.agents}`} />
+      <UsageField label="Cost" value={<CostText cost={detail.data.detail.total_cost} />} />
+      <UsageField label="Elapsed" value={formatDuration(used.startedAt, until)} />
+      <UsageField label="Input tokens" value={formatTokens(used.usage.input)} />
+      <UsageField label="Output tokens" value={formatTokens(used.usage.output)} />
+      <UsageField label="Cache read tokens" value={formatTokens(used.usage.cache_read)} />
+      <UsageField label="Cache write tokens" value={formatTokens(used.usage.cache_write)} />
+      <UsageField label="LLM calls" value={`${used.llmCalls}`} />
+      <UsageField label="Agents" value={`${used.agents}`} />
       {main?.context && (
         <ContextGauge
           context={main.context}
@@ -71,7 +72,8 @@ export function SessionUsagePanel(props: SessionUsageProps) {
   )
 }
 
-function Field({ label, value }: { label: string; value: string }) {
+/** One `<dt>`/`<dd>` line of a Usage `<dl>`. */
+export function UsageField({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-2 border-b border-neutral-100 py-1">
       <dt className="text-neutral-500">{label}</dt>

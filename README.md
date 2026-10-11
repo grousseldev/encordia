@@ -20,6 +20,12 @@ in a terminal shown in the browser, with its live usage.
   call) against its model's context window from the price table, as a colored
   gauge in the web UI (terminal usage, workflow step usage, agent detail) and
   as the `ctx` segment of `inspect`.
+- **Cost per LLM call**: every call is priced with its own model (an agent that
+  switches model is priced right) at the price in force on its date, from a
+  price history that `serve` keeps in the archive, so a later LiteLLM price
+  change never rewrites a past cost; calls of a model no price is known for
+  are flagged `+?`, never counted as zero. A step's Usage tab shows its step
+  cost by model and by token kind, with its cache hit rate.
 - **Repository status**: a project's page shows where the repository stands in
   its root and each worktree (branch, ahead and behind, uncommitted files),
   read from git, never written, see Serve below.
@@ -92,6 +98,14 @@ instead: it overrides the cache, and `inspect` then touches neither the cache no
 network. Run `vibetrace prices update` to force a fresh download right now, whatever
 the cached file's age: it reports the model count and cache path on success, and
 exits with an error — leaving the previous cache untouched — on any failure.
+`inspect` prices each call with one version of that table, valid at every date.
+`serve` also records the table it loads in the archive's **price history** (one
+row per model each time its price or context window changed) and prices each
+call at the price in force on its date, so a LiteLLM price change never
+rewrites a past session's cost and the archive alone still prices sessions
+offline; `serve --prices <file>` records nothing and uses that file at every
+date. A call dated before every known version of its model takes the model's
+oldest version.
 
 ## Archive
 
@@ -905,8 +919,15 @@ opens the panel. The panel has four tabs: **Overview** (everything above),
 **Session**, the thread (Timeline) of the main agent of the step's or
 item's current session, as its session page shows it, updated live while
 it runs, autonomous steps included, with a link to the full session page
-for its Agent graph and subagents, **Usage**: what that session used so
-far, summed over its agents (cost, elapsed time, input, output, cache read and
+for its Agent graph and subagents, **Usage**: first the **Step cost** of the
+step or item over every session it ran (the current one and those a Retry
+or a Resume replaced, subagents included), with its Cache hit rate, the cost
+by model, the cost by token kind (input, output, cache read, cache write,
+and "unsplit" when oh-my-pi's recorded cost has no split) and, for a repeated
+step shown without an item, the detail per item; a cost with calls of a model
+the price history does not know ends with `+?` and a tooltip giving how many
+calls are missing. Then **Current session**: what that session used so far,
+summed over its agents (cost, elapsed time, input, output, cache read and
 cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
 it, updated live; the elapsed time ticks while the step or item, or its
 Terminal, runs, and **Diff**: what the step (or the item, for a repeated
@@ -1156,9 +1177,13 @@ answers `403`, a missing or wrong token `401`):
   }
   ```
 
-  A cost's `kind` is `recorded`, `estimated` or `unknown` (`usd` is
-  `null` only for `unknown`), the JSON counterpart of `inspect`'s `$`,
-  `~$` and `$?`.
+  A cost is `{kind, usd, unknown_calls}`: `kind` is `recorded`, `estimated`
+  or `unknown` (`usd` is `null` only for `unknown`), the JSON counterpart of
+  `inspect`'s `$`, `~$` and `$?`; `unknown_calls` is the number of LLM calls
+  of a model the price history does not know, missing from `usd` (`inspect`'s
+  and the UI's ` +?` mark). The examples below leave it out for brevity. Every
+  cost is a sum of per-call costs, each estimated with its own model at the
+  price in force on its date.
 
   `deliverable` is the session's marked deliverable (the content of the
   last Marked reply of its main agent, the rule of Workflow steps, see
@@ -1739,9 +1764,13 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    6e the diff of each step and item, read from git, in a Diff tab; 6f the
    repository status of a project's directories on its page, read from git
    and never written.
+7. Workflow cost, time and context statistics, in successive features: 7a
+   the cost of each LLM call at the price of its date, the step cost by model
+   and by token kind and the cache hit rate in a step's Usage tab (done); 7b
+   active and waiting time; 7c the project's Stats tab and a template's
+   Workflows tab.
 
-Later: the cost of each step, re-run a subagent with an edited prompt,
-control a running agent.
+Later: re-run a subagent with an edited prompt, control a running agent.
 
 ## Development
 

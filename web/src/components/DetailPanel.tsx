@@ -2,6 +2,7 @@
 // when one is selected, else the session summary and its parse issues. Its
 // width is the user's to change (`ResizablePanel`, spec #189).
 
+import type { ReactNode } from 'react'
 import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
 import type { Session } from '../bindings/Session'
@@ -9,13 +10,13 @@ import type { SessionDetail } from '../bindings/SessionDetail'
 import {
   agentLabel,
   formatAgentId,
-  formatCost,
   formatDuration,
   formatTimestamp,
   formatTokens,
 } from '../lib/format'
 import { sessionTimeRange } from '../lib/sessionUsage'
 import { ContextGauge } from './ContextGauge'
+import { CostText } from './CostText'
 import { ResizablePanel } from './ResizablePanel'
 import { Timeline, type TimelineQueryState } from './Timeline'
 
@@ -108,7 +109,7 @@ function AgentDetail({
         <Field label="Cache read tokens" value={formatTokens(agent.usage.cache_read)} />
         <Field label="Cache write tokens" value={formatTokens(agent.usage.cache_write)} />
         <Field label="LLM calls" value={`${agent.llm_calls}`} />
-        <Field label="Cost" value={formatCost(agentCosts[agent.id])} />
+        <Field label="Cost" value={<CostText cost={agentCosts[agent.id]} />} />
         {agent.context && (
           <dl>
             <ContextGauge context={agent.context} contextWindow={agentContextWindows[agent.id]} />
@@ -158,7 +159,7 @@ function SessionSummary({
         <Field label="Working directory" value={session.cwd ?? '?'} />
         <Field label="Start" value={formatTimestamp(startedAt)} />
         <Field label="Duration" value={formatDuration(startedAt, endedAt)} />
-        <Field label="Total cost" value={formatCost(totalCost)} />
+        <Field label="Total cost" value={<CostText cost={totalCost} />} />
         <Field label="Agents" value={`${session.agents.length}`} />
       </div>
 
@@ -181,7 +182,7 @@ function SessionSummary({
   )
 }
 
-function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function Field({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="flex items-baseline justify-between gap-2 border-b border-neutral-100 py-1">
       <span className="shrink-0 text-neutral-500">{label}</span>
