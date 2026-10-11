@@ -26,6 +26,119 @@ agents:
       tokens: 4306
       model: claude-opus-5-5
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:05Z"
+        ended_at: "2026-09-20T10:00:05Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 12
+          output: 80
+          cache_read: 4000
+          cache_write: 300
+        recorded_cost:
+          total: 0.000448
+          by_kind:
+            input: 0.000016
+            output: 0.0004
+            cache_read: 0.000002
+            cache_write: 0.00003
+      - started_at: "2026-09-20T10:00:08Z"
+        ended_at: "2026-09-20T10:00:08Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 20
+          output: 50
+          cache_read: 4300
+          cache_write: 0
+        recorded_cost:
+          total: 0.0002722
+          by_kind:
+            input: 0.00002
+            output: 0.00025
+            cache_read: 0.0000022
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:08.500Z"
+        ended_at: "2026-09-20T10:00:08.500Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 5
+          output: 15
+          cache_read: 4300
+          cache_write: 0
+        recorded_cost:
+          total: 0.0000822
+          by_kind:
+            input: 0.000005
+            output: 0.000075
+            cache_read: 0.0000022
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:11Z"
+        ended_at: "2026-09-20T10:00:11Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 0
+          output: 0
+          cache_read: 0
+          cache_write: 0
+        recorded_cost:
+          total: 0
+          by_kind:
+            input: 0
+            output: 0
+            cache_read: 0
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:15Z"
+        ended_at: "2026-09-20T10:00:15Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 8
+          output: 40
+          cache_read: 4300
+          cache_write: 0
+        recorded_cost:
+          total: 0.0002102
+          by_kind:
+            input: 0.000008
+            output: 0.0002
+            cache_read: 0.0000022
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:20Z"
+        ended_at: "2026-09-20T10:00:20Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 9
+          output: 30
+          cache_read: 4300
+          cache_write: 0
+        recorded_cost:
+          total: 0.0001612
+          by_kind:
+            input: 0.000009
+            output: 0.00015
+            cache_read: 0.0000022
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:26Z"
+        ended_at: "2026-09-20T10:00:26Z"
+        model: claude-opus-5-5
+        provider: anthropic
+        usage:
+          input: 6
+          output: 18
+          cache_read: 4300
+          cache_write: 0
+        recorded_cost:
+          total: 0.0000982
+          by_kind:
+            input: 0.000006
+            output: 0.00009
+            cache_read: 0.0000022
+            cache_write: 0
     tool_calls:
       - id: toolu_read1
         name: read
@@ -109,6 +222,39 @@ agents:
       tokens: 1204
       model: claude-sonnet-5
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:22Z"
+        ended_at: "2026-09-20T10:00:22Z"
+        model: claude-sonnet-5
+        provider: anthropic
+        usage:
+          input: 8
+          output: 22
+          cache_read: 1200
+          cache_write: 0
+        recorded_cost:
+          total: 0.0001186
+          by_kind:
+            input: 0.000008
+            output: 0.00011
+            cache_read: 0.0000006
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:30Z"
+        ended_at: "2026-09-20T10:00:30Z"
+        model: claude-sonnet-5
+        provider: anthropic
+        usage:
+          input: 4
+          output: 16
+          cache_read: 1200
+          cache_write: 0
+        recorded_cost:
+          total: 0.0000846
+          by_kind:
+            input: 0.000004
+            output: 0.00008
+            cache_read: 0.0000006
+            cache_write: 0
     tool_calls:
       - id: toolu_task2
         name: task
@@ -152,6 +298,39 @@ agents:
       tokens: 803
       model: claude-haiku-5
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:33Z"
+        ended_at: "2026-09-20T10:00:33Z"
+        model: claude-haiku-5
+        provider: anthropic
+        usage:
+          input: 5
+          output: 12
+          cache_read: 800
+          cache_write: 0
+        recorded_cost:
+          total: 0.0000079
+          by_kind:
+            input: 0.0000015
+            output: 0.000006
+            cache_read: 0.0000004
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:36Z"
+        ended_at: "2026-09-20T10:00:36Z"
+        model: claude-haiku-5
+        provider: anthropic
+        usage:
+          input: 3
+          output: 9
+          cache_read: 800
+          cache_write: 0
+        recorded_cost:
+          total: 0.0000058
+          by_kind:
+            input: 0.0000009
+            output: 0.0000045
+            cache_read: 0.0000004
+            cache_write: 0
     tool_calls:
       - id: toolu_read2
         name: read
@@ -193,6 +372,33 @@ agents:
       tokens: 3
       model: claude-haiku-5
       provider: anthropic
+    calls:
+      - started_at: "2026-09-20T10:00:22Z"
+        ended_at: "2026-09-20T10:00:22Z"
+        model: claude-haiku-5
+        provider: anthropic
+        usage:
+          input: 6
+          output: 10
+          cache_read: 0
+          cache_write: 0
+        recorded_cost:
+          total: 0.000005
+          by_kind:
+            input: 0.000001
+            output: 0.000004
+            cache_read: 0
+            cache_write: 0
+      - started_at: "2026-09-20T10:00:24Z"
+        ended_at: "2026-09-20T10:00:24Z"
+        model: claude-haiku-5
+        provider: anthropic
+        usage:
+          input: 3
+          output: 8
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
     tool_calls:
       - id: toolu_bash2
         name: bash

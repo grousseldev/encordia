@@ -5,6 +5,10 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 
 - `claude-code/projects/…` mirrors `~/.claude/projects/…`.
 - `omp/sessions/…` mirrors `~/.omp/agent/sessions/…`.
+- `calls/{claude-code/projects,omp/sessions}/…` hold the synthetic sessions
+  of the per-call model (ADR 0017), three per Source: a model switch inside
+  one agent, a compaction, a subagent woken up twice. They sit apart from
+  the two roots above so the tests that index those keep their counts.
 - `templates/` is a synthetic repository for `template check`: templates
   under `.vibetrace/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.

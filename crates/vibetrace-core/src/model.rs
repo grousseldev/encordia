@@ -8,6 +8,11 @@ use std::ops::AddAssign;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 
+/// The model name of messages Claude Code generates locally, not by a
+/// model: never an agent's model, never an LLM call's Context size
+/// (ADR 0016).
+pub const SYNTHETIC_MODEL: &str = "<synthetic>";
+
 /// Which tool produced a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "kebab-case")]
@@ -48,6 +53,40 @@ impl AddAssign for Usage {
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
     }
+}
+
+/// What a Source billed for one LLM call, split by token kind (spec #214).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct TokenKindCosts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+/// The cost a Source itself recorded for one LLM call (ADR 0002).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct RecordedCost {
+    pub total: f64,
+    /// The Source's own split, when it writes one (oh-my-pi does).
+    pub by_kind: Option<TokenKindCosts>,
+}
+
+/// One LLM call of an agent: when it ran, with which model, what it used
+/// and what the Source recorded for it (ADR 0017). The agent's own
+/// `llm_calls`, `usage`, `recorded_cost` and `context` derive from its list
+/// of calls.
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct LlmCallUsage {
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub usage: Usage,
+    pub recorded_cost: Option<RecordedCost>,
 }
 
 /// One tool call made by an agent (Read, Edit, Bash, Task, ...).
@@ -157,6 +196,8 @@ pub struct Agent {
     /// Context size of this agent's last LLM call whose size is not zero,
     /// in file order (ADR 0016). `None` when it has no such call.
     pub context: Option<ContextSize>,
+    /// Every LLM call of this agent, in session file order (ADR 0017).
+    pub calls: Vec<LlmCallUsage>,
     pub tool_calls: Vec<ToolCall>,
     /// Every prompt, reply, thinking, tool call and compaction summary of
     /// this agent, in session file order (spec #54). Sent as `[]` in the
@@ -167,6 +208,54 @@ pub struct Agent {
 impl Agent {
     pub fn duration(&self) -> Option<TimeDelta> {
         Some(self.ended_at? - self.started_at?)
+    }
+
+    /// Sets this agent's calls and derives from them `llm_calls`, `usage`,
+    /// `recorded_cost` and `context`, the one rule both Sources share
+    /// (ADR 0017). `model` and `provider` stay the adapter's: the agent's
+    /// first model.
+    pub fn set_calls(&mut self, calls: Vec<LlmCallUsage>) {
+        self.llm_calls = calls.len() as u32;
+
+        self.usage = Usage::default();
+        for call in &calls {
+            self.usage += call.usage;
+        }
+
+        // All or nothing (ADR 0002): the sum of the totals when at least
+        // one call has one and every call that used a token has one (a
+        // call with no token needs none).
+        let billed_without_cost = calls
+            .iter()
+            .any(|call| call.recorded_cost.is_none() && call.usage.total() > 0);
+        let any_cost = calls.iter().any(|call| call.recorded_cost.is_some());
+        self.recorded_cost = if any_cost && !billed_without_cost {
+            Some(
+                calls
+                    .iter()
+                    .filter_map(|c| c.recorded_cost)
+                    .map(|c| c.total)
+                    .sum(),
+            )
+        } else {
+            None
+        };
+
+        // The last call of non-zero size, in file order, that a model
+        // really made (ADR 0016).
+        self.context = calls.iter().rev().find_map(|call| {
+            let tokens = call.usage.prompt_tokens();
+            if tokens == 0 || call.model.as_deref() == Some(SYNTHETIC_MODEL) {
+                return None;
+            }
+            Some(ContextSize {
+                tokens,
+                model: call.model.clone(),
+                provider: call.provider.clone(),
+            })
+        });
+
+        self.calls = calls;
     }
 }
 
@@ -251,6 +340,7 @@ mod tests {
             usage: Usage::default(),
             recorded_cost: None,
             context: None,
+            calls: Vec::new(),
             tool_calls: Vec::new(),
             timeline: Vec::new(),
         }
@@ -289,5 +379,96 @@ mod tests {
             ids,
             vec!["b", "tie-1", "tie-2", "a", "no-start-1", "no-start-2"]
         );
+    }
+
+    fn call(model: &str, usage: (u64, u64, u64, u64), cost: Option<f64>) -> LlmCallUsage {
+        LlmCallUsage {
+            started_at: None,
+            ended_at: None,
+            model: Some(model.to_string()),
+            provider: Some("anthropic".to_string()),
+            usage: Usage {
+                input: usage.0,
+                output: usage.1,
+                cache_read: usage.2,
+                cache_write: usage.3,
+            },
+            recorded_cost: cost.map(|total| RecordedCost {
+                total,
+                by_kind: None,
+            }),
+        }
+    }
+
+    fn agent_with(calls: Vec<LlmCallUsage>) -> Agent {
+        let mut agent = agent("main", None, None);
+        agent.set_calls(calls);
+        agent
+    }
+
+    #[test]
+    fn set_calls_counts_the_calls_and_sums_their_usage() {
+        let agent = agent_with(vec![
+            call("m", (10, 5, 100, 20), None),
+            call("m", (1, 2, 3, 4), None),
+        ]);
+
+        assert_eq!(agent.llm_calls, 2);
+        assert_eq!(
+            agent.usage,
+            Usage {
+                input: 11,
+                output: 7,
+                cache_read: 103,
+                cache_write: 24
+            }
+        );
+    }
+
+    #[test]
+    fn the_recorded_cost_is_the_sum_when_every_billed_call_has_one() {
+        let agent = agent_with(vec![
+            call("m", (10, 5, 0, 0), Some(0.25)),
+            // No token: needs no recorded cost (ADR 0002).
+            call("m", (0, 0, 0, 0), None),
+            call("m", (4, 1, 0, 0), Some(0.5)),
+        ]);
+
+        assert_eq!(agent.recorded_cost, Some(0.75));
+    }
+
+    #[test]
+    fn the_recorded_cost_is_none_when_a_billed_call_has_none_or_no_call_has_one() {
+        let one_missing = agent_with(vec![
+            call("m", (10, 5, 0, 0), Some(0.25)),
+            call("m", (4, 1, 0, 0), None),
+        ]);
+        let never_recorded = agent_with(vec![call("m", (10, 5, 0, 0), None)]);
+        let no_call = agent_with(Vec::new());
+
+        assert_eq!(one_missing.recorded_cost, None);
+        assert_eq!(never_recorded.recorded_cost, None);
+        assert_eq!(no_call.recorded_cost, None);
+    }
+
+    #[test]
+    fn the_context_is_the_last_call_of_non_zero_size_that_is_not_synthetic() {
+        let agent = agent_with(vec![
+            call("small", (10, 5, 0, 0), None),
+            call("big", (100, 5, 900, 0), None),
+            // Made up locally, and a call with no prompt token: both skipped.
+            call("<synthetic>", (500, 5, 0, 0), None),
+            call("empty", (0, 9, 0, 0), None),
+        ]);
+
+        assert_eq!(
+            agent.context,
+            Some(ContextSize {
+                tokens: 1000,
+                model: Some("big".to_string()),
+                provider: Some("anthropic".to_string()),
+            })
+        );
+        assert_eq!(agent_with(Vec::new()).context, None);
     }
 }

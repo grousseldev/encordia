@@ -3,19 +3,18 @@
 use std::collections::HashMap;
 use std::io::BufRead;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::raw::{RawBlock, RawContent, RawEntry, RawLine};
-use crate::model::{Agent, ContextSize, ParseIssue, TimelineEntry, ToolCall, ToolResult, Usage};
+use crate::model::{
+    Agent, LlmCallUsage, ParseIssue, SYNTHETIC_MODEL, TimelineEntry, ToolCall, ToolResult, Usage,
+};
 use crate::tool_result::tool_result_text;
 
 /// Claude Code only ever talks to Anthropic: the provider of every agent
 /// and every call.
 const PROVIDER: &str = "anthropic";
-
-/// The model name of messages Claude Code generates locally, not by a
-/// model: never an agent's model, never an LLM call's Context size.
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// Result of reading one transcript file.
 #[derive(Debug, Default)]
@@ -86,6 +85,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         // Claude Code never writes a cost in its transcript.
         recorded_cost: None,
         context: None,
+        calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
     };
@@ -95,9 +95,12 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     // usage. We keep one entry per response id, taking the max of each
     // counter to also be safe if an early line carries partial counts. A
     // line with no id is a response of its own. Responses stay in the order
-    // they first appear: the last usable one gives the Context size.
+    // they first appear: they are the agent's calls.
     let mut responses: Vec<Response> = Vec::new();
     let mut response_index: HashMap<String, usize> = HashMap::new();
+    // The timestamp of the last entry read so far: the start of a response
+    // whose first line comes next.
+    let mut previous_timestamp: Option<DateTime<Utc>> = None;
     // tool call id → its index in `agent.tool_calls`, to attach results.
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     // tool call id → its index in `agent.timeline`, same matching rule as
@@ -112,9 +115,14 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
             RawLine::Unknown => continue,
         };
 
-        if let Some(ts) = entry.timestamp {
+        let entry_timestamp = entry.timestamp;
+        if let Some(ts) = entry_timestamp {
             agent.started_at = Some(agent.started_at.map_or(ts, |start| start.min(ts)));
             agent.ended_at = Some(agent.ended_at.map_or(ts, |end| end.max(ts)));
+        }
+        let before_this_entry = previous_timestamp;
+        if entry_timestamp.is_some() {
+            previous_timestamp = entry_timestamp;
         }
 
         let Some(message) = &entry.message else {
@@ -133,12 +141,18 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 None => responses.len(),
             };
             if index == responses.len() {
-                responses.push(Response::default());
+                responses.push(Response {
+                    started_at: before_this_entry.or(entry_timestamp),
+                    ..Response::default()
+                });
             }
             let response = &mut responses[index];
             response.usage = max_usage(response.usage, usage);
             if message.model.is_some() {
                 response.model = message.model.clone();
+            }
+            if entry_timestamp.is_some() {
+                response.ended_at = entry_timestamp;
             }
         }
 
@@ -233,11 +247,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         }
     }
 
-    agent.llm_calls = responses.len() as u32;
-    for response in &responses {
-        agent.usage += response.usage;
-    }
-    agent.context = responses.iter().rev().find_map(Response::context_size);
+    agent.set_calls(responses.into_iter().map(Response::into_call).collect());
     (agent, spawns)
 }
 
@@ -273,21 +283,24 @@ fn max_usage(a: Usage, b: Usage) -> Usage {
 struct Response {
     usage: Usage,
     model: Option<String>,
+    /// The timestamp of the entry just before the response's first line
+    /// (its own when there is none).
+    started_at: Option<DateTime<Utc>>,
+    /// The timestamp of the response's last line.
+    ended_at: Option<DateTime<Utc>>,
 }
 
 impl Response {
-    /// Its Context size, unless it is a synthetic message (made up locally)
-    /// or has no prompt tokens (ADR 0016).
-    fn context_size(&self) -> Option<ContextSize> {
-        let tokens = self.usage.prompt_tokens();
-        if tokens == 0 || self.model.as_deref() == Some(SYNTHETIC_MODEL) {
-            return None;
-        }
-        Some(ContextSize {
-            tokens,
-            model: self.model.clone(),
+    /// The response as one LLM call. Claude Code records no cost.
+    fn into_call(self) -> LlmCallUsage {
+        LlmCallUsage {
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            model: self.model,
             provider: Some(PROVIDER.to_string()),
-        })
+            usage: self.usage,
+            recorded_cost: None,
+        }
     }
 }
 

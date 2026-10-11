@@ -548,3 +548,122 @@ fn fixtures_never_leak_a_real_home_path() {
         }
     }
 }
+
+// --- Calls (spec #214, ticket #215) -------------------------------------
+
+fn calls_fixture(name: &str) -> Session {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/calls/claude-code/projects/-Users-demo-code-calls-app")
+        .join(name);
+    ClaudeCodeAdapter.load_session(&path).unwrap()
+}
+
+fn at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    Some(text.parse().unwrap())
+}
+
+#[test]
+fn a_model_switch_inside_one_agent_gives_one_call_per_response_with_its_own_model() {
+    let session = calls_fixture("ca110001-0000-4000-8000-000000000001.jsonl");
+    let agent = &session.agents[0];
+
+    let models: Vec<_> = agent.calls.iter().map(|c| c.model.as_deref()).collect();
+    assert_eq!(
+        models,
+        [
+            Some("claude-sonnet-4-5-20250929"),
+            Some("claude-sonnet-4-5-20250929"),
+            Some("claude-opus-5-5"),
+            Some("<synthetic>"),
+        ]
+    );
+    // A response split over two lines keeps the max of each counter; its
+    // start is the entry before its first line, its end its last line.
+    let first = &agent.calls[0];
+    assert_eq!(
+        (
+            first.usage.input,
+            first.usage.output,
+            first.usage.cache_write
+        ),
+        (10, 60, 2000)
+    );
+    assert_eq!(first.started_at, at("2026-10-01T09:00:00Z"));
+    assert_eq!(first.ended_at, at("2026-10-01T09:00:05Z"));
+    assert_eq!(agent.calls[2].started_at, at("2026-10-01T09:00:30Z"));
+    assert_eq!(agent.calls[2].ended_at, at("2026-10-01T09:00:40Z"));
+    assert!(agent.calls.iter().all(|c| c.recorded_cost.is_none()));
+    assert!(
+        agent
+            .calls
+            .iter()
+            .all(|c| c.provider.as_deref() == Some("anthropic"))
+    );
+    // The synthetic message made up locally used no token.
+    assert_eq!(agent.calls[3].usage.total(), 0);
+
+    // The agent's totals derive from its calls.
+    assert_eq!(agent.llm_calls, 4);
+    assert_eq!(
+        (
+            agent.usage.input,
+            agent.usage.output,
+            agent.usage.cache_read,
+            agent.usage.cache_write
+        ),
+        (37, 180, 4110, 2500)
+    );
+    assert_eq!(agent.model.as_deref(), Some("claude-sonnet-4-5-20250929"));
+    // The last call of non-zero size that is not synthetic: the opus one.
+    assert_eq!(
+        agent.context,
+        Some(ContextSize {
+            tokens: 2615,
+            model: Some("claude-opus-5-5".to_string()),
+            provider: Some("anthropic".to_string()),
+        })
+    );
+}
+
+#[test]
+fn a_compaction_shows_as_a_drop_of_the_context_size_between_two_calls() {
+    let session = calls_fixture("ca110002-0000-4000-8000-000000000002.jsonl");
+    let agent = &session.agents[0];
+
+    let sizes: Vec<u64> = agent
+        .calls
+        .iter()
+        .map(|c| c.usage.prompt_tokens())
+        .collect();
+    assert_eq!(sizes, [150_020, 152_008, 9_006]);
+    assert_eq!(agent.context.as_ref().unwrap().tokens, 9_006);
+    // The summary line is the entry just before the post-compaction call.
+    assert_eq!(agent.calls[2].started_at, at("2026-10-01T10:05:01Z"));
+}
+
+#[test]
+fn a_subagent_woken_up_twice_keeps_both_bursts_of_calls_apart() {
+    let session = calls_fixture("ca110003-0000-4000-8000-000000000003.jsonl");
+    let sub = session
+        .agents
+        .iter()
+        .find(|a| a.parent_id.is_some())
+        .expect("a subagent");
+
+    let spans: Vec<_> = sub
+        .calls
+        .iter()
+        .map(|c| (c.started_at, c.ended_at))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (at("2026-10-01T11:00:05Z"), at("2026-10-01T11:00:10Z")),
+            (at("2026-10-01T11:00:12Z"), at("2026-10-01T11:00:30Z")),
+            (at("2026-10-01T14:00:05Z"), at("2026-10-01T14:00:20Z")),
+            (at("2026-10-01T14:00:25Z"), at("2026-10-01T14:00:50Z")),
+        ]
+    );
+    assert_eq!(sub.llm_calls, 4);
+    assert_eq!(sub.model.as_deref(), Some("claude-haiku-4-5-20251001"));
+}
