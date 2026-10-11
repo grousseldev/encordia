@@ -773,3 +773,46 @@ fn an_absurd_duration_never_stops_the_parse_and_the_call_ends_at_the_entry_times
     let call = &session.agents[0].calls[0];
     assert_eq!(call.ended_at, at("2026-10-01T09:00:00Z"));
 }
+
+// --- Tool intervals (spec #214, ticket #221) ----------------------------
+
+#[test]
+fn a_tool_call_ends_at_the_entry_of_its_result() {
+    let session =
+        calls_fixture("2026-10-01T11-00-00-000Z_01a0d9c3-0000-7000-8000-000000000003.jsonl");
+    let sub = session
+        .agents
+        .iter()
+        .find(|a| a.parent_id.is_some())
+        .expect("a subagent");
+
+    let spans: Vec<_> = sub
+        .tool_calls
+        .iter()
+        .map(|t| (t.started_at, t.ended_at))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (at("2026-10-01T11:00:10Z"), at("2026-10-01T11:00:12Z")),
+            (at("2026-10-01T14:00:20Z"), at("2026-10-01T14:00:25Z")),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_with_no_result_has_no_end() {
+    let session = load_synthetic_session(
+        "tool-end-none",
+        "{\"type\":\"session\",\"version\":3,\"id\":\"main-agent\",\"cwd\":\"/tmp\"}\n\
+         {\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"id\":\"t1\",\"name\":\"bash\",\"arguments\":{}},{\"type\":\"toolCall\",\"id\":\"t2\",\"name\":\"bash\",\"arguments\":{}}]}}\n\
+         {\"type\":\"message\",\"id\":\"r1\",\"timestamp\":\"2026-01-01T00:00:03Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"bash\",\"content\":[],\"isError\":false}}\n",
+    );
+
+    let ends: Vec<_> = session.agents[0]
+        .tool_calls
+        .iter()
+        .map(|t| t.ended_at)
+        .collect();
+    assert_eq!(ends, [at("2026-01-01T00:00:03Z"), None]);
+}

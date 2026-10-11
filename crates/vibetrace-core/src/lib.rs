@@ -12,6 +12,7 @@
 //!   Workflow status, step prompt).
 //! - [`repository`]: the Repository status's shapes and the parsing of git's
 //!   status output.
+//! - [`stats`]: pure statistics over parsed sessions (Active time).
 
 pub mod claude_code;
 pub mod diff;
@@ -22,6 +23,7 @@ pub mod omp;
 pub mod pricing;
 pub mod repository;
 pub mod source;
+pub mod stats;
 mod tool_result;
 pub mod workflow;
 

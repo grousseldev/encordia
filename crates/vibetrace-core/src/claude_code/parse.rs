@@ -197,6 +197,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                         name: name.clone(),
                         is_error: false,
                         started_at: entry.timestamp,
+                        ended_at: None,
                     });
                     if !entry.is_meta {
                         timeline_tool_index.insert(id.clone(), agent.timeline.len());
@@ -216,6 +217,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 } => {
                     if let Some(&index) = tool_index.get(tool_use_id) {
                         agent.tool_calls[index].is_error = is_error.unwrap_or(false);
+                        agent.tool_calls[index].ended_at = entry.timestamp;
                     }
                     // Attached even from a meta line: the meta rule stops
                     // a line from giving entries, and a result is no entry
