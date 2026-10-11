@@ -39,7 +39,7 @@ describe('sessionToGraph', () => {
     const typed = agent({ id: 'a2', parent_id: 'a1', agent_type: 'Explore' })
     const bare = agent({ id: '01a0d900-1a2b-7000-8000-0a0b0c0d0e0f', parent_id: 'a1' })
 
-    const { nodes } = sessionToGraph(session([described, typed, bare]), {})
+    const { nodes } = sessionToGraph(session([described, typed, bare]), {}, {})
 
     const labels = Object.fromEntries(nodes.map((node) => [node.id, node.label]))
     expect(labels.a1).toBe('Fix the flaky test')
@@ -63,7 +63,7 @@ describe('sessionToGraph', () => {
       agent({ id: 'grandchild', parent_id: 'b', started_at: '2026-01-01T00:06:40Z' }),
     ]
 
-    const { nodes, edges } = sessionToGraph(session(agents), {})
+    const { nodes, edges } = sessionToGraph(session(agents), {}, {})
 
     expect(nodes.map((node) => node.id)).toEqual([
       'main',
@@ -84,7 +84,7 @@ describe('sessionToGraph', () => {
     const main = agent({ id: 'main' })
     const orphan = agent({ id: 'orphan', parent_id: 'ghost-parent' })
 
-    const { nodes, edges } = sessionToGraph(session([main, orphan]), {})
+    const { nodes, edges } = sessionToGraph(session([main, orphan]), {}, {})
 
     expect(nodes.map((node) => node.id)).toEqual(['main', 'orphan'])
     expect(edges).toHaveLength(0)
@@ -96,7 +96,7 @@ describe('sessionToGraph', () => {
       usage: { input: 100, output: 50, cache_read: 10, cache_write: 5 },
     })
 
-    const { nodes } = sessionToGraph(session([main]), {})
+    const { nodes } = sessionToGraph(session([main]), {}, {})
 
     expect(nodes[0].tokens).toBe('165')
   })
@@ -107,12 +107,45 @@ describe('sessionToGraph', () => {
       main: { kind: 'recorded', usd: 1.5, unknown_calls: 0 },
     }
 
-    const { nodes } = sessionToGraph(session([main]), costs)
+    const { nodes } = sessionToGraph(session([main]), costs, {})
 
     expect(nodes[0].cost).toBe('$1.5000')
 
-    const { nodes: withoutCost } = sessionToGraph(session([main]), {})
+    const { nodes: withoutCost } = sessionToGraph(session([main]), {}, {})
     expect(withoutCost[0].cost).toBe('$?')
+  })
+
+  it("shows each node's Active time, not its first-to-last span", () => {
+    const woken = agent({
+      id: 'woken',
+      started_at: '2026-10-01T11:00:00Z',
+      ended_at: '2026-10-01T13:00:00Z',
+    })
+    const stats: SessionDetail['agent_stats'] = {
+      woken: {
+        by_model: [],
+        cost_by_kind: { input: 0, output: 0, cache_read: 0, cache_write: 0, unsplit: 0 },
+        cache_hit_rate: null,
+        active_ms: 65_000,
+        span_ms: 7_200_000,
+      },
+    }
+
+    const { nodes } = sessionToGraph(session([woken]), {}, stats)
+
+    expect(nodes[0].duration).toBe('1m05s')
+  })
+
+  it("falls back to the span for a node whose agent has no stats", () => {
+    const old = agent({
+      id: 'old',
+      started_at: '2026-10-01T11:00:00Z',
+      ended_at: '2026-10-01T11:03:07Z',
+    })
+
+    const { nodes } = sessionToGraph(session([old]), {}, {})
+
+    expect(nodes[0].duration).toBe('3m07s')
   })
 })
 

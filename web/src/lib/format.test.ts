@@ -5,6 +5,7 @@ import {
   formatCacheHitRate,
   formatCost,
   formatDuration,
+  formatDurationMs,
   formatProject,
   projectPath,
   terminalPath,
@@ -118,6 +119,20 @@ describe('formatDuration', () => {
 
   it('renders ? when the start is missing', () => {
     expect(formatDuration(null, '2026-01-01T00:00:00Z')).toBe('?')
+  })
+})
+
+describe('formatDurationMs', () => {
+  it('renders a duration in milliseconds like formatDuration, seconds rounded down', () => {
+    expect(formatDurationMs(42_999)).toBe('42s')
+    expect(formatDurationMs(187_000)).toBe('3m07s')
+    expect(formatDurationMs(3_900_000)).toBe('1h05m')
+    expect(formatDurationMs(0)).toBe('0s')
+  })
+
+  it('renders ? when the duration is missing', () => {
+    expect(formatDurationMs(null)).toBe('?')
+    expect(formatDurationMs(undefined)).toBe('?')
   })
 })
 
