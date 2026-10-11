@@ -7,8 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use super::raw::{RawAssistantMessage, RawBlock, RawContent, RawLine, RawMessage};
 use crate::model::{
-    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, TokenKindCosts, ToolCall,
-    ToolResult, Usage,
+    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, Usage,
 };
 use crate::tool_result::tool_result_text;
 
@@ -261,30 +260,17 @@ fn call_of(
         .completed_at
         .and_then(from_epoch_millis)
         .or_else(|| {
-            let start = assistant.timestamp.and_then(from_epoch_millis)?;
             let micros = (assistant.duration? * 1000.0).round();
-            Some(start + TimeDelta::microseconds(micros as i64))
+            // An absurd duration overflows the date: no end from it.
+            started_at?.checked_add_signed(TimeDelta::microseconds(micros as i64))
         })
         .or(entry_timestamp);
 
     let usage: Usage = assistant.usage.map(Usage::from).unwrap_or_default();
-    let recorded_cost = assistant.usage.and_then(|u| u.cost).map(|cost| {
-        let by_kind = match (cost.input, cost.output, cost.cache_read, cost.cache_write) {
-            (Some(input), Some(output), Some(cache_read), Some(cache_write)) => {
-                Some(TokenKindCosts {
-                    input,
-                    output,
-                    cache_read,
-                    cache_write,
-                })
-            }
-            _ => None,
-        };
-        RecordedCost {
-            total: cost.total,
-            by_kind,
-        }
-    });
+    let recorded_cost = assistant
+        .usage
+        .and_then(|usage| usage.cost)
+        .map(RecordedCost::from);
 
     LlmCallUsage {
         started_at,
