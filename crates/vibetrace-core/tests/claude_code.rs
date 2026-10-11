@@ -667,3 +667,45 @@ fn a_subagent_woken_up_twice_keeps_both_bursts_of_calls_apart() {
     assert_eq!(sub.llm_calls, 4);
     assert_eq!(sub.model.as_deref(), Some("claude-haiku-4-5-20251001"));
 }
+
+// --- Tool intervals (spec #214, ticket #221) ----------------------------
+
+#[test]
+fn a_tool_call_ends_at_the_line_of_its_result() {
+    let session = calls_fixture("ca110003-0000-4000-8000-000000000003.jsonl");
+    let sub = session
+        .agents
+        .iter()
+        .find(|a| a.parent_id.is_some())
+        .expect("a subagent");
+
+    let spans: Vec<_> = sub
+        .tool_calls
+        .iter()
+        .map(|t| (t.started_at, t.ended_at))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (at("2026-10-01T11:00:10Z"), at("2026-10-01T11:00:12Z")),
+            (at("2026-10-01T14:00:20Z"), at("2026-10-01T14:00:25Z")),
+        ]
+    );
+}
+
+#[test]
+fn a_tool_call_with_no_result_has_no_end_and_a_repeated_result_gives_the_last() {
+    let session = load_synthetic_session(
+        "tool-ends",
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Bash\",\"input\":{}}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"first\"}]}}\n\
+         {\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"second\"}]}}\n",
+    );
+
+    let ends: Vec<_> = session.agents[0]
+        .tool_calls
+        .iter()
+        .map(|t| t.ended_at)
+        .collect();
+    assert_eq!(ends, [at("2026-01-01T00:00:02Z"), None]);
+}

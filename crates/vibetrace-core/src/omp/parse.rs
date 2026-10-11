@@ -196,6 +196,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                                 name: name.clone(),
                                 is_error: false,
                                 started_at: entry.timestamp,
+                                ended_at: None,
                             });
                             timeline_tool_index.insert(id.clone(), agent.timeline.len());
                             agent.timeline.push(TimelineEntry::ToolCall {
@@ -214,6 +215,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 if let Some(tool_call_id) = &result.tool_call_id {
                     if let Some(&index) = tool_index.get(tool_call_id) {
                         agent.tool_calls[index].is_error = result.is_error.unwrap_or(false);
+                        agent.tool_calls[index].ended_at = entry.timestamp;
                     }
                     if let Some(&index) = timeline_tool_index.get(tool_call_id)
                         && let TimelineEntry::ToolCall { result: slot, .. } =

@@ -72,7 +72,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -84,12 +84,14 @@ const MIGRATIONS: [&str; 11] = [
     MIGRATION_V9_SQL,
     MIGRATION_V10_SQL,
     MIGRATION_V11_SQL,
+    MIGRATION_V12_SQL,
 ];
 
-/// The schema version that added `llm_calls`: an Archive opened from an
-/// older one has the derived rows of every archived session rebuilt from
-/// its raw layer in the same transaction.
-const LLM_CALLS_VERSION: i64 = 11;
+/// The schema version that last added derived data (`llm_calls` in v11,
+/// `tool_calls.ended_at` in v12): an Archive opened from an older one has
+/// the derived rows of every archived session rebuilt from its raw layer
+/// in the same transaction.
+const DERIVED_REBUILD_VERSION: i64 = 12;
 
 /// The Archive's schema version this build of vibetrace understands
 /// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
@@ -150,8 +152,8 @@ fn migrate(conn: &mut Connection, from_version: i64) -> Result<()> {
     for sql in &MIGRATIONS[from_version as usize..] {
         tx.execute_batch(sql).context("running a migration step")?;
     }
-    if from_version < LLM_CALLS_VERSION {
-        rebuild_all_derived(&tx).context("building the derived llm_calls rows")?;
+    if from_version < DERIVED_REBUILD_VERSION {
+        rebuild_all_derived(&tx).context("rebuilding the derived rows")?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .context("recording the schema version")?;
@@ -509,6 +511,30 @@ CREATE TABLE model_prices (
     max_input_tokens INTEGER,
     PRIMARY KEY (model, valid_from)
 );
+";
+
+/// The v11 -> v12 step (spec #214, ADR 0019): `tool_calls` gains `ended_at`, the
+/// timestamp of the call's Tool result (derived, filled by the rebuild the
+/// migration runs, see [`rebuild_all_derived`]), and `workflow_unit_states`,
+/// the Status history of the steps and items, is created empty: one row per
+/// dated interval a unit spent in a state (`running`, `gate`, `user`,
+/// `queue` or `stopped`, `item_id` NULL for a step that does not repeat,
+/// `ended_at` NULL while the interval is open). User data: indexing never
+/// reads, rebuilds or deletes it, and a migrated Workflow has no row.
+const MIGRATION_V12_SQL: &str = "
+ALTER TABLE tool_calls ADD COLUMN ended_at TEXT;
+
+CREATE TABLE workflow_unit_states (
+    workflow_id INTEGER NOT NULL,
+    step_id TEXT NOT NULL,
+    item_id TEXT,
+    state TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    FOREIGN KEY (workflow_id) REFERENCES workflows (id)
+);
+
+CREATE INDEX workflow_unit_states_by_workflow ON workflow_unit_states (workflow_id);
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1267,8 +1293,9 @@ fn write_derived(
         for (position, tool_call) in agent.tool_calls.iter().enumerate() {
             tx.execute(
                 "INSERT INTO tool_calls (
-                     source, session_id, agent_id, position, tool_call_id, name, is_error, started_at
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                     source, session_id, agent_id, position, tool_call_id, name, is_error,
+                     started_at, ended_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     source,
                     session_id,
@@ -1278,6 +1305,7 @@ fn write_derived(
                     tool_call.name,
                     tool_call.is_error,
                     tool_call.started_at.map(|t| t.to_rfc3339()),
+                    tool_call.ended_at.map(|t| t.to_rfc3339()),
                 ],
             )
             .context("inserting a derived tool call row")?;
@@ -3705,7 +3733,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
             table_names(&conn),
             vec![
@@ -3724,6 +3752,7 @@ mod tests {
                 "workflow_items",
                 "workflow_sessions",
                 "workflow_steps",
+                "workflow_unit_states",
                 "workflows",
             ]
         );
@@ -3755,7 +3784,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let tables = table_names(&conn);
         assert!(tables.contains(&"projects".to_string()), "{tables:?}");
         assert!(
@@ -3812,7 +3841,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3858,7 +3887,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -3913,7 +3942,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -4246,7 +4275,7 @@ mod tests {
         let tool_calls = query_rows(
             conn,
             "SELECT source, session_id, agent_id, position, tool_call_id, name, is_error, \
-             started_at FROM tool_calls WHERE session_id IN (?1, ?2) \
+             started_at, ended_at FROM tool_calls WHERE session_id IN (?1, ?2) \
              ORDER BY source, session_id, agent_id, position",
             rusqlite::params![SYNTHETIC_SESSION_IDS[0], SYNTHETIC_SESSION_IDS[1]],
             |row| {
@@ -4259,6 +4288,7 @@ mod tests {
                     "name": row.get::<_, String>(5)?,
                     "is_error": row.get::<_, bool>(6)?,
                     "started_at": row.get::<_, Option<String>>(7)?,
+                    "ended_at": row.get::<_, Option<String>>(8)?,
                 }))
             },
         );
@@ -6006,6 +6036,7 @@ mod tests {
                 "DROP TABLE llm_calls; DROP TABLE model_prices; \
                  DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
                  DROP TABLE workflow_steps; DROP TABLE workflows; \
+                 DROP TABLE workflow_unit_states; ALTER TABLE tool_calls DROP COLUMN ended_at; \
                  DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
             )
             .unwrap();
@@ -6330,7 +6361,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(
             workflow_session_rows(&conn),
             vec![
@@ -6462,7 +6493,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.name, "my run");
         assert_eq!(workflow.steps.len(), 2);
@@ -6533,7 +6564,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let build = &workflow.steps[0];
         assert_eq!(build.input.as_deref(), Some("the text"));
@@ -6634,7 +6665,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         let items = &workflow.steps[0].items;
         assert_eq!(items.len(), 2);
@@ -6744,7 +6775,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let workflow = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(workflow.steps.len(), 1);
         assert_eq!(workflow.steps[0].status, StepStatus::Done);
@@ -7644,10 +7675,13 @@ mod tests {
             let mut conn = open(&path).unwrap();
             index_source(&mut conn, &OmpAdapter, &omp_root).unwrap();
             index_source(&mut conn, &ClaudeCodeAdapter, &claude_root).unwrap();
-            // An Archive as v10 left it: no per-call rows, no Price history.
+            // An Archive as v10 left it: no per-call rows, no Price history,
+            // no tool call ends, no Status history.
             conn.execute_batch(
                 "DROP TABLE IF EXISTS llm_calls;
                  DROP TABLE IF EXISTS model_prices;
+                 DROP TABLE IF EXISTS workflow_unit_states;
+                 ALTER TABLE tool_calls DROP COLUMN ended_at;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -7676,7 +7710,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let after: Vec<i64> = kept.iter().map(|table| row_count(&conn, table)).collect();
         assert_eq!(after, before);
         let from_agents: i64 = conn
@@ -7910,5 +7944,102 @@ mod tests {
 
         assert_eq!(row_count(&conn, "model_prices"), 2);
         assert_eq!(price_rows(&conn, "model-a").len(), 1);
+    }
+
+    // --- Schema v12 (spec #214, ADR 0019): `tool_calls`
+    // gains `ended_at`, every session's derived rows are rebuilt from its
+    // raw layer, and the user-data table `workflow_unit_states` appears.
+
+    #[test]
+    fn opening_the_previous_archive_fills_tool_call_ends_and_adds_an_empty_unit_state_table() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        let main = fixture_root(
+            "calls/claude-code/projects/-Users-demo-code-calls-app/ca110003-0000-4000-8000-000000000003.jsonl",
+        );
+        let session_id = "ca110003-0000-4000-8000-000000000003";
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+                conn.execute_batch(sql).unwrap();
+            }
+            // The raw layer only, as an Archive whose files are gone has it.
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO raw_sessions (source, session_id, main_file_path)
+                 VALUES ('claude-code', ?1, ?2)",
+                params![session_id, main.to_string_lossy()],
+            )
+            .unwrap();
+            let base = main.parent().unwrap();
+            for file in ClaudeCodeAdapter.session_files(&main).unwrap() {
+                let content = fs::read(&file).unwrap();
+                write_raw_file(
+                    &tx,
+                    "claude-code",
+                    session_id,
+                    &relative_path_str(&file, base),
+                    &content,
+                    0,
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'my run', '/work/app', '2026-09-21T09:00:00Z')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 - 1)
+                .unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let mut stmt = conn
+            .prepare(
+                "SELECT tool_call_id, ended_at FROM tool_calls WHERE session_id = ?1
+                 ORDER BY tool_call_id",
+            )
+            .unwrap();
+        let ends: Vec<(String, Option<DateTime<Utc>>)> = stmt
+            .query_map([session_id], |row| {
+                let ended: Option<String> = row.get(1)?;
+                Ok((
+                    row.get(0)?,
+                    ended.map(|text| text.parse::<DateTime<Utc>>().unwrap()),
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let end = |text: &str| Some(text.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(
+            ends,
+            vec![
+                ("toolu_ls1".to_string(), end("2026-10-01T11:00:12Z")),
+                ("toolu_ls2".to_string(), end("2026-10-01T14:00:25Z")),
+                ("toolu_task1".to_string(), end("2026-10-01T11:00:40Z")),
+                ("toolu_task2".to_string(), end("2026-10-01T14:01:00Z")),
+            ]
+        );
+        // The Workflow is kept and has no Status history.
+        assert_eq!(read_workflow(&conn, 1).unwrap().unwrap().name, "my run");
+        let states: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workflow_unit_states", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(states, 0);
     }
 }

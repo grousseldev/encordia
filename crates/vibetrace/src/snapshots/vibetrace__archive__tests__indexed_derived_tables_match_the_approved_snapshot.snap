@@ -582,6 +582,7 @@ tool_call_counts:
     tool_calls: 94
 tool_calls:
   - agent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    ended_at: "2026-09-20T10:01:10+00:00"
     is_error: false
     name: Task
     position: 0
@@ -590,6 +591,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:05+00:00"
     tool_call_id: toolu_task1
   - agent_id: 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f
+    ended_at: "2026-09-20T10:01:16+00:00"
     is_error: false
     name: Edit
     position: 1
@@ -598,6 +600,7 @@ tool_calls:
     started_at: "2026-09-20T10:01:15+00:00"
     tool_call_id: toolu_edit1
   - agent_id: a1b2c3d4
+    ended_at: "2026-09-20T10:00:10+00:00"
     is_error: false
     name: Grep
     position: 0
@@ -606,6 +609,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:09+00:00"
     tool_call_id: toolu_grep1
   - agent_id: a1b2c3d4
+    ended_at: "2026-09-20T10:00:31+00:00"
     is_error: true
     name: Read
     position: 1
@@ -614,6 +618,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:30+00:00"
     tool_call_id: toolu_read1
   - agent_id: a1b2c3d4
+    ended_at: "2026-09-20T10:00:52+00:00"
     is_error: false
     name: Agent
     position: 2
@@ -622,6 +627,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:35+00:00"
     tool_call_id: toolu_nested1
   - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    ended_at: "2026-09-20T10:00:06+00:00"
     is_error: false
     name: read
     position: 0
@@ -630,6 +636,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:05+00:00"
     tool_call_id: toolu_read1
   - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    ended_at: "2026-09-20T10:00:09+00:00"
     is_error: true
     name: bash
     position: 1
@@ -638,6 +645,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:08+00:00"
     tool_call_id: toolu_bash1
   - agent_id: 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f
+    ended_at: "2026-09-20T10:00:25+00:00"
     is_error: false
     name: task
     position: 2
@@ -646,6 +654,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:20+00:00"
     tool_call_id: toolu_task1
   - agent_id: DemoSubagent
+    ended_at: "2026-09-20T10:00:24+00:00"
     is_error: false
     name: task
     position: 0
@@ -654,6 +663,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:22+00:00"
     tool_call_id: toolu_task2
   - agent_id: DemoSubagent.NestedChild
+    ended_at: "2026-09-20T10:00:34+00:00"
     is_error: false
     name: read
     position: 0
@@ -662,6 +672,7 @@ tool_calls:
     started_at: "2026-09-20T10:00:33+00:00"
     tool_call_id: toolu_read2
   - agent_id: SmokeOpus
+    ended_at: "2026-09-20T10:00:23+00:00"
     is_error: false
     name: bash
     position: 0

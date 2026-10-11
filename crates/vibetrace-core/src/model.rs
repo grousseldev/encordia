@@ -99,6 +99,9 @@ pub struct ToolCall {
     pub is_error: bool,
     /// When the agent asked for the call.
     pub started_at: Option<DateTime<Utc>>,
+    /// When its Tool result came back (the line the Timeline pairs with
+    /// it, the last one for a repeated result); `None` without a result.
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
 /// What a tool call returned to the agent; an error result carries the

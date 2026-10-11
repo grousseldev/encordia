@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
+use vibetrace_core::stats;
 use vibetrace_core::{Agent, Session, Usage};
 
 pub fn tree(session: &Session, prices: Option<&PriceTable>) -> String {
@@ -82,7 +83,10 @@ fn render_children(
 fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String {
     let model = agent.model.as_deref().unwrap_or("?");
     let errors = agent.tool_calls.iter().filter(|t| t.is_error).count();
-    let duration = agent
+    // Active time (ADR 0019) replaces the first-to-last span as the
+    // duration; the span stays next to it.
+    let active = format_duration(stats::agent_active_time(agent).num_seconds());
+    let span = agent
         .duration()
         .map(|d| format_duration(d.num_seconds()))
         .unwrap_or_else(|| "?".into());
@@ -96,7 +100,11 @@ fn agent_line(agent: &Agent, label: &str, prices: Option<&PriceTable>) -> String
     if errors > 0 {
         let _ = write!(line, " ({errors} failed)");
     }
-    let _ = write!(line, " · {duration} · {}", usage(&agent.usage));
+    let _ = write!(
+        line,
+        " · active {active} / span {span} · {}",
+        usage(&agent.usage)
+    );
     if let Some(context) = &agent.context {
         let _ = write!(line, " · ctx {}", compact(context.tokens));
         // The window is that of the model of the last call, not of the
@@ -266,5 +274,37 @@ mod tests {
                 .unwrap()
                 .contains(" · ctx 19.3k/10.0k 193% · ")
         );
+    }
+
+    /// The line of the only subagent of a `calls` fixture, woken up twice
+    /// by its parent, three hours apart.
+    fn woken_subagent_line(session: &Session) -> String {
+        let text = tree(session, None);
+        text.lines().nth(2).expect("the subagent line").to_string()
+    }
+
+    #[test]
+    fn a_claude_code_subagent_woken_up_twice_shows_its_active_time_below_its_span() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/calls/claude-code/projects/-Users-demo-code-calls-app/ca110003-0000-4000-8000-000000000003.jsonl",
+        );
+        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let line = woken_subagent_line(&session);
+
+        // 11:00:05 to 11:00:30 and 14:00:05 to 14:00:50, 3h00m apart.
+        assert!(line.contains(" · active 1m10s / span 3h00m · "), "{line}");
+    }
+
+    #[test]
+    fn an_omp_subagent_woken_up_twice_shows_its_active_time_below_its_span() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+            "../../fixtures/calls/omp/sessions/-Users-demo-code-calls-app/2026-10-01T11-00-00-000Z_01a0d9c3-0000-7000-8000-000000000003.jsonl",
+        );
+        let session = OmpAdapter.load_session(&path).unwrap();
+        let line = woken_subagent_line(&session);
+
+        // Calls 11:00:07-10 and 13-30, a tool 10-12, then the same again
+        // at 14:00 (6-20, 20-25, 26-50): 22s + 43s.
+        assert!(line.contains(" · active 1m05s / span 3h00m · "), "{line}");
     }
 }

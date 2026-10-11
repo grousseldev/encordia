@@ -32,7 +32,12 @@ milestones and their status: `docs/roadmap.md`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
 - `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
   (default source is `omp`; use `--source claude-code` for Claude Code sessions;
-  each agent line ends with `ctx <size>/<window> <pct>%` before the cost,
+  each agent line shows `active <time> / span <time>` where its duration was
+  (ADR 0019, closes #16): the Active time, the union of the agent's LLM call
+  and Tool call intervals (a Tool call without a result lasts up to the
+  agent's last timestamp; overlaps counted once, so it covers old sessions
+  and a subagent woken up hours apart), next to the first-to-last span; it
+  ends with `ctx <size>/<window> <pct>%` before the cost,
   `ctx <size>` when the Price table has no window for the model of its last
   call, nothing for an agent with no Context size; `--json` carries `context`
   and, for each agent, its `calls`: every LLM call's `started_at`, `ended_at`,
@@ -425,6 +430,19 @@ milestones and their status: `docs/roadmap.md`.
   `prices update` never touch `model_prices` (a table `prices update`
   downloads enters the history at the next `serve` start). Nothing reads the
   Price history yet: pricing still uses the loaded table.
+  Archive schema v12 (one migration from v11 in one transaction, every row
+  kept; ADR 0019, spec #214): `tool_calls` gains `ended_at` (derived: the
+  timestamp of the call's Tool result, null without one; the migration
+  rebuilds the derived rows of every archived session from its raw layer, so
+  a session whose files are gone gets it too, and a session the adapter can
+  no longer parse keeps its rows with a warning) and the empty table
+  `workflow_unit_states` is created (`workflow_id`, `step_id`, `item_id`
+  (null for a step that does not repeat), `state` (`running` | `gate` |
+  `user` | `queue` | `stopped`), `started_at`, `ended_at` (null while open);
+  indexed by `workflow_id`; written by the engine in a later ticket). User
+  data: indexing never reads, rebuilds or deletes it, and a migrated Workflow
+  has no row. `ToolCall.ended_at` is filled by both adapters with the
+  Timeline's own pairing (a repeated result gives the last one).
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

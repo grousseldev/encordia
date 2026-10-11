@@ -11,4 +11,9 @@ id: string, name: string, is_error: boolean,
 /**
  * When the agent asked for the call.
  */
-started_at: string | null, };
+started_at: string | null, 
+/**
+ * When its Tool result came back (the line the Timeline pairs with
+ * it, the last one for a repeated result); `None` without a result.
+ */
+ended_at: string | null, };
