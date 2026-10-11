@@ -241,20 +241,22 @@ impl Agent {
 
         // The last call of non-zero size, in file order, that a model
         // really made (ADR 0016).
-        self.context = calls.iter().rev().find_map(|call| {
-            let tokens = call.usage.prompt_tokens();
-            if tokens == 0 || call.model.as_deref() == Some(SYNTHETIC_MODEL) {
-                return None;
-            }
-            Some(ContextSize {
-                tokens,
-                model: call.model.clone(),
-                provider: call.provider.clone(),
-            })
+        self.context = context_call(&calls).map(|call| ContextSize {
+            tokens: call.usage.prompt_tokens(),
+            model: call.model.clone(),
+            provider: call.provider.clone(),
         });
 
         self.calls = calls;
     }
+}
+
+/// The call an agent's [`ContextSize`] comes from: its last one, in file
+/// order, whose prompt is not empty and that a model really made.
+pub fn context_call(calls: &[LlmCallUsage]) -> Option<&LlmCallUsage> {
+    calls.iter().rev().find(|call| {
+        call.usage.prompt_tokens() != 0 && call.model.as_deref() != Some(SYNTHETIC_MODEL)
+    })
 }
 
 /// A line of a session file that could not be understood. We never stop on
