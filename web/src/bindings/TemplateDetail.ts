@@ -5,5 +5,7 @@ import type { TemplateError } from "./TemplateError";
 /**
  * Body of `GET /api/projects/{project_id}/templates/{name}`: the
  * validated `steps` and no error, or no `steps` and the errors.
+ * `in_repository` is false for a template only the Archive still knows:
+ * the rest then comes from its newest Workflow's frozen text.
  */
-export type TemplateDetail = { name: string, description: string | null, steps: Array<Step> | null, errors: Array<TemplateError>, };
+export type TemplateDetail = { name: string, description: string | null, steps: Array<Step> | null, errors: Array<TemplateError>, in_repository: boolean, };

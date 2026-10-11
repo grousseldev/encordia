@@ -114,10 +114,12 @@ export function TemplatePage() {
             {`← ${projectLabel}`}
           </Link>
           <h1 className="text-lg font-semibold">{detail.name}</h1>
-          <span className="font-mono text-xs text-neutral-500">
-            {`.vibetrace/workflows/${detail.name}.yaml`}
-          </span>
-          {detail.steps !== null && projectRoot !== null && !runFormOpen && (
+          {detail.in_repository && (
+            <span className="font-mono text-xs text-neutral-500">
+              {`.vibetrace/workflows/${detail.name}.yaml`}
+            </span>
+          )}
+          {detail.in_repository && detail.steps !== null && projectRoot !== null && !runFormOpen && (
             <button
               type="button"
               onClick={() => setRunFormOpen(true)}
@@ -129,6 +131,12 @@ export function TemplatePage() {
         </div>
         {detail.description !== null && (
           <p className="mt-1 text-sm text-neutral-600">{detail.description}</p>
+        )}
+        {!detail.in_repository && (
+          <p role="note" className="mt-1 text-sm text-amber-700">
+            This template is no longer in the repository. Its last frozen template, as its newest
+            workflow ran it, is shown below.
+          </p>
         )}
       </header>
 

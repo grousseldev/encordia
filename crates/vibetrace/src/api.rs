@@ -39,7 +39,7 @@ use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostResolution, PriceTable, resolve_cost, session_total_cost};
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::workflow::{Item, Step, TemplateError};
+use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
@@ -762,6 +762,8 @@ impl From<&TemplateReport> for TemplateRow {
 
 /// Body of `GET /api/projects/{project_id}/templates/{name}`: the
 /// validated `steps` and no error, or no `steps` and the errors.
+/// `in_repository` is false for a template only the Archive still knows:
+/// the rest then comes from its newest Workflow's frozen text.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct TemplateDetail {
@@ -769,20 +771,40 @@ struct TemplateDetail {
     description: Option<String>,
     steps: Option<Vec<Step>>,
     errors: Vec<TemplateError>,
+    in_repository: bool,
 }
 
-impl From<TemplateReport> for TemplateDetail {
-    fn from(report: TemplateReport) -> Self {
-        let (steps, errors) = match report.result {
+impl TemplateDetail {
+    fn new(
+        name: String,
+        description: Option<String>,
+        result: Result<Template, Vec<TemplateError>>,
+        in_repository: bool,
+    ) -> Self {
+        let (steps, errors) = match result {
             Ok(template) => (Some(template.steps), Vec::new()),
             Err(errors) => (None, errors),
         };
         TemplateDetail {
-            name: report.name,
-            description: report.description,
+            name,
+            description,
             steps,
             errors,
+            in_repository,
         }
+    }
+
+    fn from_file(report: TemplateReport) -> Self {
+        TemplateDetail::new(report.name, report.description, report.result, true)
+    }
+
+    fn from_frozen(name: String, text: &str) -> Self {
+        let result = workflow::check_frozen(text);
+        let description = result
+            .as_ref()
+            .ok()
+            .and_then(|template| template.description.clone());
+        TemplateDetail::new(name, description, result, false)
     }
 }
 
@@ -823,18 +845,38 @@ async fn list_templates(State(state): State<AppState>, Path(project_id): Path<St
 
 /// `GET /api/projects/{project_id}/templates/{name}`: one template with
 /// its steps, or its errors when invalid (still `200`). `404` as
-/// [`read_project_templates`], and for a `name` that is not in the
-/// listing: the name is only compared to the listed names, never joined
-/// to a path.
+/// [`read_project_templates`], and for a `name` that is neither in the
+/// listing nor the template name of a Workflow of the project: the name
+/// is only compared to the listed names and bound as a query parameter,
+/// never joined to a path. A name only the Archive knows answers with its
+/// newest Workflow's frozen template and `in_repository: false`.
 async fn template_detail(
     State(state): State<AppState>,
     Path((project_id, name)): Path<(String, String)>,
 ) -> Response {
-    match read_project_templates(&state, &project_id).await {
-        Ok(reports) => match reports.into_iter().find(|report| report.name == name) {
-            Some(report) => Json(TemplateDetail::from(report)).into_response(),
-            None => (StatusCode::NOT_FOUND, "unknown template").into_response(),
-        },
+    let reports = match read_project_templates(&state, &project_id).await {
+        Ok(reports) => reports,
+        Err(response) => return *response,
+    };
+    if let Some(report) = reports.into_iter().find(|report| report.name == name) {
+        return Json(TemplateDetail::from_file(report)).into_response();
+    }
+    // `read_project_templates` answered, so the id is a project's.
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let frozen = {
+        let name = name.clone();
+        run_blocking(move || {
+            let conn = archive::open_read_only(&db_path)?;
+            archive::newest_frozen_template(&conn, id, &name)
+        })
+        .await
+    };
+    match frozen {
+        Ok(Some(text)) => Json(TemplateDetail::from_frozen(name, &text)).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown template").into_response(),
         Err(response) => *response,
     }
 }
@@ -4452,6 +4494,7 @@ mod tests {
                 "name": "a",
                 "description": "Two steps",
                 "errors": [],
+                "in_repository": true,
                 "steps": [
                     {
                         "id": "one", "source": "omp", "model": "m1", "effort": "low",
@@ -4484,6 +4527,87 @@ mod tests {
         assert_eq!(body["description"], "Broken one");
         assert_eq!(body["steps"], Value::Null);
         assert!(!body["errors"].as_array().unwrap().is_empty(), "{body}");
+    }
+
+    /// Records a Workflow of `project` that froze `text` as template `name`.
+    fn insert_frozen_workflow(path: &Path, project: i64, name: &str, text: &str, started: &str) {
+        Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (?1, ?2, ?3, 'run', '/work/app', ?4)",
+                rusqlite::params![project, name, text, started],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_deleted_template_detail_comes_from_its_newest_workflows_frozen_text() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        let old = "version: 1\ndescription: Old\nsteps:\n  - id: old\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Old.\n";
+        let newest = "version: 1\ndescription: Gone\nsteps:\n  - id: last\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Last.\n";
+        insert_frozen_workflow(&path, id, "gone", old, "2026-09-20T09:00:00Z");
+        insert_frozen_workflow(&path, id, "gone", newest, "2026-09-21T09:00:00Z");
+        // Another name's Workflow never answers for this one.
+        insert_frozen_workflow(&path, id, "other", old, "2026-09-22T09:00:00Z");
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/gone")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "name": "gone",
+                "description": "Gone",
+                "in_repository": false,
+                "errors": [],
+                "steps": [{
+                    "id": "last", "source": "omp", "model": "m", "effort": "low",
+                    "interactive": false, "gate": false, "skills": [], "needs": [],
+                    "for_each": null, "parallel": false, "input": null, "prompt": "Last.",
+                    "deliverable": null, "permissions": "default", "deliverables_from": [],
+                }],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_template_still_in_the_repository_answers_from_its_file_whatever_its_workflows_froze()
+    {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        let frozen = "version: 1\ndescription: Frozen\nsteps: []\n";
+        insert_frozen_workflow(&path, id, "c", frozen, "2026-09-20T09:00:00Z");
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/c")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["in_repository"], true);
+        assert_eq!(body["description"], Value::Null);
+        assert_eq!(body["steps"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_with_neither_a_file_nor_a_workflow_is_404_and_another_projects_workflow_does_not_count()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        let frozen = "version: 1\nsteps: []\n";
+        // A Workflow of another project froze `elsewhere`.
+        Connection::open(&path)
+            .unwrap()
+            .execute("INSERT INTO projects (root) VALUES ('/elsewhere')", [])
+            .unwrap();
+        insert_frozen_workflow(&path, id + 1, "elsewhere", frozen, "2026-09-20T09:00:00Z");
+
+        for name in ["elsewhere", "nope"] {
+            let (status, _) =
+                request(&router, &format!("/api/projects/{id}/templates/{name}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+        }
+        let (status, _) = request(&router, "/api/projects/none/templates/elsewhere").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

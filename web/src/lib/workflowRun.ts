@@ -50,7 +50,7 @@ export function runTemplate(data: TemplateDetailResult | undefined, failed: bool
       ? { state: 'unavailable', message: 'Could not read the template. Close and try again.' }
       : { state: 'loading' }
   }
-  if (!data.found) {
+  if (!data.found || !data.detail.in_repository) {
     return { state: 'unavailable', message: 'This template is no longer in the project.' }
   }
   if (data.detail.steps === null) return { state: 'invalid', errors: data.detail.errors }
