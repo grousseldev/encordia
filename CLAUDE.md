@@ -241,7 +241,28 @@ milestones and their status: `docs/roadmap.md`.
   as 0. `kind` is `unknown` when no part is known (a sum over no call too),
   else `estimated` when any part is, else `recorded`; `usd` is `null` only
   for `unknown`. `serve` prices with its Price history (below, schema v11;
-  an empty history when it has none). An
+  an empty history when it has none).
+  The session detail also carries `agent_stats` (agent id to `AgentStats`,
+  spec #214, ticket #219), next to `agent_costs`: `by_model` (`[{model,
+  provider, llm_calls, usage, cost}]`, one entry per model and provider in
+  order of first use, `<synthetic>` calls left out, `model` null for calls
+  that name none, the entries' `cost`s being the `Cost`s above), `cost_by_kind`
+  (`{input, output, cache_read, cache_write, unsplit}` in USD: for a recorded
+  cost the split the Source wrote, oh-my-pi's, else the whole call in
+  `unsplit` (vibetrace never invents a split); for an estimate the price of
+  each kind times its tokens; a call that costs 0 or is unknown adds nothing)
+  and `cache_hit_rate` (`null` on a zero denominator): `Σ cache read / Σ
+  (input + cache read + cache write)` over the agent's calls that are not
+  `<synthetic>` and whose size is not zero. `WorkflowStepRow` and
+  `WorkflowItemRow` carry `stats: UnitStats | null` (`null` until the unit
+  first starts): the Step cost of the unit, `cost` (a `Cost`), `by_model`,
+  `cost_by_kind` and `cache_hit_rate` as above, over every session of the
+  unit, the current one and the earlier ones (`workflow_sessions`, Retry and
+  Resume included), with all their agents, read from `llm_calls` (no
+  re-parse); for a repeated step the sums over its items (its Cache hit
+  rate recomputed over all their calls, a rate not being summed). The pure
+  rules are `vibetrace_core::stats::CallsStats` (`of_agent`, `merge`,
+  `cache_hit_rate`) and `pricing::call_kind_costs`. An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are

@@ -504,9 +504,19 @@ impl Setup {
         json_of(&text)["id"].as_i64().unwrap()
     }
 
+    /// The Workflow's detail without its units' `stats`: they are read
+    /// from the Archive, which a Source's session reaches on the indexer's
+    /// own time, so a test comparing two reads of a Workflow would see
+    /// them change on their own.
     async fn detail(&self, id: i64) -> Value {
-        let (status, body) = self.get(&format!("/api/workflows/{id}")).await;
+        let (status, mut body) = self.get(&format!("/api/workflows/{id}")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        for step in body["steps"].as_array_mut().into_iter().flatten() {
+            for unit in step["items"].as_array_mut().into_iter().flatten() {
+                unit.as_object_mut().unwrap().remove("stats");
+            }
+            step.as_object_mut().unwrap().remove("stats");
+        }
         body
     }
 

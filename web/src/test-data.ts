@@ -129,6 +129,7 @@ export function workflowStepRow(
     taken_over_at: null,
     terminal: null,
     items: null,
+    stats: null,
     earlier_sessions: [],
     ...row,
   }
@@ -154,6 +155,7 @@ export function workflowItemRow(overrides: Partial<WorkflowItemRow> = {}): Workf
     worktree: null,
     branch: null,
     merge: null,
+    stats: null,
     earlier_sessions: [],
     ...overrides,
   }
@@ -212,6 +214,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     deliverable: null,
     agent_costs: {},
     agent_context_windows: {},
+    agent_stats: {},
     total_cost: { kind: 'recorded', usd: 0.25, unknown_calls: 0 },
     ...overrides,
   }

@@ -1,0 +1,46 @@
+---
+source: crates/vibetrace/src/api.rs
+expression: stats
+---
+01a0d9c3-0000-7000-8000-000000000003:
+  by_model:
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.00687
+      llm_calls: 4
+      model: claude-sonnet-5
+      provider: anthropic
+      usage:
+        cache_read: 3600
+        cache_write: 1000
+        input: 30
+        output: 130
+  cache_hit_rate: 0.777537797
+  cost_by_kind:
+    cache_read: 0.00108
+    cache_write: 0.00375
+    input: 0.00009
+    output: 0.00195
+    unsplit: 0
+WakeSub:
+  by_model:
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.00253
+      llm_calls: 4
+      model: claude-haiku-5
+      provider: anthropic
+      usage:
+        cache_read: 0
+        cache_write: 0
+        input: 2120
+        output: 82
+  cache_hit_rate: 0
+  cost_by_kind:
+    cache_read: 0
+    cache_write: 0
+    input: 0.00212
+    output: 0.00041
+    unsplit: 0
