@@ -18,12 +18,28 @@ expression: stats
         input: 30
         output: 130
   cache_hit_rate: 0.777537797
+  compaction_times: []
+  compactions: 0
+  context_points:
+    - at: "2026-10-01T11:00:04Z"
+      tokens: 1010
+      window: ~
+    - at: "2026-10-01T11:00:45Z"
+      tokens: 1106
+      window: ~
+    - at: "2026-10-01T14:00:04Z"
+      tokens: 1208
+      window: ~
+    - at: "2026-10-01T14:01:05Z"
+      tokens: 1306
+      window: ~
   cost_by_kind:
     cache_read: 0.00108
     cache_write: 0.00375
     input: 0.00009
     output: 0.00195
     unsplit: 0
+  peak_context: 1306
   span_ms: 10864000
 WakeSub:
   active_ms: 65000
@@ -41,10 +57,26 @@ WakeSub:
         input: 2120
         output: 82
   cache_hit_rate: 0
+  compaction_times: []
+  compactions: 0
+  context_points:
+    - at: "2026-10-01T11:00:07Z"
+      tokens: 500
+      window: ~
+    - at: "2026-10-01T11:00:13Z"
+      tokens: 520
+      window: ~
+    - at: "2026-10-01T14:00:06Z"
+      tokens: 540
+      window: ~
+    - at: "2026-10-01T14:00:26Z"
+      tokens: 560
+      window: ~
   cost_by_kind:
     cache_read: 0
     cache_write: 0
     input: 0.00212
     output: 0.00041
     unsplit: 0
+  peak_context: 560
   span_ms: 10844000

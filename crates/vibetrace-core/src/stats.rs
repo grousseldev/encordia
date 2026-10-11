@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, Usage};
+use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, TimelineEntry, Usage};
 use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs};
 
 /// A closed span of time, `(start, end)`.
@@ -115,6 +115,10 @@ pub struct CallsStats {
     /// the two sums, since a rate does not add up.
     cache_read: u64,
     prompt: u64,
+    /// The Peak context size: the largest Context size among the calls that
+    /// are not `<synthetic>`, `None` without a sized call. Never summed: a
+    /// merge keeps the larger one (spec #214, 7c).
+    pub peak_context: Option<u64>,
 }
 
 impl CallsStats {
@@ -139,6 +143,10 @@ impl CallsStats {
             });
             stats.cache_read += call.usage.cache_read;
             stats.prompt += call.usage.prompt_tokens();
+            let size = call.usage.prompt_tokens();
+            if size != 0 {
+                stats.peak_context = stats.peak_context.max(Some(size));
+            }
         }
         stats
     }
@@ -149,6 +157,7 @@ impl CallsStats {
         self.cost_by_kind += other.cost_by_kind;
         self.cache_read += other.cache_read;
         self.prompt += other.prompt;
+        self.peak_context = self.peak_context.max(other.peak_context);
         for entry in &other.by_model {
             self.add_model(entry.clone());
         }
@@ -175,6 +184,59 @@ impl CallsStats {
     pub fn cache_hit_rate(&self) -> Option<f64> {
         (self.prompt > 0).then(|| self.cache_read as f64 / self.prompt as f64)
     }
+}
+
+/// The number of compactions of an agent: its `CompactionSummary` Timeline
+/// entries. A unit's is the sum over its sessions' main agents.
+pub fn compactions(agent: &Agent) -> u32 {
+    agent
+        .timeline
+        .iter()
+        .filter(|entry| matches!(entry, TimelineEntry::CompactionSummary { .. }))
+        .count() as u32
+}
+
+/// The dates of the dated compactions of an agent, in Timeline order: the
+/// vertical marks of the context curve. A compaction with no timestamp
+/// counts in [`compactions`] but has no place on the curve.
+pub fn compaction_times(agent: &Agent) -> Vec<DateTime<Utc>> {
+    agent
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::CompactionSummary { timestamp, .. } => *timestamp,
+            _ => None,
+        })
+        .collect()
+}
+
+/// One point of the context curve: the Context size of an LLM call, at its
+/// start (its end when it has no start), with the Context window of its
+/// model at that date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextPoint {
+    pub at: DateTime<Utc>,
+    pub tokens: u64,
+    /// `None` when the Price history has no window for the call's model.
+    pub window: Option<u64>,
+}
+
+/// The context curve of an agent's `calls`, in file order: one point per
+/// call whose Context size is not zero and that a model really made. A call
+/// with no date has no place on a time axis and is left out.
+pub fn context_points(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<ContextPoint> {
+    calls
+        .iter()
+        .filter(|call| call.model.as_deref() != Some(SYNTHETIC_MODEL))
+        .filter_map(|call| {
+            let tokens = call.usage.prompt_tokens();
+            let at = call.started_at.or(call.ended_at)?;
+            let window = call.model.as_deref().and_then(|model| {
+                history.context_window_at(model, call.provider.as_deref(), Some(at))
+            });
+            (tokens != 0).then_some(ContextPoint { at, tokens, window })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -541,5 +603,163 @@ mod tests {
         assert_eq!(unit.cost.unknown_calls, 1);
         assert_eq!(unit.cost_by_kind.unsplit, 3.0);
         assert_eq!(unit.cost_by_kind.input, 1.0);
+    }
+
+    // --- Context curve, Peak context size and compactions (7c)
+
+    use crate::model::TimelineEntry;
+
+    #[test]
+    fn the_peak_context_is_the_largest_prompt_of_the_calls_never_summed() {
+        // Prompts: 10 + 5 + 5 = 20, then 100 (output left out), then 40.
+        let calls = [
+            model_call("model-a", usage(10, 99, 5, 5)),
+            model_call("model-a", usage(60, 99, 40, 0)),
+            model_call("model-a", usage(0, 0, 40, 0)),
+        ];
+
+        let stats = CallsStats::of_agent(&calls, &history());
+
+        assert_eq!(stats.peak_context, Some(100));
+    }
+
+    #[test]
+    fn the_peak_context_skips_synthetic_calls_and_is_none_without_a_sized_call() {
+        let synthetic = [model_call(SYNTHETIC_MODEL, usage(900, 0, 0, 0))];
+        let output_only = [model_call("model-a", usage(0, 50, 0, 0))];
+
+        assert_eq!(
+            CallsStats::of_agent(&synthetic, &history()).peak_context,
+            None
+        );
+        assert_eq!(
+            CallsStats::of_agent(&output_only, &history()).peak_context,
+            None
+        );
+        assert_eq!(CallsStats::default().peak_context, None);
+    }
+
+    #[test]
+    fn the_peak_context_of_a_unit_or_a_repeated_step_is_the_maximum_of_its_parts() {
+        let small = CallsStats::of_agent(&[model_call("model-a", usage(30, 0, 0, 0))], &history());
+        let large = CallsStats::of_agent(&[model_call("model-a", usage(80, 0, 0, 0))], &history());
+        let none = CallsStats::of_agent(&[], &history());
+
+        // A unit over its sessions, then a repeated step over its items.
+        let mut unit = CallsStats::default();
+        unit.merge(&small);
+        unit.merge(&none);
+        assert_eq!(unit.peak_context, Some(30));
+        unit.merge(&large);
+        assert_eq!(unit.peak_context, Some(80));
+        let mut repeated = CallsStats::default();
+        repeated.merge(&large);
+        repeated.merge(&unit);
+        repeated.merge(&small);
+        assert_eq!(repeated.peak_context, Some(80));
+    }
+
+    #[test]
+    fn compactions_are_the_compaction_summaries_of_the_agents_timeline() {
+        let mut main = agent(None, vec![], vec![]);
+        main.timeline = vec![
+            TimelineEntry::Prompt {
+                timestamp: None,
+                text: "go".to_string(),
+            },
+            TimelineEntry::CompactionSummary {
+                timestamp: Some(t(10)),
+                text: "first".to_string(),
+            },
+            TimelineEntry::Reply {
+                timestamp: None,
+                text: "ok".to_string(),
+            },
+            TimelineEntry::CompactionSummary {
+                timestamp: Some(t(20)),
+                text: "second".to_string(),
+            },
+        ];
+
+        assert_eq!(compactions(&main), 2);
+        assert_eq!(compactions(&agent(None, vec![], vec![])), 0);
+    }
+
+    #[test]
+    fn the_curves_compaction_marks_are_the_dates_of_the_dated_compactions() {
+        let mut main = agent(None, vec![], vec![]);
+        main.timeline = vec![
+            TimelineEntry::CompactionSummary {
+                timestamp: Some(t(10)),
+                text: "first".to_string(),
+            },
+            TimelineEntry::CompactionSummary {
+                timestamp: None,
+                text: "undated".to_string(),
+            },
+            TimelineEntry::CompactionSummary {
+                timestamp: Some(t(20)),
+                text: "second".to_string(),
+            },
+        ];
+
+        let marks: Vec<i64> = compaction_times(&main)
+            .iter()
+            .map(|at| at.timestamp())
+            .collect();
+
+        assert_eq!(marks, vec![10, 20]);
+        // The undated one still counts as a compaction.
+        assert_eq!(compactions(&main), 3);
+    }
+
+    #[test]
+    fn the_context_curve_has_a_point_per_sized_call_with_the_window_at_its_date() {
+        let window = |tokens: u64| ModelPrice {
+            input: 1.0,
+            output: 1.0,
+            cache_read: 1.0,
+            cache_write: 1.0,
+            max_input_tokens: Some(tokens),
+        };
+        let prices = PriceHistory::from_versions([
+            (
+                "model-a".to_string(),
+                DateTime::<Utc>::MIN_UTC,
+                window(1000),
+            ),
+            ("model-a".to_string(), t(100), window(2000)),
+        ]);
+        let at = |seconds: i64, model: &str, usage: Usage| LlmCallUsage {
+            started_at: Some(t(seconds)),
+            ended_at: Some(t(seconds + 1)),
+            ..model_call(model, usage)
+        };
+        let mut undated = at(0, "model-a", usage(7, 0, 0, 0));
+        undated.started_at = None;
+        undated.ended_at = None;
+        let calls = [
+            at(50, "model-a", usage(10, 99, 5, 5)),
+            at(60, "model-a", usage(0, 99, 0, 0)),
+            at(70, SYNTHETIC_MODEL, usage(500, 0, 0, 0)),
+            undated,
+            at(150, "model-a", usage(300, 0, 0, 0)),
+            at(160, "mystery", usage(40, 0, 0, 0)),
+        ];
+
+        let points = context_points(&calls, &prices);
+
+        let seen: Vec<(i64, u64, Option<u64>)> = points
+            .iter()
+            .map(|point| (point.at.timestamp(), point.tokens, point.window))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (50, 20, Some(1000)),
+                (150, 300, Some(2000)),
+                (160, 40, None)
+            ]
+        );
     }
 }

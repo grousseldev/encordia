@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
+import type { AgentStats } from '../bindings/AgentStats'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { StepDiff } from '../bindings/StepDiff'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
@@ -966,6 +967,72 @@ describe('WorkflowStepPanel, Usage tab', () => {
       expect(rows[0][1]).toContain('25.0%')
       expect(rows[1][1]).toContain('~$2.0000 +?')
       expect(markup).not.toContain('No session yet.')
+    })
+  })
+
+  describe('context curve', () => {
+    const agentStats: AgentStats = {
+      by_model: [],
+      cost_by_kind: { input: 0, output: 0, cache_read: 0, cache_write: 0, unsplit: 0 },
+      cache_hit_rate: null,
+      active_ms: 0,
+      span_ms: null,
+      peak_context: 152_008,
+      compactions: 2,
+      compaction_times: ['2026-01-01T10:02:00Z', '2026-01-01T10:04:00Z'],
+      context_points: [
+        { at: '2026-01-01T10:00:10Z', tokens: 150_000, window: 200_000 },
+        { at: '2026-01-01T10:05:10Z', tokens: 9_000, window: 1_000_000 },
+      ],
+    }
+    const row = workflowStepRow({
+      status: 'done',
+      session: { source: 'omp', session_id: 's1' },
+      stats: {
+        cost: { kind: 'recorded', usd: 1, unknown_calls: 0 },
+        by_model: [],
+        cost_by_kind: agentStats.cost_by_kind,
+        cache_hit_rate: null,
+        peak_context: 210_000,
+      },
+    })
+
+    it("shows the unit's Peak context size and the main agent's compactions", () => {
+      const detail = twoAgentDetail()
+      detail.agent_stats = { main: agentStats }
+
+      const markup = renderUsage(row, { s1: detail })
+
+      expect(fieldValue(markup, 'Peak context size')).toBe('210.0k')
+      expect(fieldValue(markup, 'Compactions')).toBe('2')
+    })
+
+    it('offers the main agent, then each subagent, on the curve', () => {
+      const detail = twoAgentDetail()
+      detail.agent_stats = { main: agentStats }
+
+      const markup = renderUsage(row, { s1: detail })
+
+      const options = [...markup.matchAll(/<option[^>]*value="([^"]*)"[^>]*>([^<]*)</g)].map((match) => [
+        match[1],
+        match[2],
+      ])
+      expect(options).toEqual([
+        ['main', 'Main agent'],
+        ['sub', 'sub'],
+      ])
+    })
+
+    it('shows no Peak context size for a unit that has no sized call', () => {
+      const quiet = workflowStepRow({
+        ...row,
+        stats: { ...row.stats!, peak_context: null },
+      })
+
+      const markup = renderUsage(quiet, { s1: twoAgentDetail() })
+
+      expect(fieldValue(markup, 'Peak context size')).toBe('—')
+      expect(fieldValue(markup, 'Compactions')).toBe('0')
     })
   })
 

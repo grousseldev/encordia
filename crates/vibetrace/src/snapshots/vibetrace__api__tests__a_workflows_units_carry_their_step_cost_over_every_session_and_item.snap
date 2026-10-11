@@ -40,6 +40,7 @@ expression: units
       input: 0.000257
       output: 0.00735
       unsplit: 0
+    peak_context: 152008
   step: plan
 - items:
     - id: t1
@@ -80,6 +81,7 @@ expression: units
           input: 0.00221
           output: 0.00236
           unsplit: 0
+        peak_context: 1306
     - id: t2
       stats: ~
   stats:
@@ -119,4 +121,5 @@ expression: units
       input: 0.00221
       output: 0.00236
       unsplit: 0
+    peak_context: 1306
   step: build

@@ -128,6 +128,10 @@ describe('sessionToGraph', () => {
         cache_hit_rate: null,
         active_ms: 65_000,
         span_ms: 7_200_000,
+        peak_context: null,
+        compactions: 0,
+        compaction_times: [],
+        context_points: [],
       },
     }
 

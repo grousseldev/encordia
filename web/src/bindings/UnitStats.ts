@@ -8,4 +8,10 @@ import type { ModelStats } from "./ModelStats";
  * (spec #214): `cost` is its Step cost, with the breakdowns of
  * [`AgentStats`] over every session of the unit.
  */
-export type UnitStats = { cost: Cost, by_model: Array<ModelStats>, cost_by_kind: KindCosts, cache_hit_rate: number | null, };
+export type UnitStats = { cost: Cost, by_model: Array<ModelStats>, cost_by_kind: KindCosts, cache_hit_rate: number | null, 
+/**
+ * The largest Context size among the main agents of the unit's
+ * sessions; for a repeated step, the largest of its items'. `null`
+ * without a sized call (spec #214, 7c).
+ */
+peak_context: number | null, };
