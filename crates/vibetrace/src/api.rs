@@ -39,7 +39,7 @@ use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::stats::CallsStats;
+use vibetrace_core::stats::{self, CallsStats};
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
@@ -307,16 +307,53 @@ struct AgentStats {
     cache_hit_rate: Option<f64>,
     active_ms: i64,
     span_ms: Option<i64>,
+    /// The largest Context size of the agent's calls, `<synthetic>` ones
+    /// left out; `null` without a sized call (spec #214, 7c).
+    #[ts(type = "number | null")]
+    peak_context: Option<u64>,
+    /// The agent's `CompactionSummary` Timeline entries.
+    compactions: u32,
+    /// The dates of the dated compactions: the curve's vertical marks (an
+    /// undated compaction counts above but has no mark).
+    compaction_times: Vec<DateTime<Utc>>,
+    /// The context curve: one point per call with a non-zero Context size.
+    context_points: Vec<ContextPointJson>,
+}
+
+/// One point of the context curve, as the API serializes it
+/// (`ContextPoint`): the call's Context size and the Context window of its
+/// model at the call's date, `null` when the Price history has none.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export, rename = "ContextPoint")]
+struct ContextPointJson {
+    at: DateTime<Utc>,
+    #[ts(type = "number")]
+    tokens: u64,
+    #[ts(type = "number | null")]
+    window: Option<u64>,
 }
 
 impl AgentStats {
-    fn new(stats: &CallsStats, agent: &Agent) -> Self {
+    /// The breakdowns of `stats` (the agent's calls), its durations, its
+    /// compactions and its context curve, the windows taken from `prices`.
+    fn new(stats: &CallsStats, agent: &Agent, prices: &PriceHistory) -> Self {
         AgentStats {
             by_model: model_stats_json(stats),
             cost_by_kind: stats.cost_by_kind,
             cache_hit_rate: stats.cache_hit_rate(),
             active_ms: vibetrace_core::stats::agent_active_time(agent).num_milliseconds(),
             span_ms: agent.duration().map(|span| span.num_milliseconds()),
+            peak_context: stats.peak_context,
+            compactions: stats::compactions(agent),
+            compaction_times: stats::compaction_times(agent),
+            context_points: stats::context_points(&agent.calls, prices)
+                .into_iter()
+                .map(|point| ContextPointJson {
+                    at: point.at,
+                    tokens: point.tokens,
+                    window: point.window,
+                })
+                .collect(),
         }
     }
 }
@@ -331,6 +368,11 @@ struct UnitStats {
     by_model: Vec<ModelStatsJson>,
     cost_by_kind: KindCosts,
     cache_hit_rate: Option<f64>,
+    /// The largest Context size among the main agents of the unit's
+    /// sessions; for a repeated step, the largest of its items'. `null`
+    /// without a sized call (spec #214, 7c).
+    #[ts(type = "number | null")]
+    peak_context: Option<u64>,
 }
 
 impl From<&CallsStats> for UnitStats {
@@ -340,6 +382,7 @@ impl From<&CallsStats> for UnitStats {
             by_model: model_stats_json(stats),
             cost_by_kind: stats.cost_by_kind,
             cache_hit_rate: stats.cache_hit_rate(),
+            peak_context: stats.peak_context,
         }
     }
 }
@@ -1791,10 +1834,20 @@ fn workflow_session_stats(
             if sessions.contains_key(&key) {
                 continue;
             }
+            // The main agent is first. A subagent's calls count for the
+            // unit's cost, but its context is its own: the Peak context
+            // size is the main agent's.
+            let agents = archive::read_session_agent_calls(conn, &key.0, &key.1)?;
             let mut stats = CallsStats::default();
-            for calls in archive::read_session_agent_calls(conn, &key.0, &key.1)? {
-                stats.merge(&CallsStats::of_agent(&calls, prices));
+            let mut main_peak = None;
+            for (position, calls) in agents.iter().enumerate() {
+                let agent = CallsStats::of_agent(calls, prices);
+                if position == 0 {
+                    main_peak = agent.peak_context;
+                }
+                stats.merge(&agent);
             }
+            stats.peak_context = main_peak;
             sessions.insert(key, stats);
         }
     }
@@ -3010,13 +3063,6 @@ async fn session_detail(
     let deliverable = workflow
         .as_ref()
         .and_then(|_| execution::deliverable(&execution::main_replies(&session)));
-    // The session detail is refetched on every change of the open
-    // session and stays small on purpose: a client fetches an agent's
-    // full Timeline from the new per-agent endpoint instead (spec #54).
-    for agent in &mut session.agents {
-        agent.timeline.clear();
-    }
-
     let prices = &state.prices;
     let stats: Vec<CallsStats> = session
         .agents
@@ -3030,12 +3076,19 @@ async fn session_detail(
         .zip(&costs)
         .map(|(agent, cost)| (agent.id.clone(), CostJson::from(*cost)))
         .collect();
+    // Compactions are read from the Timelines, so before they are emptied.
     let agent_stats: HashMap<String, AgentStats> = session
         .agents
         .iter()
         .zip(&stats)
-        .map(|(agent, stats)| (agent.id.clone(), AgentStats::new(stats, agent)))
+        .map(|(agent, stats)| (agent.id.clone(), AgentStats::new(stats, agent, prices)))
         .collect();
+    // The session detail is refetched on every change of the open
+    // session and stays small on purpose: a client fetches an agent's
+    // full Timeline from the new per-agent endpoint instead (spec #54).
+    for agent in &mut session.agents {
+        agent.timeline.clear();
+    }
     // The window in force on the date of the call the Context size comes
     // from (ADR 0018), not today's.
     let agent_context_windows: HashMap<String, u64> = session
@@ -6921,6 +6974,11 @@ mod tests {
     /// (a subagent included) and `t2` has not started. Returns the router
     /// and the Workflow's id.
     fn calls_workflow() -> (tempfile::TempDir, Router, i64) {
+        calls_workflow_priced(PriceHistory::single(test_prices()))
+    }
+
+    /// [`calls_workflow`] served with the Price history `prices`.
+    fn calls_workflow_priced(prices: PriceHistory) -> (tempfile::TempDir, Router, i64) {
         let (temp, path) = temp_archive();
         let id = {
             let mut conn = Connection::open(&path).unwrap();
@@ -7004,7 +7062,10 @@ mod tests {
             archive::update_workflow_step(&mut conn, &build, at("2026-10-01T11:00:00Z")).unwrap();
             id
         };
-        let router = router(state_at(&path, Some(test_prices())));
+        let router = router(AppState {
+            prices: Arc::new(prices),
+            ..state_at(&path, None)
+        });
         (temp, router, id)
     }
 
@@ -7042,6 +7103,73 @@ mod tests {
             })
             .collect();
         insta::assert_yaml_snapshot!(times);
+    }
+
+    #[tokio::test]
+    async fn session_detail_carries_each_agents_context_curve_peak_and_compactions() {
+        // The model's window grows between the second call and the third.
+        let version = |valid_from: &str, window: u64| {
+            (
+                "anthropic/claude-sonnet-5".to_string(),
+                valid_from.parse().unwrap(),
+                ModelPrice {
+                    max_input_tokens: Some(window),
+                    ..ModelPrice::default()
+                },
+            )
+        };
+        let (_temp, router, _) = calls_workflow_priced(PriceHistory::from_versions([
+            version("2026-09-01T00:00:00Z", 200_000),
+            version("2026-10-01T10:03:00Z", 1_000_000),
+        ]));
+
+        // The retried session fills its context twice over, then compacts.
+        let (status, mut body) =
+            request(&router, &format!("/api/sessions/omp/{CALLS_RETRY}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let main_id = body["session"]["agents"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let main = &body["agent_stats"][&main_id];
+        assert_eq!(main["peak_context"], 152_008);
+        assert_eq!(main["compactions"], 1);
+        assert_eq!(
+            main["compaction_times"],
+            serde_json::json!(["2026-10-01T10:05:00Z"])
+        );
+        assert_eq!(main["context_points"].as_array().unwrap().len(), 3);
+        let mut stats = body["agent_stats"].take();
+        round_floats(&mut stats);
+        insta::assert_yaml_snapshot!(stats);
+    }
+
+    #[tokio::test]
+    async fn a_units_peak_context_is_the_largest_of_its_sessions_main_agents() {
+        let (_temp, router, id) = calls_workflow();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let mut peaks = Vec::new();
+        for session in [CALLS_MAIN, CALLS_RETRY, CALLS_ITEM] {
+            let (_, body) = request(&router, &format!("/api/sessions/omp/{session}")).await;
+            let main_id = body["session"]["agents"][0]["id"].as_str().unwrap();
+            peaks.push(
+                body["agent_stats"][main_id]["peak_context"]
+                    .as_u64()
+                    .unwrap(),
+            );
+        }
+        // `plan` ran the first session, then the second after a Retry;
+        // `build` repeats over its items, only `t1` having started.
+        let plan = &detail["steps"][0];
+        let build = &detail["steps"][1];
+        assert_eq!(plan["stats"]["peak_context"], peaks[0].max(peaks[1]));
+        assert_eq!(build["items"][0]["stats"]["peak_context"], peaks[2]);
+        assert_eq!(build["stats"]["peak_context"], peaks[2]);
+        assert_eq!(build["items"][1]["stats"], Value::Null);
     }
 
     #[tokio::test]

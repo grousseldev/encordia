@@ -159,6 +159,7 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
     ],
     cost_by_kind: { input: 0.1, output: 0.25, cache_read: 0.05, cache_write: 0.1, unsplit: 0 },
     cache_hit_rate: 0.75,
+    peak_context: 210_000,
     ...overrides,
   }
 }

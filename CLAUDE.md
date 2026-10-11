@@ -270,14 +270,37 @@ milestones and their status: `docs/roadmap.md`.
   unit, the current one and the earlier ones (`workflow_sessions`, Retry and
   Resume included), with all their agents, read from `llm_calls` (no
   re-parse); for a repeated step the sums over its items (its Cache hit
-  rate recomputed over all their calls, a rate not being summed). The pure
-  rules are `vibetrace_core::stats::CallsStats` (`of_agent`, `merge`,
-  `cache_hit_rate`) and `pricing::call_kind_costs`. The web Usage tab of a
-  step or item (`StepCost`) shows them: Step cost, Cache hit rate, the by-model
-  and by-token-kind tables (an "Unsplit" row only when a recorded cost has
-  some) and, for a repeated step shown without an item, the detail per item;
-  every cost display (`formatCost`, `CostText`) ends with ` +?` and a tooltip
-  of the number of unknown calls when `unknown_calls > 0`, as `inspect`'s. An
+  rate recomputed over all their calls, a rate not being summed). The web
+  Usage tab of a step or item (`StepCost`) shows them: Step cost, Cache hit
+  rate, the by-model and by-token-kind tables (an "Unsplit" row only when a
+  recorded cost has some) and, for a repeated step shown without an item, the
+  detail per item; every cost display (`formatCost`, `CostText`) ends with
+  ` +?` and a tooltip of the number of unknown calls when `unknown_calls > 0`,
+  as `inspect`'s. The context curve, Peak context size and
+  compactions (milestone 7c, spec #214, ticket #226) add to `AgentStats`
+  `peak_context` (the largest Context size, `input + cache read + cache
+  write`, among the agent's calls that are not `<synthetic>`; `null` without
+  a sized call), `compactions` (the number of `CompactionSummary` entries
+  of the agent's Timeline, counted before the detail empties the
+  Timelines), `compaction_times` (the dates of the dated ones, the curve's
+  vertical marks) and `context_points` (`[{at, tokens, window}]`: one point
+  per call with a non-zero Context size that is not `<synthetic>`, in file
+  order, `at` its start or else its end, a call with neither date left out;
+  `window` the model's Context window at `at` from the Price history, or
+  `null`), and to `UnitStats` `peak_context`: the largest among the main
+  agents of the unit's sessions (a subagent's context is its own), for a
+  repeated step the largest of its items'; a unit's compactions are not
+  summed, as the unit figures come from `llm_calls` and the Timelines are
+  not stored there (the Usage tab shows the current session's main agent's
+  count). The pure rules are `vibetrace_core::stats::CallsStats`
+  (`of_agent`, `merge`, `cache_hit_rate`, `peak_context` merged by
+  maximum), `stats::context_points`, `stats::compactions`,
+  `stats::compaction_times` and `pricing::call_kind_costs`. The Usage tab
+  of a step or item draws the curve with Recharts (`ContextCurve`): the
+  Context size per call, the Context window as a stepped line, each
+  compaction as a vertical line, a selector for the subagents (the main
+  agent by default), the Peak context size and the compaction count; the
+  "Context window" gauge (ADR 0016) is unchanged. An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are

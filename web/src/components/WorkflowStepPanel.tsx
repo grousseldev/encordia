@@ -27,8 +27,8 @@
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
-import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { UnitStats } from '../bindings/UnitStats'
+import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
@@ -38,6 +38,7 @@ import { ownUnit, runningStepTerminal, type OwnUnit } from '../lib/stepActions'
 import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import type { LoadedStepDiff } from '../lib/useStepDiff'
+import { ContextCurve } from './ContextCurve'
 import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
 import { ResizablePanel } from './ResizablePanel'
@@ -388,6 +389,12 @@ function UsageTab({
         <>
           {stats !== null && <h3 className="mt-4 font-medium">Current session</h3>}
           <SessionUsage source={session.source} sessionId={session.session_id} running={running} />
+          <ContextCurve
+            key={session.session_id}
+            source={session.source}
+            sessionId={session.session_id}
+            peakContext={stats?.peak_context ?? null}
+          />
         </>
       )}
     </>
