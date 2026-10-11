@@ -90,6 +90,14 @@ pub enum WriterRequest {
         update: Box<archive::StepUpdate>,
         reply: Sender<Result<()>>,
     },
+    /// Record that an item of a parallel step waits in the queue for a
+    /// place ([`archive::queue_unit`], at now).
+    QueueUnit {
+        workflow_id: i64,
+        step_id: String,
+        item_id: String,
+        reply: Sender<Result<()>>,
+    },
     /// Record the stop of a Workflow ([`archive::stop_workflow`], at now),
     /// with the Step diff `frozen` of its units that were working.
     StopWorkflow {
@@ -241,6 +249,20 @@ pub fn spawn(
                     let _ = reply.send(archive::update_workflow_step(
                         &mut conn,
                         &update,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::QueueUnit {
+                    workflow_id,
+                    step_id,
+                    item_id,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::queue_unit(
+                        &mut conn,
+                        workflow_id,
+                        &step_id,
+                        &item_id,
                         chrono::Utc::now(),
                     ));
                 }

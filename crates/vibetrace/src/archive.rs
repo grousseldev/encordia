@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom};
+use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom, UnitState};
 use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
@@ -1774,6 +1774,11 @@ pub struct StepUpdate {
     /// What the Step diff of the step learned with this change.
     pub diff: DiffUpdate,
     pub freeze: Vec<ItemsToFreeze>,
+    /// The state the unit this change is about (the item when `item` is
+    /// set, else the step) enters, recorded in its Status history in the
+    /// same transaction ([`record_unit_state`]); `None` for a change that
+    /// only closes the open interval (`done`, `failed`, `pending`).
+    pub state: Option<UnitState>,
 }
 
 /// What an item of a repeated step learned when it moved to `status`, as
@@ -1963,6 +1968,14 @@ pub fn update_workflow_step(
         update_item(&tx, update, item, &now)?;
         revives |= item.taken_over;
     }
+    record_unit_state(
+        &tx,
+        update.workflow_id,
+        &update.step_id,
+        update.item.as_ref().map(|item| item.item_id.as_str()),
+        update.state,
+        &now,
+    )?;
     for frozen in &update.freeze {
         freeze_items(&tx, update.workflow_id, frozen)?;
     }
@@ -2066,6 +2079,76 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
         )?;
     }
     Ok(())
+}
+
+/// Writes the Status history of one unit (a step that does not repeat, or an
+/// item; `item_id` `None` for the step) for a change at `now`, inside the
+/// transaction of that change (ADR 0019): the unit's open interval, if any,
+/// ends at `now` and `state`, if any, starts one. A unit already in `state`
+/// keeps its interval (Reopen terminal and a `/clear` change no state, so
+/// they add no row). Never read by indexing.
+fn record_unit_state(
+    tx: &Transaction,
+    workflow_id: i64,
+    step_id: &str,
+    item_id: Option<&str>,
+    state: Option<UnitState>,
+    now: &str,
+) -> Result<()> {
+    let open: Option<String> = tx
+        .query_row(
+            "SELECT state FROM workflow_unit_states
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3 AND ended_at IS NULL",
+            params![workflow_id, step_id, item_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("reading the open interval of a unit")?;
+    let wanted = state.map(UnitState::as_str);
+    if open.as_deref() == wanted {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE workflow_unit_states SET ended_at = ?4
+         WHERE workflow_id = ?1 AND step_id = ?2 AND item_id IS ?3 AND ended_at IS NULL",
+        params![workflow_id, step_id, item_id, now],
+    )
+    .context("closing the open interval of a unit")?;
+    if let Some(wanted) = wanted {
+        tx.execute(
+            "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![workflow_id, step_id, item_id, wanted, now],
+        )
+        .context("opening an interval of a unit")?;
+    }
+    Ok(())
+}
+
+/// Records that the item `item_id` of the repeated step `step_id` waits in the
+/// queue for a place, from `now` (ADR 0019). A ready item stays `pending`:
+/// this is no status change, so it is a write of its own; the item's
+/// start, a Stop or its failure closes the interval. Written by the writer
+/// thread only; user data, like [`create_workflow`].
+pub fn queue_unit(
+    conn: &mut Connection,
+    workflow_id: i64,
+    step_id: &str,
+    item_id: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let tx = conn
+        .transaction()
+        .context("starting the queue transaction")?;
+    record_unit_state(
+        &tx,
+        workflow_id,
+        step_id,
+        Some(item_id),
+        Some(UnitState::Queue),
+        &now.to_rfc3339(),
+    )?;
+    tx.commit().context("committing the queue interval")
 }
 
 /// Records the items of a repeated step, `pending`, in their block order.
@@ -2311,6 +2394,33 @@ fn stop_in(
         )
         .context("freezing the diff of a unit")?;
     }
+    // The Status history, before the statuses change: every open interval
+    // but a `stopped` one ends (a unit already stopped keeps its own), and
+    // the units about to be stopped open one. A repeated step has no row of
+    // its own: its items do.
+    tx.execute(
+        "UPDATE workflow_unit_states SET ended_at = ?2
+         WHERE workflow_id = ?1 AND ended_at IS NULL AND state <> ?3",
+        params![workflow_id, now, UnitState::Stopped.as_str()],
+    )
+    .context("closing the intervals of the workflow")?;
+    tx.execute(
+        "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
+         SELECT workflow_id, step_id, item_id, ?3, ?2 FROM workflow_items
+         WHERE workflow_id = ?1 AND status IN ('running', 'waiting')",
+        params![workflow_id, now, UnitState::Stopped.as_str()],
+    )
+    .context("opening the stopped intervals of the items")?;
+    tx.execute(
+        "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
+         SELECT workflow_id, step_id, NULL, ?3, ?2 FROM workflow_steps AS step
+         WHERE workflow_id = ?1 AND status IN ('running', 'waiting')
+           AND NOT EXISTS (SELECT 1 FROM workflow_items AS item
+                           WHERE item.workflow_id = step.workflow_id
+                             AND item.step_id = step.step_id)",
+        params![workflow_id, now, UnitState::Stopped.as_str()],
+    )
+    .context("opening the stopped intervals of the steps")?;
     for (status, stopped_from) in [
         (StepStatus::Running, StoppedFrom::Running),
         (StepStatus::Waiting, StoppedFrom::Waiting),
@@ -2386,6 +2496,9 @@ pub struct ResumedUnit {
     pub failure: Option<String>,
     pub live_diff: bool,
     pub new_base: Option<DiffUpdate>,
+    /// The state the unit enters (`None` for `failed`): its `stopped`
+    /// interval ends and this one starts, in the same transaction.
+    pub state: Option<UnitState>,
 }
 
 /// Puts the stopped Workflow `update.workflow_id` back in progress at
@@ -2520,7 +2633,14 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
             now,
         )?;
     }
-    Ok(())
+    record_unit_state(
+        tx,
+        workflow_id,
+        &unit.step_id,
+        unit.item_id.as_deref(),
+        unit.state,
+        now,
+    )
 }
 
 /// Test helper: [`record_launched_session`] at a fixed `launched_at`.
@@ -7082,6 +7202,7 @@ mod tests {
             item: None,
             diff: DiffUpdate::default(),
             freeze: Vec::new(),
+            state: None,
         }
     }
 
@@ -7373,6 +7494,7 @@ mod tests {
             failure: None,
             live_diff: false,
             new_base: None,
+            state: None,
         }
     }
 

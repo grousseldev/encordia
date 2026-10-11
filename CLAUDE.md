@@ -461,10 +461,37 @@ milestones and their status: `docs/roadmap.md`.
   `workflow_unit_states` is created (`workflow_id`, `step_id`, `item_id`
   (null for a step that does not repeat), `state` (`running` | `gate` |
   `user` | `queue` | `stopped`), `started_at`, `ended_at` (null while open);
-  indexed by `workflow_id`; written by the engine in a later ticket). User
-  data: indexing never reads, rebuilds or deletes it, and a migrated Workflow
-  has no row. `ToolCall.ended_at` is filled by both adapters with the
-  Timeline's own pairing (a repeated result gives the last one).
+  indexed by `workflow_id`; written by the engine, see the Status history
+  below). User data: indexing never reads, rebuilds or deletes it, and a
+  migrated Workflow has no row. `ToolCall.ended_at` is filled by both
+  adapters with the Timeline's own pairing (a repeated result gives the
+  last one).
+  The Status history (ADR 0019, spec #214, ticket #223) is what the engine
+  writes into `workflow_unit_states`: for each step that does not repeat and
+  each item (a repeated step has no row of its own), the dated intervals it
+  spent `running`, waiting for its gate (`gate`), waiting for the user
+  (`user`: an interactive step's Terminal, a Takeover, a Resume back to the
+  user), waiting in `Manager::queue` for a place (`queue`) and `stopped`.
+  `vibetrace_core::execution` has the enum `UnitState` and the pure rule
+  `unit_state(status, waiting_for)`: `running`, `waiting` (gate or user) and
+  `stopped` open that state, `pending`, `done` and `failed` only close the
+  open interval. Each interval is written in the same transaction as the
+  status change it records (`StepUpdate::state`, `ResumedUnit::state`,
+  `stop_in`): it ends the unit's open interval at the change's time and
+  starts the next, and a unit already in the state keeps its interval, so
+  Reopen terminal and a `/clear` add no row. `running` starts with a unit's
+  start, a Retry, a Resume that runs it again and a refused gate (the gate
+  interval is directly followed by a `running` one: only a Refuse does
+  that). A Stop, `serve`'s shutdown and the startup stop of Workflows left
+  in progress end every open interval but a `stopped` one and open `stopped`
+  ones for the `running` and `waiting` units, in the same write as the stop
+  (a queued item is only closed). `queue` follows no status change (a queued
+  item stays `pending`): the manager writes it on its own
+  (`WriterRequest::QueueUnit`, `archive::queue_unit`) once an item of a
+  parallel step still waits for a place after the queue was filled, and its
+  start closes it; an item that gets its place at once has no `queue`
+  interval. A Workflow launched before schema v12 has no row and behaves as
+  before; nothing reads the table yet.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

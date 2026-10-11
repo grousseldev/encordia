@@ -512,6 +512,7 @@ impl Workflows {
             stopping: HashSet::new(),
             epochs: 0,
             queue: Vec::new(),
+            queue_recorded: HashSet::new(),
             placing: false,
         };
         thread::spawn(move || manager.run(inbox));
@@ -1049,6 +1050,9 @@ struct Manager {
     /// The items of parallel steps that are ready and wait for a place, in
     /// the order they became ready, all Workflows together.
     queue: Vec<(i64, Unit)>,
+    /// The entries of `queue` whose `queue` interval is in the Status
+    /// history already.
+    queue_recorded: HashSet<(i64, Unit)>,
     /// Whether [`Manager::fill_places`] is running.
     placing: bool,
 }
@@ -1297,6 +1301,8 @@ impl Manager {
         }
         self.announce(workflow_id, active.project_id);
         self.queue.retain(|(queued, _)| *queued != workflow_id);
+        self.queue_recorded
+            .retain(|(queued, _)| *queued != workflow_id);
         Some(Ended {
             processes,
             terminals: active.terminals.into_values().collect(),
@@ -1435,12 +1441,46 @@ impl Manager {
         }
         self.placing = true;
         while !self.queue.is_empty() && self.places_taken() < self.config.max_parallel_items {
-            let (workflow_id, unit) = self.queue.remove(0);
+            let entry = self.queue.remove(0);
+            self.queue_recorded.remove(&entry);
+            let (workflow_id, unit) = entry;
             if self.is_ready_item(workflow_id, &unit) {
                 self.start_unit(workflow_id, unit);
             }
         }
         self.placing = false;
+        self.record_queue();
+    }
+
+    /// Writes the `queue` interval of each item that still waits for a place
+    /// and has none yet (ADR 0019): an item that got its place at once
+    /// never queued, so it has none. Its start, which is a status change,
+    /// closes the interval in its own write.
+    fn record_queue(&mut self) {
+        let unrecorded: Vec<(i64, Unit)> = self
+            .queue
+            .iter()
+            .filter(|entry| !self.queue_recorded.contains(*entry))
+            .cloned()
+            .collect();
+        for entry in unrecorded {
+            let (workflow_id, unit) = &entry;
+            if let Some(item_id) = &unit.item_id {
+                let recorded = ask_writer(&self.writer, |reply| WriterRequest::QueueUnit {
+                    workflow_id: *workflow_id,
+                    step_id: unit.step_id.clone(),
+                    item_id: item_id.clone(),
+                    reply,
+                });
+                if let Err(err) = recorded {
+                    eprintln!(
+                        "warning: cannot record that item {item_id} of step {} of workflow {workflow_id} waits for a place: {err:#}",
+                        unit.step_id
+                    );
+                }
+            }
+            self.queue_recorded.insert(entry);
+        }
     }
 
     /// The places taken by the items of parallel steps, all Workflows
@@ -2808,6 +2848,7 @@ impl Manager {
             failure: None,
             live_diff: false,
             new_base: None,
+            state: None,
         };
         let for_gate = matches!(action, ResumeAction::WaitForGate);
         let started: std::result::Result<(), String> = match action {
@@ -2867,6 +2908,12 @@ impl Manager {
             StepStatus::Waiting => !for_gate,
             _ => false,
         };
+        let waiting = match resumed.status {
+            StepStatus::Waiting if for_gate => Some(WaitingFor::Gate),
+            StepStatus::Waiting => Some(WaitingFor::User),
+            _ => None,
+        };
+        resumed.state = execution::unit_state(resumed.status, waiting);
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.put_status(&unit, resumed.status);
         }
@@ -3273,6 +3320,10 @@ impl Manager {
         if change.taken_over {
             active.taken_over.insert(unit.clone());
         }
+        let waiting = active.step(unit).and_then(|step| {
+            execution::waiting_for(step, status, active.taken_over.contains(unit))
+        });
+        let state = execution::unit_state(status, waiting);
         let retried = active.retrying.remove(unit);
         let diff = active.diff_pending.remove(unit).unwrap_or_default();
         let mut item_update = None;
@@ -3355,6 +3406,7 @@ impl Manager {
             item: item_update,
             diff: if on_item { DiffUpdate::default() } else { diff },
             freeze: frozen,
+            state,
         };
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
             update: Box::new(update),
