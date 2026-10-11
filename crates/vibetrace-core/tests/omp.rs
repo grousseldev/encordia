@@ -748,3 +748,28 @@ fn a_call_with_no_timestamp_at_all_leaves_none_and_a_missing_counter_counts_as_z
     assert_eq!(call.usage.total(), 30);
     assert_eq!(call.recorded_cost, None);
 }
+
+#[test]
+fn a_duration_ends_a_call_after_the_entry_timestamp_when_the_message_has_none() {
+    let lines = format!(
+        "{SESSION_HEADER}{}",
+        "{\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-10-01T09:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"provider\":\"p\",\"duration\":2500.0,\"usage\":{\"input\":1}}}\n",
+    );
+    let session = load_synthetic_session("calls-duration-from-entry", &lines);
+
+    let call = &session.agents[0].calls[0];
+    assert_eq!(call.started_at, at("2026-10-01T09:00:00Z"));
+    assert_eq!(call.ended_at, at("2026-10-01T09:00:02.500Z"));
+}
+
+#[test]
+fn an_absurd_duration_never_stops_the_parse_and_the_call_ends_at_the_entry_timestamp() {
+    let lines = format!(
+        "{SESSION_HEADER}{}",
+        "{\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-10-01T09:00:00Z\",\"message\":{\"role\":\"assistant\",\"model\":\"m\",\"provider\":\"p\",\"duration\":1e300,\"usage\":{\"input\":1}}}\n",
+    );
+    let session = load_synthetic_session("calls-absurd-duration", &lines);
+
+    let call = &session.agents[0].calls[0];
+    assert_eq!(call.ended_at, at("2026-10-01T09:00:00Z"));
+}
