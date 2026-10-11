@@ -3054,6 +3054,23 @@ mod reads {
         read_workflows_where(conn, "project_id = ?1", project_id)
     }
 
+    /// The template text the newest Workflow of project `project_id` froze
+    /// under `template_name` (any directory); `None` when it has none.
+    pub fn newest_frozen_template(
+        conn: &Connection,
+        project_id: i64,
+        template_name: &str,
+    ) -> Result<Option<String>> {
+        conn.query_row(
+            "SELECT template_text FROM workflows
+             WHERE project_id = ?1 AND template_name = ?2 ORDER BY id DESC LIMIT 1",
+            params![project_id, template_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("reading the newest frozen template")
+    }
+
     /// The Workflows matching `condition` (one `?1` parameter), newest
     /// first, with their steps. Read in one transaction: the steps, items
     /// and sessions of a Workflow come from one snapshot, never a mix of
@@ -3365,9 +3382,9 @@ mod reads {
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
-    StoredWorkflowStep, list_projects, list_sessions, list_workflows, open_read_only, project_root,
-    read_project, read_session, read_unit_diff, read_workflow, session_launch, session_project,
-    session_resume_target, session_workflow,
+    StoredWorkflowStep, list_projects, list_sessions, list_workflows, newest_frozen_template,
+    open_read_only, project_root, read_project, read_session, read_unit_diff, read_workflow,
+    session_launch, session_project, session_resume_target, session_workflow,
 };
 
 #[cfg(test)]

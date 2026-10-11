@@ -27,7 +27,7 @@ describe('workflowRun', () => {
 })
 
 describe('runTemplate', () => {
-  const detail = { name: 'feature', description: null, errors: [] }
+  const detail = { name: 'feature', description: null, errors: [], in_repository: true }
 
   it('loads until the detail answers, and gives the steps of a valid template', () => {
     const steps = [templateStep({ id: 'grill', input: 'What feature?' })]
@@ -48,6 +48,14 @@ describe('runTemplate', () => {
       state: 'invalid',
       errors,
     })
+  })
+
+  it('cannot run a template only the Archive still knows, whatever its last frozen steps', () => {
+    const steps = [templateStep({ id: 'plan' })]
+
+    expect(
+      runTemplate({ found: true, detail: { ...detail, steps, in_repository: false } }, false).state,
+    ).toBe('unavailable')
   })
 
   it('keeps the last answer when a later read fails', () => {
