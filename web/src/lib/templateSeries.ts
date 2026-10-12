@@ -8,6 +8,8 @@
 import type { TemplateStepStats } from '../bindings/TemplateStepStats'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { WorkflowStatus } from '../bindings/WorkflowStatus'
+import { formatCacheHitRate, formatDurationMs, formatTokens } from './format'
+import { usd } from './chartPalette'
 
 /** How many Workflows the charts show: the last 20 or 50, or all. */
 export type Range = '20' | '50' | 'all'
@@ -63,6 +65,83 @@ export function stepSeries(rows: TemplateWorkflowRow[], metric: StepMetric): Ste
       return step === undefined ? null : STEP_METRICS[metric](step)
     }),
   }))
+}
+
+/** The metrics of the "Per step" selector, Cost first (the default). */
+export const STEP_METRIC_OPTIONS: [StepMetric, string][] = [
+  ['cost', 'Cost'],
+  ['active', 'Active'],
+  ['waiting', 'Waiting'],
+  ['rework', 'Rework'],
+  ['peak_context', 'Peak context'],
+  ['cache_hit', 'Cache hit'],
+]
+
+export const DEFAULT_STEP_METRIC: StepMetric = 'cost'
+
+/** A figure of a step in its own unit: dollars, a duration, tokens or a
+ * percentage. */
+export function formatStepMetric(metric: StepMetric, value: number): string {
+  if (metric === 'cost' || metric === 'rework') return usd(value)
+  if (metric === 'active' || metric === 'waiting') return formatDurationMs(value)
+  if (metric === 'peak_context') return formatTokens(value)
+  return formatCacheHitRate(value)
+}
+
+/** What happened to a step over the Workflows shown. */
+export interface StepCounters {
+  failures: number
+  retries: number
+  takeovers: number
+  /** `null` when no Workflow shown recorded the count (launched before the
+   * Status history existed). */
+  gateRefusals: number | null
+}
+
+/** One row of the "Per step" view: a step drawn on its own scale. */
+export interface StepRow {
+  id: string
+  /** The figure of the step in each Workflow, as `stepSeries` gives it. */
+  values: (number | null)[]
+  /** The row's scale: its smallest and largest known value, `null` when no
+   * Workflow has a known one. */
+  min: number | null
+  max: number | null
+  /** Where each value falls on the row, from 0 (min) to 1 (max); a flat row
+   * (one known value, or all equal) is drawn at 0.5; `null` for a gap. */
+  positions: (number | null)[]
+  counters: StepCounters
+}
+
+/** The row of every step over `rows`, each on its own scale, with the
+ * counters of the step added up over those Workflows. */
+export function stepRows(rows: TemplateWorkflowRow[], metric: StepMetric): StepRow[] {
+  return stepSeries(rows, metric).map(({ id, values }) => {
+    const known = values.filter((value): value is number => value !== null)
+    const min = known.length === 0 ? null : Math.min(...known)
+    const max = known.length === 0 ? null : Math.max(...known)
+    const positions = values.map((value) => {
+      if (value === null || min === null || max === null) return null
+      return max === min ? 0.5 : (value - min) / (max - min)
+    })
+    return { id, values, min, max, positions, counters: stepCounters(rows, id) }
+  })
+}
+
+/** The counters of step `id` over the Workflows that started it. */
+function stepCounters(rows: TemplateWorkflowRow[], id: string): StepCounters {
+  const counters: StepCounters = { failures: 0, retries: 0, takeovers: 0, gateRefusals: null }
+  for (const row of rows) {
+    const stats = row.steps.find((step) => step.id === id)?.stats
+    if (stats === undefined || stats === null) continue
+    counters.failures += stats.failures
+    counters.retries += stats.retries
+    counters.takeovers += stats.takeovers
+    if (stats.gate_refusals !== null) {
+      counters.gateRefusals = (counters.gateRefusals ?? 0) + stats.gate_refusals
+    }
+  }
+  return counters
 }
 
 /** How the bars of "Cost per workflow" are stacked. */

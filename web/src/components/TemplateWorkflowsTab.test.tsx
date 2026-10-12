@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
-import { templateWorkflowRow } from '../test-data'
+import { templateWorkflowRow, unitStats } from '../test-data'
 import { TemplateWorkflowsTab } from './TemplateWorkflowsTab'
 
 function render(rows: TemplateWorkflowRow[] | null, error: string | null = null) {
@@ -63,5 +63,38 @@ describe('TemplateWorkflowsTab', () => {
       'The waiting of 1 workflow launched before waiting causes were recorded is shown as not recorded.',
     )
     expect(render([templateWorkflowRow()])).not.toContain('shown as not recorded')
+  })
+
+  it('offers the six metrics of the per-step view, Cost pressed', () => {
+    const markup = render([templateWorkflowRow()])
+
+    expect(markup).toContain('Per step')
+    expect(markup).toMatch(/aria-label="Metric"/)
+    expect(markup).toMatch(/aria-pressed="true"[^>]*>Cost</)
+    for (const label of ['Active', 'Waiting', 'Rework', 'Peak context', 'Cache hit']) {
+      expect(markup).toMatch(new RegExp(`aria-pressed="false"[^>]*>${label}<`))
+    }
+  })
+
+  it('shows each step with its counters at the right', () => {
+    const stats = unitStats({ failures: 2, retries: 1, takeovers: 3, gate_refusals: 4 })
+    const markup = render([
+      templateWorkflowRow({ steps: [{ id: 'build', status: 'done', stats, items: null }] }),
+    ])
+
+    expect(markup).toContain('build')
+    expect(markup).toContain('Failures 2')
+    expect(markup).toContain('Retries 1')
+    expect(markup).toContain('Takeovers 3')
+    expect(markup).toContain('Gate refusals 4')
+  })
+
+  it('says a gate-refusal count was not recorded', () => {
+    const stats = unitStats({ gate_refusals: null })
+    const markup = render([
+      templateWorkflowRow({ steps: [{ id: 'build', status: 'done', stats, items: null }] }),
+    ])
+
+    expect(markup).toContain('Gate refusals not recorded')
   })
 })

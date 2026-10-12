@@ -212,7 +212,17 @@ milestones and their status: `docs/roadmap.md`.
   "Waiting time" toggle breaks the Waiting time down by cause (gate, user,
   queue, stopped, other, not recorded, the causes no shown Workflow has left
   out), a Workflow from before 7b showing all of it as "not recorded", with a
-  note under the chart. Its query
+  note under the chart. Under it, "Per step"
+  (milestone 7c, ticket #230, `TemplateStepRows`, the pure `stepRows` of
+  `templateSeries.ts`): one row per step over the Workflows shown, each on its
+  own scale (its min to its max, a flat row, one value or all equal, drawn
+  mid-height; a gap, never a zero, for a Workflow without the step or without
+  a figure), a selector Cost / Active / Waiting / Rework / Peak context /
+  Cache hit (Cost by default; Waiting is `elapsed_ms - active_ms`), and at the
+  right of each row the step's failures, Retries, Takeovers and gate refusals
+  added up over the Workflows shown ("not recorded" when none of them recorded
+  the gate refusals); the range, point styles, template-change marks and
+  click are those of "Cost per workflow". The tab's query
   (`templateWorkflowsQuery`, read only while the tab is on screen) is
   refetched on every `session-change`, on a `workflow-change` of its
   project and on `resync`/reconnect, a read in flight being neither
