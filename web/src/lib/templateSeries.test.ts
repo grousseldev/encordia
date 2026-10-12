@@ -9,10 +9,15 @@ import {
   inRange,
   pointStyle,
   stepSeries,
+  timeChart,
 } from './templateSeries'
 
 /** A started, done step of `usd` dollars. */
-function step(id: string, usd: number, overrides: Partial<TemplateStepStats> = {}): TemplateStepStats {
+function step(
+  id: string,
+  usd: number,
+  overrides: Partial<TemplateStepStats> = {},
+): TemplateStepStats {
   return {
     id,
     status: 'done',
@@ -22,7 +27,11 @@ function step(id: string, usd: number, overrides: Partial<TemplateStepStats> = {
   }
 }
 
-function workflow(id: number, steps: TemplateStepStats[], overrides: Partial<TemplateWorkflowRow> = {}) {
+function workflow(
+  id: number,
+  steps: TemplateStepStats[],
+  overrides: Partial<TemplateWorkflowRow> = {},
+) {
   return templateWorkflowRow({ id, steps, ...overrides })
 }
 
@@ -102,8 +111,12 @@ describe('the series of a step', () => {
 describe('the cost per workflow', () => {
   it('stacks by step, a missing step adding nothing', () => {
     const rows = [
-      workflow(1, [step('plan', 1), step('build', 4)], { cost: { kind: 'recorded', usd: 5, unknown_calls: 0 } }),
-      workflow(2, [step('plan', 2)], { cost: { kind: 'recorded', usd: 2, unknown_calls: 0 } }),
+      workflow(1, [step('plan', 1), step('build', 4)], {
+        cost: { kind: 'recorded', usd: 5, unknown_calls: 0 },
+      }),
+      workflow(2, [step('plan', 2)], {
+        cost: { kind: 'recorded', usd: 2, unknown_calls: 0 },
+      }),
     ]
 
     const chart = costChart(rows, 'step')
@@ -126,7 +139,10 @@ describe('the cost per workflow', () => {
       'claude-opus-5-5',
       'claude-sonnet-5',
     ])
-    expect(byModel.bars[0].values).toEqual({ 'claude-opus-5-5': 0.4, 'claude-sonnet-5': 0.1 })
+    expect(byModel.bars[0].values).toEqual({
+      'claude-opus-5-5': 0.4,
+      'claude-sonnet-5': 0.1,
+    })
     expect(byKind.series.map((series) => series.key)).toEqual([
       'input',
       'output',
@@ -153,6 +169,108 @@ describe('the cost per workflow', () => {
   })
 })
 
+describe('the time per workflow', () => {
+  const MIN = 60_000
+  const waiting = {
+    gate_ms: 0,
+    user_ms: 0,
+    queue_ms: 0,
+    stopped_ms: 0,
+    other_ms: 0,
+    not_recorded_ms: 0,
+  }
+
+  it('shows the Active time and the Waiting time, elapsed minus active, of each Workflow', () => {
+    const rows = [
+      workflow(1, [], { elapsed_ms: 60 * MIN, active_ms: 20 * MIN }),
+      workflow(2, [], { elapsed_ms: 30 * MIN, active_ms: 30 * MIN }),
+    ]
+
+    const chart = timeChart(rows, 'total')
+
+    expect(chart.series.map((series) => series.label)).toEqual(['Active', 'Waiting'])
+    expect(chart.bars.map((bar) => bar.values)).toEqual([
+      { active: 20 * MIN, waiting: 40 * MIN },
+      { active: 30 * MIN, waiting: 0 },
+    ])
+    expect(chart.bars.map((bar) => bar.total)).toEqual([60 * MIN, 30 * MIN])
+  })
+
+  it('breaks the Waiting time down by cause, leaving out the causes no Workflow has', () => {
+    const rows = [
+      workflow(1, [], {
+        elapsed_ms: 60 * MIN,
+        active_ms: 20 * MIN,
+        waiting: { ...waiting, gate_ms: 25 * MIN, user_ms: 15 * MIN },
+      }),
+      workflow(2, [], {
+        elapsed_ms: 40 * MIN,
+        active_ms: 10 * MIN,
+        waiting: { ...waiting, queue_ms: 5 * MIN, other_ms: 25 * MIN },
+      }),
+    ]
+
+    const chart = timeChart(rows, 'cause')
+
+    expect(chart.series.map((series) => series.label)).toEqual([
+      'Active',
+      'Gate',
+      'User',
+      'Queue',
+      'Other',
+    ])
+    expect(chart.bars[0].values).toEqual({
+      active: 20 * MIN,
+      gate: 25 * MIN,
+      user: 15 * MIN,
+      queue: 0,
+      other: 0,
+    })
+    expect(chart.bars[1].values).toEqual({
+      active: 10 * MIN,
+      gate: 0,
+      user: 0,
+      queue: 5 * MIN,
+      other: 25 * MIN,
+    })
+  })
+
+  it('shows the waiting of a Workflow from before 7b as not recorded', () => {
+    const old = workflow(1, [], {
+      elapsed_ms: 60 * MIN,
+      active_ms: 20 * MIN,
+      waiting: { ...waiting, not_recorded_ms: 40 * MIN },
+    })
+
+    const chart = timeChart([old], 'cause')
+
+    expect(chart.series.map((series) => series.label)).toEqual(['Active', 'Not recorded'])
+    expect(chart.bars[0].values).toEqual({
+      active: 20 * MIN,
+      not_recorded: 40 * MIN,
+    })
+  })
+
+  it('carries what the point and the tooltip need', () => {
+    const row = workflow(7, [], {
+      name: 'Night run',
+      status: 'failed',
+      template_changed: true,
+    })
+
+    const [bar] = timeChart([row], 'total').bars
+
+    expect(bar).toMatchObject({
+      id: 7,
+      name: 'Night run',
+      status: 'failed',
+      templateChanged: true,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+    })
+  })
+})
+
 describe('the template-change marks', () => {
   it('are the Workflows the server flagged, the first of the range included', () => {
     const rows = [
@@ -168,7 +286,7 @@ describe('the template-change marks', () => {
 
 describe('the point style by status', () => {
   it('is plain for a done Workflow, red for a failed one and orange for a stopped one', () => {
-    expect(pointStyle('done')).toMatchObject({ hollow: false });
+    expect(pointStyle('done')).toMatchObject({ hollow: false })
     expect(pointStyle('failed')).toEqual({ color: '#dc2626', hollow: false })
     expect(pointStyle('stopped')).toEqual({ color: '#ea580c', hollow: false })
   })

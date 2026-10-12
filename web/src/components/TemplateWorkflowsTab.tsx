@@ -1,13 +1,15 @@
 // The template page's Workflows tab (milestone 7c, spec #214): the template's
-// Workflows in launch order, charted as "Cost per workflow", bars stacked by
-// step, model or token kind on one common scale. Each Workflow's total is a
-// point styled by its status (done plain, failed red, stopped orange, the one
-// in progress hollow), a dotted line flags a Workflow whose frozen template
-// differs from the previous one's, and a click on a bar or a point opens the
-// Workflow. The read belongs to the page around it (`TemplatePage`); `null`
-// is a first read not answered yet. The figures are `lib/templateSeries`'s.
+// Workflows in launch order, charted as "Cost per workflow" (bars stacked by
+// step, model or token kind) and "Time per workflow" (the Active time and the
+// Waiting time, the latter breakable down by cause), each on one common
+// scale, over one shared range. Each Workflow's total is a point styled by its
+// status (done plain, failed red, stopped orange, the one in progress
+// hollow), a dotted line flags a Workflow whose frozen template differs from
+// the previous one's, and a click on a bar or a point opens the Workflow. The
+// read belongs to the page around it (`TemplatePage`); `null` is a first read
+// not answered yet. The figures are `lib/templateSeries`'s.
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Bar,
   CartesianGrid,
@@ -22,7 +24,7 @@ import {
 } from 'recharts'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import { PALETTE, usd } from '../lib/chartPalette'
-import { formatTimestamp, plural } from '../lib/format'
+import { formatDurationMs, formatTimestamp, plural } from '../lib/format'
 import {
   changeMarks,
   COST_STACKINGS,
@@ -31,9 +33,13 @@ import {
   inRange,
   pointStyle,
   RANGES,
-  type CostBar,
+  TIME_BREAKDOWNS,
+  timeChart,
+  type CostSeries,
   type CostStacking,
   type Range,
+  type TimeBreakdown,
+  type WorkflowBar,
 } from '../lib/templateSeries'
 import { Choice } from './Choice'
 
@@ -48,15 +54,10 @@ export interface TemplateWorkflowsTabProps {
 
 const CHART_HEIGHT = 300
 
-/** A Workflow of the chart: its bar's values by series, next to what the
- * point and the tooltip need. */
-interface Datum extends CostBar {
-  label: string
-}
-
 export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsTabProps) {
   const [range, setRange] = useState<Range>(DEFAULT_RANGE)
   const [stacking, setStacking] = useState<CostStacking>('step')
+  const [breakdown, setBreakdown] = useState<TimeBreakdown>('total')
   if (error !== null) return <p className="mt-4 text-sm text-red-600">{error}</p>
   if (rows === null) return <p className="mt-4 text-sm text-neutral-500">Reading workflows…</p>
   if (rows.length === 0) {
@@ -68,19 +69,113 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
   }
 
   const shown = inRange(rows, range)
-  const chart = costChart(shown, stacking)
-  const data: Datum[] = chart.bars.map((bar) => ({ ...bar, ...bar.values, label: `#${bar.id}` }))
   const marks = new Set(changeMarks(shown))
-  const unknownCalls = chart.bars.reduce((sum, bar) => sum + bar.unknownCalls, 0)
+  const cost = costChart(shown, stacking)
+  const time = timeChart(shown, breakdown)
+  const unknownCalls = cost.bars.reduce((sum, bar) => sum + bar.unknownCalls, 0)
+  const notRecorded = shown.filter((row) => row.waiting.not_recorded_ms > 0).length
 
   return (
     <section className="mt-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 className="text-lg font-semibold">Cost per workflow</h2>
-        <div className="flex gap-4 text-sm">
-          <Choice label="Range" options={RANGES} value={range} onChange={setRange} />
-          <Choice label="Stack by" options={COST_STACKINGS} value={stacking} onChange={setStacking} />
-        </div>
+      <div className="flex justify-end text-sm">
+        <Choice label="Range" options={RANGES} value={range} onChange={setRange} />
+      </div>
+      <WorkflowChart
+        title="Cost per workflow"
+        controls={
+          <Choice
+            label="Stack by"
+            options={COST_STACKINGS}
+            value={stacking}
+            onChange={setStacking}
+          />
+        }
+        series={cost.series}
+        bars={cost.bars}
+        stackId="cost"
+        format={usd}
+        totalLabel="Total"
+        unknownTotal="Total unknown"
+        marks={marks}
+        onOpen={onOpen}
+      />
+      <p className="mt-2 text-xs text-neutral-500">
+        Point: filled when done, red when failed, orange when stopped, hollow while in progress. A
+        dotted line marks a Workflow whose template differs from the previous one's. Click a bar or
+        a point to open the Workflow.
+      </p>
+      {unknownCalls > 0 && (
+        <p className="mt-2 text-sm text-neutral-500">
+          {`${plural(unknownCalls, 'LLM call')} of a model the price table does not know ${unknownCalls === 1 ? 'is' : 'are'} missing from these figures.`}
+        </p>
+      )}
+      <WorkflowChart
+        title="Time per workflow"
+        controls={
+          <Choice
+            label="Waiting time"
+            options={TIME_BREAKDOWNS}
+            value={breakdown}
+            onChange={setBreakdown}
+          />
+        }
+        series={time.series}
+        bars={time.bars}
+        stackId="time"
+        format={formatDurationMs}
+        totalLabel="Elapsed"
+        unknownTotal="Elapsed unknown"
+        marks={marks}
+        onOpen={onOpen}
+      />
+      {notRecorded > 0 && (
+        <p className="mt-2 text-sm text-neutral-500">
+          {`The waiting of ${plural(notRecorded, 'workflow')} launched before waiting causes were recorded is shown as not recorded.`}
+        </p>
+      )}
+    </section>
+  )
+}
+
+/** A Workflow of a chart: its bar next to the label of the x-axis. */
+type Datum = WorkflowBar & {
+  values: Record<string, number | null>
+  total: number | null
+  label: string
+}
+
+/** One chart of the tab: a stacked bar per Workflow, the Workflow's total as
+ * a point styled by its status, the template-change marks. */
+function WorkflowChart({
+  title,
+  controls,
+  series,
+  bars,
+  stackId,
+  format,
+  totalLabel,
+  unknownTotal,
+  marks,
+  onOpen,
+}: {
+  title: string
+  controls: ReactNode
+  series: CostSeries[]
+  bars: (WorkflowBar & { values: Record<string, number | null>; total: number | null })[]
+  stackId: string
+  /** The text of a figure on the axis and in the tooltip. */
+  format: (value: number) => string
+  totalLabel: string
+  unknownTotal: string
+  marks: Set<number>
+  onOpen: (workflowId: number) => void
+}) {
+  const data: Datum[] = bars.map((bar) => ({ ...bar, ...bar.values, label: `#${bar.id}` }))
+  return (
+    <>
+      <div className="mt-6 flex flex-wrap items-baseline justify-between gap-4 first:mt-0">
+        <h2 className="text-lg font-semibold">{title}</h2>
+        <div className="flex gap-4 text-sm">{controls}</div>
       </div>
       <div className="mt-3" style={{ height: CHART_HEIGHT }}>
         <ResponsiveContainer
@@ -91,19 +186,27 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
           <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
             <XAxis dataKey="label" fontSize={11} />
-            <YAxis width={56} tickFormatter={usd} fontSize={11} />
-            <Tooltip content={<WorkflowTooltip />} />
+            <YAxis width={56} tickFormatter={format} fontSize={11} />
+            <Tooltip
+              content={
+                <WorkflowTooltip
+                  format={format}
+                  totalLabel={totalLabel}
+                  unknownTotal={unknownTotal}
+                />
+              }
+            />
             <Legend />
-            {chart.series.map((series, index) => (
+            {series.map((entry, index) => (
               <Bar
-                key={series.key}
-                dataKey={series.key}
-                name={series.label}
-                stackId="cost"
+                key={entry.key}
+                dataKey={entry.key}
+                name={entry.label}
+                stackId={stackId}
                 fill={PALETTE[index % PALETTE.length]}
                 cursor="pointer"
-                onClick={(entry: { payload?: Datum }) => {
-                  if (entry.payload !== undefined) onOpen(entry.payload.id)
+                onClick={(item: { payload?: Datum }) => {
+                  if (item.payload !== undefined) onOpen(item.payload.id)
                 }}
                 isAnimationActive={false}
               />
@@ -151,17 +254,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
           </ComposedChart>
         </ResponsiveContainer>
       </div>
-      <p className="mt-2 text-xs text-neutral-500">
-        Point: filled when done, red when failed, orange when stopped, hollow while in progress. A
-        dotted line marks a Workflow whose template differs from the previous one's. Click a bar or
-        a point to open the Workflow.
-      </p>
-      {unknownCalls > 0 && (
-        <p className="mt-2 text-sm text-neutral-500">
-          {`${plural(unknownCalls, 'LLM call')} of a model the price table does not know ${unknownCalls === 1 ? 'is' : 'are'} missing from these figures.`}
-        </p>
-      )}
-    </section>
+    </>
   )
 }
 
@@ -170,9 +263,15 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
 function WorkflowTooltip({
   active,
   payload,
+  format,
+  totalLabel,
+  unknownTotal,
 }: {
   active?: boolean
   payload?: { payload: Datum; name?: string; value?: number | string | null; color?: string }[]
+  format: (value: number) => string
+  totalLabel: string
+  unknownTotal: string
 }) {
   const datum = payload?.[0]?.payload
   if (!active || datum === undefined) return null
@@ -189,11 +288,11 @@ function WorkflowTooltip({
         ?.filter((entry) => entry.name !== 'Workflow' && typeof entry.value === 'number')
         .map((entry) => (
           <p key={entry.name} style={{ color: entry.color }}>
-            {`${entry.name}: ${usd(Number(entry.value))}`}
+            {`${entry.name}: ${format(Number(entry.value))}`}
           </p>
         ))}
       <p className="mt-1 font-medium">
-        {datum.total === null ? 'Total unknown' : `Total ${usd(datum.total)}`}
+        {datum.total === null ? unknownTotal : `${totalLabel} ${format(datum.total)}`}
       </p>
     </div>
   )

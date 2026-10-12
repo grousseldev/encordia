@@ -205,7 +205,14 @@ milestones and their status: `docs/roadmap.md`.
   default, the series of each step by metric with a gap, never a zero, where
   a Workflow has no such step, the template-change marks and the point style
   by status: done plain, failed red, stopped orange, in progress hollow); a
-  click on a bar or a point opens the Workflow. Its query
+  click on a bar or a point opens the Workflow. "Time per workflow" (ticket
+  #229, `timeChart`, same range, marks, point styles and click, read from the
+  same rows) stacks each Workflow's Active time and Waiting time (`elapsed_ms
+  - active_ms`) on one common scale, the point being its Elapsed time; its
+  "Waiting time" toggle breaks the Waiting time down by cause (gate, user,
+  queue, stopped, other, not recorded, the causes no shown Workflow has left
+  out), a Workflow from before 7b showing all of it as "not recorded", with a
+  note under the chart. Its query
   (`templateWorkflowsQuery`, read only while the tab is on screen) is
   refetched on every `session-change`, on a `workflow-change` of its
   project and on `resync`/reconnect, a read in flight being neither

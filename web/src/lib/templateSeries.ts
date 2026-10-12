@@ -80,13 +80,17 @@ export interface CostSeries {
   label: string
 }
 
-export interface CostBar {
+/** What a chart's bar says of its Workflow, whatever the figure drawn. */
+export interface WorkflowBar {
   id: number
   name: string
   status: WorkflowStatus
   startedAt: string
   endedAt: string | null
   templateChanged: boolean
+}
+
+export interface CostBar extends WorkflowBar {
   /** USD of each series; `null` is a step the Workflow has not got or that
    * has no known cost, a gap. */
   values: Record<string, number | null>
@@ -130,7 +134,9 @@ function contributions(
       series.map(({ key }) => [key, row.cost_by_kind[key as keyof typeof row.cost_by_kind]]),
     )
   }
-  const values: Record<string, number | null> = Object.fromEntries(series.map(({ key }) => [key, 0]))
+  const values: Record<string, number | null> = Object.fromEntries(
+    series.map(({ key }) => [key, 0]),
+  )
   for (const entry of row.by_model) {
     const model = entry.model ?? UNKNOWN_MODEL
     values[model] = (values[model] ?? 0) + (entry.cost.usd ?? 0)
@@ -175,6 +181,76 @@ export function costChart(rows: TemplateWorkflowRow[], stacking: CostStacking): 
   }
 }
 
+/** How the bars of "Time per workflow" split the Waiting time: in one piece
+ * or by cause. */
+export type TimeBreakdown = 'total' | 'cause'
+
+export const TIME_BREAKDOWNS: [TimeBreakdown, string][] = [
+  ['total', 'Total'],
+  ['cause', 'By cause'],
+]
+
+export interface TimeBar extends WorkflowBar {
+  /** Milliseconds of each series, never a gap: the time of a Workflow is
+   * always known (its causes can be "not recorded"). */
+  values: Record<string, number>
+  /** The Workflow's Elapsed time. */
+  total: number
+}
+
+export interface TimeChart {
+  series: CostSeries[]
+  bars: TimeBar[]
+}
+
+const WAITING_CAUSES: {
+  key: keyof TemplateWorkflowRow['waiting']
+  series: string
+  label: string
+}[] = [
+  { key: 'gate_ms', series: 'gate', label: 'Gate' },
+  { key: 'user_ms', series: 'user', label: 'User' },
+  { key: 'queue_ms', series: 'queue', label: 'Queue' },
+  { key: 'stopped_ms', series: 'stopped', label: 'Stopped' },
+  { key: 'other_ms', series: 'other', label: 'Other' },
+  { key: 'not_recorded_ms', series: 'not_recorded', label: 'Not recorded' },
+]
+
+/** The bars of "Time per workflow", one per Workflow of `rows` on one common
+ * scale: its Active time and its Waiting time (Elapsed minus Active), the
+ * Waiting time split by cause on request, a cause no Workflow of `rows` has
+ * left out. */
+export function timeChart(rows: TemplateWorkflowRow[], breakdown: TimeBreakdown): TimeChart {
+  const causes =
+    breakdown === 'cause'
+      ? WAITING_CAUSES.filter(({ key }) => rows.some((row) => row.waiting[key] > 0))
+      : []
+  const series: CostSeries[] = [
+    { key: 'active', label: 'Active' },
+    ...(breakdown === 'cause'
+      ? causes.map(({ series: key, label }) => ({ key, label }))
+      : [{ key: 'waiting', label: 'Waiting' }]),
+  ]
+  return {
+    series,
+    bars: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+      templateChanged: row.template_changed,
+      values: {
+        active: row.active_ms,
+        ...(breakdown === 'cause'
+          ? Object.fromEntries(causes.map(({ key, series: name }) => [name, row.waiting[key]]))
+          : { waiting: row.elapsed_ms - row.active_ms }),
+      },
+      total: row.elapsed_ms,
+    })),
+  }
+}
+
 /** The ids of the Workflows whose frozen template differs from the previous
  * Workflow's of the series: the server compares them with the whole series,
  * so the first Workflow of a range can carry a mark. */
@@ -193,5 +269,8 @@ export interface PointStyle {
 export function pointStyle(status: WorkflowStatus): PointStyle {
   if (status === 'failed') return { color: '#dc2626', hollow: false }
   if (status === 'stopped') return { color: '#ea580c', hollow: false }
-  return { color: '#171717', hollow: status === 'running' || status === 'waiting' }
+  return {
+    color: '#171717',
+    hollow: status === 'running' || status === 'waiting',
+  }
 }
