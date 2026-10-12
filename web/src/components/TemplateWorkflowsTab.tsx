@@ -33,6 +33,7 @@ import {
   plural,
   unknownCallsText,
 } from '../lib/format'
+import type { CostSeries } from '../lib/costSeries'
 import {
   changeMarks,
   COST_STACKINGS,
@@ -43,7 +44,6 @@ import {
   RANGES,
   TIME_BREAKDOWNS,
   timeChart,
-  type CostSeries,
   type CostStacking,
   type Range,
   type TimeBreakdown,

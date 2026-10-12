@@ -6,10 +6,13 @@
 // here.
 
 import type { Cost } from '../bindings/Cost'
+import type { KindCosts } from '../bindings/KindCosts'
 import type { TemplateStepStats } from '../bindings/TemplateStepStats'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { WorkflowStatus } from '../bindings/WorkflowStatus'
+import { KIND_SERIES, modelSeries, UNKNOWN_MODEL, type CostSeries } from './costSeries'
 import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from './format'
+import { WAITING_CAUSES } from './waiting'
 
 /** How many Workflows the charts show: the last 20 or 50, or all. */
 export type Range = '20' | '50' | 'all'
@@ -190,12 +193,6 @@ export const COST_STACKINGS: [CostStacking, string][] = [
   ['kind', 'Token kind'],
 ]
 
-export interface CostSeries {
-  /** The key of the series' value in each bar's `values`. */
-  key: string
-  label: string
-}
-
 /** What a chart's bar says of its Workflow, whatever the figure drawn. */
 export interface WorkflowBar {
   id: number
@@ -223,16 +220,6 @@ export interface CostChart {
   bars: CostBar[]
 }
 
-const UNKNOWN_MODEL = 'Unknown model'
-
-const KIND_SERIES: CostSeries[] = [
-  { key: 'input', label: 'Input' },
-  { key: 'output', label: 'Output' },
-  { key: 'cache_read', label: 'Cache read' },
-  { key: 'cache_write', label: 'Cache write' },
-  { key: 'unsplit', label: 'Unsplit' },
-]
-
 /** What a Workflow adds to each series of the stacking. */
 function contributions(
   row: TemplateWorkflowRow,
@@ -248,9 +235,7 @@ function contributions(
     )
   }
   if (stacking === 'kind') {
-    return Object.fromEntries(
-      series.map(({ key }) => [key, row.cost_by_kind[key as keyof typeof row.cost_by_kind]]),
-    )
+    return Object.fromEntries(series.map(({ key }) => [key, row.cost_by_kind[key as keyof KindCosts]]))
   }
   const values: Record<string, number | null> = Object.fromEntries(
     series.map(({ key }) => [key, 0]),
@@ -267,16 +252,7 @@ function contributions(
 function seriesOf(rows: TemplateWorkflowRow[], stacking: CostStacking): CostSeries[] {
   if (stacking === 'kind') return KIND_SERIES
   if (stacking === 'step') return stepSeries(rows, 'cost').map(({ id }) => ({ key: id, label: id }))
-  const totals = new Map<string, number>()
-  for (const row of rows) {
-    for (const entry of row.by_model) {
-      const model = entry.model ?? UNKNOWN_MODEL
-      totals.set(model, (totals.get(model) ?? 0) + (entry.cost.usd ?? 0))
-    }
-  }
-  return [...totals.entries()]
-    .sort(([modelA, totalA], [modelB, totalB]) => totalB - totalA || modelA.localeCompare(modelB))
-    .map(([model]) => ({ key: model, label: model }))
+  return modelSeries(rows.flatMap((row) => row.by_model))
 }
 
 /** The bars of "Cost per workflow", one per Workflow of `rows` on one
@@ -321,18 +297,13 @@ export interface TimeChart {
   bars: TimeBar[]
 }
 
-const WAITING_CAUSES: {
-  key: keyof TemplateWorkflowRow['waiting']
-  series: string
-  label: string
-}[] = [
-  { key: 'gate_ms', series: 'gate', label: 'Gate' },
-  { key: 'user_ms', series: 'user', label: 'User' },
-  { key: 'queue_ms', series: 'queue', label: 'Queue' },
-  { key: 'stopped_ms', series: 'stopped', label: 'Stopped' },
-  { key: 'other_ms', series: 'other', label: 'Other' },
-  { key: 'not_recorded_ms', series: 'not_recorded', label: 'Not recorded' },
-]
+/** A cause of Waiting time as a series of "Time per workflow": the
+ * [`WaitingTime`] field and its label, the series keyed by the cause's name. */
+const CAUSE_SERIES = WAITING_CAUSES.map(([field, label]) => ({
+  field,
+  key: field.replace(/_ms$/, ''),
+  label,
+}))
 
 /** The bars of "Time per workflow", one per Workflow of `rows` on one common
  * scale: its Active time and its Waiting time (Elapsed minus Active), the
@@ -341,12 +312,12 @@ const WAITING_CAUSES: {
 export function timeChart(rows: TemplateWorkflowRow[], breakdown: TimeBreakdown): TimeChart {
   const causes =
     breakdown === 'cause'
-      ? WAITING_CAUSES.filter(({ key }) => rows.some((row) => row.waiting[key] > 0))
+      ? CAUSE_SERIES.filter(({ field }) => rows.some((row) => row.waiting[field] > 0))
       : []
   const series: CostSeries[] = [
     { key: 'active', label: 'Active' },
     ...(breakdown === 'cause'
-      ? causes.map(({ series: key, label }) => ({ key, label }))
+      ? causes.map(({ key, label }) => ({ key, label }))
       : [{ key: 'waiting', label: 'Waiting' }]),
   ]
   return {
@@ -361,7 +332,7 @@ export function timeChart(rows: TemplateWorkflowRow[], breakdown: TimeBreakdown)
       values: {
         active: row.active_ms,
         ...(breakdown === 'cause'
-          ? Object.fromEntries(causes.map(({ key, series: name }) => [name, row.waiting[key]]))
+          ? Object.fromEntries(causes.map(({ field, key }) => [key, row.waiting[field]]))
           : { waiting: row.elapsed_ms - row.active_ms }),
       },
       total: row.elapsed_ms,

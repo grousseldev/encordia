@@ -8,7 +8,9 @@
 import type { Cost } from '../bindings/Cost'
 import type { CostPoint } from '../bindings/CostPoint'
 import type { TimePoint } from '../bindings/TimePoint'
+import { KIND_SERIES, modelSeries, UNKNOWN_MODEL, type CostSeries } from './costSeries'
 import { addCosts, NO_COST } from './format'
+import { waitingMs } from './waiting'
 
 export type Period = 'day' | 'week' | 'month'
 
@@ -27,12 +29,6 @@ export const STACKINGS: [Stacking, string][] = [
   ['model', 'Model'],
   ['kind', 'Token kind'],
 ]
-
-export interface CostSeries {
-  /** The key of the series' value in each period's `values`. */
-  key: string
-  label: string
-}
 
 export interface CostPeriod {
   /** The period's first local day: `YYYY-MM-DD` (a week's Monday) or, for a
@@ -54,15 +50,6 @@ export interface CostChart {
 
 const IN_WORKFLOW = 'in_workflow'
 const OUTSIDE_WORKFLOW = 'outside_workflow'
-const UNKNOWN_MODEL = 'Unknown model'
-
-const KIND_SERIES: CostSeries[] = [
-  { key: 'input', label: 'Input' },
-  { key: 'output', label: 'Output' },
-  { key: 'cache_read', label: 'Cache read' },
-  { key: 'cache_write', label: 'Cache write' },
-  { key: 'unsplit', label: 'Unsplit' },
-]
 
 const DAY_FORMAT: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'numeric', day: 'numeric' }
 
@@ -110,6 +97,17 @@ function nextKey(key: string, period: Period): string {
   return period === 'month' ? next.slice(0, 7) : next
 }
 
+/** Every period from the first key of `byKey` to its last, in order: those
+ * `byKey` holds, `empty` ones between. */
+function fillPeriods<P>(byKey: Map<string, P>, period: Period, empty: (key: string) => P): P[] {
+  const keys = [...byKey.keys()].sort()
+  const periods: P[] = []
+  for (let key = keys[0]; key <= keys[keys.length - 1]; key = nextKey(key, period)) {
+    periods.push(byKey.get(key) ?? empty(key))
+  }
+  return periods
+}
+
 /** The series of a stacking, in stack order: fixed for the workflow and
  * token kind stackings, the dearest model first for the model one. */
 function seriesOf(points: CostPoint[], stacking: Stacking): CostSeries[] {
@@ -120,14 +118,7 @@ function seriesOf(points: CostPoint[], stacking: Stacking): CostSeries[] {
     ]
   }
   if (stacking === 'kind') return KIND_SERIES
-  const totals = new Map<string, number>()
-  for (const point of points) {
-    const model = point.model ?? UNKNOWN_MODEL
-    totals.set(model, (totals.get(model) ?? 0) + (point.cost.usd ?? 0))
-  }
-  return [...totals.entries()]
-    .sort(([modelA, totalA], [modelB, totalB]) => totalB - totalA || modelA.localeCompare(modelB))
-    .map(([model]) => ({ key: model, label: model }))
+  return modelSeries(points)
 }
 
 /** What a point adds to each series of the stacking. */
@@ -136,7 +127,7 @@ function contributions(point: CostPoint, stacking: Stacking): [string, number][]
     return [[point.in_workflow ? IN_WORKFLOW : OUTSIDE_WORKFLOW, point.cost.usd ?? 0]]
   }
   if (stacking === 'kind') {
-    return KIND_SERIES.map(({ key }) => [key, point.cost_by_kind[key as keyof typeof point.cost_by_kind]])
+    return KIND_SERIES.map(({ key }) => [key, point.cost_by_kind[key]])
   }
   return [[point.model ?? UNKNOWN_MODEL, point.cost.usd ?? 0]]
 }
@@ -170,12 +161,7 @@ export function groupCostPoints(
     byKey.set(key, entry)
   }
 
-  const keys = [...byKey.keys()].sort()
-  const periods: CostPeriod[] = []
-  for (let key = keys[0]; key <= keys[keys.length - 1]; key = nextKey(key, period)) {
-    periods.push(byKey.get(key) ?? emptyPeriod(key))
-  }
-  return { series, periods }
+  return { series, periods: fillPeriods(byKey, period, emptyPeriod) }
 }
 
 /** The Active and Waiting time of the project's Workflows in one period. */
@@ -198,16 +184,9 @@ export function groupTimePoints(points: TimePoint[], period: Period, timeZone?: 
   for (const point of points) {
     const key = keyOf(formatter, point.at, period)
     const entry = byKey.get(key) ?? { key, activeMs: 0, waitingMs: 0 }
-    const { gate_ms, user_ms, queue_ms, stopped_ms, other_ms, not_recorded_ms } = point.waiting
     entry.activeMs += point.active_ms
-    entry.waitingMs += gate_ms + user_ms + queue_ms + stopped_ms + other_ms + not_recorded_ms
+    entry.waitingMs += waitingMs(point.waiting)
     byKey.set(key, entry)
   }
-
-  const keys = [...byKey.keys()].sort()
-  const periods: TimePeriod[] = []
-  for (let key = keys[0]; key <= keys[keys.length - 1]; key = nextKey(key, period)) {
-    periods.push(byKey.get(key) ?? { key, activeMs: 0, waitingMs: 0 })
-  }
-  return periods
+  return fillPeriods(byKey, period, (key) => ({ key, activeMs: 0, waitingMs: 0 }))
 }

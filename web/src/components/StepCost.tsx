@@ -9,9 +9,9 @@
 // 7b read "not recorded"). All figures come from `UnitStats`, which the API
 // computes; nothing is priced or measured here.
 
-import type { KindCosts } from '../bindings/KindCosts'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { UnitStats } from '../bindings/UnitStats'
+import { KIND_SERIES } from '../lib/costSeries'
 import { formatCacheHitRate, formatCostPart, formatDurationMs, formatTokens } from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
@@ -32,13 +32,8 @@ export interface StepCostProps {
   items?: StepCostItem[]
 }
 
-const KINDS: [keyof KindCosts, string][] = [
-  ['input', 'Input cost'],
-  ['output', 'Output cost'],
-  ['cache_read', 'Cache read cost'],
-  ['cache_write', 'Cache write cost'],
-  ['unsplit', 'Unsplit cost'],
-]
+/** The token kinds of the Step cost, labelled as fields. */
+const KINDS = KIND_SERIES.map(({ key, label }) => [key, `${label} cost`] as const)
 
 export function StepCost({ stats, items = [] }: StepCostProps) {
   const started = items.filter((item) => item.stats !== null)
