@@ -19,6 +19,36 @@ export function formatCost(cost: Cost | undefined): string {
   return `${prefix}${toFixedHalfEven(cost.usd, 4)}${mark}`
 }
 
+/** A part of `whole` (a step's, a model's, a token kind's share of it) in
+ * `whole`'s kind, with no mark: the mark belongs to the whole. */
+export function formatCostPart(whole: Cost, usd: number): string {
+  return formatCost({ kind: whole.kind, usd, unknown_calls: 0 })
+}
+
+/** A bare amount, `$` and 4 decimals: the ticks of a chart's axis, which no
+ * kind applies to. Every cost of a Workflow, step or period is a
+ * [`formatCost`]. */
+export function formatUsd(usd: number): string {
+  return `$${toFixedHalfEven(usd, 4)}`
+}
+
+/** The sum of two costs, by the core's rule (`CostSum`): unknown when no
+ * part is known, else estimated when any part is, else recorded; the
+ * unknown calls add up. */
+export function addCosts(a: Cost, b: Cost): Cost {
+  if (a.kind === 'unknown' && b.kind === 'unknown') {
+    return { kind: 'unknown', usd: null, unknown_calls: a.unknown_calls + b.unknown_calls }
+  }
+  return {
+    kind: a.kind === 'estimated' || b.kind === 'estimated' ? 'estimated' : 'recorded',
+    usd: (a.usd ?? 0) + (b.usd ?? 0),
+    unknown_calls: a.unknown_calls + b.unknown_calls,
+  }
+}
+
+/** A cost of nothing: what [`addCosts`] starts from. */
+export const NO_COST: Cost = { kind: 'unknown', usd: null, unknown_calls: 0 }
+
 /** The tooltip of the `+?` mark: how many calls are missing from the cost.
  * `undefined` when the cost shows no mark. */
 export function unknownCallsTitle(cost: Cost | undefined): string | undefined {

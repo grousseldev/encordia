@@ -9,11 +9,10 @@
 // 7b read "not recorded"). All figures come from `UnitStats`, which the API
 // computes; nothing is priced or measured here.
 
-import type { Cost } from '../bindings/Cost'
 import type { KindCosts } from '../bindings/KindCosts'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { UnitStats } from '../bindings/UnitStats'
-import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from '../lib/format'
+import { formatCacheHitRate, formatCostPart, formatDurationMs, formatTokens } from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
 import { UsageField } from './SessionUsagePanel'
@@ -112,7 +111,11 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
       <dl className="mt-1">
         {KINDS.filter(([kind]) => kind !== 'unsplit' || stats.cost_by_kind.unsplit > 0).map(
           ([kind, label]) => (
-            <UsageField key={kind} label={label} value={kindCost(stats.cost, stats.cost_by_kind[kind])} />
+            <UsageField
+              key={kind}
+              label={label}
+              value={formatCostPart(stats.cost, stats.cost_by_kind[kind])}
+            />
           ),
         )}
       </dl>
@@ -146,10 +149,4 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
       )}
     </section>
   )
-}
-
-/** One kind's USD amount, shown like the total it belongs to: `~` for an
- * estimated total, `$?` for one with no known part. */
-function kindCost(total: Cost, usd: number): string {
-  return formatCost({ kind: total.kind, usd, unknown_calls: 0 })
 }

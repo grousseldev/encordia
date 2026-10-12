@@ -5,11 +5,11 @@
 // Workflow's point by status. Pure: the charts only draw what is computed
 // here.
 
+import type { Cost } from '../bindings/Cost'
 import type { TemplateStepStats } from '../bindings/TemplateStepStats'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { WorkflowStatus } from '../bindings/WorkflowStatus'
-import { formatCacheHitRate, formatDurationMs, formatTokens } from './format'
-import { usd } from './chartPalette'
+import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from './format'
 
 /** How many Workflows the charts show: the last 20 or 50, or all. */
 export type Range = '20' | '50' | 'all'
@@ -39,6 +39,13 @@ const STEP_METRICS: Record<StepMetric, (step: TemplateStepStats) => number | nul
   rework: (step) => step.stats?.rework_cost?.usd ?? null,
   peak_context: (step) => step.stats?.peak_context ?? null,
   cache_hit: (step) => step.stats?.cache_hit_rate ?? null,
+}
+
+/** The cost behind a cost figure of a step, its kind and its unknown calls
+ * with it: what a cost is written from ([`formatCost`]). */
+const STEP_COSTS: Partial<Record<StepMetric, (step: TemplateStepStats) => Cost | null>> = {
+  cost: (step) => step.stats?.cost ?? null,
+  rework: (step) => step.stats?.rework_cost ?? null,
 }
 
 export interface StepSeries {
@@ -79,13 +86,32 @@ export const STEP_METRIC_OPTIONS: [StepMetric, string][] = [
 
 export const DEFAULT_STEP_METRIC: StepMetric = 'cost'
 
-/** A figure of a step in its own unit: dollars, a duration, tokens or a
- * percentage. */
-export function formatStepMetric(metric: StepMetric, value: number): string {
-  if (metric === 'cost' || metric === 'rework') return usd(value)
+/** A figure of a step that is not a cost, in its own unit: a duration,
+ * tokens or a percentage. */
+function formatStepNumber(metric: StepMetric, value: number): string {
   if (metric === 'active' || metric === 'waiting') return formatDurationMs(value)
   if (metric === 'peak_context') return formatTokens(value)
   return formatCacheHitRate(value)
+}
+
+/** The figure of `row` in the Workflow at `index`: a cost in its kind with
+ * its `+?` mark ([`formatCost`]), a duration, tokens or a percentage; a
+ * dash for a gap. */
+export function stepFigureText(metric: StepMetric, row: StepRow, index: number): string {
+  const value = row.values[index] ?? null
+  if (value === null) return '—'
+  const cost = row.costs[index] ?? null
+  return cost === null ? formatStepNumber(metric, value) : formatCost(cost)
+}
+
+/** `min – max` of a row, each written as [`stepFigureText`] writes the
+ * Workflow's figure it comes from; one figure for a flat row, a dash for a
+ * row with no figure. */
+export function stepScaleText(metric: StepMetric, row: StepRow): string {
+  if (row.min === null || row.max === null) return '—'
+  const min = stepFigureText(metric, row, row.values.indexOf(row.min))
+  const max = stepFigureText(metric, row, row.values.indexOf(row.max))
+  return min === max ? min : `${min} – ${max}`
 }
 
 /** What happened to a step over the Workflows shown. */
@@ -103,6 +129,10 @@ export interface StepRow {
   id: string
   /** The figure of the step in each Workflow, as `stepSeries` gives it. */
   values: (number | null)[]
+  /** For a cost metric (Cost, Rework), the cost each value comes from,
+   * with its kind and unknown calls; `null` for a gap and for any other
+   * metric. */
+  costs: (Cost | null)[]
   /** The row's scale: its smallest and largest known value, `null` when no
    * Workflow has a known one. */
   min: number | null
@@ -116,6 +146,7 @@ export interface StepRow {
 /** The row of every step over `rows`, each on its own scale, with the
  * counters of the step added up over those Workflows. */
 export function stepRows(rows: TemplateWorkflowRow[], metric: StepMetric): StepRow[] {
+  const costOf = STEP_COSTS[metric]
   return stepSeries(rows, metric).map(({ id, values }) => {
     const known = values.filter((value): value is number => value !== null)
     const min = known.length === 0 ? null : Math.min(...known)
@@ -124,7 +155,13 @@ export function stepRows(rows: TemplateWorkflowRow[], metric: StepMetric): StepR
       if (value === null || min === null || max === null) return null
       return max === min ? 0.5 : (value - min) / (max - min)
     })
-    return { id, values, min, max, positions, counters: stepCounters(rows, id) }
+    const costs = rows.map((row, index) => {
+      const step = row.steps.find((candidate) => candidate.id === id)
+      return costOf === undefined || step === undefined || values[index] === null
+        ? null
+        : costOf(step)
+    })
+    return { id, values, costs, min, max, positions, counters: stepCounters(rows, id) }
   })
 }
 
@@ -173,10 +210,12 @@ export interface CostBar extends WorkflowBar {
   /** USD of each series; `null` is a step the Workflow has not got or that
    * has no known cost, a gap. */
   values: Record<string, number | null>
-  /** The Workflow's cost; `null` when none of it is known. */
+  /** The Workflow's cost in USD, where its point sits; `null` when none of
+   * it is known. */
   total: number | null
-  /** LLM calls of the Workflow that could not be priced. */
-  unknownCalls: number
+  /** The Workflow's cost, with its kind and the LLM calls that could not be
+   * priced: what its figures are written from. */
+  cost: Cost
 }
 
 export interface CostChart {
@@ -255,7 +294,7 @@ export function costChart(rows: TemplateWorkflowRow[], stacking: CostStacking): 
       templateChanged: row.template_changed,
       values: contributions(row, stacking, series),
       total: row.cost.usd,
-      unknownCalls: row.cost.unknown_calls,
+      cost: row.cost,
     })),
   }
 }

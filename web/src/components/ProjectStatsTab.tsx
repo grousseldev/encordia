@@ -11,7 +11,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { ProjectStats } from '../bindings/ProjectStats'
-import { PALETTE, usd } from '../lib/chartPalette'
+import { PALETTE } from '../lib/chartPalette'
 import {
   groupCostPoints,
   groupTimePoints,
@@ -19,8 +19,9 @@ import {
   STACKINGS,
   type Period,
   type Stacking,
+  type CostPeriod,
 } from '../lib/costPeriods'
-import { formatDurationMs, plural, templatePath } from '../lib/format'
+import { formatCostPart, formatDurationMs, formatUsd, plural, templatePath } from '../lib/format'
 import { Choice } from './Choice'
 import { CostText } from './CostText'
 
@@ -46,8 +47,7 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
   const chart = groupCostPoints(stats.cost_points, period, stacking)
   const timeData = groupTimePoints(stats.time_points, period)
   const colors = stacking === 'workflow' ? WORKFLOW_COLORS : PALETTE
-  const unknownCalls = chart.periods.reduce((sum, entry) => sum + entry.unknownCalls, 0)
-  const data = chart.periods.map((entry) => ({ period: entry.key, ...entry.values }))
+  const unknownCalls = chart.periods.reduce((sum, entry) => sum + entry.cost.unknown_calls, 0)
   return (
     <section className="mt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
@@ -66,16 +66,23 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
             height="100%"
             initialDimension={{ width: 640, height: CHART_HEIGHT }}
           >
-            <BarChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+            <BarChart data={chart.periods} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
-              <XAxis dataKey="period" fontSize={11} />
-              <YAxis width={56} tickFormatter={usd} fontSize={11} />
-              <Tooltip formatter={(value, name) => [usd(Number(value)), name]} />
+              <XAxis dataKey="key" fontSize={11} />
+              <YAxis width={56} tickFormatter={formatUsd} fontSize={11} />
+              <Tooltip
+                formatter={(value, name, item: { payload?: CostPeriod }) => [
+                  item.payload === undefined
+                    ? formatUsd(Number(value))
+                    : formatCostPart(item.payload.cost, Number(value)),
+                  name,
+                ]}
+              />
               <Legend />
               {chart.series.map((series, index) => (
                 <Bar
                   key={series.key}
-                  dataKey={series.key}
+                  dataKey={(entry: CostPeriod) => entry.values[series.key]}
                   name={series.label}
                   stackId="cost"
                   fill={colors[index % colors.length]}

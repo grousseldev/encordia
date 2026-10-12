@@ -5,8 +5,10 @@
 // by calendar date (no timestamp arithmetic), so a day of 23 or 25 hours at
 // a DST change is still one day.
 
+import type { Cost } from '../bindings/Cost'
 import type { CostPoint } from '../bindings/CostPoint'
 import type { TimePoint } from '../bindings/TimePoint'
+import { addCosts, NO_COST } from './format'
 
 export type Period = 'day' | 'week' | 'month'
 
@@ -38,10 +40,10 @@ export interface CostPeriod {
   key: string
   /** USD of each series, `0` when the period has none of it. */
   values: Record<string, number>
-  total: number
-  /** LLM calls of the period that could not be priced: missing from the
-   * figures, never counted as zero silently. */
-  unknownCalls: number
+  /** The period's cost, its points' added up ([`addCosts`]): its kind and
+   * the LLM calls that could not be priced, missing from the figures and
+   * never counted as zero silently. */
+  cost: Cost
 }
 
 export interface CostChart {
@@ -156,17 +158,15 @@ export function groupCostPoints(
   const emptyPeriod = (key: string): CostPeriod => ({
     key,
     values: Object.fromEntries(series.map(({ key: seriesKey }) => [seriesKey, 0])),
-    total: 0,
-    unknownCalls: 0,
+    cost: NO_COST,
   })
   for (const point of points) {
     const key = keyOf(formatter, point.at, period)
     const entry = byKey.get(key) ?? emptyPeriod(key)
     for (const [seriesKey, usd] of contributions(point, stacking)) {
       entry.values[seriesKey] += usd
-      entry.total += usd
     }
-    entry.unknownCalls += point.cost.unknown_calls
+    entry.cost = addCosts(entry.cost, point.cost)
     byKey.set(key, entry)
   }
 

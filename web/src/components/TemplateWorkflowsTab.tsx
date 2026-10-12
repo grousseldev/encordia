@@ -23,8 +23,15 @@ import {
   YAxis,
 } from 'recharts'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
-import { PALETTE, usd } from '../lib/chartPalette'
-import { formatDurationMs, formatTimestamp, plural } from '../lib/format'
+import { PALETTE } from '../lib/chartPalette'
+import {
+  formatCost,
+  formatCostPart,
+  formatDurationMs,
+  formatTimestamp,
+  formatUsd,
+  plural,
+} from '../lib/format'
 import {
   changeMarks,
   COST_STACKINGS,
@@ -73,7 +80,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
   const marks = new Set(changeMarks(shown))
   const cost = costChart(shown, stacking)
   const time = timeChart(shown, breakdown)
-  const unknownCalls = cost.bars.reduce((sum, bar) => sum + bar.unknownCalls, 0)
+  const unknownCalls = cost.bars.reduce((sum, bar) => sum + bar.cost.unknown_calls, 0)
   const notRecorded = shown.filter((row) => row.waiting.not_recorded_ms > 0).length
 
   return (
@@ -94,9 +101,9 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
         series={cost.series}
         bars={cost.bars}
         stackId="cost"
-        format={usd}
-        totalLabel="Total"
-        unknownTotal="Total unknown"
+        tick={formatUsd}
+        figure={(bar, usd) => formatCostPart(bar.cost, usd)}
+        totalText={(bar) => `Total ${formatCost(bar.cost)}`}
         marks={marks}
         onOpen={onOpen}
       />
@@ -123,9 +130,9 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
         series={time.series}
         bars={time.bars}
         stackId="time"
-        format={formatDurationMs}
-        totalLabel="Elapsed"
-        unknownTotal="Elapsed unknown"
+        tick={formatDurationMs}
+        figure={(_, ms) => formatDurationMs(ms)}
+        totalText={(bar) => `Elapsed ${formatDurationMs(bar.total)}`}
         marks={marks}
         onOpen={onOpen}
       />
@@ -139,43 +146,44 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
   )
 }
 
-/** A Workflow of a chart: its bar next to the label of the x-axis. The
- * series' values stay under `values`: a series key (a step id) may be any
- * name, `id`, `status` or `total` included, and must not shadow the bar's
- * own fields. */
-type Datum = WorkflowBar & {
-  values: Record<string, number | null>
-  total: number | null
-  label: string
-}
+/** What a chart draws of a Workflow: its bar's stacked values (under
+ * `values`: a series key, a step id, may be any name, `id`, `status` or
+ * `total` included, and must not shadow the bar's own fields) and its total,
+ * where its point sits. */
+type ChartBar = WorkflowBar & { values: Record<string, number | null>; total: number | null }
+
+/** A Workflow of a chart: its bar next to the label of the x-axis. */
+type Datum<B extends ChartBar> = B & { label: string }
 
 /** One chart of the tab: a stacked bar per Workflow, the Workflow's total as
  * a point styled by its status, the template-change marks. */
-function WorkflowChart({
+function WorkflowChart<B extends ChartBar>({
   title,
   controls,
   series,
   bars,
   stackId,
-  format,
-  totalLabel,
-  unknownTotal,
+  tick,
+  figure,
+  totalText,
   marks,
   onOpen,
 }: {
   title: string
   controls: ReactNode
   series: CostSeries[]
-  bars: (WorkflowBar & { values: Record<string, number | null>; total: number | null })[]
+  bars: B[]
   stackId: string
-  /** The text of a figure on the axis and in the tooltip. */
-  format: (value: number) => string
-  totalLabel: string
-  unknownTotal: string
+  /** The text of a tick of the axis. */
+  tick: (value: number) => string
+  /** The text of a series' figure of a Workflow, in the tooltip. */
+  figure: (bar: B, value: number) => string
+  /** The text of a Workflow's total, in the tooltip. */
+  totalText: (bar: B) => string
   marks: Set<number>
   onOpen: (workflowId: number) => void
 }) {
-  const data: Datum[] = bars.map((bar) => ({ ...bar, label: `#${bar.id}` }))
+  const data: Datum<B>[] = bars.map((bar) => ({ ...bar, label: `#${bar.id}` }))
   return (
     <>
       <div className="mt-6 flex flex-wrap items-baseline justify-between gap-4 first:mt-0">
@@ -191,26 +199,18 @@ function WorkflowChart({
           <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
             <XAxis dataKey="label" fontSize={11} />
-            <YAxis width={56} tickFormatter={format} fontSize={11} />
-            <Tooltip
-              content={
-                <WorkflowTooltip
-                  format={format}
-                  totalLabel={totalLabel}
-                  unknownTotal={unknownTotal}
-                />
-              }
-            />
+            <YAxis width={56} tickFormatter={tick} fontSize={11} />
+            <Tooltip content={<WorkflowTooltip figure={figure} totalText={totalText} />} />
             <Legend />
             {series.map((entry, index) => (
               <Bar
                 key={entry.key}
-                dataKey={(datum: Datum) => datum.values[entry.key]}
+                dataKey={(datum: Datum<B>) => datum.values[entry.key]}
                 name={entry.label}
                 stackId={stackId}
                 fill={PALETTE[index % PALETTE.length]}
                 cursor="pointer"
-                onClick={(item: { payload?: Datum }) => {
+                onClick={(item: { payload?: Datum<B> }) => {
                   if (item.payload !== undefined) onOpen(item.payload.id)
                 }}
                 isAnimationActive={false}
@@ -234,7 +234,7 @@ function WorkflowChart({
               stroke="none"
               dot={(props) => {
                 const { key, cx, cy } = props
-                const payload = props.payload as Datum | undefined
+                const payload = props.payload as Datum<B> | undefined
                 if (cx === undefined || cy === undefined || payload === undefined) {
                   return <g key={key} />
                 }
@@ -264,19 +264,17 @@ function WorkflowChart({
 }
 
 /** The tooltip of a Workflow: its name, status and dates, then the figures
- * of the stack. */
-function WorkflowTooltip({
+ * of the stack and its total. */
+function WorkflowTooltip<B extends ChartBar>({
   active,
   payload,
-  format,
-  totalLabel,
-  unknownTotal,
+  figure,
+  totalText,
 }: {
   active?: boolean
-  payload?: { payload: Datum; name?: string; value?: number | string | null; color?: string }[]
-  format: (value: number) => string
-  totalLabel: string
-  unknownTotal: string
+  payload?: { payload: Datum<B>; name?: string; value?: number | string | null; color?: string }[]
+  figure: (bar: B, value: number) => string
+  totalText: (bar: B) => string
 }) {
   const datum = payload?.[0]?.payload
   if (!active || datum === undefined) return null
@@ -293,12 +291,10 @@ function WorkflowTooltip({
         ?.filter((entry) => entry.name !== 'Workflow' && typeof entry.value === 'number')
         .map((entry) => (
           <p key={entry.name} style={{ color: entry.color }}>
-            {`${entry.name}: ${format(Number(entry.value))}`}
+            {`${entry.name}: ${figure(datum, Number(entry.value))}`}
           </p>
         ))}
-      <p className="mt-1 font-medium">
-        {datum.total === null ? unknownTotal : `${totalLabel} ${format(datum.total)}`}
-      </p>
+      <p className="mt-1 font-medium">{totalText(datum)}</p>
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  addCosts,
   agentLabel,
   formatAgentId,
   formatCacheHitRate,
@@ -62,6 +63,24 @@ describe('the +? mark of a cost with unknown calls', () => {
   it('has no tooltip when every call is priced', () => {
     expect(unknownCallsTitle({ kind: 'recorded', usd: 1, unknown_calls: 0 })).toBeUndefined()
     expect(unknownCallsTitle(undefined)).toBeUndefined()
+  })
+})
+
+describe('addCosts', () => {
+  const recorded = { kind: 'recorded' as const, usd: 1, unknown_calls: 0 }
+  const estimated = { kind: 'estimated' as const, usd: 0.5, unknown_calls: 1 }
+  const unknown = { kind: 'unknown' as const, usd: null, unknown_calls: 2 }
+
+  it('is estimated as soon as one part is, and adds the unknown calls', () => {
+    expect(addCosts(recorded, estimated)).toEqual({ kind: 'estimated', usd: 1.5, unknown_calls: 1 })
+  })
+
+  it('keeps the known part of a sum with an unknown one, never counting it as zero silently', () => {
+    expect(addCosts(recorded, unknown)).toEqual({ kind: 'recorded', usd: 1, unknown_calls: 2 })
+  })
+
+  it('is unknown when no part is known', () => {
+    expect(addCosts(unknown, unknown)).toEqual({ kind: 'unknown', usd: null, unknown_calls: 4 })
   })
 })
 

@@ -23,10 +23,11 @@ import { formatTimestamp } from '../lib/format'
 import {
   changeMarks,
   DEFAULT_STEP_METRIC,
-  formatStepMetric,
   pointStyle,
   STEP_METRIC_OPTIONS,
+  stepFigureText,
   stepRows,
+  stepScaleText,
   type StepMetric,
   type StepRow,
 } from '../lib/templateSeries'
@@ -45,7 +46,8 @@ interface Datum {
   endedAt: string | null
   templateChanged: boolean
   position: number | null
-  value: number | null
+  /** The text of the Workflow's figure; `null` for a gap. */
+  figure: string | null
 }
 
 export function TemplateStepRows({
@@ -75,7 +77,7 @@ export function TemplateStepRows({
               <p className="truncate font-medium" title={row.id}>
                 {row.id}
               </p>
-              <p className="text-xs text-neutral-500">{scaleText(metric, row)}</p>
+              <p className="text-xs text-neutral-500">{stepScaleText(metric, row)}</p>
             </div>
             <div className="min-w-0 flex-1" style={{ height: ROW_HEIGHT }}>
               <StepChart
@@ -97,13 +99,6 @@ export function TemplateStepRows({
       </p>
     </section>
   )
-}
-
-/** `min – max` of a row, or a dash when it has no figure. */
-function scaleText(metric: StepMetric, row: StepRow): string {
-  if (row.min === null || row.max === null) return '—'
-  if (row.min === row.max) return formatStepMetric(metric, row.min)
-  return `${formatStepMetric(metric, row.min)} – ${formatStepMetric(metric, row.max)}`
 }
 
 function Counters({ row }: { row: StepRow }) {
@@ -142,7 +137,7 @@ function StepChart({
     endedAt: workflow.ended_at,
     templateChanged: workflow.template_changed,
     position: row.positions[index] ?? null,
-    value: row.values[index] ?? null,
+    figure: row.values[index] == null ? null : stepFigureText(metric, row, index),
   }))
 
   return (
@@ -155,7 +150,7 @@ function StepChart({
         <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" vertical={false} />
         <XAxis dataKey="label" fontSize={11} hide={!showLabels} />
         <YAxis hide domain={[-0.1, 1.1]} />
-        <Tooltip content={<StepTooltip metric={metric} />} />
+        <Tooltip content={<StepTooltip />} />
         {data
           .filter((datum) => marks.has(datum.id))
           .map((datum) => (
@@ -201,17 +196,9 @@ function StepChart({
   )
 }
 
-function StepTooltip({
-  metric,
-  active,
-  payload,
-}: {
-  metric: StepMetric
-  active?: boolean
-  payload?: { payload: Datum }[]
-}) {
+function StepTooltip({ active, payload }: { active?: boolean; payload?: { payload: Datum }[] }) {
   const datum = payload?.[0]?.payload
-  if (!active || datum === undefined || datum.value === null) return null
+  if (!active || datum === undefined || datum.figure === null) return null
   return (
     <div className="rounded border border-neutral-300 bg-white p-2 text-xs shadow">
       <p className="font-medium">{`${datum.name} (#${datum.id})`}</p>
@@ -221,7 +208,7 @@ function StepTooltip({
         <p className="text-neutral-500">{`Ended ${formatTimestamp(datum.endedAt)}`}</p>
       )}
       {datum.templateChanged && <p>Template changed</p>}
-      <p className="mt-1 font-medium">{formatStepMetric(metric, datum.value)}</p>
+      <p className="mt-1 font-medium">{datum.figure}</p>
     </div>
   )
 }
