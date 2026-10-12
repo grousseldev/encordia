@@ -3164,7 +3164,7 @@ mod reads {
             .prepare(
                 "SELECT id, parent_id, model, started_at, ended_at, llm_calls, \
              usage_input, usage_output, usage_cache_read, usage_cache_write \
-             FROM agents WHERE source = ?1 AND session_id = ?2",
+             FROM agents WHERE source = ?1 AND session_id = ?2 ORDER BY position",
             )
             .context("preparing the agents query")?;
         stmt.query_map(params![source, session_id], |row| {
@@ -8211,6 +8211,37 @@ mod tests {
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3].1, 1);
         assert_eq!(rows[3].5, None);
+    }
+
+    #[test]
+    fn a_sessions_agent_calls_come_main_agent_first_whatever_the_agent_ids() {
+        let conn = in_memory_archive();
+        insert_session(&conn, "claude-code", "s1", None, None);
+        // The subagent's id sorts before the main agent's: the agents still
+        // come in the order they were archived.
+        for (position, id, input) in [(0, "f0-main", 100), (1, "a1-sub", 7)] {
+            conn.execute(
+                "INSERT INTO agents (
+                     source, session_id, position, id, llm_calls, usage_input, usage_output,
+                     usage_cache_read, usage_cache_write
+                 ) VALUES ('claude-code', 's1', ?1, ?2, 1, ?3, 0, 0, 0)",
+                params![position, id, input],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO llm_calls (
+                     source, session_id, agent_id, position, usage_input, usage_output,
+                     usage_cache_read, usage_cache_write
+                 ) VALUES ('claude-code', 's1', ?1, 0, ?2, 0, 0, 0)",
+                params![id, input],
+            )
+            .unwrap();
+        }
+
+        let agents = read_session_agent_calls(&conn, "claude-code", "s1").unwrap();
+
+        let inputs: Vec<u64> = agents.iter().map(|calls| calls[0].usage.input).collect();
+        assert_eq!(inputs, vec![100, 7]);
     }
 
     const TWO_MODELS: &str = r#"{
