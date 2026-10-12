@@ -332,35 +332,44 @@ milestones and their status: `docs/roadmap.md`.
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
   `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
-  ticket #240: the user cancels a `stopped` or `failed` Workflow; `204`;
-  `409` "the workflow is done" for a `done` one, "the workflow is already
-  cancelled" for a cancelled one, and, until the implicit Stop of a running
-  or waiting Workflow exists, "the workflow is running or waiting: stop it
-  first" with nothing written; `404` for an unknown id; `500` when the
-  Archive cannot be read or written; same token, `Origin` and `Host` guard).
+  tickets #240 and #241: the user cancels a Workflow that is `running`,
+  `waiting`, `stopped` or `failed`; `204`; `409` "the workflow is done" for
+  a `done` one and "the workflow is already cancelled" for a cancelled one,
+  with nothing written; `404` for an unknown id; `500` when the Archive
+  cannot be read or written; same token, `Origin` and `Host` guard). A
+  `running` or `waiting` Workflow is stopped first, exactly as Stop does
+  (each step's process group gets `SIGTERM` then `SIGKILL` after 3 s, the
+  step Terminals are closed with `SIGHUP` then `SIGKILL` after 3 s, the
+  Workflow's places are freed for the parallel-items queue, the diffs of the
+  units that were working are frozen) and the Stop and the cancellation are
+  recorded in the one `CancelWorkflow` write: the request answers `204`
+  only once no Source is left. A `stopped` or `failed` Workflow only
+  records its cancellation date; nothing is killed. A Cancel sent while the
+  Workflow's Stop is still ending its processes is accepted and writes
+  `cancelled_at` only.
   The Workflow's `status` becomes `cancelled` (`WorkflowStatus::Cancelled`,
   precedence cancelled > stopped > waiting > running > failed > done) and
   `GET /api/workflows/{id}` carries `cancelled_at` (`string | null`); the
   stop reason, the failures, the step statuses and `ended_at` stay as they
-  were, and the header figures do not change (the Status history's open
-  intervals are closed at the Cancel, none is opened, and the Workflow's
-  window still ends at `ended_at`). `status` can be `cancelled` everywhere a
-  `WorkflowStatus` appears. Resume, Retry and Take over (step and item
-  routes) answer `409` "the workflow is cancelled", checked before every
-  other check and before the reload from the Archive
+  were (for a Cancel that stopped the Workflow they are the Stop's: reason
+  `user`, the units `stopped`), and the header figures do not change (the
+  Status history's open intervals are closed at the Cancel, none is opened,
+  and the Workflow's window still ends at `ended_at`). `status` can be
+  `cancelled` everywhere a `WorkflowStatus` appears. Resume, Retry and Take
+  over (step and item routes) answer `409` "the workflow is cancelled",
+  checked before every other check and before the reload from the Archive
   (`RetryRefusal::Cancelled`, `TakeoverRefusal::Cancelled`), and every
   step and item row carries `can_retry` and `can_take_over` `false`;
   Approve, Refuse, Done and Reopen keep their own `409`s. The pure rules
   `workflow_status`, `retry_refusal`, `can_retry`, `takeover_refusal` and
   `can_take_over` take whether the Workflow was cancelled. The Cancel is
   decided on the manager thread (`Manager::cancel`), so it never races a
-  Retry or a Take over reloading the same `failed` Workflow, and a Cancel
-  sent while the Workflow's Stop is still ending its processes is accepted
-  (it writes `cancelled_at` only). `workflow-change` is sent. The sessions
+  Retry or a Take over reloading the same `failed` Workflow. `workflow-change`
+  is sent once the Cancel is written. The sessions
   of a cancelled Workflow's steps keep their Workflow badge and resume
   through `POST /api/terminals` as Launched sessions; the worktrees and
-  branches of parallel items are kept; a `serve` restart leaves a cancelled
-  Workflow as it is.
+  branches of parallel items are kept (also after the Stop a Cancel
+  implies); a `serve` restart leaves a cancelled Workflow as it is.
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
@@ -691,12 +700,18 @@ milestones and their status: `docs/roadmap.md`.
   text (the date of the Cancel, same UTC text format as the other dates),
   `NULL` for every migrated Workflow. User data: indexing never reads,
   rebuilds or deletes it. The `CancelWorkflow` write (`archive::cancel_workflow`)
-  runs in one transaction: it sets `cancelled_at` only (the stop reason,
-  failures, steps and `ended_at` are left as they are) and closes every
-  open interval of the Workflow's Status history at that time, opening
-  none; it writes nothing for a Workflow that has not ended or is already
-  cancelled. `StopWorkflowsInProgress` at startup never touches a cancelled
-  Workflow (it has an end date).
+  runs in one transaction. For a Workflow that has ended (`stopped` or
+  `failed`) it sets `cancelled_at` only (the stop reason, failures, steps
+  and `ended_at` are left as they are); for one that has not (`running` or
+  `waiting`) it first makes the writes of a user's Stop (the units
+  `running` and `waiting` become `stopped` with their `stopped_from`, the
+  Step diff of those that were working is frozen, `stop_reason = user`,
+  `ended_at` = now) and sets `cancelled_at` to the same instant. It closes
+  every open interval of the Workflow's Status history at that time and
+  opens none (a Cancel's Stop opens no `stopped` interval, so none is
+  zero-length and none lasts for ever); it writes nothing for an unknown
+  or already cancelled Workflow. `StopWorkflowsInProgress` at startup never
+  touches a cancelled Workflow (it has an end date).
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

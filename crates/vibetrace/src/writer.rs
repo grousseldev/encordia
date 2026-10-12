@@ -105,10 +105,12 @@ pub enum WriterRequest {
         frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<()>>,
     },
-    /// Record the Cancel of a stopped or failed Workflow
-    /// ([`archive::cancel_workflow`], at now).
+    /// Record the Cancel of a Workflow ([`archive::cancel_workflow`], at
+    /// now), the stop of a running or waiting one included, with the Step
+    /// diff `frozen` of its units that were working.
     CancelWorkflow {
         workflow_id: i64,
+        frozen: Vec<archive::FrozenDiff>,
         reply: Sender<Result<()>>,
     },
     /// Record the Resume of a stopped Workflow
@@ -277,11 +279,16 @@ pub fn spawn(
                         &frozen,
                     ));
                 }
-                WriterRequest::CancelWorkflow { workflow_id, reply } => {
+                WriterRequest::CancelWorkflow {
+                    workflow_id,
+                    frozen,
+                    reply,
+                } => {
                     let _ = reply.send(archive::cancel_workflow(
                         &mut conn,
                         workflow_id,
                         chrono::Utc::now(),
+                        &frozen,
                     ));
                 }
                 WriterRequest::ResumeWorkflow { update, reply } => {

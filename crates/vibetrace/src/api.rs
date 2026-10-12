@@ -3696,14 +3696,17 @@ async fn stop_workflow(
     }
 }
 
-/// `POST /api/workflows/{workflow_id}/cancel`: the user cancels a stopped
-/// or failed Workflow (milestone 6g, ADR 0021): its status becomes
-/// `cancelled`, its stop reason, failures and end date stay as they were,
-/// and Resume, Retry and Takeover are refused from then on. `204`; `409`
-/// when it is `done` ("the workflow is done"), already cancelled ("the
-/// workflow is already cancelled") or still running or waiting (stop it
-/// first); `404` for an unknown id; `500` when the Archive cannot be read
-/// or written. Every refusal changes nothing.
+/// `POST /api/workflows/{workflow_id}/cancel`: the user cancels a Workflow
+/// (milestone 6g, ADR 0021): its status becomes `cancelled`, and Resume,
+/// Retry and Takeover are refused from then on. A `running` or `waiting`
+/// Workflow is stopped first, as Stop does, and the request answers once no
+/// Source is left; a `stopped` or `failed` one keeps its stop reason,
+/// failures and end date. A Cancel sent while the Workflow's Stop is still
+/// ending its processes is accepted. `204`; `409` when it is `done` ("the
+/// workflow is done"), already cancelled ("the workflow is already
+/// cancelled") or shown running or waiting while the engine does not run it
+/// (stop it first); `404` for an unknown id; `500` when the Archive cannot
+/// be read or written. Every refusal changes nothing.
 async fn cancel_workflow(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,

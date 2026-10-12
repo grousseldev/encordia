@@ -13042,6 +13042,18 @@ impl Setup {
             .await
     }
 
+    /// What the step `step` (a step that does not repeat) was doing when it
+    /// was stopped, as the Archive recorded it.
+    fn stopped_from(&self, id: i64, step: &str) -> Option<String> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        conn.query_row(
+            "SELECT stopped_from FROM workflow_steps WHERE workflow_id = ?1 AND step_id = ?2",
+            rusqlite::params![id, step],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
     /// Every row of the Workflow's Status history in write order: the unit
     /// (`step`, or `step/item`), its state, its start and its end.
     fn all_intervals(&self, id: i64) -> Vec<(String, String, String, Option<String>)> {
@@ -13173,26 +13185,225 @@ async fn cancelling_a_done_or_already_cancelled_workflow_answers_409_and_an_unkn
 }
 
 #[tokio::test]
-async fn a_running_or_waiting_workflow_is_not_half_cancelled() {
-    let setup = Setup::faked().await;
-    let running = setup
-        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
-        .await;
-    let pids = setup.hanging(1).await;
-    let waiting = setup
-        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
-        .await;
-    setup.waiting(waiting, "draft").await;
-
-    for (name, id) in [("running", running), ("waiting", waiting)] {
-        let before = setup.detail(id).await;
+async fn cancelling_a_running_workflow_kills_its_process_and_a_waiting_one_closes_its_terminal() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                tui_step("talk", source, "Talk it over.", ""),
+                step_with("hang", "omp", "do it FAKE_HANG", ""),
+                step_with("last", "omp", "Finish.", "needs: [talk]"),
+            ])
+            .await;
+        setup.waiting_with_terminal(id, "talk").await;
+        // The interactive fake and the autonomous one.
+        let pids = setup.hanging(2).await;
+        let mut events = setup.events().await;
 
         let (status, body) = setup.cancel(id).await;
 
-        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
-        assert_eq!(setup.detail(id).await, before, "{name}");
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+        // Both processes are gone when the answer comes.
+        assert!(pids.iter().all(|pid| !is_alive(*pid)), "{source}: {pids:?}");
+        assert_eq!(setup.get("/api/terminals").await.1, json!([]), "{source}");
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "cancelled", "{source}: {detail:#}");
+        assert_eq!(setup.listed_status(id).await, "cancelled", "{source}");
+        assert_eq!(detail["stop_reason"], "user", "{source}");
+        assert!(at(&detail["ended_at"]) >= at(&detail["started_at"]));
+        assert_eq!(detail["cancelled_at"], detail["ended_at"], "{source}");
+        for stopped in ["talk", "hang"] {
+            let step = row(&detail, stopped);
+            assert_eq!(step["status"], "stopped", "{source}/{stopped}");
+            assert!(at(&step["ended_at"]) >= at(&step["started_at"]));
+        }
+        assert_eq!(row(&detail, "talk")["terminal"], Value::Null, "{source}");
+        assert_eq!(row(&detail, "last")["status"], "pending", "{source}");
+        assert_eq!(
+            setup.stopped_from(id, "talk"),
+            Some("waiting".to_string()),
+            "{source}"
+        );
+        assert_eq!(
+            setup.stopped_from(id, "hang"),
+            Some("running".to_string()),
+            "{source}"
+        );
+        // The Cancel is announced once it is written.
+        assert_eq!(
+            next_workflow_change(&mut events).await,
+            json!({ "workflow_id": id, "project_id": setup.project_id }),
+            "{source}"
+        );
+        // Nothing starts or changes afterwards, and nothing can run again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(setup.detail(id).await, detail, "{source}");
+        let (status, body) = setup.resume(id).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{source}");
+        assert_eq!(body, "the workflow is cancelled", "{source}");
     }
-    assert!(pids.iter().all(|pid| is_alive(*pid)));
+}
+
+#[tokio::test]
+async fn cancelling_a_workflow_waiting_for_its_gate_stops_it_and_a_second_cancel_is_refused() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(id, "draft").await;
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "cancelled", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "user");
+    assert_eq!(row(&detail, "draft")["status"], "stopped");
+    assert_eq!(setup.stopped_from(id, "draft"), Some("waiting".to_string()));
+    // Its gate cannot be decided any more.
+    assert_eq!(setup.approve(id, "draft").await.0, StatusCode::CONFLICT);
+    let (status, body) = setup.cancel(id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, "the workflow is already cancelled");
+}
+
+#[tokio::test]
+async fn cancelling_an_active_workflow_leaves_no_interval_open_none_added_and_the_figures_of_a_stop()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with("hang", "omp", "do it FAKE_HANG", ""),
+            step_with("draft", "omp", "Write.", "gate: true"),
+        ])
+        .await;
+    setup.hanging(1).await;
+    setup.waiting(id, "draft").await;
+    assert_eq!(setup.states(id, "hang"), ["running"]);
+    assert_eq!(setup.states(id, "draft"), ["running", "gate"]);
+    let before = setup.all_intervals(id);
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The same rows, each closed: no `stopped` interval, not even an empty
+    // one, and none left open.
+    let after = setup.all_intervals(id);
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    assert!(
+        after
+            .iter()
+            .all(|(_, state, _, ended)| state != "stopped" && ended.is_some()),
+        "{after:?}"
+    );
+    let (status, detail) = setup.get(&format!("/api/workflows/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    // The Workflow's window ends at its end date: nothing counts as stopped.
+    assert_eq!(detail["stats"]["waiting"]["stopped_ms"], 0, "{detail:#}");
+    assert_eq!(
+        detail["stats"]["elapsed_ms"],
+        (at(&detail["ended_at"]) - at(&detail["started_at"])).num_milliseconds()
+    );
+}
+
+#[tokio::test]
+async fn cancelling_freezes_the_diff_of_a_running_step_and_of_one_waiting_for_the_user() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("work");
+    let work = format!("do work {}", hold(&release));
+    let id = setup
+        .run(&[
+            step_with("work", "omp", &work, ""),
+            tui_step("talk", "omp", "Talk it over.", ""),
+        ])
+        .await;
+    setup.waiting_with_terminal(id, "talk").await;
+    setup
+        .wait_for(id, "the step to run with its session", |detail| {
+            let work = row(detail, "work");
+            work["status"] == "running" && work["session"].is_object()
+        })
+        .await;
+    std::fs::write(setup.repo.join("left.txt"), "left\n").unwrap();
+    assert_eq!(setup.diff_of(id, "work").await["state"], "live");
+    assert_eq!(setup.diff_of(id, "talk").await["state"], "live");
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    for step in ["work", "talk"] {
+        let frozen = setup.diff_of(id, step).await;
+        assert_eq!(frozen["state"], "frozen", "{step}: {frozen:#}");
+        assert!(
+            diff_paths(&frozen).contains(&"left.txt".to_string()),
+            "{step}: {frozen:#}"
+        );
+    }
+    // Whatever the directory does next, the Archive's text is read.
+    let frozen = setup.diff_of(id, "work").await;
+    std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+    assert_eq!(setup.diff_of(id, "work").await, frozen);
+}
+
+#[tokio::test]
+async fn cancelling_a_running_workflow_keeps_its_items_worktrees_and_frees_its_places() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[(
+        "t1",
+        &[],
+        &format!("do t1 {} FAKE_COMMIT=a.txt:one", hold(&release)),
+    )]);
+    let first = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(first, "t1 to run in its worktree", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["worktree"].is_string()
+        })
+        .await;
+    let worktrees = setup.worktree_paths();
+    let branches = setup.vibetrace_branches();
+    assert_eq!(branches, [format!("vibetrace/{first}/t1")]);
+    // The only place is taken: the second Workflow's item queues.
+    let second = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(second, "its items to be frozen", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "pending"
+        })
+        .await;
+    settle().await;
+    assert_eq!(
+        item_statuses(&setup.detail(second).await, "implement"),
+        ["pending"]
+    );
+
+    let (status, body) = setup.cancel(first).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The worktree and branch of the cancelled item stay.
+    assert!(
+        worktrees
+            .iter()
+            .all(|path| setup.worktree_paths().contains(path))
+    );
+    assert!(
+        setup
+            .vibetrace_branches()
+            .contains(&format!("vibetrace/{first}/t1"))
+    );
+    let cancelled = setup.detail(first).await;
+    let t1 = item_row(&cancelled, "implement", "t1");
+    assert_eq!(t1["status"], "stopped");
+    assert_eq!(t1["branch"], format!("vibetrace/{first}/t1"));
+    assert!(t1["worktree"].is_string());
+    // The place is free: the other Workflow's item starts.
+    setup
+        .wait_for(second, "the queued item to start", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+        })
+        .await;
 }
 
 #[tokio::test]
