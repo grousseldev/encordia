@@ -671,6 +671,28 @@ milestones and their status: `docs/roadmap.md`.
   `vibetrace_core::stats::dated_call_costs`, `gate_refusals`,
   `rework_since`, `rework_cost` and `counters`; the Usage tab shows "not
   recorded" for a `null` figure.
+  The Workflow page header figures (milestone 7c, spec #214, ticket #231):
+  `GET /api/workflows/{id}` carries `stats: WorkflowStats` next to `steps`
+  (`{cost, rework_cost, elapsed_ms, active_ms, waiting}`, read from
+  `llm_calls`, `tool_calls` and `workflow_unit_states`, no re-parse).
+  `cost` is the sum of the Step costs of the steps that started (a `Cost`:
+  `unknown` for a Workflow with no call yet) and `rework_cost` the sum of
+  their Rework costs, `null` ("not recorded") when a started step with a
+  gate belongs to a Workflow with no Status history (launched before schema
+  v12; a Workflow whose steps have no gate has its known sum). The time is
+  the Workflow's own window, `started_at` to `ended_at`, or to the request's
+  `now` while it has not ended (as of the last read): `active_ms` is the
+  length of the union of the activity intervals of every session its units
+  ran, clipped to the window, and `waiting` (`WaitingTime`) is
+  `stats::waiting_time` over all those intervals and the Status history of
+  **all** its units, so an instant that several units wait for counts once,
+  by the priority gate, user, queue, stopped, then `other`, and the time
+  before the first recorded interval (the whole window of a Workflow from
+  before schema v12) is `not_recorded`; the causes add up to `elapsed_ms -
+  active_ms`. The Workflow page shows them in its header (Step cost with the
+  `+?` mark, Rework cost, Elapsed, Active and Waiting time, then the causes
+  that have some time; "not recorded" for a `null` Rework cost); it has no
+  Stats view and no series, and refetches on `workflow-change` as before.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

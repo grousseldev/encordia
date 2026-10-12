@@ -16,6 +16,7 @@ import type { UnitStats } from './bindings/UnitStats'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
 import type { WorkflowItemRow } from './bindings/WorkflowItemRow'
 import type { WorkflowRow } from './bindings/WorkflowRow'
+import type { WorkflowStats } from './bindings/WorkflowStats'
 import type { WorkflowStepRow } from './bindings/WorkflowStepRow'
 
 export function projectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
@@ -231,6 +232,26 @@ export function workflowItemRow(overrides: Partial<WorkflowItemRow> = {}): Workf
   }
 }
 
+/** The figures of a Workflow in progress: it cost `$0.50`, waited half of
+ * its hour for no recorded cause but "other", overridden field by field. */
+export function workflowStats(overrides: Partial<WorkflowStats> = {}): WorkflowStats {
+  return {
+    cost: { kind: 'estimated', usd: 0.5, unknown_calls: 0 },
+    rework_cost: { kind: 'estimated', usd: 0.1, unknown_calls: 0 },
+    elapsed_ms: 3_600_000,
+    active_ms: 1_800_000,
+    waiting: {
+      gate_ms: 0,
+      user_ms: 0,
+      queue_ms: 0,
+      stopped_ms: 0,
+      other_ms: 1_800_000,
+      not_recorded_ms: 0,
+    },
+    ...overrides,
+  }
+}
+
 export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): WorkflowDetail {
   return {
     id: 1,
@@ -242,6 +263,7 @@ export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): Workflo
     stop_reason: null,
     started_at: '2026-01-01T10:00:00Z',
     ended_at: null,
+    stats: workflowStats(),
     steps: [workflowStepRow()],
     ...overrides,
   }

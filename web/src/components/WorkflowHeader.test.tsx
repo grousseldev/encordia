@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
-import { workflowDetail } from '../test-data'
+import { fieldValue, workflowDetail, workflowStats } from '../test-data'
 import { WorkflowHeader, type WorkflowHeaderProps } from './WorkflowHeader'
 
 function render(
@@ -138,5 +138,60 @@ describe('WorkflowHeader', () => {
 
     const stopped = render(workflowDetail({ status: 'stopped' }), { error: 'already over' })
     expect(stopped).not.toContain('already over')
+  })
+
+  it("shows the Workflow's Step cost, Rework cost, Elapsed, Active and Waiting time", () => {
+    const markup = render(
+      workflowDetail({
+        stats: workflowStats({
+          cost: { kind: 'recorded', usd: 1.5, unknown_calls: 0 },
+          rework_cost: { kind: 'recorded', usd: 0.25, unknown_calls: 0 },
+          elapsed_ms: 7_200_000,
+          active_ms: 1_800_000,
+          waiting: {
+            gate_ms: 1_200_000,
+            user_ms: 0,
+            queue_ms: 0,
+            stopped_ms: 0,
+            other_ms: 4_200_000,
+            not_recorded_ms: 0,
+          },
+        }),
+      }),
+    )
+
+    expect(fieldValue(markup, 'Step cost')).toBe('$1.5000')
+    expect(fieldValue(markup, 'Rework cost')).toBe('$0.2500')
+    expect(fieldValue(markup, 'Elapsed time')).toBe('2h00m')
+    expect(fieldValue(markup, 'Active time')).toBe('30m00s')
+    expect(fieldValue(markup, 'Waiting time')).toBe('1h30m')
+    // Only the causes that have some time.
+    expect(fieldValue(markup, 'Gate')).toBe('20m00s')
+    expect(fieldValue(markup, 'Other')).toBe('1h10m')
+    expect(markup).not.toContain('>Queue<')
+  })
+
+  it('marks a cost with unknown calls `+?` and says "not recorded" for figures the Archive lacks', () => {
+    const markup = render(
+      workflowDetail({
+        stats: workflowStats({
+          cost: { kind: 'estimated', usd: 1.5, unknown_calls: 2 },
+          rework_cost: null,
+          waiting: {
+            gate_ms: 0,
+            user_ms: 0,
+            queue_ms: 0,
+            stopped_ms: 0,
+            other_ms: 0,
+            not_recorded_ms: 5_400_000,
+          },
+        }),
+      }),
+    )
+
+    expect(markup).toContain('~$1.5000 +?')
+    expect(fieldValue(markup, 'Rework cost')).toBe('not recorded')
+    expect(fieldValue(markup, 'Waiting time')).toBe('1h30m')
+    expect(fieldValue(markup, 'Not recorded')).toBe('1h30m')
   })
 })

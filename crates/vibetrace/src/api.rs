@@ -1688,6 +1688,24 @@ struct WorkflowRow {
     ended_at: Option<DateTime<Utc>>,
 }
 
+/// The figures of a whole Workflow, shown in the header of its page (spec
+/// #214, ticket #231): `cost` is the sum of its steps' Step costs and
+/// `rework_cost` of their Rework costs (`null`, "not recorded", as soon as
+/// a started step's is: a Workflow launched before schema v12 with a gated
+/// step). The time runs from its start to its end, or to now while it has
+/// not ended: `active_ms` is the union of the activity of every session its
+/// units ran and `waiting` follows the by-priority rule of
+/// [`stats::waiting_time`] over the Status history of all its units.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowStats {
+    cost: CostJson,
+    rework_cost: Option<CostJson>,
+    elapsed_ms: i64,
+    active_ms: i64,
+    waiting: WaitingTime,
+}
+
 /// Body of `GET /api/workflows/{id}`: one Workflow, its steps in the
 /// frozen template's order.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -1702,6 +1720,7 @@ struct WorkflowDetail {
     stop_reason: Option<StopReason>,
     started_at: DateTime<Utc>,
     ended_at: Option<DateTime<Utc>>,
+    stats: WorkflowStats,
     steps: Vec<WorkflowStepRow>,
 }
 
@@ -2170,9 +2189,12 @@ fn unit_stats(
     }
 }
 
-/// The Step cost and breakdowns of a step: its own sessions' calls and, for
-/// a repeated step, its items'.
-fn step_calls(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> CallsStats {
+/// The calls figures and the [`Rework`] of a step: its own sessions', or,
+/// for a repeated step, the sums over its items'.
+fn step_calls_and_rework(
+    row: &archive::StoredWorkflowStep,
+    figures: &WorkflowFigures,
+) -> (CallsStats, Rework) {
     let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
         calls.merge(&unit_calls_stats(
@@ -2181,13 +2203,9 @@ fn step_calls(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> C
             &figures.sessions,
         ));
     }
-    calls
-}
-
-/// The [`Rework`] of a step: its own sessions', or, for a repeated step,
-/// its items' added up. A repeated step's status is derived from its
-/// items', so it counts for a failure only through them.
-fn step_rework(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> Rework {
+    // The step's own sessions, or, for a repeated step, its items'. Its
+    // status is derived from theirs: it counts for a failure only when
+    // there is no item that failed.
     let mut rework = Rework::none();
     if row.items.is_empty() {
         let own_states = unit_states(figures, &row.step_id, None, false);
@@ -2204,7 +2222,7 @@ fn step_rework(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> 
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
-    rework
+    (calls, rework)
 }
 
 /// The [`UnitStats`] of a step: `null` until it first starts. A repeated
@@ -2217,7 +2235,7 @@ fn step_stats(
     figures: &WorkflowFigures,
 ) -> Option<UnitStats> {
     let started_at = row.started_at?;
-    let calls = step_calls(row, figures);
+    let (calls, rework) = step_calls_and_rework(row, figures);
     let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
     let states = unit_states(figures, &row.step_id, None, true);
     let time = unit_time(
@@ -2228,8 +2246,41 @@ fn step_stats(
         started_at,
         row.ended_at,
     );
-    let rework = step_rework(row, figures);
     Some(unit_stats(figures, step.gate, &calls, time, &rework))
+}
+
+/// The [`WorkflowStats`] of `stored`, whose steps are `steps` in the
+/// frozen template's order. A step that has not started has no cost, no
+/// rework and no gate that could have been refused.
+fn workflow_stats(
+    stored: &archive::StoredWorkflow,
+    steps: &[(Step, archive::StoredWorkflowStep)],
+    figures: &WorkflowFigures,
+) -> WorkflowStats {
+    let mut cost = CostSum::default();
+    let mut rework = CostSum::recorded(0.0);
+    let recorded = !figures.states.is_empty();
+    let mut rework_known = true;
+    for (step, row) in steps.iter().filter(|(_, row)| row.started_at.is_some()) {
+        let (calls, step_rework) = step_calls_and_rework(row, figures);
+        cost += calls.cost;
+        rework += step_rework.cost;
+        rework_known &= recorded || !step.gate;
+    }
+    let window = stats::unit_window(stored.started_at, stored.ended_at, figures.now);
+    let active: Vec<stats::Interval> = figures.activity.values().flatten().copied().collect();
+    let states: Vec<stats::StateInterval> = figures
+        .states
+        .iter()
+        .map(|stored| stored.interval)
+        .collect();
+    WorkflowStats {
+        cost: CostJson::from(cost),
+        rework_cost: rework_known.then(|| CostJson::from(rework)),
+        elapsed_ms: stats::elapsed_time(window).num_milliseconds(),
+        active_ms: stats::union_length(&active, Some(window)).num_milliseconds(),
+        waiting: stats::waiting_time(window, &active, &states).into(),
+    }
 }
 
 /// The [`Rework`] of an item.
@@ -2356,6 +2407,7 @@ fn workflow_detail_json(
         stop_reason: stored.stop_reason,
         started_at: stored.started_at,
         ended_at: stored.ended_at,
+        stats: workflow_stats(stored, &view.steps, figures),
         steps: view
             .steps
             .into_iter()
@@ -2492,8 +2544,9 @@ fn template_workflow_row(
     let mut gated = false;
     let mut steps = Vec::new();
     for (step, row) in &view.steps {
-        calls.merge(&step_calls(row, figures));
-        rework.add(&step_rework(row, figures));
+        let (step_calls, step_rework) = step_calls_and_rework(row, figures);
+        calls.merge(&step_calls);
+        rework.add(&step_rework);
         gated |= step.gate && row.started_at.is_some();
         let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
         active.extend(
@@ -8180,5 +8233,140 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, serde_json::json!([]));
+    }
+
+    // --- The Workflow page header (spec #214, ticket #231)
+
+    /// [`calls_workflow_with_history`] taken to its end: `t1` is done at
+    /// 15:00, `t2` runs until 15:30 with no session and the Workflow ends.
+    fn finished_calls_workflow() -> (tempfile::TempDir, Router, i64) {
+        use vibetrace_core::execution::UnitState;
+        let (temp, router, id) = calls_workflow_with_history();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let item_update =
+            |item_id: &str, status: StepStatus, workflow_ends: bool| archive::StepUpdate {
+                workflow_id: id,
+                step_id: "build".to_string(),
+                status: if workflow_ends {
+                    StepStatus::Done
+                } else {
+                    StepStatus::Running
+                },
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends,
+                taken_over: false,
+                retried: false,
+                item: Some(archive::ItemUpdate {
+                    item_id: item_id.to_string(),
+                    status,
+                    session_id: None,
+                    deliverable: None,
+                    failure: None,
+                    taken_over: false,
+                    retried: false,
+                    worktree: None,
+                    merge: None,
+                    diff: archive::DiffUpdate::default(),
+                }),
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state: (status == StepStatus::Running).then_some(UnitState::Running),
+            };
+        let updates = [
+            (
+                item_update("t1", StepStatus::Done, false),
+                "2026-10-01T15:00:00Z",
+            ),
+            (
+                item_update("t2", StepStatus::Running, false),
+                "2026-10-01T15:00:00Z",
+            ),
+            (
+                item_update("t2", StepStatus::Done, true),
+                "2026-10-01T15:30:00Z",
+            ),
+        ];
+        for (update, when) in updates {
+            archive::update_workflow_step(&mut conn, &update, at(when)).unwrap();
+        }
+        (temp, router, id)
+    }
+
+    #[tokio::test]
+    async fn a_finished_workflows_stats_sum_its_steps_and_wait_over_all_its_units() {
+        let (_temp, router, id) = finished_calls_workflow();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let mut stats = detail["stats"].clone();
+        // 08:00 to 15:30; the sessions of `plan` and of `t1` worked 30.2 s
+        // and 92 s, and nothing is recorded before `plan` starts at 09:00.
+        assert_eq!(stats["elapsed_ms"], 27_000_000);
+        assert_eq!(stats["active_ms"], 30_200 + 92_000);
+        assert_eq!(stats["waiting"]["gate_ms"], 1_200_000);
+        assert_eq!(stats["waiting"]["not_recorded_ms"], 3_600_000);
+        let waited: i64 = stats["waiting"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|ms| ms.as_i64().unwrap())
+            .sum();
+        assert_eq!(waited, 27_000_000 - 30_200 - 92_000);
+        // The Step cost of the Workflow is its steps': `build` repeats, its
+        // cost is its items'.
+        let usd = |unit: &Value| unit["stats"]["cost"]["usd"].as_f64().unwrap();
+        let steps = &detail["steps"];
+        let total = usd(&steps[0]) + usd(&steps[1]);
+        assert!((stats["cost"]["usd"].as_f64().unwrap() - total).abs() < 1e-9);
+        round_floats(&mut stats);
+        insta::assert_yaml_snapshot!(stats);
+    }
+
+    #[tokio::test]
+    async fn a_running_workflows_elapsed_time_goes_up_to_now() {
+        let (_temp, router, id) = calls_workflow_with_rework();
+
+        let before = Utc::now();
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+        let after = Utc::now();
+
+        assert_eq!(status, StatusCode::OK);
+        let started: DateTime<Utc> = "2026-10-01T08:00:00Z".parse().unwrap();
+        let stats = &detail["stats"];
+        let elapsed = stats["elapsed_ms"].as_i64().unwrap();
+        assert!(elapsed >= (before - started).num_milliseconds());
+        assert!(elapsed <= (after - started).num_milliseconds());
+        assert_eq!(stats["active_ms"], 30_200 + 92_000);
+        // The Rework cost is its steps': `plan`'s and the taken over `t1`'s.
+        let rework = |unit: &Value| unit["stats"]["rework_cost"]["usd"].as_f64().unwrap();
+        let total = rework(&detail["steps"][0]) + rework(&detail["steps"][1]);
+        assert!((stats["rework_cost"]["usd"].as_f64().unwrap() - total).abs() < 1e-9);
+        assert!(stats["rework_cost"]["usd"].as_f64().unwrap() > 0.05);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_from_before_7b_waits_not_recorded_and_its_rework_is_not_recorded() {
+        let (_temp, router, id) = calls_workflow();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let stats = &detail["stats"];
+        let elapsed = stats["elapsed_ms"].as_i64().unwrap();
+        assert_eq!(stats["active_ms"], 30_200 + 92_000);
+        assert_eq!(
+            stats["waiting"]["not_recorded_ms"].as_i64().unwrap(),
+            elapsed - 30_200 - 92_000
+        );
+        for cause in ["gate_ms", "user_ms", "queue_ms", "stopped_ms", "other_ms"] {
+            assert_eq!(stats["waiting"][cause], 0, "{cause}");
+        }
+        // `plan` has a gate and no Status history: a refusal left no trace.
+        assert_eq!(stats["rework_cost"], Value::Null);
+        assert!(stats["cost"]["usd"].as_f64().unwrap() > 0.0);
     }
 }
