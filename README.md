@@ -929,7 +929,8 @@ directory, the status (with the stop reason when stopped), the dates, a
 once it is stopped (the server's `409` or `422` message shows next to it),
 and a "Cancel workflow" button next to them (alone once it failed) that asks
 for confirmation first (see Cancel above; a refusal shows in the
-confirmation); a cancelled Workflow shows "cancelled <date>" instead.
+confirmation); a cancelled Workflow shows "cancelled <date>" instead, and
+"failed before: <steps>" naming the steps (or items) that had failed.
 A repeated step is one node, with its `× <step>` badge, until its items are
 frozen; it is then replaced by one node per item (`implement · t42`) with
 the item's status, linked by the items' `needs` (items without `needs` are

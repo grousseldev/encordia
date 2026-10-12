@@ -381,7 +381,9 @@ milestones and their status: `docs/roadmap.md`.
   (`409`, `404`) is shown inside it and it stays open, and the page
   refetches on `workflow-change` as before. A cancelled Workflow shows a
   neutral grey `cancelled` `StatusBadge`, "cancelled <date>"
-  (`cancelled_at`) in place of the buttons, its earlier stop reason, and
+  (`cancelled_at`) in place of the buttons, its earlier stop reason,
+  "failed before: <units>" when steps or items had failed (a step by its
+  id, an item of a repeated step as `<step> · <item>`), and
   offers no Stop, Resume or Cancel; its step and item panels follow the
   rows' `can_retry` and `can_take_over` (`false`), so they offer no Retry or
   Take over.

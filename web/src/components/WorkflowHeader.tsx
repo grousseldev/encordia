@@ -4,8 +4,8 @@
 // or waiting, and a Resume button in its place once it is stopped (spec
 // #123), a "Cancel workflow" button next to them (and alone once it failed)
 // that asks first (milestone 6g, spec #238), "cancelled <date>" in their
-// place once it is cancelled, then the Workflow's figures (milestone 7c,
-// spec #214).
+// place once it is cancelled, with the units that had failed, then the
+// Workflow's figures (milestone 7c, spec #214).
 
 import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
@@ -50,6 +50,7 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
   const stoppable = workflow.status === 'running' || workflow.status === 'waiting'
   const stopped = workflow.status === 'stopped'
   const cancellable = stoppable || stopped || workflow.status === 'failed'
+  const failedBefore = workflow.status === 'cancelled' ? failedUnits(workflow) : []
   let error: string | null = null
   // A refusal of the other button's request is stale once the status moved.
   if (stopped) error = resume.error
@@ -100,6 +101,9 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
         {workflow.cancelled_at !== null && (
           <span className="text-sm text-neutral-600">{`cancelled ${formatTimestamp(workflow.cancelled_at)}`}</span>
         )}
+        {failedBefore.length > 0 && (
+          <span className="text-sm text-neutral-600">{`failed before: ${failedBefore.join(', ')}`}</span>
+        )}
         {error !== null && (
           <span role="alert" className="text-sm text-red-600">
             {error}
@@ -147,6 +151,16 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
       <WorkflowFigures stats={workflow.stats} />
     </header>
   )
+}
+
+/** The units of `workflow` that are `failed`: a step that does not repeat
+ * by its id, an item of a repeated step as `<step> · <item>`. A cancelled
+ * Workflow's badge no longer says it had failed; this does (spec #238). */
+function failedUnits(workflow: WorkflowDetail): string[] {
+  return workflow.steps.flatMap((row) => {
+    if (row.items === null) return row.status === 'failed' ? [row.step.id] : []
+    return row.items.filter((item) => item.status === 'failed').map((item) => `${row.step.id} · ${item.id}`)
+  })
 }
 
 /** One `<dt>`/`<dd>` figure of the header. */
