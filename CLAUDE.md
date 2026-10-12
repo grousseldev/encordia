@@ -168,8 +168,8 @@ milestones and their status: `docs/roadmap.md`.
   Workflows (`ProjectWorkflows`), Sessions its sessions table. Each template
   row of Overview has an "In progress (N)" button before "Run": N counts the
   project's Workflows recorded under exactly that template name that are
-  `running`, `waiting` or `stopped` (`inProgressWorkflows`; `failed` and
-  `done` left out); hidden at 0 (the row keeps its column), shown on an
+  `running`, `waiting` or `stopped` (`inProgressWorkflows`; `failed`,
+  `done` and `cancelled` left out); hidden at 0 (the row keeps its column), shown on an
   invalid template too; it opens a panel (`TemplateInProgress`, local state,
   Escape or a click outside closes it) with one row per Workflow, newest
   first: a status dot (blue running, amber waiting, grey stopped, with a
@@ -246,7 +246,8 @@ milestones and their status: `docs/roadmap.md`.
   `web/src/lib/templateSeries.ts`: the range "Last 20 / 50 / All", 20 by
   default, the series of each step by metric with a gap, never a zero, where
   a Workflow has no such step, the template-change marks and the point style
-  by status: done plain, failed red, stopped orange, in progress hollow); a
+  by status: done plain, failed red, stopped orange, cancelled solid grey,
+  in progress hollow); a
   click on a bar or a point opens the Workflow. "Time per workflow" (ticket
   #229, `timeChart`, same range, marks, point styles and click, read from the
   same rows) stacks each Workflow's Active time and Waiting time (`elapsed_ms

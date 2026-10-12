@@ -438,4 +438,12 @@ describe('the point style by status', () => {
     expect(pointStyle('waiting').hollow).toBe(true)
     expect(pointStyle('running').color).toBe(pointStyle('done').color)
   })
+
+  it('is solid grey for a cancelled Workflow, unlike every other status', () => {
+    const cancelled = pointStyle('cancelled')
+    expect(cancelled).toEqual({ color: '#9ca3af', hollow: false })
+    for (const status of ['running', 'waiting', 'failed', 'stopped', 'done'] as const) {
+      expect(pointStyle(status)).not.toEqual(cancelled)
+    }
+  })
 })
