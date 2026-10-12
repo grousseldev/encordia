@@ -13,8 +13,8 @@ import type { Cost } from '../bindings/Cost'
 import type { KindCosts } from '../bindings/KindCosts'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { UnitStats } from '../bindings/UnitStats'
-import type { WaitingTime } from '../bindings/WaitingTime'
 import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from '../lib/format'
+import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
 import { UsageField } from './SessionUsagePanel'
 
@@ -40,20 +40,6 @@ const KINDS: [keyof KindCosts, string][] = [
   ['cache_write', 'Cache write cost'],
   ['unsplit', 'Unsplit cost'],
 ]
-
-/** The Waiting time's causes, in the order of the Status history's states,
- * then what no interval covers. */
-const WAITING_CAUSES: [keyof WaitingTime, string][] = [
-  ['gate_ms', 'Gate'],
-  ['user_ms', 'User'],
-  ['queue_ms', 'Queue'],
-  ['stopped_ms', 'Stopped'],
-  ['other_ms', 'Other'],
-  ['not_recorded_ms', 'Not recorded'],
-]
-
-/** What a figure the Archive did not record shows, never a zero. */
-const NOT_RECORDED = 'not recorded'
 
 export function StepCost({ stats, items = [] }: StepCostProps) {
   const started = items.filter((item) => item.stats !== null)
@@ -166,9 +152,4 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
  * estimated total, `$?` for one with no known part. */
 function kindCost(total: Cost, usd: number): string {
   return formatCost({ kind: total.kind, usd, unknown_calls: 0 })
-}
-
-/** The whole Waiting time: its causes added up. */
-function waitingMs(waiting: WaitingTime): number {
-  return WAITING_CAUSES.reduce((total, [cause]) => total + waiting[cause], 0)
 }

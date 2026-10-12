@@ -2,12 +2,16 @@
 // template (a link to its page), directory, status (with the stop reason
 // when stopped), dates, a Stop button while the Workflow is running
 // or waiting, and a Resume button in its place once it is stopped (spec
-// #123).
+// #123), then the Workflow's figures (milestone 7c, spec #214).
 
+import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { StopReason } from '../bindings/StopReason'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
-import { formatTimestamp, projectPath, templatePath } from '../lib/format'
+import type { WorkflowStats } from '../bindings/WorkflowStats'
+import { formatDurationMs, formatTimestamp, projectPath, templatePath } from '../lib/format'
+import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
+import { CostText } from './CostText'
 import { StatusBadge } from './StatusBadge'
 
 const STOP_REASONS: Record<StopReason, string> = {
@@ -86,6 +90,39 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume }: Workflo
         <span>{`Started ${formatTimestamp(workflow.started_at)}`}</span>
         {workflow.ended_at !== null && <span>{`Ended ${formatTimestamp(workflow.ended_at)}`}</span>}
       </p>
+      <WorkflowFigures stats={workflow.stats} />
     </header>
+  )
+}
+
+/** One `<dt>`/`<dd>` figure of the header. */
+function Figure({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="flex gap-1">
+      <dt className="text-neutral-500">{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  )
+}
+
+/** This Workflow's figures (milestone 7c, spec #214): Step cost, Rework
+ * cost, Elapsed, Active and Waiting time, then the causes of the Waiting
+ * time that have some. They come from `WorkflowStats`; nothing is computed
+ * here. */
+function WorkflowFigures({ stats }: { stats: WorkflowStats }) {
+  return (
+    <dl className="mt-1 flex flex-wrap gap-x-6 text-sm">
+      <Figure label="Step cost" value={<CostText cost={stats.cost} />} />
+      <Figure
+        label="Rework cost"
+        value={stats.rework_cost === null ? NOT_RECORDED : <CostText cost={stats.rework_cost} />}
+      />
+      <Figure label="Elapsed time" value={formatDurationMs(stats.elapsed_ms)} />
+      <Figure label="Active time" value={formatDurationMs(stats.active_ms)} />
+      <Figure label="Waiting time" value={formatDurationMs(waitingMs(stats.waiting))} />
+      {WAITING_CAUSES.filter(([cause]) => stats.waiting[cause] > 0).map(([cause, label]) => (
+        <Figure key={cause} label={label} value={formatDurationMs(stats.waiting[cause])} />
+      ))}
+    </dl>
   )
 }
