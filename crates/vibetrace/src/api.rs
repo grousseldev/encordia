@@ -992,7 +992,12 @@ async fn project_stats(State(state): State<AppState>, Path(project_id): Path<Str
                 Some(template) => template.workflow_count += 1,
                 None => {
                     let view = workflows::view(&stored)?;
-                    let last = workflow_stats(&stored, &view.steps, &figures);
+                    let last = workflow_stats(
+                        &stored,
+                        &view.steps,
+                        &steps_figures(&view.steps, &figures),
+                        &figures,
+                    );
                     templates.insert(
                         stored.template_name.clone(),
                         ProjectTemplate {
@@ -2122,11 +2127,34 @@ fn unit_calls_stats(
     stats
 }
 
-/// The Elapsed, Active and Waiting time of a unit that started at
-/// `started_at` and ended at `ended_at` (`None` while it has not): its
-/// window ends at now. `sessions` are the sessions it ran, `states` the
-/// Status history intervals of the unit, or of all the items of a repeated
-/// step.
+/// The Elapsed, Active and Waiting time of a window (spec #214, ADR 0019),
+/// in milliseconds: what a unit's and a Workflow's figures share.
+struct TimeFigures {
+    elapsed_ms: i64,
+    active_ms: i64,
+    waiting: WaitingTime,
+}
+
+impl TimeFigures {
+    /// The time of `window` given the `active` intervals of its sessions
+    /// and the Status history `states` its waiting is told apart by.
+    fn of(
+        window: stats::Interval,
+        active: &[stats::Interval],
+        states: &[stats::StateInterval],
+    ) -> Self {
+        TimeFigures {
+            elapsed_ms: stats::elapsed_time(window).num_milliseconds(),
+            active_ms: stats::union_length(active, Some(window)).num_milliseconds(),
+            waiting: stats::waiting_time(window, active, states).into(),
+        }
+    }
+}
+
+/// The time of a unit that started at `started_at` and ended at `ended_at`
+/// (`None` while it has not): its window ends at now. `sessions` are the
+/// sessions it ran, `states` the Status history intervals of the unit, or
+/// of all the items of a repeated step.
 fn unit_time(
     figures: &WorkflowFigures,
     source: &str,
@@ -2134,18 +2162,14 @@ fn unit_time(
     states: &[stats::StateInterval],
     started_at: DateTime<Utc>,
     ended_at: Option<DateTime<Utc>>,
-) -> (i64, i64, WaitingTime) {
+) -> TimeFigures {
     let window = stats::unit_window(started_at, ended_at, figures.now);
     let active: Vec<stats::Interval> = sessions
         .filter_map(|session_id| figures.activity.get(&(source.to_string(), session_id)))
         .flatten()
         .copied()
         .collect();
-    (
-        stats::elapsed_time(window).num_milliseconds(),
-        stats::union_length(&active, Some(window)).num_milliseconds(),
-        stats::waiting_time(window, &active, states).into(),
-    )
+    TimeFigures::of(window, &active, states)
 }
 
 /// The Status history intervals of the unit `step_id`, `item_id` (`None`
@@ -2246,7 +2270,7 @@ fn unit_stats(
     figures: &WorkflowFigures,
     gated: bool,
     calls: &CallsStats,
-    time: (i64, i64, WaitingTime),
+    time: TimeFigures,
     rework: &Rework,
 ) -> UnitStats {
     let recorded = !figures.states.is_empty();
@@ -2256,9 +2280,9 @@ fn unit_stats(
         cost_by_kind: calls.cost_by_kind,
         cache_hit_rate: calls.cache_hit_rate(),
         peak_context: calls.peak_context,
-        elapsed_ms: time.0,
-        active_ms: time.1,
-        waiting: time.2,
+        elapsed_ms: time.elapsed_ms,
+        active_ms: time.active_ms,
+        waiting: time.waiting,
         rework_cost: (recorded || !gated).then(|| CostJson::from(rework.cost)),
         failures: rework.counters.failures,
         retries: rework.counters.retries,
@@ -2267,12 +2291,27 @@ fn unit_stats(
     }
 }
 
-/// The calls figures and the [`Rework`] of a step: its own sessions', or,
-/// for a repeated step, the sums over its items'.
-fn step_calls_and_rework(
-    row: &archive::StoredWorkflowStep,
+/// The calls figures and the [`Rework`] of a step: what its [`UnitStats`]
+/// and the Workflow's sums both need, computed once per step.
+struct StepFigures {
+    calls: CallsStats,
+    rework: Rework,
+}
+
+/// The [`StepFigures`] of each of `steps`, in their order.
+fn steps_figures(
+    steps: &[(Step, archive::StoredWorkflowStep)],
     figures: &WorkflowFigures,
-) -> (CallsStats, Rework) {
+) -> Vec<StepFigures> {
+    steps
+        .iter()
+        .map(|(_, row)| step_figures(row, figures))
+        .collect()
+}
+
+/// The [`StepFigures`] of a step: its own sessions', or, for a repeated
+/// step, the sums over its items'.
+fn step_figures(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> StepFigures {
     let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
         calls.merge(&unit_calls_stats(
@@ -2300,20 +2339,20 @@ fn step_calls_and_rework(
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
-    (calls, rework)
+    StepFigures { calls, rework }
 }
 
-/// The [`UnitStats`] of a step: `null` until it first starts. A repeated
-/// step has no session of its own, so its figures are the sums over its
-/// items'; its time is that of its own window, over all its items'
-/// sessions and Status history.
+/// The [`UnitStats`] of a step whose calls and rework are `own`: `null`
+/// until it first starts. A repeated step has no session of its own, so
+/// its figures are the sums over its items'; its time is that of its own
+/// window, over all its items' sessions and Status history.
 fn step_stats(
     row: &archive::StoredWorkflowStep,
     step: &Step,
+    own: &StepFigures,
     figures: &WorkflowFigures,
 ) -> Option<UnitStats> {
     let started_at = row.started_at?;
-    let (calls, rework) = step_calls_and_rework(row, figures);
     let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
     let states = unit_states(figures, &row.step_id, None, true);
     let time = unit_time(
@@ -2324,34 +2363,46 @@ fn step_stats(
         started_at,
         row.ended_at,
     );
-    Some(unit_stats(figures, step.gate, &calls, time, &rework))
+
+    Some(unit_stats(
+        figures,
+        step.gate,
+        &own.calls,
+        time,
+        &own.rework,
+    ))
 }
 
 /// The [`WorkflowStats`] of `stored`, whose steps are `steps` in the
-/// frozen template's order. A step that has not started has no cost, no
-/// rework and no gate that could have been refused.
+/// frozen template's order and `steps_figures` theirs, in the same order. A
+/// step that has not started has no cost, no rework and no gate that could
+/// have been refused.
 fn workflow_stats(
     stored: &archive::StoredWorkflow,
     steps: &[(Step, archive::StoredWorkflowStep)],
+    steps_figures: &[StepFigures],
     figures: &WorkflowFigures,
 ) -> WorkflowStats {
     let mut cost = CostSum::default();
     let mut rework = CostSum::recorded(0.0);
     let recorded = !figures.states.is_empty();
     let mut rework_known = true;
-    for (step, row) in steps.iter().filter(|(_, row)| row.started_at.is_some()) {
-        let (calls, step_rework) = step_calls_and_rework(row, figures);
-        cost += calls.cost;
-        rework += step_rework.cost;
+    for ((step, row), own) in steps.iter().zip(steps_figures) {
+        if row.started_at.is_none() {
+            continue;
+        }
+        cost += own.calls.cost;
+        rework += own.rework.cost;
         rework_known &= recorded || !step.gate;
     }
     let time = workflow_time(stored, figures);
+    let time = TimeFigures::of(time.window, &time.active, &time.states);
     WorkflowStats {
         cost: CostJson::from(cost),
         rework_cost: rework_known.then(|| CostJson::from(rework)),
-        elapsed_ms: stats::elapsed_time(time.window).num_milliseconds(),
-        active_ms: stats::union_length(&time.active, Some(time.window)).num_milliseconds(),
-        waiting: stats::waiting_time(time.window, &time.active, &time.states).into(),
+        elapsed_ms: time.elapsed_ms,
+        active_ms: time.active_ms,
+        waiting: time.waiting,
     }
 }
 
@@ -2487,6 +2538,7 @@ fn workflow_detail_json(
     figures: &WorkflowFigures,
 ) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
+    let steps_figures = steps_figures(&view.steps, figures);
     Ok(WorkflowDetail {
         id: stored.id,
         name: stored.name.clone(),
@@ -2497,11 +2549,12 @@ fn workflow_detail_json(
         stop_reason: stored.stop_reason,
         started_at: stored.started_at,
         ended_at: stored.ended_at,
-        stats: workflow_stats(stored, &view.steps, figures),
+        stats: workflow_stats(stored, &view.steps, &steps_figures, figures),
         steps: view
             .steps
             .into_iter()
-            .map(|(step, row)| {
+            .zip(&steps_figures)
+            .map(|((step, row), own_figures)| {
                 // A repeated step has no session, Terminal or action of its
                 // own: they live on its items.
                 let own = step.for_each.is_none();
@@ -2527,7 +2580,7 @@ fn workflow_detail_json(
                     taken_over_at: row.taken_over_at.filter(|_| own),
                     terminal: step_terminal(terminals, stored.id, &step.id, None),
                     items: items_json(stored, &step, &row, terminals, figures),
-                    stats: step_stats(&row, &step, figures),
+                    stats: step_stats(&row, &step, own_figures, figures),
                     earlier_sessions: if own {
                         earlier_sessions_json(&row.source, &row.earlier_sessions)
                     } else {
@@ -2596,10 +2649,11 @@ struct TemplateWorkflowRow {
     steps: Vec<TemplateStepStats>,
 }
 
-/// The [`TemplateStepStats`] of a step.
+/// The [`TemplateStepStats`] of a step whose calls and rework are `own`.
 fn template_step_stats(
     step: &Step,
     row: &archive::StoredWorkflowStep,
+    own: &StepFigures,
     figures: &WorkflowFigures,
 ) -> TemplateStepStats {
     let items = (!row.items.is_empty()).then(|| {
@@ -2615,7 +2669,7 @@ fn template_step_stats(
     TemplateStepStats {
         id: step.id.clone(),
         status: row.status,
-        stats: step_stats(row, step, figures),
+        stats: step_stats(row, step, own, figures),
         items,
     }
 }
@@ -2628,29 +2682,14 @@ fn template_workflow_row(
     figures: &WorkflowFigures,
 ) -> anyhow::Result<TemplateWorkflowRow> {
     let view = workflows::view(stored)?;
+    let steps_figures = steps_figures(&view.steps, figures);
     let mut calls = CallsStats::default();
-    let mut rework = Rework::none();
-    let mut active: Vec<stats::Interval> = Vec::new();
-    let mut gated = false;
     let mut steps = Vec::new();
-    for (step, row) in &view.steps {
-        let (step_calls, step_rework) = step_calls_and_rework(row, figures);
-        calls.merge(&step_calls);
-        rework.add(&step_rework);
-        gated |= step.gate && row.started_at.is_some();
-        let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
-        active.extend(
-            sessions
-                .filter_map(|id| figures.activity.get(&(row.source.clone(), id)))
-                .flatten()
-                .copied(),
-        );
-        steps.push(template_step_stats(step, row, figures));
+    for ((step, row), own) in view.steps.iter().zip(&steps_figures) {
+        calls.merge(&own.calls);
+        steps.push(template_step_stats(step, row, own, figures));
     }
-    let window = stats::unit_window(stored.started_at, stored.ended_at, figures.now);
-    let states: Vec<stats::StateInterval> =
-        figures.states.iter().map(|state| state.interval).collect();
-    let recorded = !figures.states.is_empty();
+    let totals = workflow_stats(stored, &view.steps, &steps_figures, figures);
     Ok(TemplateWorkflowRow {
         id: stored.id,
         name: stored.name.clone(),
@@ -2658,13 +2697,13 @@ fn template_workflow_row(
         started_at: stored.started_at,
         ended_at: stored.ended_at,
         template_changed,
-        cost: CostJson::from(calls.cost),
+        cost: totals.cost,
         cost_by_kind: calls.cost_by_kind,
         by_model: model_stats_json(&calls),
-        rework_cost: (recorded || !gated).then(|| CostJson::from(rework.cost)),
-        elapsed_ms: stats::elapsed_time(window).num_milliseconds(),
-        active_ms: stats::union_length(&active, Some(window)).num_milliseconds(),
-        waiting: stats::waiting_time(window, &active, &states).into(),
+        rework_cost: totals.rework_cost,
+        elapsed_ms: totals.elapsed_ms,
+        active_ms: totals.active_ms,
+        waiting: totals.waiting,
         steps,
     })
 }
