@@ -66,14 +66,14 @@ describe('ProjectView tabs', () => {
   const workflows = [workflowRow({ id: 9, name: 'Release 1.2' })]
   const renderTab = (tab: ProjectTab) => render(project, [], [templateRow()], workflows, {}, tab)
 
-  it('offers Overview, Workflows, Sessions and Stats in that order, Overview on screen by default', () => {
+  it('offers Overview, Workflows, Stats and Sessions in that order, Overview on screen by default', () => {
     const markup = render(project)
 
     expect(markup).toMatch(/aria-selected="true"[^>]*>Overview</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Workflows</)
-    expect(markup).toMatch(/aria-selected="false"[^>]*>Sessions</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Stats</)
-    const labels = ['>Overview<', '>Workflows<', '>Sessions<', '>Stats<'].map((label) =>
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Sessions</)
+    const labels = ['>Overview<', '>Workflows<', '>Stats<', '>Sessions<'].map((label) =>
       markup.indexOf(label),
     )
     expect(labels).toEqual([...labels].sort((a, b) => a - b))

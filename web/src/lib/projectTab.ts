@@ -1,7 +1,7 @@
 // The tabs of a project page and the `?tab=` value that names one (milestone
 // 7c, spec #214; the four tabs, spec #236): "Overview" (Repository, Terminals,
 // Templates) is the default, "Workflows" lists the project's Workflows,
-// "Sessions" its sessions table and "Stats" shows its cost over time. The
+// "Stats" shows its cost over time and "Sessions" its sessions table. The
 // page reads the URL with `projectTab`, the view draws its tab bar from
 // `PROJECT_TABS`.
 
@@ -11,8 +11,8 @@ export type ProjectTab = 'overview' | 'workflows' | 'sessions' | 'stats'
 export const PROJECT_TABS: [ProjectTab, string][] = [
   ['overview', 'Overview'],
   ['workflows', 'Workflows'],
-  ['sessions', 'Sessions'],
   ['stats', 'Stats'],
+  ['sessions', 'Sessions'],
 ]
 
 /** The tab a `?tab=` value names. Any other value (none included) is

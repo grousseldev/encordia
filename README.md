@@ -832,11 +832,11 @@ project" to declare a project before it has any session (a path inside a
 repository declares that repository), and tick "Show hidden" (`?hidden=1`)
 to list hidden projects. `/projects/:projectId` is a project's page, with a
 "Hide project" / "Unhide project" button, the session count, last activity
-and cost, and four tabs (`?tab=workflows`, `?tab=sessions`, `?tab=stats`;
+and cost, and four tabs (`?tab=workflows`, `?tab=stats`, `?tab=sessions`;
 Overview is the default): **Overview** (a "New session" button and its
 Terminals (see below), its "Repository" section and its "Templates" section),
-**Workflows** (see below), **Sessions** (its sessions, marked "worktree x"
-when they ran in a git worktree) and **Stats**;
+**Workflows** (see below), **Stats** and **Sessions** (its sessions, marked
+"worktree x" when they ran in a git worktree);
 `/projects/none` groups the sessions with no working directory, and has
 neither tabs, Repository, Terminals, Templates nor Workflows. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
