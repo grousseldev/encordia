@@ -2360,7 +2360,7 @@ pub fn stop_workflow(
     let tx = conn
         .transaction()
         .context("starting the workflow stop transaction")?;
-    if !stop_in(&tx, workflow_id, reason, &now.to_rfc3339(), frozen)? {
+    if !stop_in(&tx, workflow_id, reason, &now.to_rfc3339(), frozen, true)? {
         anyhow::bail!("there is no workflow {workflow_id}");
     }
     tx.commit().context("committing the workflow stop")
@@ -2400,38 +2400,64 @@ pub fn stop_workflows_in_progress(
             .context("reading a workflow in progress")?
     };
     for workflow in &stopped {
-        stop_in(&tx, workflow.workflow_id, StopReason::Serve, &now, frozen)?;
+        stop_in(
+            &tx,
+            workflow.workflow_id,
+            StopReason::Serve,
+            &now,
+            frozen,
+            true,
+        )?;
     }
     tx.commit().context("committing the workflow stops")?;
     Ok(stopped)
 }
 
-/// Records the Cancel of the stopped or failed Workflow `workflow_id` at
-/// `now`, in one transaction (spec #238, ADR 0021): only `cancelled_at` is
-/// set, so the stop reason, the failures, the steps and the end date stay
-/// as they were, and every interval of the Status history still open is
-/// closed at `now`, none being opened (the Workflow's window already ends
-/// at its end date, which clips what the closed intervals add). An error,
-/// with nothing written, when there is no such Workflow, when it has not
-/// ended (it is running or waiting) or when it is already cancelled.
-/// Written by the writer thread only; user data, like [`create_workflow`].
-pub fn cancel_workflow(conn: &mut Connection, workflow_id: i64, now: DateTime<Utc>) -> Result<()> {
+/// Records the Cancel of the Workflow `workflow_id` at `now`, in one
+/// transaction (spec #238, ADR 0021). A Workflow that has not ended (it is
+/// running or waiting) is stopped first, as [`stop_workflow`] does with
+/// reason `user` (`frozen` is the Step diff of its units that were working),
+/// except that no `stopped` interval of the Status history is opened for
+/// its units. Then `cancelled_at` is set, so for a Workflow that had ended
+/// (`stopped` or `failed`) the stop reason, the failures, the steps and the
+/// end date stay as they were; a Workflow that has just been stopped has
+/// its end date and `cancelled_at` at the same instant. Every interval of
+/// the Status history still open is closed at `now`, none being opened (the
+/// Workflow's window ends at its end date, which clips what the closed
+/// intervals add). An error, with nothing written, when there is no such
+/// Workflow or when it is already cancelled. Written by the writer thread
+/// only; user data, like [`create_workflow`].
+pub fn cancel_workflow(
+    conn: &mut Connection,
+    workflow_id: i64,
+    now: DateTime<Utc>,
+    frozen: &[FrozenDiff],
+) -> Result<()> {
     let now = now.to_rfc3339();
     let tx = conn
         .transaction()
         .context("starting the workflow cancel transaction")?;
-    let changed = tx
-        .execute(
-            "UPDATE workflows SET cancelled_at = ?2
-             WHERE id = ?1 AND ended_at IS NOT NULL AND cancelled_at IS NULL",
-            params![workflow_id, now],
+    let state: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT ended_at, cancelled_at FROM workflows WHERE id = ?1",
+            params![workflow_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .context("cancelling the workflow")?;
-    if changed == 0 {
-        anyhow::bail!(
-            "workflow {workflow_id} does not exist, has not ended or is already cancelled"
-        );
+        .optional()
+        .context("reading the workflow to cancel")?;
+    match state {
+        None => anyhow::bail!("there is no workflow {workflow_id}"),
+        Some((_, Some(_))) => anyhow::bail!("workflow {workflow_id} is already cancelled"),
+        Some((None, None)) => {
+            stop_in(&tx, workflow_id, StopReason::User, &now, frozen, false)?;
+        }
+        Some((Some(_), None)) => {}
     }
+    tx.execute(
+        "UPDATE workflows SET cancelled_at = ?2 WHERE id = ?1",
+        params![workflow_id, now],
+    )
+    .context("cancelling the workflow")?;
     tx.execute(
         "UPDATE workflow_unit_states SET ended_at = ?2
          WHERE workflow_id = ?1 AND ended_at IS NULL",
@@ -2445,13 +2471,15 @@ pub fn cancel_workflow(conn: &mut Connection, workflow_id: i64, now: DateTime<Ut
 /// The Step diff of the `frozen` units of the Workflow that are still
 /// `running` or `waiting` is written first, then each of those steps and
 /// items becomes `stopped` and records which of the two it was in
-/// `stopped_from`.
+/// `stopped_from`. `open_stopped` opens a `stopped` interval of the Status
+/// history for each of them (a Cancel opens none).
 fn stop_in(
     tx: &Transaction,
     workflow_id: i64,
     reason: StopReason,
     now: &str,
     frozen: &[FrozenDiff],
+    open_stopped: bool,
 ) -> Result<bool> {
     for unit in frozen.iter().filter(|unit| unit.workflow_id == workflow_id) {
         let sql = match unit.item_id {
@@ -2492,23 +2520,25 @@ fn stop_in(
         params![workflow_id, now, UnitState::Stopped.as_str()],
     )
     .context("closing the intervals of the workflow")?;
-    tx.execute(
-        "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
-         SELECT workflow_id, step_id, item_id, ?3, ?2 FROM workflow_items
-         WHERE workflow_id = ?1 AND status IN ('running', 'waiting')",
-        params![workflow_id, now, UnitState::Stopped.as_str()],
-    )
-    .context("opening the stopped intervals of the items")?;
-    tx.execute(
-        "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
-         SELECT workflow_id, step_id, NULL, ?3, ?2 FROM workflow_steps AS step
-         WHERE workflow_id = ?1 AND status IN ('running', 'waiting')
-           AND NOT EXISTS (SELECT 1 FROM workflow_items AS item
-                           WHERE item.workflow_id = step.workflow_id
-                             AND item.step_id = step.step_id)",
-        params![workflow_id, now, UnitState::Stopped.as_str()],
-    )
-    .context("opening the stopped intervals of the steps")?;
+    if open_stopped {
+        tx.execute(
+            "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
+             SELECT workflow_id, step_id, item_id, ?3, ?2 FROM workflow_items
+             WHERE workflow_id = ?1 AND status IN ('running', 'waiting')",
+            params![workflow_id, now, UnitState::Stopped.as_str()],
+        )
+        .context("opening the stopped intervals of the items")?;
+        tx.execute(
+            "INSERT INTO workflow_unit_states (workflow_id, step_id, item_id, state, started_at)
+             SELECT workflow_id, step_id, NULL, ?3, ?2 FROM workflow_steps AS step
+             WHERE workflow_id = ?1 AND status IN ('running', 'waiting')
+               AND NOT EXISTS (SELECT 1 FROM workflow_items AS item
+                               WHERE item.workflow_id = step.workflow_id
+                                 AND item.step_id = step.step_id)",
+            params![workflow_id, now, UnitState::Stopped.as_str()],
+        )
+        .context("opening the stopped intervals of the steps")?;
+    }
     for (status, stopped_from) in [
         (StepStatus::Running, StoppedFrom::Running),
         (StepStatus::Waiting, StoppedFrom::Waiting),

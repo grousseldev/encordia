@@ -241,8 +241,9 @@ pub enum StopOutcome {
 /// What cancelling a Workflow did (milestone 6g, ADR 0021).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// The stopped or failed Workflow now records its cancellation date,
-    /// nothing else changed.
+    /// The Workflow is cancelled. A running or waiting one was stopped
+    /// first and no Source is left; a stopped or failed one only records
+    /// its cancellation date.
     Cancelled,
     /// The Archive has no such Workflow.
     Unknown,
@@ -250,11 +251,20 @@ pub enum CancelOutcome {
     Done,
     /// The Workflow was cancelled already.
     AlreadyCancelled,
-    /// The Workflow is running or waiting: it has to be stopped first.
-    /// Nothing changed.
+    /// The Archive shows the Workflow as running or waiting although the
+    /// engine does not run it: nothing is cancelled.
     NotOver,
     /// The Archive could not be read or written: why. Nothing changed.
     Failed(String),
+}
+
+/// What the write of a Workflow that leaves the engine records.
+enum StopRecord {
+    /// A Stop, for this reason.
+    Stop(StopReason),
+    /// The user's Cancel of a running or waiting Workflow: its Stop and its
+    /// cancellation date, in one write.
+    Cancel,
 }
 
 /// What ending an interactive step ("Step done") did.
@@ -669,8 +679,10 @@ impl Workflows {
     }
 
     /// Cancels the Workflow `workflow_id` for the user (milestone 6g, ADR
-    /// 0021): a `stopped` or `failed` one records its cancellation date and
-    /// nothing else, and can no longer be resumed, retried or taken over.
+    /// 0021): a `running` or `waiting` one is stopped first, as
+    /// [`Workflows::stop`] does, and the answer comes once no Source is
+    /// left; a `stopped` or `failed` one records its cancellation date and
+    /// nothing else. It can no longer be resumed, retried or taken over.
     pub async fn cancel(&self, workflow_id: i64) -> Result<CancelOutcome> {
         let (reply, answer) = oneshot::channel();
         self.requests
@@ -1183,9 +1195,7 @@ impl Manager {
                 Request::StopEnded { workflow_id } => {
                     self.stopping.remove(&workflow_id);
                 }
-                Request::Cancel { workflow_id, reply } => {
-                    let _ = reply.send(self.cancel(workflow_id));
-                }
+                Request::Cancel { workflow_id, reply } => self.cancel(workflow_id, reply),
                 Request::Shutdown { reply } => {
                     // The manager waits itself (unlike for a user's Stop):
                     // a second shutdown, queued behind this one, is only
@@ -1324,49 +1334,94 @@ impl Manager {
     /// [`working_diffs`]) and announced. `None` when the manager does not
     /// run it.
     fn stop(&mut self, workflow_id: i64, reason: StopReason) -> Option<Ended> {
+        let (ended, recorded) = self.take_down(workflow_id, StopRecord::Stop(reason))?;
+        if let Err(err) = recorded {
+            eprintln!("warning: cannot record the stop of workflow {workflow_id}: {err:#}");
+        }
+        Some(ended)
+    }
+
+    /// What [`Manager::stop`] does, writing `record` instead of a plain
+    /// stop when the user cancels: the processes and Terminals to end, and
+    /// whether the write succeeded (the Workflow is gone from `active`
+    /// either way).
+    fn take_down(&mut self, workflow_id: i64, record: StopRecord) -> Option<(Ended, Result<()>)> {
         let frozen = self.freeze_working_units(workflow_id);
         let active = self.active.remove(&workflow_id)?;
         let processes: Vec<Process> = active.processes.into_values().collect();
         for process in &processes {
             signal_group(process.pid, libc::SIGTERM);
         }
-        let recorded = ask_writer(&self.writer, |reply| WriterRequest::StopWorkflow {
-            workflow_id,
-            reason,
-            frozen,
-            reply,
-        });
-        if let Err(err) = recorded {
-            eprintln!("warning: cannot record the stop of workflow {workflow_id}: {err:#}");
-        }
+        let recorded = match record {
+            StopRecord::Stop(reason) => {
+                ask_writer(&self.writer, |reply| WriterRequest::StopWorkflow {
+                    workflow_id,
+                    reason,
+                    frozen,
+                    reply,
+                })
+            }
+            StopRecord::Cancel => ask_writer(&self.writer, |reply| WriterRequest::CancelWorkflow {
+                workflow_id,
+                frozen,
+                reply,
+            }),
+        };
         self.announce(workflow_id, active.project_id);
         self.queue.retain(|(queued, _)| *queued != workflow_id);
         self.queue_recorded
             .retain(|(queued, _)| *queued != workflow_id);
-        Some(Ended {
+        let ended = Ended {
             processes,
             terminals: active.terminals.into_values().collect(),
-        })
+        };
+        Some((ended, recorded))
     }
 
-    /// The user cancels the Workflow `workflow_id`: read back from the
-    /// Archive, it must be over (`stopped`, which includes a Stop that is
-    /// still ending its processes, or `failed`). The write records its
-    /// cancellation date only and is announced. A Workflow the manager
-    /// holds is running or waiting: refused, nothing is written.
-    fn cancel(&mut self, workflow_id: i64) -> CancelOutcome {
+    /// The user cancels the Workflow `workflow_id` and `reply` is sent its
+    /// outcome. A Workflow the manager runs (`running` or `waiting`) is
+    /// stopped first, as a Stop does ([`Manager::take_down`]), the Stop
+    /// and the cancellation being recorded in one write; the answer comes
+    /// once no Source is left, and its places are free for the queue. Any
+    /// other Workflow is read back from the Archive: it must be over
+    /// (`stopped`, which includes a Stop that is still ending its
+    /// processes, or `failed`) and the write records its cancellation date
+    /// only. Either write is announced.
+    fn cancel(&mut self, workflow_id: i64, reply: oneshot::Sender<CancelOutcome>) {
         let stored = match self.read_stored(workflow_id) {
             Ok(Some(stored)) => stored,
-            Ok(None) => return CancelOutcome::Unknown,
-            Err(err) => return CancelOutcome::Failed(format!("{err:#}")),
+            Ok(None) => {
+                let _ = reply.send(CancelOutcome::Unknown);
+                return;
+            }
+            Err(err) => {
+                let _ = reply.send(CancelOutcome::Failed(format!("{err:#}")));
+                return;
+            }
         };
         if stored.cancelled_at.is_some() {
-            return CancelOutcome::AlreadyCancelled;
+            let _ = reply.send(CancelOutcome::AlreadyCancelled);
+            return;
         }
-        if self.active.contains_key(&workflow_id) {
-            return CancelOutcome::NotOver;
+        if let Some((ended, recorded)) = self.take_down(workflow_id, StopRecord::Cancel) {
+            // The Workflow's places are free.
+            self.fill_places();
+            let outcome = match recorded {
+                Ok(()) => CancelOutcome::Cancelled,
+                Err(err) => CancelOutcome::Failed(format!("cannot record the cancel: {err:#}")),
+            };
+            self.end_then(ended, move || {
+                let _ = reply.send(outcome);
+            });
+            return;
         }
-        match view(&stored) {
+        let _ = reply.send(self.cancel_over(workflow_id, &stored));
+    }
+
+    /// The Cancel of a Workflow the manager does not run: only its
+    /// cancellation date is written.
+    fn cancel_over(&mut self, workflow_id: i64, stored: &StoredWorkflow) -> CancelOutcome {
+        match view(stored) {
             Ok(view) => match view.status {
                 WorkflowStatus::Done => return CancelOutcome::Done,
                 WorkflowStatus::Stopped | WorkflowStatus::Failed => {}
@@ -1378,6 +1433,7 @@ impl Manager {
         }
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::CancelWorkflow {
             workflow_id,
+            frozen: Vec::new(),
             reply,
         });
         if let Err(err) = recorded {
