@@ -40,7 +40,12 @@ expression: units
       input: 0.000257
       output: 0.00735
       unsplit: 0
+    failures: 1
+    gate_refusals: ~
     peak_context: 152008
+    retries: 1
+    rework_cost: ~
+    takeovers: 0
   step: plan
 - items:
     - id: t1
@@ -81,7 +86,15 @@ expression: units
           input: 0.00221
           output: 0.00236
           unsplit: 0
+        failures: 0
+        gate_refusals: ~
         peak_context: 1306
+        retries: 0
+        rework_cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0
+        takeovers: 0
     - id: t2
       stats: ~
   stats:
@@ -121,5 +134,13 @@ expression: units
       input: 0.00221
       output: 0.00236
       unsplit: 0
+    failures: 0
+    gate_refusals: ~
     peak_context: 1306
+    retries: 0
+    rework_cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0
+    takeovers: 0
   step: build

@@ -62,7 +62,7 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [x] Questions déplacées : la courbe de la taille du contexte appel par appel passe au jalon 7c
 7. **Analyse des coûts par workflow** : le coût, le temps et le contexte de chaque étape et de chaque Workflow, et leur évolution d'un Workflow à l'autre d'un même template, pour choisir modèles, effort et skills et repérer vite une dérive. Quatre features successives.
    - [x] 7a coût par appel LLM (spec #214, ADR 0017, 0018) : usage de chaque appel dans le modèle commun, table dérivée llm_calls, Price history (model_prices), ventilation par modèle, par type de token et Cache hit rate dans inspect et l'onglet Usage d'une étape ou d'un item ; Archive en schéma v11
-   - [ ] 7b temps (ADR 0019, ferme #16) : Active time, Status history (workflow_unit_states), Waiting time par cause, Rework cost ; Archive en schéma v12
+   - [x] 7b temps (ADR 0019, ferme #16) : Active time, Status history (workflow_unit_states), Waiting time par cause, Rework cost et compteurs d'échecs, de relances, de reprises en main et de refus de gate ; Archive en schéma v12
    - [ ] 7c écrans (ADR 0020) : onglet Stats de la page projet, onglet Workflows de la page template, chiffres dans l'en-tête d'un Workflow, courbe de contexte, Peak context size et compactions dans l'onglet Usage, Recharts
    - [ ] 7d plus tard : sous-agents par type, outils, distribution des items, attente dans la file parallèle
    - [x] Questions tranchées : un coût enregistré et un coût estimé dans un même Workflow donnent une somme « estimée » ; la vue comparative de deux exécutions est abandonnée

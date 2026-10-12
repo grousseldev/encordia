@@ -382,6 +382,23 @@ struct UnitStats {
     /// (`stats::union_length` of their activity), within the window.
     active_ms: i64,
     waiting: WaitingTime,
+    /// The part of the Step cost that came from replaced sessions (Retry,
+    /// Resume) and from the work redone after a refused gate or a Takeover
+    /// (spec #214, ADR 0019). `null` ("not recorded") for a gated unit of a
+    /// Workflow launched before schema v12: a refusal left no trace, so the
+    /// refusal part is unknown. A repeated step's is its items'.
+    rework_cost: Option<CostJson>,
+    /// The earlier sessions that carry a failure, plus one when the unit is
+    /// `failed` now; a repeated step's is its items'.
+    failures: u32,
+    /// The earlier sessions a Retry replaced.
+    retries: u32,
+    /// One when the unit was taken over.
+    takeovers: u32,
+    /// The `gate` intervals of its Status history that a `running` interval
+    /// directly follows (only a Refuse does that); `null` for a Workflow
+    /// with no Status history.
+    gate_refusals: Option<u32>,
 }
 
 /// A unit's Waiting time (spec #214, ADR 0019): its Elapsed time minus its
@@ -1911,6 +1928,9 @@ struct WorkflowFigures {
     sessions: SessionStats,
     /// The activity intervals of each of those sessions.
     activity: HashMap<(String, String), Vec<stats::Interval>>,
+    /// The cost and date of each LLM call of each of those sessions, every
+    /// agent's: what the Rework cost picks the calls after a refusal from.
+    dated_costs: HashMap<(String, String), Vec<stats::DatedCost>>,
     /// The Status history of every unit.
     states: Vec<archive::StoredUnitState>,
     /// The end of the window of a unit that has not ended.
@@ -1932,6 +1952,7 @@ fn workflow_figures(
         activity: HashMap::new(),
         states: archive::read_unit_states(conn, stored.id)?,
         now,
+        dated_costs: HashMap::new(),
     };
     for row in &stored.steps {
         let unit_sessions = row_session_ids(row)
@@ -1946,9 +1967,11 @@ fn workflow_figures(
             // size is the main agent's.
             let agents = archive::read_session_agent_calls(conn, &key.0, &key.1)?;
             let mut calls = CallsStats::default();
+            let mut dated = Vec::new();
             let mut main_peak = None;
             for (position, agent_calls) in agents.iter().enumerate() {
                 let agent = CallsStats::of_agent(agent_calls, prices);
+                dated.extend(stats::dated_call_costs(agent_calls, prices));
                 if position == 0 {
                     main_peak = agent.peak_context;
                 }
@@ -1957,6 +1980,7 @@ fn workflow_figures(
             calls.peak_context = main_peak;
             let activity = archive::read_session_activity(conn, &key.0, &key.1)?;
             figures.activity.insert(key.clone(), activity);
+            figures.dated_costs.insert(key.clone(), dated);
             figures.sessions.insert(key, calls);
         }
     }
@@ -2042,8 +2066,89 @@ fn unit_states(
         .collect()
 }
 
-/// A [`UnitStats`] from the unit's calls and its time figures.
-fn unit_stats(calls: &CallsStats, time: (i64, i64, WaitingTime)) -> UnitStats {
+/// The Rework cost and the counters of a unit, or of a repeated step's items
+/// added up.
+struct Rework {
+    cost: CostSum,
+    counters: stats::Counters,
+    gate_refusals: u32,
+}
+
+impl Rework {
+    /// What a unit with no rework has: a known cost of 0.
+    fn none() -> Self {
+        Rework {
+            cost: CostSum::recorded(0.0),
+            counters: stats::Counters::default(),
+            gate_refusals: 0,
+        }
+    }
+
+    fn add(&mut self, other: &Rework) {
+        self.cost += other.cost;
+        self.counters.failures += other.counters.failures;
+        self.counters.retries += other.counters.retries;
+        self.counters.takeovers += other.counters.takeovers;
+        self.gate_refusals += other.gate_refusals;
+    }
+}
+
+/// The [`Rework`] of one unit (spec #214): `states` is its Status history,
+/// `earlier` its earlier sessions, `session_id` its current one and
+/// `failed_now` whether it is `failed`. The calls of the current session
+/// that started after its first refusal or its Takeover (those of an
+/// earlier session already count whole) are redone work.
+fn unit_rework(
+    figures: &WorkflowFigures,
+    source: &str,
+    states: &[stats::StateInterval],
+    earlier: &[archive::StoredEarlierSession],
+    session_id: Option<&str>,
+    taken_over_at: Option<DateTime<Utc>>,
+    failed_now: bool,
+) -> Rework {
+    let session_key = |session_id: &str| (source.to_string(), session_id.to_string());
+    let earlier_costs: Vec<CostSum> = earlier
+        .iter()
+        .filter_map(|session| figures.sessions.get(&session_key(&session.session_id)))
+        .map(|session| session.cost)
+        .collect();
+    let refusals = stats::gate_refusals(states);
+    let since = stats::rework_since(
+        &refusals,
+        taken_over_at,
+        earlier.last().map(|session| session.replaced_at),
+    );
+    let current = session_id
+        .and_then(|session_id| figures.dated_costs.get(&session_key(session_id)))
+        .map_or(&[][..], Vec::as_slice);
+    let facts: Vec<stats::EarlierSession> = earlier
+        .iter()
+        .map(|session| stats::EarlierSession {
+            replaced_by_retry: session.replaced_by == "retry",
+            failed: session.failure.is_some(),
+        })
+        .collect();
+    Rework {
+        cost: stats::rework_cost(&earlier_costs, current, since),
+        counters: stats::counters(&facts, failed_now, taken_over_at.is_some()),
+        gate_refusals: refusals.len() as u32,
+    }
+}
+
+/// A [`UnitStats`] from the unit's calls, its time figures and its rework.
+/// `gated` is whether its step has a gate: without a Status history (a
+/// Workflow launched before schema v12) a refusal left no trace, so the
+/// Rework cost of a gated unit is unknown and no unit has a refusal count;
+/// an ungated one could not be refused.
+fn unit_stats(
+    figures: &WorkflowFigures,
+    gated: bool,
+    calls: &CallsStats,
+    time: (i64, i64, WaitingTime),
+    rework: &Rework,
+) -> UnitStats {
+    let recorded = !figures.states.is_empty();
     UnitStats {
         cost: CostJson::from(calls.cost),
         by_model: model_stats_json(calls),
@@ -2053,6 +2158,11 @@ fn unit_stats(calls: &CallsStats, time: (i64, i64, WaitingTime)) -> UnitStats {
         elapsed_ms: time.0,
         active_ms: time.1,
         waiting: time.2,
+        rework_cost: (recorded || !gated).then(|| CostJson::from(rework.cost)),
+        failures: rework.counters.failures,
+        retries: rework.counters.retries,
+        takeovers: rework.counters.takeovers,
+        gate_refusals: recorded.then_some(rework.gate_refusals),
     }
 }
 
@@ -2060,7 +2170,11 @@ fn unit_stats(calls: &CallsStats, time: (i64, i64, WaitingTime)) -> UnitStats {
 /// step has no session of its own, so its figures are the sums over its
 /// items'; its time is that of its own window, over all its items'
 /// sessions and Status history.
-fn step_stats(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> Option<UnitStats> {
+fn step_stats(
+    row: &archive::StoredWorkflowStep,
+    step: &Step,
+    figures: &WorkflowFigures,
+) -> Option<UnitStats> {
     let started_at = row.started_at?;
     let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
@@ -2080,19 +2194,57 @@ fn step_stats(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> O
         started_at,
         row.ended_at,
     );
-    Some(unit_stats(&calls, time))
+    // The step's own sessions, or, for a repeated step, its items'. Its
+    // status is derived from theirs: it counts for a failure only when
+    // there is no item that failed.
+    let mut rework = Rework::none();
+    if row.items.is_empty() {
+        let own_states = unit_states(figures, &row.step_id, None, false);
+        rework.add(&unit_rework(
+            figures,
+            &row.source,
+            &own_states,
+            &row.earlier_sessions,
+            row.session_id.as_deref(),
+            row.taken_over_at,
+            row.status == StepStatus::Failed,
+        ));
+    }
+    for item in &row.items {
+        rework.add(&item_rework(figures, &row.source, &row.step_id, item));
+    }
+    Some(unit_stats(figures, step.gate, &calls, time, &rework))
+}
+
+/// The [`Rework`] of an item.
+fn item_rework(
+    figures: &WorkflowFigures,
+    source: &str,
+    step_id: &str,
+    item: &archive::StoredWorkflowItem,
+) -> Rework {
+    let states = unit_states(figures, step_id, Some(&item.item_id), false);
+    unit_rework(
+        figures,
+        source,
+        &states,
+        &item.earlier_sessions,
+        item.session_id.as_deref(),
+        item.taken_over_at,
+        item.status == StepStatus::Failed,
+    )
 }
 
 /// The [`UnitStats`] of an item: `null` until it first starts.
 fn item_stats(
     source: &str,
-    step_id: &str,
+    step: &Step,
     item: &archive::StoredWorkflowItem,
     figures: &WorkflowFigures,
 ) -> Option<UnitStats> {
     let started_at = item.started_at?;
     let calls = unit_calls_stats(source, item_session_ids(item), &figures.sessions);
-    let states = unit_states(figures, step_id, Some(&item.item_id), false);
+    let states = unit_states(figures, &step.id, Some(&item.item_id), false);
     let time = unit_time(
         figures,
         source,
@@ -2101,7 +2253,8 @@ fn item_stats(
         started_at,
         item.ended_at,
     );
-    Some(unit_stats(&calls, time))
+    let rework = item_rework(figures, source, &step.id, item);
+    Some(unit_stats(figures, step.gate, &calls, time, &rework))
 }
 
 /// The items of a repeated step in run order ([`execution::item_order`]);
@@ -2160,7 +2313,7 @@ fn items_json(
                     .as_ref()
                     .map(|worktree| worktree.branch.clone()),
                 merge: item.merge.as_ref().map(WorkflowItemMerge::from),
-                stats: item_stats(&row.source, &row.step_id, item, figures),
+                stats: item_stats(&row.source, step, item, figures),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
         })
@@ -2216,7 +2369,7 @@ fn workflow_detail_json(
                     taken_over_at: row.taken_over_at.filter(|_| own),
                     terminal: step_terminal(terminals, stored.id, &step.id, None),
                     items: items_json(stored, &step, &row, terminals, figures),
-                    stats: step_stats(&row, figures),
+                    stats: step_stats(&row, &step, figures),
                     earlier_sessions: if own {
                         earlier_sessions_json(&row.source, &row.earlier_sessions)
                     } else {
@@ -7168,21 +7321,30 @@ mod tests {
 
     /// [`calls_workflow`] served with the Price history `prices`.
     fn calls_workflow_priced(prices: PriceHistory) -> (tempfile::TempDir, Router, i64) {
-        calls_workflow_built(prices, false)
+        calls_workflow_built(prices, false, false)
     }
 
     /// [`calls_workflow`] launched after schema v12: its changes record the
     /// Status history, and `plan` waits for its gate from 10:10 to its
     /// approval at 10:30.
     fn calls_workflow_with_history() -> (tempfile::TempDir, Router, i64) {
-        calls_workflow_built(PriceHistory::single(test_prices()), true)
+        calls_workflow_built(PriceHistory::single(test_prices()), true, false)
+    }
+
+    /// [`calls_workflow_with_history`] where `plan`'s gate was refused once
+    /// (waiting from 10:02, running again at 10:04 in the same session) and
+    /// the item `t1` was taken over at 12:00.
+    fn calls_workflow_with_rework() -> (tempfile::TempDir, Router, i64) {
+        calls_workflow_built(PriceHistory::single(test_prices()), true, true)
     }
 
     /// The Workflow of [`calls_workflow`], its changes writing the Status
-    /// history when `history` is set.
+    /// history when `history` is set, and the refusal and the Takeover of
+    /// [`calls_workflow_with_rework`] when `rework` is.
     fn calls_workflow_built(
         prices: PriceHistory,
         history: bool,
+        rework: bool,
     ) -> (tempfile::TempDir, Router, i64) {
         use vibetrace_core::execution::UnitState;
         let running = history.then_some(UnitState::Running);
@@ -7198,7 +7360,7 @@ mod tests {
                 &archive::NewWorkflow {
                     project_id,
                     template_name: "flow".to_string(),
-                    template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
+                    template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
                     name: "Calls".to_string(),
                     cwd: "/tmp".to_string(),
                     steps: ["plan", "build"]
@@ -7239,6 +7401,17 @@ mod tests {
             retry.retried = true;
             retry.state = running;
             archive::update_workflow_step(&mut conn, &retry, at("2026-10-01T10:00:00Z")).unwrap();
+            if rework {
+                // The gate is refused: the same session runs again.
+                let mut gate = update("plan", StepStatus::Waiting, None);
+                gate.state = Some(UnitState::Gate);
+                archive::update_workflow_step(&mut conn, &gate, at("2026-10-01T10:02:00Z"))
+                    .unwrap();
+                let mut refused = update("plan", StepStatus::Running, None);
+                refused.state = running;
+                archive::update_workflow_step(&mut conn, &refused, at("2026-10-01T10:04:00Z"))
+                    .unwrap();
+            }
             if history {
                 let mut gate = update("plan", StepStatus::Waiting, None);
                 gate.state = Some(UnitState::Gate);
@@ -7272,6 +7445,24 @@ mod tests {
             });
             build.state = running;
             archive::update_workflow_step(&mut conn, &build, at("2026-10-01T11:00:00Z")).unwrap();
+            if rework {
+                let mut takeover = update("build", StepStatus::Waiting, None);
+                takeover.item = Some(archive::ItemUpdate {
+                    item_id: "t1".to_string(),
+                    status: StepStatus::Waiting,
+                    session_id: None,
+                    deliverable: None,
+                    failure: None,
+                    taken_over: true,
+                    retried: false,
+                    worktree: None,
+                    merge: None,
+                    diff: archive::DiffUpdate::default(),
+                });
+                takeover.state = Some(UnitState::User);
+                archive::update_workflow_step(&mut conn, &takeover, at("2026-10-01T12:00:00Z"))
+                    .unwrap();
+            }
             id
         };
         let router = router(AppState {
@@ -7565,5 +7756,70 @@ mod tests {
             item["elapsed_ms"].as_i64().unwrap()
         );
         assert_eq!(build["stats"]["waiting"], item["waiting"]);
+    }
+
+    /// The rework figures of a unit's `stats`.
+    fn rework_figures(unit: &Value) -> Value {
+        let stats = &unit["stats"];
+        serde_json::json!({
+            "rework_cost": stats["rework_cost"],
+            "failures": stats["failures"],
+            "retries": stats["retries"],
+            "takeovers": stats["takeovers"],
+            "gate_refusals": stats["gate_refusals"],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_units_rework_cost_and_counters_come_from_its_sessions_refusals_and_takeover() {
+        let (_temp, router, id) = calls_workflow_with_rework();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let plan = &detail["steps"][0];
+        let build = &detail["steps"][1];
+        let item = &build["items"][0];
+        // `plan`: the first session (0.019785, replaced by a Retry after a
+        // failure) in full, plus the retried session's calls after its gate
+        // was refused at 10:04: its last one (0.034518).
+        let usd = |unit: &Value| unit["stats"]["rework_cost"]["usd"].as_f64().unwrap();
+        assert!((usd(plan) - (0.019785 + 0.034518)).abs() < 1e-9);
+        // `t1`, taken over at 12:00: the calls of the 14:00 wake-up, the
+        // subagent's two included.
+        assert!((usd(item) - (0.000984 + 0.000708 + 0.00069 + 0.00062)).abs() < 1e-9);
+        // A repeated step's is its items'; `t2` has not started.
+        assert!((usd(build) - usd(item)).abs() < 1e-9);
+        let mut figures = serde_json::json!({
+            "plan": rework_figures(plan),
+            "build": rework_figures(build),
+            "t1": rework_figures(item),
+            "t2": rework_figures(&build["items"][1]),
+        });
+        round_floats(&mut figures);
+        insta::assert_yaml_snapshot!(figures);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_from_before_7b_has_no_refusal_count_and_a_gated_steps_rework_is_not_recorded()
+     {
+        let (_temp, router, id) = calls_workflow();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let plan = &detail["steps"][0];
+        let item = &detail["steps"][1]["items"][0];
+        // `plan` has a gate, which may have been refused with nothing
+        // recording it: its rework is unknown. Its failure and Retry are
+        // known.
+        assert_eq!(plan["stats"]["rework_cost"], Value::Null);
+        assert_eq!(plan["stats"]["gate_refusals"], Value::Null);
+        assert_eq!(plan["stats"]["failures"], 1);
+        assert_eq!(plan["stats"]["retries"], 1);
+        // `t1` has no gate, so nothing could be refused: its rework is a
+        // known 0.
+        assert_eq!(item["stats"]["rework_cost"]["usd"], 0.0);
+        assert_eq!(item["stats"]["gate_refusals"], Value::Null);
     }
 }
