@@ -1,5 +1,6 @@
 // The `/workflows/{workflowId}` route (milestone 6, spec #97): a Workflow's
-// header (with its Stop button, or Resume once it is stopped, spec #123), then the frozen template's step graph with
+// header (with its Stop button, or Resume once it is stopped, spec #123, and
+// its "Cancel workflow" button, milestone 6g, spec #238), then the frozen template's step graph with
 // each step's status and a side panel for the step `?step=<id>` selects (or
 // the item `?item=<item>` of a repeated step, spec #123), where a step
 // waiting for its gate is approved or refused and a step with a Terminal is
@@ -16,6 +17,7 @@ import { Link, useParams, useSearchParams } from 'react-router'
 import { WorkflowGraphView } from '../components/WorkflowGraphView'
 import { WorkflowHeader } from '../components/WorkflowHeader'
 import {
+  cancelWorkflow,
   decideGate,
   fetchProjectDetail,
   fetchWorkflow,
@@ -73,6 +75,15 @@ export function WorkflowPage() {
     mutationFn: resumeWorkflow,
     onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
   })
+  // A cancel is refetched whatever the server said: a `409` means the
+  // Workflow is done or cancelled already, and the detail shows which. Its
+  // message is shown in the confirmation, which closes on a `204` only.
+  const cancel = useMutation({
+    mutationFn: cancelWorkflow,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: workflowKeys.detail(id ?? 0) }),
+  })
+  const cancelWorkflowMutation = cancel.mutateAsync
+  const resetCancel = cancel.reset
 
   const selectStep = useCallback(
     (stepId: string | null, itemId: string | null) => {
@@ -116,6 +127,9 @@ export function WorkflowPage() {
   let resumeError: string | null = null
   if (resume.data?.ok === false) resumeError = resume.data.message
   else if (resume.isError) resumeError = 'Could not resume the workflow. Try again.'
+  let cancelError: string | null = null
+  if (cancel.data?.ok === false) cancelError = cancel.data.message
+  else if (cancel.isError) cancelError = 'Could not cancel the workflow. Try again.'
   const projectLabel =
     project.data?.found === true ? formatProject(project.data.detail.project.root) : 'Project'
 
@@ -129,6 +143,18 @@ export function WorkflowPage() {
           pending: resume.isPending,
           error: resumeError,
           onResume: () => resume.mutate(detail.id),
+        }}
+        cancel={{
+          pending: cancel.isPending,
+          error: cancelError,
+          onCancel: async () => {
+            try {
+              return (await cancelWorkflowMutation(detail.id)).ok
+            } catch {
+              return false
+            }
+          },
+          onReset: resetCancel,
         }}
       />
       <WorkflowGraphView

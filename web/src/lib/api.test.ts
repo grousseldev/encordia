@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import {
+  cancelWorkflow,
   decideGate,
   declareProject,
   fetchAgentTimeline,
@@ -345,6 +346,31 @@ describe('stopWorkflow', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(stopWorkflow(7)).rejects.toThrow('500')
+  })
+})
+
+describe('cancelWorkflow', () => {
+  it('posts the cancel and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await cancelWorkflow(7)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/workflows/7/cancel')
+    expect(init.method).toBe('POST')
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([404, 409])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('the workflow is done', { status }))
+
+    expect(await cancelWorkflow(7)).toEqual({ ok: false, message: 'the workflow is done' })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(cancelWorkflow(7)).rejects.toThrow('500')
   })
 })
 

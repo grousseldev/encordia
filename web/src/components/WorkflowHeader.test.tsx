@@ -9,6 +9,7 @@ function render(
   workflow: WorkflowDetail,
   stop: Partial<WorkflowHeaderProps['stop']> = {},
   resume: Partial<WorkflowHeaderProps['resume']> = {},
+  cancel: Partial<WorkflowHeaderProps['cancel']> = {},
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -17,6 +18,7 @@ function render(
         projectLabel="my-app"
         stop={{ pending: false, error: null, onStop: () => {}, ...stop }}
         resume={{ pending: false, error: null, onResume: () => {}, ...resume }}
+        cancel={{ pending: false, error: null, onCancel: async () => true, onReset: () => {}, ...cancel }}
       />
     </MemoryRouter>,
   )
@@ -138,6 +140,53 @@ describe('WorkflowHeader', () => {
 
     const stopped = render(workflowDetail({ status: 'stopped' }), { error: 'already over' })
     expect(stopped).not.toContain('already over')
+  })
+
+  it.each(['running', 'waiting', 'stopped', 'failed'] as const)(
+    'offers Cancel workflow on a %s Workflow',
+    (status) => {
+      expect(render(workflowDetail({ status }))).toContain('>Cancel workflow<')
+    },
+  )
+
+  it('offers Cancel workflow next to Stop or Resume, and alone on a failed Workflow', () => {
+    const running = render(workflowDetail({ status: 'running' }))
+    expect(running.indexOf('>Stop<')).toBeLessThan(running.indexOf('>Cancel workflow<'))
+    const stopped = render(workflowDetail({ status: 'stopped' }))
+    expect(stopped.indexOf('>Resume<')).toBeLessThan(stopped.indexOf('>Cancel workflow<'))
+    const failed = render(workflowDetail({ status: 'failed' }))
+    expect(failed).not.toContain('>Stop<')
+    expect(failed).not.toContain('>Resume<')
+  })
+
+  it('offers no Cancel workflow on a done Workflow', () => {
+    expect(render(workflowDetail({ status: 'done' }))).not.toContain('>Cancel workflow<')
+  })
+
+  it('opens no confirmation until the button is clicked', () => {
+    expect(render(workflowDetail({ status: 'running' }))).not.toContain('role="dialog"')
+  })
+
+  it('shows when a cancelled Workflow was cancelled, with its earlier stop reason and no button', () => {
+    const markup = render(
+      workflowDetail({
+        status: 'cancelled',
+        stop_reason: 'user',
+        ended_at: '2026-01-01T11:30:00Z',
+        cancelled_at: '2026-01-02T09:15:00Z',
+      }),
+    )
+
+    expect(markup).toContain('>cancelled<')
+    expect(markup).toContain(`cancelled ${new Date('2026-01-02T09:15:00Z').toLocaleString()}`)
+    expect(markup).toContain('stop requested by you')
+    expect(markup).not.toContain('>Stop<')
+    expect(markup).not.toContain('>Resume<')
+    expect(markup).not.toContain('>Cancel workflow<')
+  })
+
+  it('shows no cancellation date on a Workflow that was not cancelled', () => {
+    expect(render(workflowDetail({ status: 'failed' }))).not.toMatch(/cancelled \d/)
   })
 
   it("shows the Workflow's Step cost, Rework cost, Elapsed, Active and Waiting time", () => {
