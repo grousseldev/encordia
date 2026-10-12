@@ -65,6 +65,24 @@ pub struct TokenKindCosts {
     pub cache_write: f64,
 }
 
+impl TokenKindCosts {
+    /// The split from four optional parts: kept only when all four are
+    /// there, never completed with a guess.
+    pub fn from_parts(
+        input: Option<f64>,
+        output: Option<f64>,
+        cache_read: Option<f64>,
+        cache_write: Option<f64>,
+    ) -> Option<Self> {
+        Some(Self {
+            input: input?,
+            output: output?,
+            cache_read: cache_read?,
+            cache_write: cache_write?,
+        })
+    }
+}
+
 /// The cost a Source itself recorded for one LLM call (ADR 0002).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
