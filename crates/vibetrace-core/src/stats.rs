@@ -576,6 +576,16 @@ pub fn cost_points(sessions: &[SessionCalls], history: &PriceHistory) -> Vec<Cos
         .collect()
 }
 
+/// Whether each Workflow of a template's series (in launch order) froze a
+/// template that differs from the previous Workflow's: the exact text is
+/// compared, so a comment or a blank line counts. The first has no
+/// previous one and is never changed (spec #214, 7c).
+pub fn template_changes(texts: &[&str]) -> Vec<bool> {
+    (0..texts.len())
+        .map(|index| index > 0 && texts[index] != texts[index - 1])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1595,5 +1605,22 @@ mod tests {
 
         assert_eq!((counted.retries, counted.takeovers), (2, 1));
         assert_eq!(counters(&[], false, false), Counters::default());
+    }
+
+    #[test]
+    fn a_workflow_is_changed_when_its_frozen_text_differs_from_the_previous_ones() {
+        let texts = ["a: 1\n", "a: 1\n", "a: 2\n", "a: 2\n", "a: 1\n"];
+
+        assert_eq!(
+            template_changes(&texts),
+            [false, false, true, false, true],
+            "the first Workflow has no previous one"
+        );
+    }
+
+    #[test]
+    fn a_text_that_differs_only_by_whitespace_is_a_change() {
+        assert_eq!(template_changes(&["a: 1\n", "a: 1\n\n"]), [false, true]);
+        assert!(template_changes(&[]).is_empty());
     }
 }

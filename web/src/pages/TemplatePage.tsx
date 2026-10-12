@@ -1,10 +1,12 @@
 // The `/projects/{projectId}/templates/{name}` route (milestone 5, spec
 // #87): a template's header (project link, name, description, file path in
-// the repository), then its step graph with a side panel for the step
-// `?step=<id>` selects, or, for an invalid template, its error list; a
-// `404` shows "template not found". Templates are read on demand: no live
-// refresh. A valid template has a "Run" button (milestone 6, spec #97): its
-// form launches a Workflow and opens its page.
+// the repository), then two tabs (milestone 7c, spec #214, `?tab=`): "Steps"
+// (the default), its step graph with a side panel for the step
+// `?step=<id>` selects, or, for an invalid template, its error list, and
+// "Workflows", the charts of its Workflows (`TemplateWorkflowsTab`, kept
+// live by `live.ts`). A `404` shows "template not found". The template is
+// read on demand: no live refresh. A valid template has a "Run" button
+// (milestone 6, spec #97): its form launches a Workflow and opens its page.
 
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
@@ -12,19 +14,23 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
+import { TemplateWorkflowsTab } from '../components/TemplateWorkflowsTab'
 import {
   fetchProjectDetail,
   fetchTemplateDetail,
   launchWorkflow,
   projectKeys,
   templateKeys,
+  templateWorkflowsQuery,
 } from '../lib/api'
 import { formatProject, projectPath, workflowPath } from '../lib/format'
+import { TEMPLATE_TABS, templateTab, type TemplateTab } from '../lib/templateTab'
 
 export function TemplatePage() {
   const { projectId = '', name = '' } = useParams<{ projectId: string; name: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedStepId = searchParams.get('step')
+  const tab = templateTab(searchParams.get('tab'))
   const navigate = useNavigate()
   const [runFormOpen, setRunFormOpen] = useState(false)
 
@@ -45,6 +51,17 @@ export function TemplatePage() {
     },
   })
 
+  // The template's series, read only while its tab is on screen; `none` has
+  // no templates.
+  const numericProjectId = Number(projectId)
+  const workflows = useQuery(
+    templateWorkflowsQuery(
+      numericProjectId,
+      name,
+      tab === 'workflows' && Number.isInteger(numericProjectId),
+    ),
+  )
+
   const selectStep = useCallback(
     (stepId: string | null) => {
       setSearchParams(
@@ -53,6 +70,21 @@ export function TemplatePage() {
           if (stepId === null) next.delete('step')
           else next.set('step', stepId)
           return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const selectTab = useCallback(
+    (next: TemplateTab) => {
+      setSearchParams(
+        (current) => {
+          const params = new URLSearchParams(current)
+          if (next === 'steps') params.delete('tab')
+          else params.set('tab', next)
+          return params
         },
         { replace: true },
       )
@@ -163,7 +195,34 @@ export function TemplatePage() {
         />
       )}
 
-      {detail.steps === null ? (
+      <div role="tablist" className="flex shrink-0 gap-1 border-b border-neutral-200 px-4">
+        {TEMPLATE_TABS.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            onClick={() => selectTab(value)}
+            className={`-mb-px border-b-2 px-3 py-1 text-sm ${
+              tab === value
+                ? 'border-neutral-900 font-medium'
+                : 'border-transparent text-neutral-500 hover:text-neutral-900'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'workflows' ? (
+        <main className="overflow-y-auto px-6 pb-6">
+          <TemplateWorkflowsTab
+            rows={workflows.data ?? null}
+            error={workflows.isError ? 'Could not read the workflows of this template.' : null}
+            onOpen={(workflowId) => navigate(workflowPath(workflowId))}
+          />
+        </main>
+      ) : detail.steps === null ? (
         <main className="overflow-y-auto p-6">
           <TemplateErrors errors={detail.errors} />
         </main>

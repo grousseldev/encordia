@@ -10,6 +10,7 @@ import type { SessionRow } from './bindings/SessionRow'
 import type { Step } from './bindings/Step'
 import type { StepDiff } from './bindings/StepDiff'
 import type { TemplateRow } from './bindings/TemplateRow'
+import type { TemplateWorkflowRow } from './bindings/TemplateWorkflowRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 import type { UnitStats } from './bindings/UnitStats'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
@@ -175,6 +176,31 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
     retries: 0,
     takeovers: 0,
     gate_refusals: 0,
+    ...overrides,
+  }
+}
+
+/** A done Workflow of a template's series with one step `plan` that cost
+ * `$0.50`, overridden field by field. */
+export function templateWorkflowRow(
+  overrides: Partial<TemplateWorkflowRow> = {},
+): TemplateWorkflowRow {
+  const stats = unitStats()
+  return {
+    id: 1,
+    name: 'Run',
+    status: 'done',
+    started_at: '2026-10-01T08:00:00Z',
+    ended_at: '2026-10-01T09:00:00Z',
+    template_changed: false,
+    cost: stats.cost,
+    cost_by_kind: stats.cost_by_kind,
+    by_model: stats.by_model,
+    rework_cost: stats.rework_cost,
+    elapsed_ms: stats.elapsed_ms,
+    active_ms: stats.active_ms,
+    waiting: stats.waiting,
+    steps: [{ id: 'plan', status: 'done', stats, items: null }],
     ...overrides,
   }
 }

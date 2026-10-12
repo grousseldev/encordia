@@ -35,7 +35,7 @@ describe('queryKeysForEvent', () => {
   it('touches the session and project lists for a session-change with nothing open', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, null)
 
-    expect(keys).toEqual([['sessions'], ['projects']])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows']])
   })
 
   it('touches the list and the open session when the change names it', () => {
@@ -43,7 +43,12 @@ describe('queryKeysForEvent', () => {
 
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, openSession, null)
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['sessions', 'omp', 's1']])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['sessions', 'omp', 's1'],
+      ['template-workflows'],
+    ])
   })
 
   it('leaves the open session alone when the change names another session', () => {
@@ -55,7 +60,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['sessions'], ['projects']])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows']])
   })
 
   it('leaves the open session alone when the change names the same session id under another source', () => {
@@ -67,7 +72,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['sessions'], ['projects']])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows']])
   })
 
   it('touches the open project page on any session-change, since the event does not name a project', () => {
@@ -79,6 +84,7 @@ describe('queryKeysForEvent', () => {
       ['projects', '12'],
       ['project-repository', 12],
       ['project-stats', 12],
+      ['template-workflows'],
     ])
   })
 
@@ -123,7 +129,12 @@ describe('queryKeysForEvent', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, 'none')
 
     // "No project" has no repository: nothing to read, nothing to invalidate.
-    expect(keys).toEqual([['sessions'], ['projects'], ['projects', 'none']])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['projects', 'none'],
+      ['template-workflows'],
+    ])
   })
 
   it('touches every query key on a resync, Terminal and Workflow keys included', () => {
@@ -135,6 +146,7 @@ describe('queryKeysForEvent', () => {
       ['terminals'],
       ['workflows'],
       ['sessions', 'omp', 's1'],
+      ['template-workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
@@ -144,12 +156,14 @@ describe('queryKeysForEvent', () => {
       ['projects', '12'],
       ['project-repository', 12],
       ['project-stats', 12],
+      ['template-workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
       ['projects'],
       ['terminals'],
       ['workflows'],
+      ['template-workflows'],
     ])
   })
 
@@ -171,7 +185,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['workflows', 'list', 12], ['sessions']])
+    expect(keys).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12]])
   })
 
   it('touches the open Workflow page only when the change names it', () => {
@@ -190,8 +204,13 @@ describe('queryKeysForEvent', () => {
       5,
     )
 
-    expect(named).toEqual([['workflows', 'list', 12], ['workflows', 'detail', 5], ['sessions']])
-    expect(other).toEqual([['workflows', 'list', 12], ['sessions']])
+    expect(named).toEqual([
+      ['workflows', 'list', 12],
+      ['workflows', 'detail', 5],
+      ['sessions'],
+      ['template-workflows', 12],
+    ])
+    expect(other).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12]])
   })
 
   it("touches the open session page and the open project page on any workflow-change, since a step's session may just have been linked", () => {
@@ -210,6 +229,7 @@ describe('queryKeysForEvent', () => {
       ['projects', '12'],
       ['project-repository', 12],
       ['project-stats', 12],
+      ['template-workflows', 12],
     ])
   })
 
