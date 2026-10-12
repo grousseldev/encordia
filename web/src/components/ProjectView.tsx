@@ -80,7 +80,7 @@ export interface ProjectViewProps {
   /** The tab on screen: Stats only for a real project. */
   tab: ProjectTab
   onTab: (tab: ProjectTab) => void
-  stats: ProjectStatsTabProps
+  stats: Omit<ProjectStatsTabProps, 'projectId'>
 }
 
 export function ProjectView({
@@ -168,8 +168,8 @@ export function ProjectView({
           ))}
         </div>
       )}
-      {tab === 'stats' ? (
-        <ProjectStatsTab {...stats} />
+      {tab === 'stats' && project.id !== null ? (
+        <ProjectStatsTab {...stats} projectId={project.id} />
       ) : (
         <>
           {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}

@@ -192,7 +192,7 @@ export function ProjectPage() {
       tab={tab}
       onTab={selectTab}
       stats={{
-        points: stats.data?.cost_points ?? null,
+        stats: stats.data ?? null,
         error: stats.error ? `Could not read the stats: ${stats.error.message}` : null,
       }}
     />

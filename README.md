@@ -35,6 +35,15 @@ in a terminal shown in the browser, with its live usage.
   failures, retries, takeovers and gate refusals. A workflow launched before
   this was recorded shows its waiting time, its gate refusals and the rework
   cost of its gated steps as "not recorded".
+- **Statistics over time**: a project's Stats tab shows what all its sessions
+  cost per day, week or month in your local time (in or outside a workflow, by
+  model or by token kind), the active and waiting time of its workflows, and
+  the templates that have workflows with the cost of the last one. A
+  template's Workflows tab follows its workflows in launch order: cost per
+  workflow (by step, model or token kind), flagging the workflows where the
+  frozen template changed. A workflow's page header carries its cost, rework
+  cost and time, and a step's Usage tab draws the context curve with its peak
+  size and compactions.
 - **Repository status**: a project's page shows where the repository stands in
   its root and each worktree (branch, ahead and behind, uncommitted files),
   read from git, never written, see Serve below.
@@ -1438,6 +1447,33 @@ answers `403`, a missing or wrong token `401`):
 
   `source` is `claude-code` or `omp`, `effort` is `low`, `medium`, `high`,
   `xhigh` or `max`.
+
+  The answer also carries `in_repository`. A name that has Workflows of the
+  project but no file any more answers `200` with `in_repository: false` and
+  the `description`, `steps` and `errors` of its newest Workflow's frozen
+  template; a name with neither a file nor a Workflow is `404`.
+- `GET /api/projects/{project_id}/templates/{name}/workflows`: the Workflows
+  of the template `name` in launch order, whatever their directory (a
+  renamed template starts a new series), one object each with its status,
+  dates, `template_changed` (its frozen template differs from the previous
+  Workflow's), its cost, `rework_cost`, `elapsed_ms`, `active_ms` and
+  `waiting` and one entry per step of its own frozen template (`stats`, and
+  the items of a repeated step). `[]` for a template file with no Workflow;
+  `404` for an unknown id, `none` and a name with neither a file nor a
+  Workflow. The template page's Workflows tab charts it.
+- `GET /api/projects/{project_id}/stats`: the project's figures over time,
+  `{"cost_points": [...], "time_points": [...], "templates": [...]}`, in
+  15-minute UTC buckets (`at` is the start of one; empty buckets are
+  omitted) so the browser can group them by local day, week or month.
+  `cost_points` sums the LLM calls of every session of the project per
+  bucket, in or outside a Workflow, model and provider, with `cost` and
+  `cost_by_kind`; `time_points` is the Active time (`active_ms`) and the
+  Waiting time by cause (`waiting`) of the project's Workflows, each one's
+  window cut at the buckets (one that has not ended counts up to now);
+  `templates` lists the template names that have Workflows, by name, each
+  with `workflow_count`, `last_cost` (the cost of the newest Workflow) and
+  `in_repository` (its file is still there). `404` for `none` and an
+  unknown id; a hidden project is served.
 - `POST /api/projects/{project_id}/workflows` (JSON, like the other writes):
   runs a template of the project's repository as a Workflow, body
   `{"template": "feature", "name"?: "…", "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}`, answer `201`
@@ -1783,11 +1819,13 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    6e the diff of each step and item, read from git, in a Diff tab; 6f the
    repository status of a project's directories on its page, read from git
    and never written.
-7. Workflow cost, time and context statistics, in successive features: 7a
-   the cost of each LLM call at the price of its date, the step cost by model
-   and by token kind and the cache hit rate in a step's Usage tab (done); 7b
-   active and waiting time; 7c the project's Stats tab and a template's
-   Workflows tab.
+7. Workflow cost, time and context statistics, in three features, all in this
+   version: 7a the cost of each LLM call at the price of its date, the step
+   cost by model and by token kind and the cache hit rate in a step's Usage
+   tab; 7b active and waiting time, rework cost; 7c the figures over time: the
+   project's Stats tab, a template's Workflows tab, a Workflow's header
+   figures and the context curve of a step. A 7d (subagents by type, tools,
+   the distribution of items, the parallel queue) comes later.
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 

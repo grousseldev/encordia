@@ -911,19 +911,59 @@ impl From<stats::CostPoint> for CostPoint {
     }
 }
 
+/// One point of the project's time over time: the Active time and the
+/// Waiting time by cause of the project's Workflows in one 15-minute UTC
+/// bucket (`at` is its start), in milliseconds (spec #214, 7c).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TimePoint {
+    at: DateTime<Utc>,
+    active_ms: i64,
+    waiting: WaitingTime,
+}
+
+impl From<stats::TimePoint> for TimePoint {
+    fn from(point: stats::TimePoint) -> Self {
+        TimePoint {
+            at: point.at,
+            active_ms: point.active.num_milliseconds(),
+            waiting: point.waiting.into(),
+        }
+    }
+}
+
+/// One template of the project that has Workflows: how many, the cost of
+/// the last one (a [`CostJson`], `unknown` while it has no call) and
+/// whether its file is still in the repository.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ProjectTemplate {
+    name: String,
+    workflow_count: u32,
+    last_cost: CostJson,
+    in_repository: bool,
+}
+
 /// Body of `GET /api/projects/{project_id}/stats`.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct ProjectStats {
     cost_points: Vec<CostPoint>,
+    time_points: Vec<TimePoint>,
+    templates: Vec<ProjectTemplate>,
 }
 
 /// `GET /api/projects/{project_id}/stats` (spec #214, 7c): the project's
-/// cost over time, `cost_points` being the LLM calls of all its sessions
+/// figures over time. `cost_points` are the LLM calls of all its sessions
 /// summed per 15-minute UTC bucket, in or out of a Workflow, model and
 /// provider (empty buckets omitted), priced with the server's Price
-/// history. `404` for `none` and an unknown id. A hidden project is served
-/// normally. Reads the Archive, writes nothing.
+/// history; `time_points` the Active and Waiting time of its Workflows per
+/// bucket (a Workflow that has not ended counts up to now); `templates`
+/// the template names that have Workflows, by name, each with its number of
+/// Workflows, the cost of the last and whether its file is still in the
+/// repository. `404` for `none` and an unknown id. A hidden project is
+/// served normally. Reads the Archive and the project's template files,
+/// writes nothing.
 async fn project_stats(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
     let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
@@ -934,13 +974,51 @@ async fn project_stats(State(state): State<AppState>, Path(project_id): Path<Str
         let Some(sessions) = archive::read_project_session_calls(&conn, id)? else {
             return Ok(None);
         };
-        Ok(Some(stats::cost_points(&sessions, &prices)))
+        let in_repository: Vec<String> = match archive::project_root(&conn, id)? {
+            Some(root) => template::read_templates(&PathBuf::from(root))?
+                .into_iter()
+                .map(|report| report.name)
+                .collect(),
+            None => Vec::new(),
+        };
+        let now = Utc::now();
+        let mut times = Vec::new();
+        let mut templates: BTreeMap<String, ProjectTemplate> = BTreeMap::new();
+        // Newest first: the first Workflow of a name is its last one.
+        for stored in archive::list_workflows(&conn, id)? {
+            let figures = workflow_figures(&conn, &stored, &prices, now)?;
+            times.push(workflow_time(&stored, &figures));
+            match templates.get_mut(&stored.template_name) {
+                Some(template) => template.workflow_count += 1,
+                None => {
+                    let view = workflows::view(&stored)?;
+                    let last = workflow_stats(&stored, &view.steps, &figures);
+                    templates.insert(
+                        stored.template_name.clone(),
+                        ProjectTemplate {
+                            in_repository: in_repository.contains(&stored.template_name),
+                            name: stored.template_name,
+                            workflow_count: 1,
+                            last_cost: last.cost,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Some(ProjectStats {
+            cost_points: stats::cost_points(&sessions, &prices)
+                .into_iter()
+                .map(CostPoint::from)
+                .collect(),
+            time_points: stats::time_points(&times)
+                .into_iter()
+                .map(TimePoint::from)
+                .collect(),
+            templates: templates.into_values().collect(),
+        }))
     };
     match run_blocking(read).await {
-        Ok(Some(points)) => Json(ProjectStats {
-            cost_points: points.into_iter().map(CostPoint::from).collect(),
-        })
-        .into_response(),
+        Ok(Some(body)) => Json(body).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "unknown project").into_response(),
         Err(response) => *response,
     }
@@ -2267,19 +2345,31 @@ fn workflow_stats(
         rework += step_rework.cost;
         rework_known &= recorded || !step.gate;
     }
-    let window = stats::unit_window(stored.started_at, stored.ended_at, figures.now);
-    let active: Vec<stats::Interval> = figures.activity.values().flatten().copied().collect();
-    let states: Vec<stats::StateInterval> = figures
-        .states
-        .iter()
-        .map(|stored| stored.interval)
-        .collect();
+    let time = workflow_time(stored, figures);
     WorkflowStats {
         cost: CostJson::from(cost),
         rework_cost: rework_known.then(|| CostJson::from(rework)),
-        elapsed_ms: stats::elapsed_time(window).num_milliseconds(),
-        active_ms: stats::union_length(&active, Some(window)).num_milliseconds(),
-        waiting: stats::waiting_time(window, &active, &states).into(),
+        elapsed_ms: stats::elapsed_time(time.window).num_milliseconds(),
+        active_ms: stats::union_length(&time.active, Some(time.window)).num_milliseconds(),
+        waiting: stats::waiting_time(time.window, &time.active, &time.states).into(),
+    }
+}
+
+/// The time of a Workflow as a whole: its window (to now while it has not
+/// ended), the activity intervals of every session its units ran and the
+/// Status history of all its units.
+fn workflow_time(
+    stored: &archive::StoredWorkflow,
+    figures: &WorkflowFigures,
+) -> stats::WorkflowTime {
+    stats::WorkflowTime {
+        window: stats::unit_window(stored.started_at, stored.ended_at, figures.now),
+        active: figures.activity.values().flatten().copied().collect(),
+        states: figures
+            .states
+            .iter()
+            .map(|stored| stored.interval)
+            .collect(),
     }
 }
 
@@ -7879,12 +7969,14 @@ mod tests {
         insta::assert_yaml_snapshot!(units);
     }
 
-    // --- The project's Stats tab (spec #214, ticket #232)
+    // --- The project's Stats tab (spec #214, tickets #232 and #233)
 
-    /// [`calls_workflow`] plus the Claude Code sessions of `fixtures/calls`,
-    /// which no Workflow ran, in the same project.
+    /// [`finished_calls_workflow`] (a Workflow of the template `flow`,
+    /// ended, so its time points do not go up to now) plus the Claude Code
+    /// sessions of `fixtures/calls`, which no Workflow ran, in the same
+    /// project.
     fn project_with_sessions_in_and_out_of_workflows() -> (tempfile::TempDir, Router, i64) {
-        let (temp, router, _) = calls_workflow();
+        let (temp, router, _) = finished_calls_workflow();
         let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
         index_source(
             &mut conn,
@@ -7917,6 +8009,86 @@ mod tests {
             let (status, _) = request(&router, &format!("/api/projects/{segment}/stats")).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_project_time_points_add_up_to_the_figures_of_its_workflow() {
+        let (temp, router, workflow_id) = finished_calls_workflow();
+        let conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let project_id: i64 = conn
+            .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+
+        let (status, stats) = request(&router, &format!("/api/projects/{project_id}/stats")).await;
+        let (_, detail) = request(&router, &format!("/api/workflows/{workflow_id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // The Workflow ran 08:00 to 15:30 (UTC): its 15-minute buckets are
+        // all in the answer, and they add up to the page's own figures.
+        let points = stats["time_points"].as_array().unwrap();
+        assert!(points.len() > 1);
+        assert_eq!(points[0]["at"], "2026-10-01T08:00:00Z");
+        let sum = |field: &dyn Fn(&Value) -> &Value| -> i64 {
+            points
+                .iter()
+                .map(|point| field(point).as_i64().unwrap())
+                .sum()
+        };
+        let figures = &detail["stats"];
+        assert_eq!(sum(&|point| &point["active_ms"]), figures["active_ms"]);
+        for cause in [
+            "gate_ms",
+            "user_ms",
+            "queue_ms",
+            "stopped_ms",
+            "other_ms",
+            "not_recorded_ms",
+        ] {
+            assert_eq!(
+                sum(&|point| &point["waiting"][cause]),
+                figures["waiting"][cause],
+                "{cause}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_project_stats_list_the_templates_that_have_workflows_by_name() {
+        let (temp, router, id) = template_series();
+        // `flow` is a file of the repository; `other` is only in the Archive.
+        let root = temp.path().join("repo");
+        let workflows = root.join(".vibetrace/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(workflows.join("flow.yaml"), PLAN_ONLY).unwrap();
+        std::fs::write(workflows.join("fresh.yaml"), PLAN_ONLY).unwrap();
+        let conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        conn.execute(
+            "UPDATE projects SET root = ?1 WHERE id = ?2",
+            rusqlite::params![root.to_str().unwrap(), id],
+        )
+        .unwrap();
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/stats")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // Sorted by name; `fresh` has a file but no Workflow, so it is not
+        // listed. The last Workflow of `flow` is the third, which failed
+        // before any session: its cost is unknown, where the first one's is
+        // known.
+        let templates = body["templates"].as_array().unwrap();
+        let listed: Vec<(&str, u64, bool)> = templates
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    row["workflow_count"].as_u64().unwrap(),
+                    row["in_repository"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(listed, [("flow", 3, true), ("other", 1, false)]);
+        assert_eq!(templates[0]["last_cost"]["kind"], "unknown");
+        assert_eq!(templates[1]["last_cost"]["kind"], "unknown");
     }
 
     /// The `elapsed_ms`, `active_ms` and `waiting` of a unit's `stats`.

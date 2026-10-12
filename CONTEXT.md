@@ -44,6 +44,10 @@ _Avoid_: price archive, price log, rate card
 The share of the prompt tokens that were read from the prompt cache: cache read over input, cache read and cache write, over the LLM calls whose size is not zero and that are not `<synthetic>`. Shown for a step, an item and an agent; a dash when there is nothing to divide.
 _Avoid_: cache ratio, cache efficiency
 
+**Peak context size**:
+The largest Context size among an agent's LLM calls (same exclusions as the Cache hit rate); for a step or an item, the largest among its sessions' main agents, and for a repeated step the largest of its items'. Shown in a step's Usage tab next to the context curve and the number of compactions.
+_Avoid_: max context
+
 ### Sessions and storage
 
 **Session**:

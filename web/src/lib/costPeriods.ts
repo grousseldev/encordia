@@ -6,6 +6,7 @@
 // a DST change is still one day.
 
 import type { CostPoint } from '../bindings/CostPoint'
+import type { TimePoint } from '../bindings/TimePoint'
 
 export type Period = 'day' | 'week' | 'month'
 
@@ -175,4 +176,38 @@ export function groupCostPoints(
     periods.push(byKey.get(key) ?? emptyPeriod(key))
   }
   return { series, periods }
+}
+
+/** The Active and Waiting time of the project's Workflows in one period. */
+export interface TimePeriod {
+  /** The period's key, as [`CostPeriod.key`]. */
+  key: string
+  activeMs: number
+  /** Every cause of waiting added up, "not recorded" included. */
+  waitingMs: number
+}
+
+/** Groups the time points by local day, week or month, as
+ * [`groupCostPoints`] does: the periods run without a gap from the first
+ * point's to the last point's. */
+export function groupTimePoints(points: TimePoint[], period: Period, timeZone?: string): TimePeriod[] {
+  if (points.length === 0) return []
+
+  const formatter = new Intl.DateTimeFormat('en-US', { ...DAY_FORMAT, timeZone })
+  const byKey = new Map<string, TimePeriod>()
+  for (const point of points) {
+    const key = keyOf(formatter, point.at, period)
+    const entry = byKey.get(key) ?? { key, activeMs: 0, waitingMs: 0 }
+    const { gate_ms, user_ms, queue_ms, stopped_ms, other_ms, not_recorded_ms } = point.waiting
+    entry.activeMs += point.active_ms
+    entry.waitingMs += gate_ms + user_ms + queue_ms + stopped_ms + other_ms + not_recorded_ms
+    byKey.set(key, entry)
+  }
+
+  const keys = [...byKey.keys()].sort()
+  const periods: TimePeriod[] = []
+  for (let key = keys[0]; key <= keys[keys.length - 1]; key = nextKey(key, period)) {
+    periods.push(byKey.get(key) ?? { key, activeMs: 0, waitingMs: 0 })
+  }
+  return periods
 }

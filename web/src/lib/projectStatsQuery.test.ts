@@ -25,7 +25,7 @@ function stubFetch() {
     vi.fn(async (url: string) => {
       urls.push(url)
       if (held) await new Promise<void>((resolve) => waiting.push(resolve))
-      return new Response(JSON.stringify({ cost_points: [] } satisfies ProjectStats))
+      return new Response(JSON.stringify({ cost_points: [], time_points: [], templates: [] } satisfies ProjectStats))
     }),
   )
   return {
