@@ -100,10 +100,11 @@ describe('groupCostPoints', () => {
       NEW_YORK,
     )
 
-    expect(chart.periods.map((period) => [period.key, period.total])).toEqual([
-      ['2026-03-06', 1],
-      ['2026-03-07', 0],
-      ['2026-03-08', 3],
+    // An empty day has no cost at all: unknown, not a recorded zero.
+    expect(chart.periods.map((period) => [period.key, period.cost])).toEqual([
+      ['2026-03-06', { kind: 'estimated', usd: 1, unknown_calls: 0 }],
+      ['2026-03-07', { kind: 'unknown', usd: null, unknown_calls: 0 }],
+      ['2026-03-08', { kind: 'estimated', usd: 3, unknown_calls: 0 }],
     ])
   })
 
@@ -150,7 +151,7 @@ describe('groupCostPoints', () => {
     expect(chart.series.map((series) => series.label)).toEqual(['dear', 'cheap', 'Unknown model'])
     expect(chart.periods[0].values).toEqual({ dear: 5, cheap: 2, 'Unknown model': 0 })
     // Calls that could not be priced are counted, never added as zero silently.
-    expect(chart.periods[0].unknownCalls).toBe(2)
+    expect(chart.periods[0].cost.unknown_calls).toBe(2)
   })
 
   it('stacks by token kind, with the part the Source did not split', () => {

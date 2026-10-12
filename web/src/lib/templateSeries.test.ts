@@ -6,11 +6,12 @@ import {
   changeMarks,
   costChart,
   DEFAULT_RANGE,
-  formatStepMetric,
+  stepFigureText,
   inRange,
   pointStyle,
   stepRows,
   stepSeries,
+  stepScaleText,
   timeChart,
 } from './templateSeries'
 
@@ -207,13 +208,45 @@ describe('the rows of the per-step view', () => {
 })
 
 describe('the text of a step figure', () => {
-  it('writes each metric in its unit', () => {
-    expect(formatStepMetric('cost', 0.5)).toBe('$0.5000')
-    expect(formatStepMetric('rework', 0.25)).toBe('$0.2500')
-    expect(formatStepMetric('active', 185_000)).toBe('3m05s')
-    expect(formatStepMetric('waiting', 3_600_000)).toBe('1h00m')
-    expect(formatStepMetric('peak_context', 12_300)).toBe('12.3k')
-    expect(formatStepMetric('cache_hit', 0.75)).toBe('75.0%')
+  it('writes a cost in its kind with its mark, the other metrics in their unit', () => {
+    const estimated = step('plan', 0, {
+      stats: unitStats({
+        cost: { kind: 'estimated', usd: 0.5, unknown_calls: 2 },
+        rework_cost: { kind: 'recorded', usd: 0.25, unknown_calls: 0 },
+        active_ms: 185_000,
+        elapsed_ms: 3_785_000,
+        peak_context: 12_300,
+        cache_hit_rate: 0.75,
+      }),
+    })
+    const rows = [workflow(1, [estimated])]
+    const text = (metric: Parameters<typeof stepRows>[1]) =>
+      stepFigureText(metric, stepRows(rows, metric)[0], 0)
+
+    expect(text('cost')).toBe('~$0.5000 +?')
+    expect(text('rework')).toBe('$0.2500')
+    expect(text('active')).toBe('3m05s')
+    expect(text('waiting')).toBe('1h00m')
+    expect(text('peak_context')).toBe('12.3k')
+    expect(text('cache_hit')).toBe('75.0%')
+  })
+
+  it('writes a gap as a dash', () => {
+    const row = stepRows([workflow(1, [step('plan', 1)]), workflow(2, [])], 'cost')[0]
+
+    expect(stepFigureText('cost', row, 1)).toBe('—')
+  })
+
+  it('writes the scale of a row from the figures of its min and max Workflows', () => {
+    const estimated = step('plan', 0, {
+      stats: unitStats({ cost: { kind: 'estimated', usd: 4, unknown_calls: 1 } }),
+    })
+    const rows = [workflow(1, [step('plan', 2)]), workflow(2, [estimated])]
+
+    expect(stepScaleText('cost', stepRows(rows, 'cost')[0])).toBe('$2.0000 – ~$4.0000 +?')
+    expect(stepScaleText('cost', stepRows(rows.slice(0, 1), 'cost')[0])).toBe('$2.0000')
+    const unknown = [workflow(1, [step('plan', 1, { stats: null })])]
+    expect(stepScaleText('cost', stepRows(unknown, 'cost')[0])).toBe('—')
   })
 })
 
@@ -274,7 +307,7 @@ describe('the cost per workflow', () => {
     const chart = costChart([workflow(1, [], { cost: unknown })], 'step')
 
     expect(chart.bars[0].total).toBeNull()
-    expect(chart.bars[0].unknownCalls).toBe(3)
+    expect(chart.bars[0].cost.unknown_calls).toBe(3)
   })
 })
 
