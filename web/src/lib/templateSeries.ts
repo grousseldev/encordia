@@ -203,6 +203,18 @@ export interface WorkflowBar {
   templateChanged: boolean
 }
 
+/** What every chart says of the Workflow `row`, whatever the figure drawn. */
+export function workflowBar(row: TemplateWorkflowRow): WorkflowBar {
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    templateChanged: row.template_changed,
+  }
+}
+
 export interface CostBar extends WorkflowBar {
   /** USD of each series; `null` is a step the Workflow has not got or that
    * has no known cost, a gap. */
@@ -262,12 +274,7 @@ export function costChart(rows: TemplateWorkflowRow[], stacking: CostStacking): 
   return {
     series,
     bars: rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      status: row.status,
-      startedAt: row.started_at,
-      endedAt: row.ended_at,
-      templateChanged: row.template_changed,
+      ...workflowBar(row),
       values: contributions(row, stacking, series),
       total: row.cost.usd,
       cost: row.cost,
@@ -323,12 +330,7 @@ export function timeChart(rows: TemplateWorkflowRow[], breakdown: TimeBreakdown)
   return {
     series,
     bars: rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      status: row.status,
-      startedAt: row.started_at,
-      endedAt: row.ended_at,
-      templateChanged: row.template_changed,
+      ...workflowBar(row),
       values: {
         active: row.active_ms,
         ...(breakdown === 'cause'

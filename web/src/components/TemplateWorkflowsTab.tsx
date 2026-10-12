@@ -16,7 +16,6 @@ import {
   ComposedChart,
   Legend,
   Line,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -28,7 +27,6 @@ import {
   formatCost,
   formatCostPart,
   formatDurationMs,
-  formatTimestamp,
   formatUsd,
   plural,
   unknownCallsText,
@@ -40,7 +38,6 @@ import {
   costChart,
   DEFAULT_RANGE,
   inRange,
-  pointStyle,
   RANGES,
   TIME_BREAKDOWNS,
   timeChart,
@@ -51,6 +48,7 @@ import {
 } from '../lib/templateSeries'
 import { Choice } from './Choice'
 import { TemplateStepRows } from './TemplateStepRows'
+import { changeLines, workflowDot, workflowTooltipHead, type ChartWorkflow } from './WorkflowChartParts'
 
 export interface TemplateWorkflowsTabProps {
   /** The template's Workflows in launch order; `null` until the first read. */
@@ -154,7 +152,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
 type ChartBar = WorkflowBar & { values: Record<string, number | null>; total: number | null }
 
 /** A Workflow of a chart: its bar next to the label of the x-axis. */
-type Datum<B extends ChartBar> = B & { label: string }
+type Datum<B extends ChartBar> = B & ChartWorkflow
 
 /** One chart of the tab: a stacked bar per Workflow, the Workflow's total as
  * a point styled by its status, the template-change marks. */
@@ -217,43 +215,13 @@ function WorkflowChart<B extends ChartBar>({
                 isAnimationActive={false}
               />
             ))}
-            {data
-              .filter((datum) => marks.has(datum.id))
-              .map((datum) => (
-                <ReferenceLine
-                  key={datum.id}
-                  x={datum.label}
-                  stroke="#737373"
-                  strokeDasharray="2 3"
-                  ifOverflow="extendDomain"
-                />
-              ))}
+            {changeLines(data, marks)}
             <Line
               dataKey="total"
               name="Workflow"
               legendType="none"
               stroke="none"
-              dot={(props) => {
-                const { key, cx, cy } = props
-                const payload = props.payload as Datum<B> | undefined
-                if (cx === undefined || cy === undefined || payload === undefined) {
-                  return <g key={key} />
-                }
-                const style = pointStyle(payload.status)
-                return (
-                  <circle
-                    key={key}
-                    cx={cx}
-                    cy={cy}
-                    r={5}
-                    fill={style.hollow ? '#ffffff' : style.color}
-                    stroke={style.color}
-                    strokeWidth={2}
-                    cursor="pointer"
-                    onClick={() => onOpen(payload.id)}
-                  />
-                )
-              }}
+              dot={workflowDot(5, onOpen)}
               activeDot={false}
               isAnimationActive={false}
             />
@@ -281,13 +249,7 @@ function WorkflowTooltip<B extends ChartBar>({
   if (!active || datum === undefined) return null
   return (
     <div className="rounded border border-neutral-300 bg-white p-2 text-xs shadow">
-      <p className="font-medium">{`${datum.name} (#${datum.id})`}</p>
-      <p>{datum.status}</p>
-      <p className="text-neutral-500">{`Started ${formatTimestamp(datum.startedAt)}`}</p>
-      {datum.endedAt !== null && (
-        <p className="text-neutral-500">{`Ended ${formatTimestamp(datum.endedAt)}`}</p>
-      )}
-      {datum.templateChanged && <p>Template changed</p>}
+      {workflowTooltipHead(datum)}
       {payload
         ?.filter((entry) => entry.name !== 'Workflow' && typeof entry.value === 'number')
         .map((entry) => (
