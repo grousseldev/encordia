@@ -2250,7 +2250,7 @@ fn unit_rework(
     let facts: Vec<stats::EarlierSession> = earlier
         .iter()
         .map(|session| stats::EarlierSession {
-            replaced_by_retry: session.replaced_by == "retry",
+            replaced_by_retry: session.replaced_by == archive::REPLACED_BY_RETRY,
             failed: session.failure.is_some(),
         })
         .collect();
