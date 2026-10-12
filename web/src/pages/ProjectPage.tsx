@@ -9,7 +9,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
@@ -31,6 +31,7 @@ import {
   workflowKeys,
 } from '../lib/api'
 import { projectTab, type ProjectTab } from '../lib/projectTab'
+import { useTabParam } from '../lib/useTabParam'
 import { runTemplate } from '../lib/workflowRun'
 import { terminalPath, workflowPath } from '../lib/format'
 
@@ -108,19 +109,10 @@ export function ProjectPage() {
 
   // The tab outlives a reload: Overview is the default, left out of the URL;
   // "No project" has no Stats tab.
-  const [searchParams, setSearchParams] = useSearchParams()
-  const tab = projectTab(searchParams.get('tab'), id !== null)
-  const selectTab = (next: ProjectTab) => {
-    setSearchParams(
-      (current) => {
-        const params = new URLSearchParams(current)
-        if (next === 'overview') params.delete('tab')
-        else params.set('tab', next)
-        return params
-      },
-      { replace: true },
-    )
-  }
+  const [tab, selectTab] = useTabParam<ProjectTab>(
+    (param) => projectTab(param, id !== null),
+    'overview',
+  )
   // The project's cost over time, read only while its tab is on screen and
   // kept live by `live.ts` (a read in flight is neither cancelled nor doubled).
   const stats = useQuery(projectStatsQuery(id ?? 0, id !== null && tab === 'stats'))

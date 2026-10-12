@@ -47,6 +47,7 @@ import { StatusBadge } from './StatusBadge'
 import { StepCost } from './StepCost'
 import { StepActions, type StepActionsProps } from './StepActions'
 import { StepGate, type StepGateProps } from './StepGate'
+import { Tabs } from './Tabs'
 import { Timeline } from './Timeline'
 
 export interface WorkflowStepPanelProps {
@@ -161,24 +162,7 @@ export function WorkflowStepPanel({
       className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
     >
       <h2 className="text-base font-semibold">{unit.title}</h2>
-      <div role="tablist" className="mt-2 flex gap-1 border-b border-neutral-200">
-        {STEP_PANEL_TABS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            onClick={() => onSelectTab(value)}
-            className={`-mb-px border-b-2 px-3 py-1 ${
-              tab === value
-                ? 'border-neutral-900 font-medium'
-                : 'border-transparent text-neutral-500 hover:text-neutral-900'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs tabs={STEP_PANEL_TABS} value={tab} onChange={onSelectTab} className="mt-2" />
       {tab === 'session' ? (
         <SessionTab session={unit.session} timeline={timeline} />
       ) : tab === 'usage' ? (

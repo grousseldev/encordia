@@ -14,6 +14,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
+import { Tabs } from '../components/Tabs'
 import { TemplateWorkflowsTab } from '../components/TemplateWorkflowsTab'
 import {
   fetchProjectDetail,
@@ -24,13 +25,14 @@ import {
   templateWorkflowsQuery,
 } from '../lib/api'
 import { formatProject, projectPath, workflowPath } from '../lib/format'
-import { TEMPLATE_TABS, templateTab, type TemplateTab } from '../lib/templateTab'
+import { TEMPLATE_TABS, templateTab } from '../lib/templateTab'
+import { useTabParam } from '../lib/useTabParam'
 
 export function TemplatePage() {
   const { projectId = '', name = '' } = useParams<{ projectId: string; name: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedStepId = searchParams.get('step')
-  const tab = templateTab(searchParams.get('tab'))
+  const [tab, selectTab] = useTabParam(templateTab, 'steps')
   const navigate = useNavigate()
   const [runFormOpen, setRunFormOpen] = useState(false)
 
@@ -70,21 +72,6 @@ export function TemplatePage() {
           if (stepId === null) next.delete('step')
           else next.set('step', stepId)
           return next
-        },
-        { replace: true },
-      )
-    },
-    [setSearchParams],
-  )
-
-  const selectTab = useCallback(
-    (next: TemplateTab) => {
-      setSearchParams(
-        (current) => {
-          const params = new URLSearchParams(current)
-          if (next === 'steps') params.delete('tab')
-          else params.set('tab', next)
-          return params
         },
         { replace: true },
       )
@@ -195,24 +182,12 @@ export function TemplatePage() {
         />
       )}
 
-      <div role="tablist" className="flex shrink-0 gap-1 border-b border-neutral-200 px-4">
-        {TEMPLATE_TABS.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={tab === value}
-            onClick={() => selectTab(value)}
-            className={`-mb-px border-b-2 px-3 py-1 text-sm ${
-              tab === value
-                ? 'border-neutral-900 font-medium'
-                : 'border-transparent text-neutral-500 hover:text-neutral-900'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        tabs={TEMPLATE_TABS}
+        value={tab}
+        onChange={selectTab}
+        className="shrink-0 px-4 text-sm"
+      />
 
       {tab === 'workflows' ? (
         <main className="overflow-y-auto px-6 pb-6">

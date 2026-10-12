@@ -26,6 +26,7 @@ import {
 } from '../lib/api'
 import { formatProject } from '../lib/format'
 import { type StepPanelTab, stepPanelTab } from '../lib/stepPanelTab'
+import { useTabParam } from '../lib/useTabParam'
 import { useStepActions } from '../lib/useStepActions'
 
 export function WorkflowPage() {
@@ -34,7 +35,9 @@ export function WorkflowPage() {
   const queryClient = useQueryClient()
   const selectedStepId = searchParams.get('step')
   const selectedItemId = searchParams.get('item')
-  const selectedTab = stepPanelTab(searchParams.get('tab'))
+  // The panel's tab outlives a click on another node: watching runs one
+  // after the other keeps the Session, Usage or Diff tab open.
+  const [selectedTab, selectTab] = useTabParam<StepPanelTab>(stepPanelTab, 'overview')
   const id = /^\d+$/.test(workflowId) ? Number(workflowId) : null
 
   const workflow = useQuery({
@@ -88,23 +91,6 @@ export function WorkflowPage() {
       )
     },
     [setSearchParams, resetDecision, resetStepActions],
-  )
-  // The panel's tab outlives a click on another node: watching runs one
-  // after the other keeps the Session, Usage or Diff tab open. Overview is
-  // the default, left out of the URL.
-  const selectTab = useCallback(
-    (tab: StepPanelTab) => {
-      setSearchParams(
-        (current) => {
-          const next = new URLSearchParams(current)
-          if (tab === 'overview') next.delete('tab')
-          else next.set('tab', tab)
-          return next
-        },
-        { replace: true },
-      )
-    },
-    [setSearchParams],
   )
 
   if (id === null) {
