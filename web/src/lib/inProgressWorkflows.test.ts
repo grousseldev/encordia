@@ -22,6 +22,15 @@ describe('inProgressWorkflows', () => {
     expect(inProgressWorkflows(rows, 'feature')).toEqual([])
   })
 
+  it('leaves out cancelled Workflows, even one that was stopped or running when cancelled', () => {
+    const rows = [
+      workflowRow({ id: 1, template_name: 'feature', status: 'cancelled' }),
+      workflowRow({ id: 2, template_name: 'feature', status: 'running' }),
+    ]
+
+    expect(inProgressWorkflows(rows, 'feature').map((w) => w.id)).toEqual([2])
+  })
+
   it('leaves out the Workflows of another template, one that only shares a prefix included', () => {
     const rows = [
       workflowRow({ id: 1, template_name: 'feature-impl', status: 'running' }),

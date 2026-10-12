@@ -356,10 +356,11 @@ export interface PointStyle {
 }
 
 /** A Workflow's point: plain when done, red when failed, orange when
- * stopped, hollow while it runs or waits. */
+ * stopped, solid grey when cancelled, hollow while it runs or waits. */
 export function pointStyle(status: WorkflowStatus): PointStyle {
   if (status === 'failed') return { color: '#dc2626', hollow: false }
   if (status === 'stopped') return { color: '#ea580c', hollow: false }
+  if (status === 'cancelled') return { color: '#9ca3af', hollow: false }
   return {
     color: '#171717',
     hollow: status === 'running' || status === 'waiting',

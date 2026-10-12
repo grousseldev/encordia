@@ -1,6 +1,6 @@
 // The Workflows of a template that are still in progress (spec #236): the
-// ones the template row's "In progress" button lists. `failed` and `done`
-// ones are over; `stopped` ones can still be resumed.
+// ones the template row's "In progress" button lists. `failed`, `done` and
+// `cancelled` ones are over; `stopped` ones can still be resumed.
 
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 
