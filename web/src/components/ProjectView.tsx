@@ -1,9 +1,11 @@
-// A project page's content (spec #63, #72, #87, #97): the project's summary,
-// its Hide or Unhide button, its "New session" button and form, its
-// Terminals, its Templates (each valid one with a "Run" modal), its
-// Workflows and its sessions. The data fetching, the hide, launch, run and
-// close mutations belong to the page around it (`ProjectPage`). The "No project" pseudo-project has no directory, so
-// it has neither the button nor the sections.
+// A project page's content (spec #63, #72, #87, #97, #236): the project's
+// summary, its Hide or Unhide button and, above the tabs, its session count,
+// last activity and cost. The tabs are Overview (its Repository, its
+// Terminals with the "New session" button and form, its Templates, each valid
+// one with a "Run" modal), Workflows, Sessions and Stats. The data fetching,
+// the hide, launch, run and close mutations belong to the page around it
+// (`ProjectPage`). The "No project" pseudo-project has no directory, so it has
+// neither the button nor the tabs: it shows its sessions only.
 
 import { useState } from 'react'
 import { Link } from 'react-router'
