@@ -55,7 +55,7 @@ function render(
         closingTerminal={false}
         tab={tab}
         onTab={() => {}}
-        stats={{ points: [], error: null }}
+        stats={{ stats: { cost_points: [], time_points: [], templates: [] }, error: null }}
       />
     </MemoryRouter>,
   )

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CostPoint } from '../bindings/CostPoint'
-import { groupCostPoints, periodKey } from './costPeriods'
+import type { TimePoint } from '../bindings/TimePoint'
+import { groupCostPoints, groupTimePoints, periodKey } from './costPeriods'
 
 const NEW_YORK = 'America/New_York'
 const PARIS = 'Europe/Paris'
@@ -185,5 +186,60 @@ describe('groupCostPoints', () => {
 
   it('is empty without a point', () => {
     expect(groupCostPoints([], 'week', 'model').periods).toEqual([])
+  })
+})
+
+function timePoint(at: string, active_ms: number, waiting: Partial<TimePoint['waiting']> = {}): TimePoint {
+  return {
+    at,
+    active_ms,
+    waiting: {
+      gate_ms: 0,
+      user_ms: 0,
+      queue_ms: 0,
+      stopped_ms: 0,
+      other_ms: 0,
+      not_recorded_ms: 0,
+      ...waiting,
+    },
+  }
+}
+
+describe('groupTimePoints', () => {
+  it('sums the active and the waiting time of the buckets of a local day, whatever the cause, and fills empty days', () => {
+    const periods = groupTimePoints(
+      [
+        timePoint('2026-03-07T04:45:00Z', 100, { gate_ms: 10 }), // March 6, New York
+        timePoint('2026-03-08T05:00:00Z', 200, { user_ms: 20, other_ms: 5 }), // March 8
+        timePoint('2026-03-08T07:30:00Z', 50, { not_recorded_ms: 7, queue_ms: 3, stopped_ms: 1 }),
+      ],
+      'day',
+      NEW_YORK,
+    )
+
+    expect(periods).toEqual([
+      { key: '2026-03-06', activeMs: 100, waitingMs: 10 },
+      { key: '2026-03-07', activeMs: 0, waitingMs: 0 },
+      { key: '2026-03-08', activeMs: 250, waitingMs: 36 },
+    ])
+  })
+
+  it('groups by Monday-first week and by month at a month boundary in a zone ahead of UTC', () => {
+    const points = [
+      timePoint('2026-03-31T11:00:00Z', 1), // April 1, 00:00 in Auckland (UTC+13)
+      timePoint('2026-03-31T10:45:00Z', 2), // March 31, 23:45 in Auckland
+    ]
+
+    expect(groupTimePoints(points, 'month', AUCKLAND).map((p) => [p.key, p.activeMs])).toEqual([
+      ['2026-03', 2],
+      ['2026-04', 1],
+    ])
+    expect(groupTimePoints(points, 'week', AUCKLAND).map((p) => [p.key, p.activeMs])).toEqual([
+      ['2026-03-30', 3],
+    ])
+  })
+
+  it('is empty without a point', () => {
+    expect(groupTimePoints([], 'week')).toEqual([])
   })
 })

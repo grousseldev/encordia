@@ -24,7 +24,10 @@ Usage tab shows its Step cost by model and by token kind with its Cache hit
 rate. Its time (milestone 7b, ADR 0019, closes #16) is its Active time, the
 Waiting time of each step and item by cause from a Status history the engine
 writes, and its Rework cost with its counters of failures, Retries, Takeovers
-and gate refusals. Design
+and gate refusals. These figures are followed over time (milestone 7c, ADR
+0020): a project's Stats tab (cost per day, week or month, the time of its
+Workflows, the templates that have Workflows), a template's Workflows tab, a
+Workflow's header figures and a step's context curve, drawn with Recharts. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -122,8 +125,10 @@ milestones and their status: `docs/roadmap.md`.
   project, on `resync`/reconnect, on window focus and by the Refresh button,
   a read in flight being neither cancelled nor doubled, an event during it
   scheduling one read after it), the project's Stats
-  (milestone 7c, spec #214, ticket #232) `GET /api/projects/{id}/stats`
-  (`{cost_points: [{at, in_workflow, model, provider, cost, cost_by_kind}]}`:
+  (milestone 7c, spec #214, tickets #232 and #233) `GET /api/projects/{id}/stats`
+  (`{cost_points: [{at, in_workflow, model, provider, cost, cost_by_kind}],
+  time_points: [{at, active_ms, waiting}], templates: [{name, workflow_count,
+  last_cost, in_repository}]}`:
   the LLM calls of every session of the project, read from `llm_calls`,
   priced per agent by the core cost rule with the server's Price history and
   summed per 15-minute UTC bucket (`at` is its start; every real time-zone
@@ -132,15 +137,36 @@ milestones and their status: `docs/roadmap.md`.
   `workflow_sessions`), model and provider (`model` null for a call that names
   none, priced unknown; `<synthetic>` calls and calls with neither a start nor
   an end date left out; empty buckets omitted; sorted by bucket, outside before
-  inside a Workflow, model, provider); `404` for an unknown project and for
-  `none`, `200` otherwise, a hidden project included; `500` when the Archive
-  cannot be read; only reads, with the same token, `Origin` and `Host` guard;
-  `time_points` and `templates` come with the next ticket). The project page
+  inside a Workflow, model, provider). `time_points` is the Active time and the
+  Waiting time by cause (`waiting` is the `WaitingTime` of the Workflow
+  figures, in milliseconds) of the project's Workflows per 15-minute UTC
+  bucket (`stats::time_points`): each Workflow's window (its start to its end,
+  or to the request's `now` while it has not ended) is clipped to the buckets
+  it meets and, inside each piece, its Active time and Waiting time are
+  computed by the rules of `stats::waiting_time` over all its sessions and its
+  whole Status history, so a Workflow's buckets add up to its own figures
+  (`WorkflowStats`), several Workflows add up in a shared bucket, a Workflow
+  with no Status history (before schema v12) waits entirely `not_recorded`,
+  and a bucket with no time at all is omitted; sorted by bucket. `templates`
+  lists, sorted by name, the template names recorded in
+  `workflows.template_name` within the project (at least one Workflow,
+  whatever the `cwd`), each with its number of Workflows, `last_cost` (a
+  `Cost`: the `WorkflowStats` cost of the newest Workflow, `unknown` while it
+  has no call) and `in_repository` (a file of that name in the project's
+  `.vibetrace/workflows/` now); `404` for an unknown project and for `none`,
+  `200` otherwise, a hidden project included; `500` when the Archive cannot be
+  read; only reads, with the same token, `Origin` and `Host` guard). The
+  project page
   has the tabs "Overview" (the default) and "Stats" (`?tab=stats`; "No project"
   has no tabs); the Stats tab (`ProjectStatsTab`, Recharts) stacks the cost per
   day, week or month in the browser's local time as "In a workflow / Outside a
   workflow", by model or by token kind, grouped by the pure
-  `web/src/lib/costPeriods.ts`; its query (`projectKeys.stats`) is read only
+  `web/src/lib/costPeriods.ts` (`groupCostPoints`), then draws the Active and
+  Waiting time of the Workflows per the same period (`groupTimePoints`, every
+  cause of waiting added up) and lists the templates that have Workflows, each
+  linking to its Workflows tab (`?tab=workflows`) with its number of
+  Workflows, the cost of its last one and a "no longer in the repository" note
+  when its file is gone; its query (`projectKeys.stats`) is read only
   while the tab is on screen and refetched on every `session-change`, on a
   `workflow-change` of the open project and on `resync`/reconnect, a read in
   flight being neither cancelled nor doubled, and

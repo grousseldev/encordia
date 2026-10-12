@@ -1,6 +1,7 @@
 //! Pure statistics over parsed sessions (spec #214): no I/O, no clock.
 
 use std::collections::BTreeMap;
+use std::ops::AddAssign;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -137,6 +138,17 @@ pub struct WaitingTime {
     /// Before the first recorded interval: a Workflow from before 7b has no
     /// Status history, its whole Waiting time is this.
     pub not_recorded: TimeDelta,
+}
+
+impl AddAssign for WaitingTime {
+    fn add_assign(&mut self, other: WaitingTime) {
+        self.gate += other.gate;
+        self.user += other.user;
+        self.queue += other.queue;
+        self.stopped += other.stopped;
+        self.other += other.other;
+        self.not_recorded += other.not_recorded;
+    }
 }
 
 /// The window of a unit or a Workflow: from `started_at` to `ended_at`, or
@@ -583,6 +595,61 @@ pub fn cost_points(sessions: &[SessionCalls], history: &PriceHistory) -> Vec<Cos
 pub fn template_changes(texts: &[&str]) -> Vec<bool> {
     (0..texts.len())
         .map(|index| index > 0 && texts[index] != texts[index - 1])
+        .collect()
+}
+
+/// What the project's time points need of one Workflow: its window (its
+/// start to its end, or to now while it has not ended), the activity
+/// intervals of every session its units ran and the Status history of all
+/// its units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowTime {
+    pub window: Interval,
+    pub active: Vec<Interval>,
+    pub states: Vec<StateInterval>,
+}
+
+/// The Active and Waiting time of the project's Workflows in one 15-minute
+/// bucket.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimePoint {
+    /// The start of the bucket, UTC.
+    pub at: DateTime<Utc>,
+    pub active: TimeDelta,
+    pub waiting: WaitingTime,
+}
+
+/// The project's time over time (spec #214, 7c): the Active time and the
+/// Waiting time by cause of `workflows`, each Workflow's window clipped to
+/// the 15-minute UTC buckets it meets and its time computed inside each
+/// piece by the rules of [`waiting_time`] (so a bucket's figures add up to
+/// the bucket's share of the Workflows' Elapsed time, and the buckets' to
+/// each Workflow's own). Buckets with no time at all are omitted; the
+/// points are sorted by bucket.
+pub fn time_points(workflows: &[WorkflowTime]) -> Vec<TimePoint> {
+    let mut sums: BTreeMap<i64, (TimeDelta, WaitingTime)> = BTreeMap::new();
+    for workflow in workflows {
+        let (from, to) = workflow.window;
+        let active = union_intervals(&workflow.active, Some(workflow.window));
+        let mut bucket = from.timestamp().div_euclid(BUCKET_SECONDS) * BUCKET_SECONDS;
+        while let Some(start) = DateTime::from_timestamp(bucket, 0).filter(|start| *start < to) {
+            let end = start + TimeDelta::seconds(BUCKET_SECONDS);
+            let piece = (start.max(from), end.min(to));
+            let sum = sums.entry(bucket).or_default();
+            sum.0 += union_length(&active, Some(piece));
+            sum.1 += waiting_time(piece, &active, &workflow.states);
+            bucket += BUCKET_SECONDS;
+        }
+    }
+    sums.into_iter()
+        .filter(|(_, (active, waiting))| !active.is_zero() || *waiting != WaitingTime::default())
+        .filter_map(|(bucket, (active, waiting))| {
+            Some(TimePoint {
+                at: DateTime::from_timestamp(bucket, 0)?,
+                active,
+                waiting,
+            })
+        })
         .collect()
 }
 
@@ -1622,5 +1689,124 @@ mod tests {
     fn a_text_that_differs_only_by_whitespace_is_a_change() {
         assert_eq!(template_changes(&["a: 1\n", "a: 1\n\n"]), [false, true]);
         assert!(template_changes(&[]).is_empty());
+    }
+
+    fn workflow_time(
+        window: (i64, i64),
+        active: &[(i64, i64)],
+        states: Vec<StateInterval>,
+    ) -> WorkflowTime {
+        WorkflowTime {
+            window: (t(window.0), t(window.1)),
+            active: active.iter().map(|&(a, b)| (t(a), t(b))).collect(),
+            states,
+        }
+    }
+
+    /// `(bucket start, active seconds, waiting causes in seconds)`.
+    fn times(points: &[TimePoint]) -> Vec<(i64, i64, [i64; 6])> {
+        points
+            .iter()
+            .map(|point| {
+                (
+                    point.at.timestamp(),
+                    secs(point.active),
+                    causes(point.waiting),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_workflows_window_is_clipped_to_each_15_minute_bucket_it_meets() {
+        // 300..1500 meets the buckets 0..900 and 900..1800.
+        let states = vec![
+            state(UnitState::Running, 300, Some(1000)),
+            state(UnitState::Gate, 1000, Some(1500)),
+        ];
+        let workflow = workflow_time((300, 1500), &[(600, 1000)], states);
+
+        let points = time_points(&[workflow]);
+
+        // Bucket 0: idle 300..600 while running (other), active 600..900.
+        // Bucket 900: active 900..1000, then the gate until 1500.
+        assert_eq!(
+            times(&points),
+            vec![
+                (0, 300, [0, 0, 0, 0, 300, 0]),
+                (900, 100, [500, 0, 0, 0, 0, 0])
+            ]
+        );
+    }
+
+    #[test]
+    fn the_buckets_add_up_to_the_whole_workflow_and_a_state_open_at_the_end_is_clipped() {
+        let states = vec![
+            state(UnitState::Running, 100, Some(2000)),
+            state(UnitState::User, 2000, None),
+        ];
+        let workflow = workflow_time((50, 4000), &[(500, 700), (1700, 2100)], states.clone());
+
+        let points = time_points(std::slice::from_ref(&workflow));
+
+        let whole = waiting_time(workflow.window, &workflow.active, &states);
+        let mut summed = [0; 6];
+        for point in &points {
+            for (total, part) in summed.iter_mut().zip(causes(point.waiting)) {
+                *total += part;
+            }
+        }
+        assert_eq!(summed, causes(whole));
+        // Idle 50..100 is before the first interval; 100..500, 700..1700
+        // run; 2100..4000 waits for the user.
+        assert_eq!(summed, [0, 1900, 0, 0, 1400, 50]);
+        let active: i64 = points.iter().map(|point| secs(point.active)).sum();
+        assert_eq!(active, 600);
+    }
+
+    #[test]
+    fn workflows_add_up_in_a_shared_bucket_and_empty_buckets_are_omitted() {
+        let first = workflow_time(
+            (10, 40),
+            &[(10, 20)],
+            vec![state(UnitState::Running, 10, None)],
+        );
+        let second = workflow_time((20, 50), &[], vec![state(UnitState::Gate, 20, None)]);
+        // Far later: two empty buckets in between.
+        let third = workflow_time(
+            (3 * 900 + 10, 3 * 900 + 20),
+            &[(3 * 900 + 10, 3 * 900 + 15)],
+            vec![state(UnitState::Running, 3 * 900 + 10, None)],
+        );
+
+        let points = time_points(&[first, second, third]);
+
+        assert_eq!(
+            times(&points),
+            vec![
+                // First: active 10, other 20. Second: gate 30.
+                (0, 10, [30, 0, 0, 0, 20, 0]),
+                (2700, 5, [0, 0, 0, 0, 5, 0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workflow_with_no_status_history_waits_not_recorded_in_every_bucket() {
+        let workflow = workflow_time((800, 1000), &[(850, 900)], Vec::new());
+
+        let points = time_points(&[workflow]);
+
+        assert_eq!(
+            times(&points),
+            vec![(0, 50, [0, 0, 0, 0, 0, 50]), (900, 0, [0, 0, 0, 0, 0, 100])]
+        );
+    }
+
+    #[test]
+    fn no_workflow_and_an_empty_window_have_no_point() {
+        assert!(time_points(&[]).is_empty());
+        let instant = workflow_time((900, 900), &[], Vec::new());
+        assert!(time_points(&[instant]).is_empty());
     }
 }
