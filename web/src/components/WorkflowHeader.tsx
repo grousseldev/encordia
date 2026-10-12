@@ -35,8 +35,8 @@ export interface WorkflowHeaderProps {
   resume: { pending: boolean; error: string | null; onResume: () => void }
   /** The Cancel request, asked for in a confirmation: on its way, the
    * server's refusal, the click (it resolves to whether the Workflow was
-   * cancelled, which closes the confirmation) and the reset of the refusal
-   * when the confirmation closes. */
+   * cancelled, which closes the confirmation) and the reset of the previous
+   * refusal when the confirmation opens. */
   cancel: {
     pending: boolean
     error: string | null
