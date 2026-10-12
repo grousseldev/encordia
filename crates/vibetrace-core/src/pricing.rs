@@ -13,7 +13,7 @@ use std::ops::AddAssign;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{LlmCallUsage, Usage, recorded_cost_is_complete};
+use crate::model::{LlmCallUsage, RecordedCost, TokenKindCosts, Usage, recorded_cost_is_complete};
 
 /// Prices in USD per token, as in the LiteLLM file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -293,35 +293,55 @@ pub fn call_costs(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<CostSum
 
 /// The cost of one agent: the sum of [`call_costs`].
 pub fn calls_cost(calls: &[LlmCallUsage], history: &PriceHistory) -> CostSum {
-    let recorded = recorded_cost_is_complete(calls);
-    calls
-        .iter()
-        .map(|call| call_cost(call, recorded, history))
-        .sum()
+    call_costs(calls, history).into_iter().sum()
 }
 
-/// The price a call is estimated at: that in force at its start, falling
-/// back to its end; `None` for a call with no model or a model the history
-/// does not know.
-fn call_price(call: &LlmCallUsage, history: &PriceHistory) -> Option<ModelPrice> {
-    let model = call.model.as_deref()?;
-    history.price_at(
-        model,
-        call.provider.as_deref(),
-        call.started_at.or(call.ended_at),
-    )
+/// What a call is priced on, under the agent's rule: the one switch
+/// [`call_cost`] and [`call_kind_cost`] share, so a call's parts always add
+/// up to its cost.
+enum CallBasis {
+    /// The agent's recorded cost is complete: the call's own, if any.
+    Recorded(Option<RecordedCost>),
+    /// No token: costs 0, and is known.
+    NoToken,
+    /// Estimated at this price.
+    Estimated(ModelPrice),
+    /// No model, or one the history does not know.
+    Unknown,
+}
+
+/// The price a call is estimated at is that in force at its start, falling
+/// back to its end.
+fn call_basis(
+    call: &LlmCallUsage,
+    recorded_is_complete: bool,
+    history: &PriceHistory,
+) -> CallBasis {
+    if recorded_is_complete {
+        return CallBasis::Recorded(call.recorded_cost);
+    }
+    if call.usage.total() == 0 {
+        return CallBasis::NoToken;
+    }
+    let price = call.model.as_deref().and_then(|model| {
+        history.price_at(
+            model,
+            call.provider.as_deref(),
+            call.started_at.or(call.ended_at),
+        )
+    });
+    match price {
+        Some(price) => CallBasis::Estimated(price),
+        None => CallBasis::Unknown,
+    }
 }
 
 fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHistory) -> CostSum {
-    if recorded_is_complete {
-        return CostSum::recorded(call.recorded_cost.map_or(0.0, |cost| cost.total));
-    }
-    if call.usage.total() == 0 {
-        return CostSum::estimated(0.0);
-    }
-    match call_price(call, history) {
-        Some(price) => CostSum::estimated(price.cost(&call.usage)),
-        None => CostSum::unknown_call(),
+    match call_basis(call, recorded_is_complete, history) {
+        CallBasis::Recorded(recorded) => CostSum::recorded(recorded.map_or(0.0, |cost| cost.total)),
+        CallBasis::NoToken => CostSum::estimated(0.0),
+        CallBasis::Estimated(price) => CostSum::estimated(price.cost(&call.usage)),
+        CallBasis::Unknown => CostSum::unknown_call(),
     }
 }
 
@@ -348,6 +368,19 @@ impl AddAssign for KindCosts {
     }
 }
 
+impl From<TokenKindCosts> for KindCosts {
+    /// A split the Source wrote: nothing left unsplit.
+    fn from(split: TokenKindCosts) -> Self {
+        Self {
+            input: split.input,
+            output: split.output,
+            cache_read: split.cache_read,
+            cache_write: split.cache_write,
+            unsplit: 0.0,
+        }
+    }
+}
+
 /// The split by token kind of the cost of each call of one agent, in the
 /// order of `calls`, under the same rule as [`call_costs`] (so the parts of
 /// a call add up to its cost). A recorded cost is split as the Source wrote
@@ -368,33 +401,22 @@ fn call_kind_cost(
     recorded_is_complete: bool,
     history: &PriceHistory,
 ) -> KindCosts {
-    if recorded_is_complete {
-        let Some(recorded) = call.recorded_cost else {
-            return KindCosts::default();
-        };
-        return match recorded.by_kind {
-            Some(split) => KindCosts {
-                input: split.input,
-                output: split.output,
-                cache_read: split.cache_read,
-                cache_write: split.cache_write,
-                unsplit: 0.0,
-            },
+    match call_basis(call, recorded_is_complete, history) {
+        CallBasis::Recorded(None) | CallBasis::NoToken | CallBasis::Unknown => KindCosts::default(),
+        CallBasis::Recorded(Some(recorded)) => match recorded.by_kind {
+            Some(split) => split.into(),
             None => KindCosts {
                 unsplit: recorded.total,
                 ..KindCosts::default()
             },
-        };
-    }
-    let Some(price) = call_price(call, history) else {
-        return KindCosts::default();
-    };
-    KindCosts {
-        input: call.usage.input as f64 * price.input,
-        output: call.usage.output as f64 * price.output,
-        cache_read: call.usage.cache_read as f64 * price.cache_read,
-        cache_write: call.usage.cache_write as f64 * price.cache_write,
-        unsplit: 0.0,
+        },
+        CallBasis::Estimated(price) => KindCosts {
+            input: call.usage.input as f64 * price.input,
+            output: call.usage.output as f64 * price.output,
+            cache_read: call.usage.cache_read as f64 * price.cache_read,
+            cache_write: call.usage.cache_write as f64 * price.cache_write,
+            unsplit: 0.0,
+        },
     }
 }
 

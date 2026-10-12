@@ -220,20 +220,14 @@ impl From<RawUsage> for crate::model::Usage {
 impl From<RawCost> for crate::model::RecordedCost {
     /// The split by kind is kept only when oh-my-pi wrote all four parts.
     fn from(raw: RawCost) -> Self {
-        let by_kind = match (raw.input, raw.output, raw.cache_read, raw.cache_write) {
-            (Some(input), Some(output), Some(cache_read), Some(cache_write)) => {
-                Some(crate::model::TokenKindCosts {
-                    input,
-                    output,
-                    cache_read,
-                    cache_write,
-                })
-            }
-            _ => None,
-        };
         Self {
             total: raw.total,
-            by_kind,
+            by_kind: crate::model::TokenKindCosts::from_parts(
+                raw.input,
+                raw.output,
+                raw.cache_read,
+                raw.cache_write,
+            ),
         }
     }
 }

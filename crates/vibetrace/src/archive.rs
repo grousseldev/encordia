@@ -3385,22 +3385,12 @@ mod reads {
             .context("preparing the llm_calls query")?;
         let rows = stmt
             .query_map(params![source, session_id], |row| {
-                let by_kind = match (
-                    row.get::<_, Option<f64>>(10)?,
-                    row.get::<_, Option<f64>>(11)?,
-                    row.get::<_, Option<f64>>(12)?,
-                    row.get::<_, Option<f64>>(13)?,
-                ) {
-                    (Some(input), Some(output), Some(cache_read), Some(cache_write)) => {
-                        Some(TokenKindCosts {
-                            input,
-                            output,
-                            cache_read,
-                            cache_write,
-                        })
-                    }
-                    _ => None,
-                };
+                let by_kind = TokenKindCosts::from_parts(
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                );
                 let recorded_cost = row
                     .get::<_, Option<f64>>(9)?
                     .map(|total| RecordedCost { total, by_kind });
