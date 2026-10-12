@@ -120,6 +120,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/repository",
             get(project_repository),
         )
+        .route("/api/projects/{project_id}/stats", get(project_stats))
         .route("/api/projects/{project_id}/templates", get(list_templates))
         .route(
             "/api/projects/{project_id}/templates/{name}",
@@ -834,6 +835,68 @@ async fn project_repository(
     };
     match run_blocking(read).await {
         Ok(directories) => Json(directories).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// One point of the project's cost over time: the calls of one model in
+/// one 15-minute UTC bucket (`at` is its start), inside or outside a
+/// Workflow (spec #214, 7c).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct CostPoint {
+    at: DateTime<Utc>,
+    in_workflow: bool,
+    model: Option<String>,
+    provider: Option<String>,
+    cost: CostJson,
+    cost_by_kind: KindCosts,
+}
+
+impl From<stats::CostPoint> for CostPoint {
+    fn from(point: stats::CostPoint) -> Self {
+        CostPoint {
+            at: point.at,
+            in_workflow: point.in_workflow,
+            model: point.model,
+            provider: point.provider,
+            cost: CostJson::from(point.cost),
+            cost_by_kind: point.cost_by_kind,
+        }
+    }
+}
+
+/// Body of `GET /api/projects/{project_id}/stats`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ProjectStats {
+    cost_points: Vec<CostPoint>,
+}
+
+/// `GET /api/projects/{project_id}/stats` (spec #214, 7c): the project's
+/// cost over time, `cost_points` being the LLM calls of all its sessions
+/// summed per 15-minute UTC bucket, in or out of a Workflow, model and
+/// provider (empty buckets omitted), priced with the server's Price
+/// history. `404` for `none` and an unknown id. A hidden project is served
+/// normally. Reads the Archive, writes nothing.
+async fn project_stats(State(state): State<AppState>, Path(project_id): Path<String>) -> Response {
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    let prices = state.prices.clone();
+    let read = move || {
+        let conn = archive::open_read_only(&state.db_path)?;
+        let Some(sessions) = archive::read_project_session_calls(&conn, id)? else {
+            return Ok(None);
+        };
+        Ok(Some(stats::cost_points(&sessions, &prices)))
+    };
+    match run_blocking(read).await {
+        Ok(Some(points)) => Json(ProjectStats {
+            cost_points: points.into_iter().map(CostPoint::from).collect(),
+        })
+        .into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown project").into_response(),
         Err(response) => *response,
     }
 }
@@ -7214,5 +7277,45 @@ mod tests {
             .collect();
         units.iter_mut().for_each(round_floats);
         insta::assert_yaml_snapshot!(units);
+    }
+
+    // --- The project's Stats tab (spec #214, ticket #232)
+
+    /// [`calls_workflow`] plus the Claude Code sessions of `fixtures/calls`,
+    /// which no Workflow ran, in the same project.
+    fn project_with_sessions_in_and_out_of_workflows() -> (tempfile::TempDir, Router, i64) {
+        let (temp, router, _) = calls_workflow();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        index_source(
+            &mut conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("calls/claude-code/projects"),
+        )
+        .unwrap();
+        let project_id: i64 = conn
+            .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        (temp, router, project_id)
+    }
+
+    #[tokio::test]
+    async fn the_project_stats_sum_its_calls_per_bucket_in_and_out_of_workflows() {
+        let (_temp, router, id) = project_with_sessions_in_and_out_of_workflows();
+
+        let (status, mut body) = request(&router, &format!("/api/projects/{id}/stats")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        round_floats(&mut body);
+        insta::assert_yaml_snapshot!(body);
+    }
+
+    #[tokio::test]
+    async fn the_stats_of_no_project_and_of_an_unknown_one_are_404() {
+        let (_temp, router, _) = project_with_sessions_in_and_out_of_workflows();
+
+        for segment in ["none", "999999"] {
+            let (status, _) = request(&router, &format!("/api/projects/{segment}/stats")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
     }
 }

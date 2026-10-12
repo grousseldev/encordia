@@ -15,6 +15,7 @@ import {
   workflowRow,
 } from '../test-data'
 import { ProjectNotFound, ProjectView, type RepositoryState } from './ProjectView'
+import type { ProjectTab } from '../lib/projectTab'
 
 function render(
   detail: Omit<ProjectDetail, 'worktrees'>,
@@ -22,6 +23,7 @@ function render(
   templates: TemplateRow[] | null = [],
   workflows: WorkflowRow[] | null = [],
   repository: Partial<RepositoryState> = {},
+  tab: ProjectTab = 'overview',
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -51,10 +53,50 @@ function render(
           ...repository,
         }}
         closingTerminal={false}
+        tab={tab}
+        onTab={() => {}}
+        stats={{ points: [], error: null }}
       />
     </MemoryRouter>,
   )
 }
+
+describe('ProjectView tabs', () => {
+  it('offers Overview and Stats for a project, Overview on screen by default', () => {
+    const markup = render({
+      project: projectRow({ id: 3, root: '/Users/demo/code/my-app' }),
+      sessions: [],
+    })
+
+    expect(markup).toMatch(/aria-selected="true"[^>]*>Overview</)
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Stats</)
+    expect(markup).toContain('Terminals')
+  })
+
+  it('shows the Stats tab instead of the overview when it is selected', () => {
+    const markup = render(
+      { project: projectRow({ id: 3, root: '/Users/demo/code/my-app' }), sessions: [] },
+      [],
+      [],
+      [],
+      {},
+      'stats',
+    )
+
+    expect(markup).toContain('Cost over time')
+    expect(markup).not.toContain('Terminals')
+  })
+
+  it('gives "No project" no tabs at all', () => {
+    const markup = render({
+      project: projectRow({ id: null, root: null }),
+      sessions: [sessionRow()],
+    })
+
+    expect(markup).not.toContain('role="tab"')
+    expect(markup).not.toContain('Stats')
+  })
+})
 
 describe('ProjectView', () => {
   it("summarizes the project: name, root, session count and cost", () => {

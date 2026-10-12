@@ -17,6 +17,7 @@ use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts,
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
+use vibetrace_core::stats::SessionCalls;
 use vibetrace_core::workflow::Item;
 
 use crate::project;
@@ -3224,6 +3225,45 @@ mod reads {
             .collect())
     }
 
+    /// The calls of every archived session of project `project_id`, from
+    /// `llm_calls` with no re-parse, in one read transaction: what the
+    /// project's cost points sum (spec #214, 7c). A session is "in a
+    /// Workflow" when `workflow_sessions` names it. `None` for an id no
+    /// `projects` row has.
+    pub fn read_project_session_calls(
+        conn: &Connection,
+        project_id: i64,
+    ) -> Result<Option<Vec<SessionCalls>>> {
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        if !stored_projects(&tx)?.iter().any(|row| row.id == project_id) {
+            return Ok(None);
+        }
+        let mut stmt = tx
+            .prepare(
+                "SELECT s.source, s.session_id FROM sessions s
+                 JOIN session_projects sp
+                   ON sp.source = s.source AND sp.session_id = s.session_id
+                 WHERE sp.project_id = ?1
+                 ORDER BY s.source, s.session_id",
+            )
+            .context("preparing the project's sessions query")?;
+        let sessions: Vec<(String, String)> = stmt
+            .query_map(params![project_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .context("querying the project's sessions")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the project's sessions")?;
+        let mut project_calls = Vec::with_capacity(sessions.len());
+        for (source, session_id) in sessions {
+            project_calls.push(SessionCalls {
+                in_workflow: session_workflow(&tx, &source, &session_id)?.is_some(),
+                agents: read_session_agent_calls(&tx, &source, &session_id)?,
+            });
+        }
+        Ok(Some(project_calls))
+    }
+
     /// The rows of `llm_calls` of one session, as the calls the common
     /// model carries, per agent id, each agent's in file order. What the
     /// session list prices: the same calls the detail re-parses.
@@ -3885,9 +3925,9 @@ pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
     StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions, list_workflows,
-    newest_frozen_template, open_read_only, project_root, read_project, read_session,
-    read_session_agent_calls, read_unit_diff, read_workflow, session_launch, session_project,
-    session_resume_target, session_workflow,
+    newest_frozen_template, open_read_only, project_root, read_project, read_project_session_calls,
+    read_session, read_session_agent_calls, read_unit_diff, read_workflow, session_launch,
+    session_project, session_resume_target, session_workflow,
 };
 
 #[cfg(test)]
