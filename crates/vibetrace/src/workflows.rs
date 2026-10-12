@@ -2833,12 +2833,9 @@ impl Manager {
         let active = &self.active[&workflow_id];
         let step = active.step(&unit).expect("a known step").clone();
         let session_id = active.sessions.get(&unit).cloned();
-        let action = execution::resume_action(
-            &step,
-            stopped_from,
-            active.taken_over.contains(&unit),
-            session_id.is_some(),
-        );
+        let taken_over = active.taken_over.contains(&unit);
+        let action =
+            execution::resume_action(&step, stopped_from, taken_over, session_id.is_some());
         let mut resumed = ResumedUnit {
             step_id: unit.step_id.clone(),
             item_id: unit.item_id.clone(),
@@ -2878,7 +2875,7 @@ impl Manager {
                 .resume_in_terminal(
                     workflow_id,
                     &unit,
-                    step,
+                    step.clone(),
                     session_id.expect("the rule asks for a session"),
                 )
                 .map(|_| ())
@@ -2908,11 +2905,7 @@ impl Manager {
             StepStatus::Waiting => !for_gate,
             _ => false,
         };
-        let waiting = match resumed.status {
-            StepStatus::Waiting if for_gate => Some(WaitingFor::Gate),
-            StepStatus::Waiting => Some(WaitingFor::User),
-            _ => None,
-        };
+        let waiting = execution::waiting_for(&step, resumed.status, taken_over);
         resumed.state = execution::unit_state(resumed.status, waiting);
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.put_status(&unit, resumed.status);

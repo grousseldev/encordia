@@ -1583,20 +1583,7 @@ pub fn record_model_prices(
             )
             .context("preparing the newest prices query")?;
         stmt.query_map([], |row| {
-            let max_input_tokens: Option<i64> = row.get(6)?;
-            Ok((
-                row.get::<_, String>(0)?,
-                (
-                    row.get::<_, String>(1)?,
-                    ModelPrice {
-                        input: row.get(2)?,
-                        output: row.get(3)?,
-                        cache_read: row.get(4)?,
-                        cache_write: row.get(5)?,
-                        max_input_tokens: max_input_tokens.map(|tokens| tokens as u64),
-                    },
-                ),
-            ))
+            Ok((row.get(0)?, (row.get(1)?, model_price_row(row)?)))
         })
         .context("querying the newest prices")?
         .collect::<rusqlite::Result<_>>()
@@ -1638,6 +1625,26 @@ pub fn record_model_prices(
     Ok(added)
 }
 
+/// The price of one `model_prices` row whose columns 2 to 6 are
+/// `input_cost`, `output_cost`, `cache_read_cost`, `cache_write_cost` and
+/// `max_input_tokens`.
+fn model_price_row(row: &rusqlite::Row) -> rusqlite::Result<ModelPrice> {
+    let max_input_tokens: Option<i64> = row.get(6)?;
+    Ok(ModelPrice {
+        input: row.get(2)?,
+        output: row.get(3)?,
+        cache_read: row.get(4)?,
+        cache_write: row.get(5)?,
+        max_input_tokens: max_input_tokens.map(|tokens| tokens as u64),
+    })
+}
+
+/// One date the Archive stores as RFC 3339 text, back into UTC: the one
+/// parser of its date columns.
+fn parse_utc(text: &str) -> std::result::Result<DateTime<Utc>, chrono::ParseError> {
+    DateTime::parse_from_rfc3339(text).map(|date| date.with_timezone(&Utc))
+}
+
 /// The Price history the Archive holds (ADR 0018): every `model_prices` row
 /// as a version of its LiteLLM key. What `serve` prices with, so that an
 /// Archive alone, with no Price table to load, still prices every call. A
@@ -1653,26 +1660,19 @@ pub fn load_price_history(conn: &Connection) -> Result<PriceHistory> {
         .context("preparing the price history query")?;
     let rows = stmt
         .query_map([], |row| {
-            let max_input_tokens: Option<i64> = row.get(6)?;
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                ModelPrice {
-                    input: row.get(2)?,
-                    output: row.get(3)?,
-                    cache_read: row.get(4)?,
-                    cache_write: row.get(5)?,
-                    max_input_tokens: max_input_tokens.map(|tokens| tokens as u64),
-                },
+                model_price_row(row)?,
             ))
         })
         .context("querying the price history")?;
     let mut versions = Vec::new();
     for row in rows {
         let (model, valid_from, price) = row.context("reading the price history")?;
-        let valid_from = DateTime::parse_from_rfc3339(&valid_from)
-            .with_context(|| format!("price of {model} has an invalid valid_from {valid_from:?}"))?
-            .with_timezone(&Utc);
+        let valid_from = parse_utc(&valid_from).with_context(|| {
+            format!("price of {model} has an invalid valid_from {valid_from:?}")
+        })?;
         versions.push((model, valid_from, price));
     }
     Ok(PriceHistory::from_versions(versions))
@@ -2217,7 +2217,7 @@ fn freeze_items(tx: &Transaction, workflow_id: i64, frozen: &ItemsToFreeze) -> R
 }
 
 /// Why a session was replaced by the user's Retry, as `replaced_by` stores it.
-const REPLACED_BY_RETRY: &str = "retry";
+pub const REPLACED_BY_RETRY: &str = "retry";
 
 /// Why a session was replaced by the user's Resume, as `replaced_by` stores it.
 const REPLACED_BY_RESUME: &str = "resume";
@@ -3197,15 +3197,13 @@ mod reads {
     ) -> rusqlite::Result<Option<DateTime<Utc>>> {
         let text: Option<String> = row.get(index)?;
         text.map(|text| {
-            DateTime::parse_from_rfc3339(&text)
-                .map(|date| date.with_timezone(&Utc))
-                .map_err(|err| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        index,
-                        rusqlite::types::Type::Text,
-                        Box::new(err),
-                    )
-                })
+            parse_utc(&text).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })
         })
         .transpose()
     }
@@ -3435,11 +3433,7 @@ mod reads {
     /// `DateTime<Utc>` (stored as RFC 3339 text by [`rebuild_derived`]).
     fn parse_timestamp(value: Option<&str>) -> Result<Option<DateTime<Utc>>> {
         value
-            .map(|text| {
-                DateTime::parse_from_rfc3339(text)
-                    .map(|dt| dt.with_timezone(&Utc))
-                    .with_context(|| format!("parsing timestamp {text:?}"))
-            })
+            .map(|text| parse_utc(text).with_context(|| format!("parsing timestamp {text:?}")))
             .transpose()
     }
 
