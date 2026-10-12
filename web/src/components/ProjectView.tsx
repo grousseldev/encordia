@@ -24,6 +24,7 @@ import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
+import { Tabs } from './Tabs'
 
 /** The Repository section's read and its Refresh, owned by the page. */
 export type RepositoryState = ProjectRepositoryProps
@@ -149,24 +150,7 @@ export function ProjectView({
       </p>
 
       {project.id !== null && (
-        <div role="tablist" className="mt-4 flex gap-1 border-b border-neutral-200">
-          {PROJECT_TABS.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={tab === value}
-              onClick={() => onTab(value)}
-              className={`-mb-px border-b-2 px-3 py-1 ${
-                tab === value
-                  ? 'border-neutral-900 font-medium'
-                  : 'border-transparent text-neutral-500 hover:text-neutral-900'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <Tabs tabs={PROJECT_TABS} value={tab} onChange={onTab} className="mt-4" />
       )}
       {tab === 'stats' && project.id !== null ? (
         <ProjectStatsTab {...stats} projectId={project.id} />
