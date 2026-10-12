@@ -105,7 +105,10 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
             {error}
           </span>
         )}
-        {cancellable && confirming && (
+        {/* Not gated on `cancellable`: a refusal (`409`) refetches a status
+          * that is no longer cancellable, and the dialog must stay open to
+          * show it. */}
+        {confirming && (
           <ConfirmDialog
             title={`Cancel workflow ${workflow.name}?`}
             message="It can no longer be resumed, retried or taken over; its running steps are stopped first."
