@@ -13185,6 +13185,37 @@ async fn cancelling_a_done_or_already_cancelled_workflow_answers_409_and_an_unkn
 }
 
 #[tokio::test]
+async fn cancelling_a_workflow_the_archive_shows_waiting_but_the_engine_does_not_run_records_its_stop_and_cancel()
+ {
+    // A Stop whose write failed leaves such a Workflow: out of the engine,
+    // still `waiting` in the Archive. Stop no longer reaches it; Cancel
+    // must still close it.
+    let setup = Setup::faked().await;
+    let id = setup.seed_waiting(
+        &[step_with("draft", "omp", "Write.", "gate: true")],
+        "draft",
+        false,
+    );
+    assert_eq!(setup.detail(id).await["status"], "waiting");
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let after = setup.detail(id).await;
+    assert_eq!(after["status"], "cancelled", "{after:#}");
+    assert_eq!(after["stop_reason"], "user");
+    assert_eq!(after["steps"][0]["status"], "stopped");
+    assert_eq!(setup.stopped_from(id, "draft").as_deref(), Some("waiting"));
+    assert_eq!(after["ended_at"], after["cancelled_at"]);
+    assert!(
+        setup
+            .all_intervals(id)
+            .iter()
+            .all(|(_, _, _, ended)| ended.is_some())
+    );
+}
+
+#[tokio::test]
 async fn cancelling_a_running_workflow_kills_its_process_and_a_waiting_one_closes_its_terminal() {
     for source in ["omp", "claude-code"] {
         let setup = Setup::faked().await;

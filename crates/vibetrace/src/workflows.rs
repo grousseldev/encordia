@@ -251,9 +251,6 @@ pub enum CancelOutcome {
     Done,
     /// The Workflow was cancelled already.
     AlreadyCancelled,
-    /// The Archive shows the Workflow as running or waiting although the
-    /// engine does not run it: nothing is cancelled.
-    NotOver,
     /// The Archive could not be read or written: why. Nothing changed.
     Failed(String),
 }
@@ -1383,10 +1380,8 @@ impl Manager {
     /// stopped first, as a Stop does ([`Manager::take_down`]), the Stop
     /// and the cancellation being recorded in one write; the answer comes
     /// once no Source is left, and its places are free for the queue. Any
-    /// other Workflow is read back from the Archive: it must be over
-    /// (`stopped`, which includes a Stop that is still ending its
-    /// processes, or `failed`) and the write records its cancellation date
-    /// only. Either write is announced.
+    /// other Workflow is read back from the Archive and must not be `done`
+    /// ([`Manager::cancel_over`]). Either write is announced.
     fn cancel(&mut self, workflow_id: i64, reply: oneshot::Sender<CancelOutcome>) {
         let stored = match self.read_stored(workflow_id) {
             Ok(Some(stored)) => stored,
@@ -1418,16 +1413,21 @@ impl Manager {
         let _ = reply.send(self.cancel_over(workflow_id, &stored));
     }
 
-    /// The Cancel of a Workflow the manager does not run: only its
-    /// cancellation date is written.
+    /// The Cancel of a Workflow the manager does not run. A `stopped` one
+    /// (a Stop still ending its processes included) or a `failed` one gets
+    /// its cancellation date only. One the Archive still shows `running` or
+    /// `waiting` (a Stop whose write failed left it out of the engine) gets
+    /// the writes of a user's Stop with it: nothing runs, so no diff is
+    /// frozen.
     fn cancel_over(&mut self, workflow_id: i64, stored: &StoredWorkflow) -> CancelOutcome {
         match view(stored) {
             Ok(view) => match view.status {
                 WorkflowStatus::Done => return CancelOutcome::Done,
-                WorkflowStatus::Stopped | WorkflowStatus::Failed => {}
-                WorkflowStatus::Running | WorkflowStatus::Waiting | WorkflowStatus::Cancelled => {
-                    return CancelOutcome::NotOver;
-                }
+                WorkflowStatus::Cancelled => return CancelOutcome::AlreadyCancelled,
+                WorkflowStatus::Stopped
+                | WorkflowStatus::Failed
+                | WorkflowStatus::Running
+                | WorkflowStatus::Waiting => {}
             },
             Err(err) => return CancelOutcome::Failed(format!("{err:#}")),
         }

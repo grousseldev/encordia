@@ -3703,10 +3703,9 @@ async fn stop_workflow(
 /// Source is left; a `stopped` or `failed` one keeps its stop reason,
 /// failures and end date. A Cancel sent while the Workflow's Stop is still
 /// ending its processes is accepted. `204`; `409` when it is `done` ("the
-/// workflow is done"), already cancelled ("the workflow is already
-/// cancelled") or shown running or waiting while the engine does not run it
-/// (stop it first); `404` for an unknown id; `500` when the Archive cannot
-/// be read or written. Every refusal changes nothing.
+/// workflow is done") or already cancelled ("the workflow is already
+/// cancelled"); `404` for an unknown id; `500` when the Archive cannot be
+/// read or written. Every refusal changes nothing.
 async fn cancel_workflow(
     State(state): State<AppState>,
     Path(workflow_segment): Path<String>,
@@ -3726,11 +3725,6 @@ async fn cancel_workflow(
         Ok(workflows::CancelOutcome::AlreadyCancelled) => {
             (StatusCode::CONFLICT, "the workflow is already cancelled").into_response()
         }
-        Ok(workflows::CancelOutcome::NotOver) => (
-            StatusCode::CONFLICT,
-            "the workflow is running or waiting: stop it first",
-        )
-            .into_response(),
         Ok(workflows::CancelOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
         Err(err) => internal_error(err),
     }
