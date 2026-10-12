@@ -621,6 +621,25 @@ export async function stopWorkflow(workflowId: number): Promise<StopResult> {
   return { ok: true }
 }
 
+/** A `404` (the Workflow is gone) or `409` (it is done already, or already
+ * cancelled) is the user's to read, not a failure: its plain-text message is
+ * shown in the confirmation dialog. */
+export type CancelResult = { ok: true } | { ok: false; message: string }
+
+/** `POST /api/workflows/{id}/cancel`: `204` once the Workflow is cancelled
+ * (a running or waiting one is stopped first, and no Source is left). */
+export async function cancelWorkflow(workflowId: number): Promise<CancelResult> {
+  const url = `/api/workflows/${workflowId}/cancel`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}
+
 /** A `404` (the Workflow is gone), `409` (it is not stopped, or its stop is
  * still ending) or `422` (a directory, Source or skill the resume needs is
  * missing) is the user's to read, not a failure: its plain-text message is

@@ -2,9 +2,12 @@
 // template (a link to its page), directory, status (with the stop reason
 // when stopped), dates, a Stop button while the Workflow is running
 // or waiting, and a Resume button in its place once it is stopped (spec
-// #123), then the Workflow's figures (milestone 7c, spec #214).
+// #123), a "Cancel workflow" button next to them (and alone once it failed)
+// that asks first (milestone 6g, spec #238), "cancelled <date>" in their
+// place once it is cancelled, then the Workflow's figures (milestone 7c,
+// spec #214).
 
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
 import type { StopReason } from '../bindings/StopReason'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
@@ -12,6 +15,7 @@ import type { WorkflowStats } from '../bindings/WorkflowStats'
 import { formatDurationMs, formatTimestamp, projectPath, templatePath } from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
+import { ConfirmDialog } from './ConfirmDialog'
 import { StatusBadge } from './StatusBadge'
 
 const STOP_REASONS: Record<StopReason, string> = {
@@ -29,13 +33,27 @@ export interface WorkflowHeaderProps {
   stop: { pending: boolean; error: string | null; onStop: () => void }
   /** The same for Resume, which replaces Stop on a stopped Workflow. */
   resume: { pending: boolean; error: string | null; onResume: () => void }
+  /** The Cancel request, asked for in a confirmation: on its way, the
+   * server's refusal, the click (it resolves to whether the Workflow was
+   * cancelled, which closes the confirmation) and the reset of the refusal
+   * when the confirmation closes. */
+  cancel: {
+    pending: boolean
+    error: string | null
+    onCancel: () => Promise<boolean>
+    onReset: () => void
+  }
 }
 
-export function WorkflowHeader({ workflow, projectLabel, stop, resume }: WorkflowHeaderProps) {
+export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }: WorkflowHeaderProps) {
+  const [confirming, setConfirming] = useState(false)
   const stoppable = workflow.status === 'running' || workflow.status === 'waiting'
   const stopped = workflow.status === 'stopped'
+  const cancellable = stoppable || stopped || workflow.status === 'failed'
+  let error: string | null = null
   // A refusal of the other button's request is stale once the status moved.
-  const error = stopped ? resume.error : stop.error
+  if (stopped) error = resume.error
+  else if (workflow.status !== 'cancelled') error = stop.error
   return (
     <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
       <div className="flex flex-wrap items-baseline gap-4">
@@ -67,10 +85,43 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume }: Workflo
             Resume
           </button>
         )}
+        {cancellable && (
+          <button
+            type="button"
+            onClick={() => {
+              cancel.onReset()
+              setConfirming(true)
+            }}
+            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+          >
+            Cancel workflow
+          </button>
+        )}
+        {workflow.cancelled_at !== null && (
+          <span className="text-sm text-neutral-600">{`cancelled ${formatTimestamp(workflow.cancelled_at)}`}</span>
+        )}
         {error !== null && (
           <span role="alert" className="text-sm text-red-600">
             {error}
           </span>
+        )}
+        {cancellable && confirming && (
+          <ConfirmDialog
+            title={`Cancel workflow ${workflow.name}?`}
+            message="It can no longer be resumed, retried or taken over; its running steps are stopped first."
+            confirmLabel="Cancel workflow"
+            dismissLabel="Keep workflow"
+            pendingLabel="Cancelling…"
+            tone="danger"
+            pending={cancel.pending}
+            error={cancel.error}
+            onConfirm={() => {
+              void cancel.onCancel().then((cancelled) => {
+                if (cancelled) setConfirming(false)
+              })
+            }}
+            onDismiss={() => setConfirming(false)}
+          />
         )}
       </div>
       <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">

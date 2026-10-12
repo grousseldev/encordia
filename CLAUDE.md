@@ -371,6 +371,20 @@ milestones and their status: `docs/roadmap.md`.
   through `POST /api/terminals` as Launched sessions; the worktrees and
   branches of parallel items are kept (also after the Stop a Cancel
   implies); a `serve` restart leaves a cancelled Workflow as it is.
+  The web Workflow page (ticket #243) shows a "Cancel workflow" button in
+  `WorkflowHeader` for a `running`, `waiting`, `stopped` or `failed`
+  Workflow (after Stop or Resume, alone for `failed`): it opens a
+  `ConfirmDialog` (title "Cancel workflow <name>?", confirm "Cancel
+  workflow" in the `danger` tone, dismiss "Keep workflow", "Cancelling…"
+  while the request is pending, initial focus on the dismiss button, focus
+  back on the button on close); the dialog closes on `204` only, a refusal
+  (`409`, `404`) is shown inside it and it stays open, and the page
+  refetches on `workflow-change` as before. A cancelled Workflow shows a
+  neutral grey `cancelled` `StatusBadge`, "cancelled <date>"
+  (`cancelled_at`) in place of the buttons, its earlier stop reason, and
+  offers no Stop, Resume or Cancel; its step and item panels follow the
+  rows' `can_retry` and `can_take_over` (`false`), so they offer no Retry or
+  Take over.
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
