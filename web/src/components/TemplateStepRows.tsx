@@ -8,43 +8,27 @@
 // `lib/templateSeries`'s.
 
 import { useState } from 'react'
-import {
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
-import { formatTimestamp } from '../lib/format'
 import {
   changeMarks,
   DEFAULT_STEP_METRIC,
-  pointStyle,
   STEP_METRIC_OPTIONS,
   stepFigureText,
   stepRows,
   stepScaleText,
+  workflowBar,
   type StepMetric,
   type StepRow,
 } from '../lib/templateSeries'
 import { Choice } from './Choice'
+import { changeLines, workflowDot, workflowTooltipHead, type ChartWorkflow } from './WorkflowChartParts'
 
 const ROW_HEIGHT = 80
 
 /** A Workflow on a row: where its point falls, next to what the point and the
  * tooltip need. */
-interface Datum {
-  id: number
-  label: string
-  name: string
-  status: TemplateWorkflowRow['status']
-  startedAt: string
-  endedAt: string | null
-  templateChanged: boolean
+type Datum = ChartWorkflow & {
   position: number | null
   /** The text of the Workflow's figure; `null` for a gap. */
   figure: string | null
@@ -129,13 +113,8 @@ function StepChart({
   onOpen: (workflowId: number) => void
 }) {
   const data: Datum[] = shown.map((workflow, index) => ({
-    id: workflow.id,
+    ...workflowBar(workflow),
     label: `#${workflow.id}`,
-    name: workflow.name,
-    status: workflow.status,
-    startedAt: workflow.started_at,
-    endedAt: workflow.ended_at,
-    templateChanged: workflow.template_changed,
     position: row.positions[index] ?? null,
     figure: row.values[index] == null ? null : stepFigureText(metric, row, index),
   }))
@@ -151,43 +130,13 @@ function StepChart({
         <XAxis dataKey="label" fontSize={11} hide={!showLabels} />
         <YAxis hide domain={[-0.1, 1.1]} />
         <Tooltip content={<StepTooltip />} />
-        {data
-          .filter((datum) => marks.has(datum.id))
-          .map((datum) => (
-            <ReferenceLine
-              key={datum.id}
-              x={datum.label}
-              stroke="#737373"
-              strokeDasharray="2 3"
-              ifOverflow="extendDomain"
-            />
-          ))}
+        {changeLines(data, marks)}
         <Line
           dataKey="position"
           stroke="#a3a3a3"
           strokeWidth={1}
           connectNulls={false}
-          dot={(props) => {
-            const { key, cx, cy } = props
-            const payload = props.payload as Datum | undefined
-            if (cx === undefined || cy === undefined || payload === undefined) {
-              return <g key={key} />
-            }
-            const style = pointStyle(payload.status)
-            return (
-              <circle
-                key={key}
-                cx={cx}
-                cy={cy}
-                r={4}
-                fill={style.hollow ? '#ffffff' : style.color}
-                stroke={style.color}
-                strokeWidth={2}
-                cursor="pointer"
-                onClick={() => onOpen(payload.id)}
-              />
-            )
-          }}
+          dot={workflowDot(4, onOpen)}
           activeDot={false}
           isAnimationActive={false}
         />
@@ -201,13 +150,7 @@ function StepTooltip({ active, payload }: { active?: boolean; payload?: { payloa
   if (!active || datum === undefined || datum.figure === null) return null
   return (
     <div className="rounded border border-neutral-300 bg-white p-2 text-xs shadow">
-      <p className="font-medium">{`${datum.name} (#${datum.id})`}</p>
-      <p>{datum.status}</p>
-      <p className="text-neutral-500">{`Started ${formatTimestamp(datum.startedAt)}`}</p>
-      {datum.endedAt !== null && (
-        <p className="text-neutral-500">{`Ended ${formatTimestamp(datum.endedAt)}`}</p>
-      )}
-      {datum.templateChanged && <p>Template changed</p>}
+      {workflowTooltipHead(datum)}
       <p className="mt-1 font-medium">{datum.figure}</p>
     </div>
   )
