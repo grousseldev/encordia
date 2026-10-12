@@ -2,9 +2,8 @@
 
 use std::fmt::Write;
 
-use vibetrace_core::model::SYNTHETIC_MODEL;
-use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, call_costs, calls_cost};
-use vibetrace_core::stats;
+use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, calls_cost};
+use vibetrace_core::stats::{self, CallsStats};
 use vibetrace_core::{Agent, Session, Usage};
 
 pub fn tree(session: &Session, prices: &PriceHistory) -> String {
@@ -110,39 +109,34 @@ fn agent_line(agent: &Agent, label: &str, prices: &PriceHistory) -> String {
 }
 
 /// One line per model under an agent that used several: the model, its
-/// calls, their tokens and their cost. The agent's cost rule applies to
-/// each call (ADR 0002), so the lines add up to the agent's cost. Calls of
-/// `<synthetic>` messages are no model's and get no line. `indent` is the
-/// one the agent's own children use.
+/// calls, their tokens and their cost, as the API's `by_model`
+/// ([`CallsStats::of_agent`], one entry per model and provider). The
+/// agent's cost rule applies to each call (ADR 0002), so the lines add up
+/// to the agent's cost. Calls of `<synthetic>` messages are no model's and
+/// get no line. `indent` is the one the agent's own children use.
 fn write_model_lines(agent: &Agent, indent: &str, prices: &PriceHistory, out: &mut String) {
-    let costs = call_costs(&agent.calls, prices);
-    let mut models: Vec<(&str, u32, Usage, CostSum)> = Vec::new();
-    for (call, cost) in agent.calls.iter().zip(costs) {
-        let model = call.model.as_deref().unwrap_or("?");
-        if model == SYNTHETIC_MODEL {
-            continue;
-        }
-        let position = match models.iter().position(|entry| entry.0 == model) {
-            Some(position) => position,
-            None => {
-                models.push((model, 0, Usage::default(), CostSum::default()));
-                models.len() - 1
-            }
-        };
-        let entry = &mut models[position];
-        entry.1 += 1;
-        entry.2 += call.usage;
-        entry.3 += cost;
-    }
+    let models = CallsStats::of_agent(&agent.calls, prices).by_model;
     if models.len() < 2 {
         return;
     }
-    for (model, calls, tokens, cost) in &models {
+    for entry in &models {
+        let model = entry.model.as_deref().unwrap_or("?");
+        // A model served by two providers gets two lines: name them.
+        let shared = models
+            .iter()
+            .filter(|other| other.model == entry.model)
+            .count()
+            > 1;
+        let label = match (&entry.provider, shared) {
+            (Some(provider), true) => format!("{model} ({provider})"),
+            _ => model.to_string(),
+        };
         let _ = writeln!(
             out,
-            "{indent}  ↳ {model} · {calls} LLM call(s) · {} · {}",
-            usage(tokens),
-            cost_text(cost)
+            "{indent}  ↳ {label} · {} LLM call(s) · {} · {}",
+            entry.llm_calls,
+            usage(&entry.usage),
+            cost_text(&entry.cost)
         );
     }
 }
