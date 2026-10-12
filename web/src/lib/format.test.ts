@@ -53,10 +53,10 @@ describe('the +? mark of a cost with unknown calls', () => {
 
   it('has a tooltip giving the number of unknown calls', () => {
     expect(unknownCallsTitle({ kind: 'estimated', usd: 0.5, unknown_calls: 1 })).toBe(
-      '1 LLM call of a model the price table does not know is missing from this cost',
+      '1 LLM call of a model the price history does not know is missing from this cost',
     )
     expect(unknownCallsTitle({ kind: 'estimated', usd: 0.5, unknown_calls: 4 })).toBe(
-      '4 LLM calls of a model the price table does not know are missing from this cost',
+      '4 LLM calls of a model the price history does not know are missing from this cost',
     )
   })
 

@@ -985,7 +985,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
       )
 
       const title =
-        '2 LLM calls of a model the price table does not know are missing from this cost'
+        '2 LLM calls of a model the price history does not know are missing from this cost'
       expect(markup).toContain(`<span title="${title}">~$0.5000 +?</span>`)
       // a model whose every call is unknown shows $? alone, no mark
       expect(markup).toContain('>$?<')

@@ -49,15 +49,19 @@ export function addCosts(a: Cost, b: Cost): Cost {
 /** A cost of nothing: what [`addCosts`] starts from. */
 export const NO_COST: Cost = { kind: 'unknown', usd: null, unknown_calls: 0 }
 
+/** Why `count` LLM calls are missing from `what` (`this cost`, `these
+ * figures`): their model is one the Price history `serve` prices with does
+ * not know (ADR 0018). */
+export function unknownCallsText(count: number, what: string): string {
+  return `${plural(count, 'LLM call')} of a model the price history does not know ${count === 1 ? 'is' : 'are'} missing from ${what}`
+}
+
 /** The tooltip of the `+?` mark: how many calls are missing from the cost.
  * `undefined` when the cost shows no mark. */
 export function unknownCallsTitle(cost: Cost | undefined): string | undefined {
   if (cost === undefined || cost.kind === 'unknown' || cost.usd === null) return undefined
-  const n = cost.unknown_calls
-  if (n === 0) return undefined
-  return n === 1
-    ? '1 LLM call of a model the price table does not know is missing from this cost'
-    : `${n} LLM calls of a model the price table does not know are missing from this cost`
+  if (cost.unknown_calls === 0) return undefined
+  return unknownCallsText(cost.unknown_calls, 'this cost')
 }
 
 /** A Cache hit rate (`0..=1`) as a percentage with one decimal; a dash when

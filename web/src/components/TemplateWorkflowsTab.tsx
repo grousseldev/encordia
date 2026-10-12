@@ -31,6 +31,7 @@ import {
   formatTimestamp,
   formatUsd,
   plural,
+  unknownCallsText,
 } from '../lib/format'
 import {
   changeMarks,
@@ -114,7 +115,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
       </p>
       {unknownCalls > 0 && (
         <p className="mt-2 text-sm text-neutral-500">
-          {`${plural(unknownCalls, 'LLM call')} of a model the price table does not know ${unknownCalls === 1 ? 'is' : 'are'} missing from these figures.`}
+          {`${unknownCallsText(unknownCalls, 'these figures')}.`}
         </p>
       )}
       <WorkflowChart
