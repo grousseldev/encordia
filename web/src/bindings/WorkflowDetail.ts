@@ -8,4 +8,9 @@ import type { WorkflowStepRow } from "./WorkflowStepRow";
  * Body of `GET /api/workflows/{id}`: one Workflow, its steps in the
  * frozen template's order.
  */
-export type WorkflowDetail = { id: number, name: string, project_id: number, template_name: string, cwd: string, status: WorkflowStatus, stop_reason: StopReason | null, started_at: string, ended_at: string | null, stats: WorkflowStats, steps: Array<WorkflowStepRow>, };
+export type WorkflowDetail = { id: number, name: string, project_id: number, template_name: string, cwd: string, status: WorkflowStatus, stop_reason: StopReason | null, started_at: string, ended_at: string | null, 
+/**
+ * When the user cancelled the Workflow (milestone 6g, ADR 0021);
+ * `null` for one that was not. `status` is then `cancelled`.
+ */
+cancelled_at: string | null, stats: WorkflowStats, steps: Array<WorkflowStepRow>, };

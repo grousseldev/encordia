@@ -165,8 +165,23 @@ fn workflow_status_over_the_status_table() {
     let steps = diamond();
     for case in cases() {
         assert_eq!(
-            workflow_status(&steps, &case.statuses, case.stop),
+            workflow_status(&steps, &case.statuses, case.stop, false),
             case.status,
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// Cancelled wins over every other status: a stop reason, a waiting gate, a
+/// running or startable step, a failure, all done (ADR 0021).
+#[test]
+fn a_cancelled_workflow_is_cancelled_whatever_its_steps_and_stop_reason() {
+    let steps = diamond();
+    for case in cases() {
+        assert_eq!(
+            workflow_status(&steps, &case.statuses, case.stop, true),
+            WorkflowStatus::Cancelled,
             "{}",
             case.name
         );
@@ -360,8 +375,27 @@ fn a_step_can_be_taken_over_only_when_autonomous_failed_or_gated_with_a_session_
                             && stop.is_none()
                             && matches!(status, Failed | Waiting);
                         assert_eq!(
-                            can_take_over(&step, status, taken_over, has_session, stop),
+                            can_take_over(&step, status, taken_over, has_session, stop, false),
                             expected,
+                            "{kind} step, {status:?}, taken over: {taken_over}, \
+                             session: {has_session}, stop: {stop:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_of_a_cancelled_workflow_can_never_be_taken_over() {
+    for (kind, step) in autonomous_and_interactive() {
+        for status in ALL_STATUSES {
+            for taken_over in [false, true] {
+                for has_session in [false, true] {
+                    for stop in [None, Some(StopReason::User)] {
+                        assert!(
+                            !can_take_over(&step, status, taken_over, has_session, stop, true),
                             "{kind} step, {status:?}, taken over: {taken_over}, \
                              session: {has_session}, stop: {stop:?}"
                         );
@@ -431,8 +465,32 @@ fn a_refused_takeover_says_the_first_reason_stop_then_interactive_taken_over_sta
     ];
     for (step, status, taken_over, has_session, stop, expected) in cases {
         assert_eq!(
-            takeover_refusal(step, status, taken_over, has_session, stop),
+            takeover_refusal(step, status, taken_over, has_session, stop, false),
             expected,
+            "interactive: {}, {status:?}, taken over: {taken_over}, session: {has_session}, \
+             stop: {stop:?}",
+            step.interactive
+        );
+    }
+}
+
+/// The Cancel comes before every other reason, the stop included: a
+/// cancelled Workflow that was stopped also has a stop reason.
+#[test]
+fn a_refused_takeover_of_a_cancelled_workflow_says_cancelled_before_every_other_reason() {
+    let [(_, autonomous), (_, interactive)] = autonomous_and_interactive();
+    for (step, status, taken_over, has_session, stop) in [
+        (&interactive, Done, true, false, Some(StopReason::User)),
+        (&interactive, Done, true, false, None),
+        (&autonomous, Done, true, false, None),
+        (&autonomous, Running, false, true, None),
+        (&autonomous, Failed, false, false, None),
+        (&autonomous, Failed, false, true, None),
+        (&autonomous, Waiting, false, true, Some(StopReason::Serve)),
+    ] {
+        assert_eq!(
+            takeover_refusal(step, status, taken_over, has_session, stop, true),
+            Some(TakeoverRefusal::Cancelled),
             "interactive: {}, {status:?}, taken over: {taken_over}, session: {has_session}, \
              stop: {stop:?}",
             step.interactive
@@ -445,7 +503,7 @@ fn a_waiting_interactive_step_makes_the_workflow_waiting() {
     let text = "version: 1\nsteps:\n  - id: talk\n    source: omp\n    model: m\n    effort: low\n    interactive: true\n    prompt: talk\n  - id: after\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: go\n    needs: [talk]\n";
     let steps = steps_of(text);
     assert_eq!(
-        workflow_status(&steps, &[Waiting, Pending], None),
+        workflow_status(&steps, &[Waiting, Pending], None, false),
         WorkflowStatus::Waiting
     );
     assert!(startable_steps(&steps, &[Waiting, Pending], None).is_empty());
@@ -457,11 +515,11 @@ fn a_waiting_interactive_step_makes_the_workflow_waiting() {
 fn a_failed_workflow_is_waiting_again_when_its_failed_step_is_taken_over() {
     let steps = diamond();
     assert_eq!(
-        workflow_status(&steps, &[Done, Failed, Done, Pending], None),
+        workflow_status(&steps, &[Done, Failed, Done, Pending], None, false),
         WorkflowStatus::Failed
     );
     assert_eq!(
-        workflow_status(&steps, &[Done, Waiting, Done, Pending], None),
+        workflow_status(&steps, &[Done, Waiting, Done, Pending], None, false),
         WorkflowStatus::Waiting
     );
 }
@@ -748,15 +806,30 @@ fn a_step_is_retried_only_when_failed_in_a_workflow_without_a_stop_reason() {
     ];
     for (status, stop, expected) in cases {
         assert_eq!(
-            retry_refusal(status, stop),
+            retry_refusal(status, stop, false),
             expected,
             "{status:?}, {stop:?}"
         );
         assert_eq!(
-            can_retry(status, stop),
+            can_retry(status, stop, false),
             expected.is_none(),
             "{status:?}, {stop:?}"
         );
+    }
+}
+
+/// The Cancel comes before the stop and before every per-step refusal.
+#[test]
+fn a_step_of_a_cancelled_workflow_is_never_retried_and_the_refusal_says_cancelled_first() {
+    for status in ALL_STATUSES {
+        for stop in [None, Some(StopReason::User), Some(StopReason::Serve)] {
+            assert_eq!(
+                retry_refusal(status, stop, true),
+                Some(RetryRefusal::Cancelled),
+                "{status:?}, {stop:?}"
+            );
+            assert!(!can_retry(status, stop, true), "{status:?}, {stop:?}");
+        }
     }
 }
 

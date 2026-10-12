@@ -119,7 +119,7 @@ The label of a workflow, given by the user when launching it or generated from t
 _Avoid_: title, run name
 
 **Workflow status**:
-Where a workflow stands, derived from its step statuses: running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because vibetrace's server stopped) or done.
+Where a workflow stands, derived from its step statuses and whether it was cancelled: cancelled (the user cancelled the workflow), running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because vibetrace's server stopped) or done. Cancelled takes precedence over stopped, waiting, running, failed and done.
 _Avoid_: state, phase, paused (vibetrace never suspends a running session)
 
 **Step status**:
@@ -185,6 +185,10 @@ _Avoid_: rerun, restart, relaunch
 **Resume**:
 Putting a stopped workflow back in progress, so its steps continue from where the stop left them. Not to be confused with a Source resuming a session (`--resume`), which is how a gate refusal, a reopen or a takeover continues one session.
 _Avoid_: restart, unpause, continue
+
+**Cancel**:
+The user closing a workflow for good. A workflow that is running or waiting is stopped first. No step of it can run again, and Resume, Retry and Takeover are refused. Its cost and time still count. It cannot be undone.
+_Avoid_: abort, abandon, close, archive, discard, kill, delete. It is not a stop, which can be resumed.
 
 ### Workflow statistics
 

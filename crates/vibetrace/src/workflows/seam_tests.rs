@@ -13031,3 +13031,452 @@ async fn stopping_a_repeated_step_stops_its_items_rows_and_the_step_has_none() {
     assert!(setup.states(id, "implement/t2").is_empty());
     assert!(setup.states(id, "implement").is_empty());
 }
+
+// --- Cancel a stopped or failed Workflow (milestone 6g, ticket #240, spec
+// #238, ADR 0021).
+
+impl Setup {
+    /// `POST /api/workflows/{id}/cancel`.
+    async fn cancel(&self, id: i64) -> (StatusCode, String) {
+        self.send("POST", &format!("/api/workflows/{id}/cancel"), None)
+            .await
+    }
+
+    /// Every row of the Workflow's Status history in write order: the unit
+    /// (`step`, or `step/item`), its state, its start and its end.
+    fn all_intervals(&self, id: i64) -> Vec<(String, String, String, Option<String>)> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        let mut statement = conn
+            .prepare(
+                "SELECT step_id, item_id, state, started_at, ended_at FROM workflow_unit_states
+                 WHERE workflow_id = ?1 ORDER BY rowid",
+            )
+            .unwrap();
+        statement
+            .query_map([id], |row| {
+                let step: String = row.get(0)?;
+                let item: Option<String> = row.get(1)?;
+                Ok((
+                    item.map_or(step.clone(), |item| format!("{step}/{item}")),
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    /// The status `GET /api/projects/{id}/workflows` lists for Workflow `id`.
+    async fn listed_status(&self, id: i64) -> Value {
+        self.workflows()
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|workflow| workflow["id"] == id)
+            .unwrap_or_else(|| panic!("workflow {id} is not listed"))["status"]
+            .clone()
+    }
+}
+
+/// A Workflow of one step that hangs, then stopped by the user.
+async fn stopped_workflow(setup: &Setup) -> i64 {
+    let id = setup
+        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
+        .await;
+    setup.hanging(setup.hung_pids().len() + 1).await;
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.stopped(id).await;
+    id
+}
+
+#[tokio::test]
+async fn cancelling_a_stopped_or_failed_workflow_records_only_its_cancellation_date() {
+    let setup = Setup::faked().await;
+    let stopped = stopped_workflow(&setup).await;
+    let failed = setup
+        .run(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")])
+        .await;
+    assert_eq!(setup.finished(failed).await["status"], "failed");
+
+    for (name, id) in [("stopped", stopped), ("failed", failed)] {
+        let before = setup.detail(id).await;
+        assert_eq!(before["cancelled_at"], Value::Null, "{name}");
+        let intervals = setup.all_intervals(id);
+        assert!(!intervals.is_empty(), "{name}");
+
+        let (status, body) = setup.cancel(id).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{name}: {body}");
+        let after = setup.detail(id).await;
+        assert_eq!(after["status"], "cancelled", "{name}: {after:#}");
+        assert_eq!(setup.listed_status(id).await, "cancelled", "{name}");
+        assert!(
+            at(&after["cancelled_at"]) >= at(&after["ended_at"]),
+            "{name}"
+        );
+        // Nothing else moved: stop reason, end date, failures, statuses and
+        // the header figures (cost, time, Waiting time) are as they were;
+        // only what the rows offer is gone.
+        let mut expected = before.clone();
+        expected["status"] = json!("cancelled");
+        expected["cancelled_at"] = after["cancelled_at"].clone();
+        for step in expected["steps"].as_array_mut().unwrap() {
+            step["can_retry"] = json!(false);
+            step["can_take_over"] = json!(false);
+        }
+        assert_eq!(after, expected, "{name}");
+        // The Status history: the same rows, none left open, none added.
+        let closed = setup.all_intervals(id);
+        assert_eq!(closed.len(), intervals.len(), "{name}");
+        assert!(
+            closed.iter().all(|(_, _, _, ended)| ended.is_some()),
+            "{name}: {closed:?}"
+        );
+    }
+    assert_eq!(setup.detail(stopped).await["stop_reason"], "user");
+    assert_eq!(setup.detail(failed).await["stop_reason"], Value::Null);
+}
+
+#[tokio::test]
+async fn cancelling_a_done_or_already_cancelled_workflow_answers_409_and_an_unknown_one_404() {
+    let setup = Setup::faked().await;
+    let done = setup.run(&[step_with("only", "omp", "do it", "")]).await;
+    assert_eq!(setup.finished(done).await["status"], "done");
+    let failed = setup
+        .run(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")])
+        .await;
+    setup.finished(failed).await;
+    assert_eq!(setup.cancel(failed).await.0, StatusCode::NO_CONTENT);
+
+    let before = setup.detail(done).await;
+    let (status, body) = setup.cancel(done).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, "the workflow is done");
+    assert_eq!(setup.detail(done).await, before);
+
+    let before = setup.detail(failed).await;
+    let (status, body) = setup.cancel(failed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, "the workflow is already cancelled");
+    assert_eq!(setup.detail(failed).await, before);
+
+    for segment in [(failed + 100).to_string(), "abc".into(), "-1".into()] {
+        let (status, _) = setup
+            .send("POST", &format!("/api/workflows/{segment}/cancel"), None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+    }
+}
+
+#[tokio::test]
+async fn a_running_or_waiting_workflow_is_not_half_cancelled() {
+    let setup = Setup::faked().await;
+    let running = setup
+        .run(&[step_with("hang", "omp", "do it FAKE_HANG", "")])
+        .await;
+    let pids = setup.hanging(1).await;
+    let waiting = setup
+        .run(&[step_with("draft", "omp", "Write.", "gate: true")])
+        .await;
+    setup.waiting(waiting, "draft").await;
+
+    for (name, id) in [("running", running), ("waiting", waiting)] {
+        let before = setup.detail(id).await;
+
+        let (status, body) = setup.cancel(id).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+        assert_eq!(setup.detail(id).await, before, "{name}");
+    }
+    assert!(pids.iter().all(|pid| is_alive(*pid)));
+}
+
+#[tokio::test]
+async fn resume_retry_and_takeover_of_a_cancelled_workflow_answer_409_cancelled_and_its_rows_offer_nothing()
+ {
+    let setup = Setup::faked().await;
+    let stopped = stopped_workflow(&setup).await;
+    let failed = setup
+        .run(&[step_with("only", "omp", "do it FAKE_EXIT_LATE", "")])
+        .await;
+    let before_cancel = setup.finished(failed).await;
+    assert_eq!(row(&before_cancel, "only")["can_retry"], true);
+    assert_eq!(row(&before_cancel, "only")["can_take_over"], true);
+    let block = items_block(&[("t1", &[], "do t1 FAKE_EXIT_LATE")]);
+    let items = setup.run_items(&block, "").await;
+    let before_cancel = setup.finished(items).await;
+    assert_eq!(
+        item_row(&before_cancel, "implement", "t1")["can_retry"],
+        true
+    );
+    assert_eq!(
+        item_row(&before_cancel, "implement", "t1")["can_take_over"],
+        true
+    );
+    for id in [stopped, failed, items] {
+        let (status, body) = setup.cancel(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    let refused = "the workflow is cancelled";
+    let terminals_before = setup.terminal_count().await;
+    for (id, what, (status, body)) in [
+        (
+            stopped,
+            "resume of a stopped one",
+            setup.resume(stopped).await,
+        ),
+        (failed, "resume of a failed one", setup.resume(failed).await),
+        (failed, "retry", setup.retry(failed, "only").await),
+        (failed, "takeover", setup.takeover(failed, "only").await),
+        (
+            items,
+            "retry of an item",
+            setup.retry_item(items, "implement", "t1").await,
+        ),
+        (
+            items,
+            "takeover of an item",
+            setup.takeover_item(items, "implement", "t1").await,
+        ),
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT, "{what}: {body}");
+        assert_eq!(body, refused, "{what} of {id}");
+    }
+    assert_eq!(setup.terminal_count().await, terminals_before);
+
+    // The rows offer neither, and the steps are as the Cancel found them.
+    let failed_detail = setup.detail(failed).await;
+    assert_eq!(row(&failed_detail, "only")["status"], "failed");
+    assert_eq!(row(&failed_detail, "only")["can_retry"], false);
+    assert_eq!(row(&failed_detail, "only")["can_take_over"], false);
+    let items_detail = setup.detail(items).await;
+    let t1 = item_row(&items_detail, "implement", "t1");
+    assert_eq!(t1["status"], "failed");
+    assert_eq!(t1["can_retry"], false);
+    assert_eq!(t1["can_take_over"], false);
+
+    // Nothing else is opened for it: its steps keep their current 409s.
+    for (status, _) in [
+        setup.approve(stopped, "hang").await,
+        setup.reopen(stopped, "hang").await,
+    ] {
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    assert_eq!(
+        row(&setup.detail(stopped).await, "hang")["status"],
+        "stopped"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_and_a_retry_of_the_same_failed_workflow_sent_at_once_never_leave_it_half_cancelled_half_running()
+ {
+    for _ in 0..5 {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[step_with("only", "omp", "do it FAKE_EXIT_3", "")])
+            .await;
+        setup.finished(id).await;
+
+        let ((cancel, cancel_body), (retry, retry_body)) =
+            tokio::join!(setup.cancel(id), setup.retry(id, "only"));
+        settle().await;
+
+        let detail = setup.detail(id).await;
+        let step = row(&detail, "only");
+        // Whichever came first, the Workflow is whole: cancelled with its
+        // step as it was and never running, or retried (it fails again) and
+        // not cancelled, the Cancel then refused while it ran or accepted
+        // once it was over.
+        match detail["status"].as_str().unwrap() {
+            "cancelled" => {
+                assert_eq!(cancel, StatusCode::NO_CONTENT, "{cancel_body}");
+                assert!(detail["cancelled_at"].is_string());
+                assert_eq!(step["status"], "failed", "{detail:#}");
+                assert!(
+                    retry == StatusCode::CONFLICT || retry == StatusCode::NO_CONTENT,
+                    "{retry}: {retry_body}"
+                );
+            }
+            other => {
+                assert_eq!(other, "failed", "{detail:#}");
+                assert_eq!(cancel, StatusCode::CONFLICT, "{cancel_body}");
+                assert_eq!(retry, StatusCode::NO_CONTENT, "{retry_body}");
+                assert_eq!(detail["cancelled_at"], Value::Null);
+            }
+        }
+        if detail["status"] == "cancelled" && retry == StatusCode::CONFLICT {
+            assert_eq!(retry_body, "the workflow is cancelled");
+            assert_eq!(step["earlier_sessions"], json!([]), "{detail:#}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_session_of_a_cancelled_workflows_step_resumes_as_a_launched_session_and_keeps_its_badge()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[
+                step_with("fine", source, "do fine", ""),
+                step_with("empty", source, "do it FAKE_NO_REPLY", "needs: [fine]"),
+            ])
+            .await;
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "failed", "{source}: {detail:#}");
+        let (status, body) = setup.cancel(id).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
+
+        for step in ["fine", "empty"] {
+            let session = session_id(&detail, step);
+            setup.session_archived(source, &session).await;
+
+            let (status, body) = setup.resume_session(source, &session).await;
+
+            assert_eq!(status, StatusCode::CREATED, "{source}/{step}: {body}");
+            assert!(setup.is_launched(source, &session).await, "{source}/{step}");
+            let (_, archived) = setup
+                .get(&format!("/api/sessions/{source}/{session}"))
+                .await;
+            assert_eq!(
+                archived["workflow"],
+                json!({ "id": id, "name": detail["name"], "step_id": step, "item_id": null }),
+                "{source}/{step}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_keeps_the_worktrees_and_branches_of_parallel_items() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("t1");
+    let block = items_block(&[(
+        "t1",
+        &[],
+        &format!("do t1 {} FAKE_COMMIT=a.txt:one", hold(&release)),
+    )]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 to run in its worktree", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["worktree"].is_string()
+        })
+        .await;
+    assert_eq!(setup.stop(id).await.0, StatusCode::NO_CONTENT);
+    let stopped = setup.stopped(id).await;
+    let worktrees = setup.worktree_paths();
+    let branches = setup.vibetrace_branches();
+    assert_eq!(branches, [format!("vibetrace/{id}/t1")]);
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(setup.worktree_paths(), worktrees);
+    assert_eq!(setup.vibetrace_branches(), branches);
+    let cancelled = setup.detail(id).await;
+    let t1 = item_row(&cancelled, "implement", "t1");
+    assert_eq!(
+        t1["worktree"],
+        item_row(&stopped, "implement", "t1")["worktree"]
+    );
+    assert_eq!(t1["branch"], format!("vibetrace/{id}/t1"));
+}
+
+#[tokio::test]
+async fn cancelling_sends_a_workflow_change_event() {
+    let setup = Setup::faked().await;
+    let id = stopped_workflow(&setup).await;
+    let mut events = setup.events().await;
+
+    let (status, _) = setup.cancel(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        next_event(&mut events).await,
+        (
+            "workflow-change".to_string(),
+            json!({ "workflow_id": id, "project_id": setup.project_id })
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_sent_while_the_stop_is_still_ending_its_processes_is_accepted() {
+    // The process ignores SIGTERM and the grace before SIGKILL is out of
+    // reach: the Stop ends only when the test kills the process itself.
+    let setup = Setup::start_graced(Duration::from_secs(3600)).await;
+    let id = setup
+        .run(&[step_with("stubborn", "omp", "do it FAKE_STUBBORN", "")])
+        .await;
+    let pids = setup.hanging(1).await;
+
+    let stopping = setup.stop(id);
+    let cancelling = async {
+        setup.stopped(id).await;
+        assert!(pids.iter().all(|pid| is_alive(*pid)));
+        let accepted = setup.cancel(id).await;
+        for pid in &pids {
+            // SAFETY: only sends SIGKILL to the fake's process group.
+            unsafe { libc::killpg(*pid, libc::SIGKILL) };
+        }
+        accepted
+    };
+    let ((stop_status, _), (cancel_status, cancel_body)) = tokio::join!(stopping, cancelling);
+
+    assert_eq!(stop_status, StatusCode::NO_CONTENT);
+    assert_eq!(cancel_status, StatusCode::NO_CONTENT, "{cancel_body}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "cancelled", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "user");
+}
+
+#[tokio::test]
+async fn a_serve_restart_leaves_a_cancelled_workflow_as_it_is() {
+    use vibetrace_core::execution::StepStatus::{Failed, Pending, Running, Stopped};
+    let ids = std::cell::RefCell::new(Vec::new());
+    let setup = Setup::faked_after(|conn, project| {
+        let mut seed =
+            |name: &str, statuses: &[(&str, vibetrace_core::execution::StepStatus)], ended| {
+                ids.borrow_mut()
+                    .push(seed_workflow(conn, project, name, statuses, &[], ended));
+            };
+        seed("stopped", &[("a", Stopped), ("b", Pending)], true);
+        seed("failed", &[("a", Failed), ("b", Pending)], true);
+        // Still in progress: the engine stops it at startup, which tells the
+        // test the startup stop ran.
+        seed("running", &[("a", Running), ("b", Pending)], false);
+        conn.execute(
+            "UPDATE workflows SET stop_reason = 'user' WHERE name = 'stopped'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE workflows SET cancelled_at = '2026-09-20T12:00:00Z'
+             WHERE name IN ('stopped', 'failed')",
+            [],
+        )
+        .unwrap();
+    })
+    .await;
+    let ids = ids.into_inner();
+    let (stopped, failed, running) = (ids[0], ids[1], ids[2]);
+
+    setup.stopped(running).await;
+
+    for (id, reason) in [(stopped, json!("user")), (failed, Value::Null)] {
+        let detail = setup.detail(id).await;
+        assert_eq!(detail["status"], "cancelled", "{detail:#}");
+        assert_eq!(detail["stop_reason"], reason);
+        assert_eq!(detail["cancelled_at"], "2026-09-20T12:00:00Z");
+        assert_eq!(setup.listed_status(id).await, "cancelled");
+    }
+    assert!(setup.detail(failed).await["ended_at"].is_string());
+}
