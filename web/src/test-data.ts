@@ -160,6 +160,16 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
     cost_by_kind: { input: 0.1, output: 0.25, cache_read: 0.05, cache_write: 0.1, unsplit: 0 },
     cache_hit_rate: 0.75,
     peak_context: 210_000,
+    elapsed_ms: 3_600_000,
+    active_ms: 1_800_000,
+    waiting: {
+      gate_ms: 0,
+      user_ms: 0,
+      queue_ms: 0,
+      stopped_ms: 0,
+      other_ms: 1_800_000,
+      not_recorded_ms: 0,
+    },
     ...overrides,
   }
 }

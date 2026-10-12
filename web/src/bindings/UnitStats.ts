@@ -2,6 +2,7 @@
 import type { Cost } from "./Cost";
 import type { KindCosts } from "./KindCosts";
 import type { ModelStats } from "./ModelStats";
+import type { WaitingTime } from "./WaitingTime";
 
 /**
  * The figures of a Workflow unit, a step that does not repeat or one item
@@ -14,4 +15,15 @@ export type UnitStats = { cost: Cost, by_model: Array<ModelStats>, cost_by_kind:
  * sessions; for a repeated step, the largest of its items'. `null`
  * without a sized call (spec #214, 7c).
  */
-peak_context: number | null, };
+peak_context: number | null, 
+/**
+ * From the unit's start to its end, or to now while it has not ended
+ * (spec #214, ADR 0019). For a repeated step, its own window, which
+ * holds its items'.
+ */
+elapsed_ms: number, 
+/**
+ * The time the unit's agents were working, in all its sessions
+ * (`stats::union_length` of their activity), within the window.
+ */
+active_ms: number, waiting: WaitingTime, };

@@ -583,7 +583,31 @@ milestones and their status: `docs/roadmap.md`.
   parallel step still waits for a place after the queue was filled, and its
   start closes it; an item that gets its place at once has no `queue`
   interval. A Workflow launched before schema v12 has no row and behaves as
-  before; nothing reads the table yet.
+  before (its Waiting time is "not recorded", below).
+  The time of a unit (ADR 0019, spec #214, ticket #224) is in `UnitStats`
+  next to the Step cost: `elapsed_ms` (the unit's `started_at` to its
+  `ended_at`, or to the request's `now` while it has not ended, so a live
+  unit's figure is as of the last read; for a repeated step its own window,
+  which holds its items'), `active_ms` (the length of the union of the
+  activity intervals of every agent of every session of the unit, current and
+  earlier, clipped to the window: an interactive step's agent work in its
+  Terminal counts; read from `llm_calls` and `tool_calls` with no re-parse by
+  `archive::read_session_activity`, through the rule of
+  `vibetrace_core::stats::activity_intervals`) and `waiting: WaitingTime`
+  (`{gate_ms, user_ms, queue_ms, stopped_ms, other_ms, not_recorded_ms}`,
+  adding up to `elapsed_ms - active_ms`). The pure rule is
+  `stats::waiting_time(window, active, states)`: every instant of the window
+  that no activity covers gets a cause from the Status history intervals
+  (`archive::read_unit_states`) of the unit, or of all the items of a
+  repeated step: `gate`, `user`, `queue` or `stopped` when an interval of that
+  state covers it (the first of that order when several do), `other` when a
+  `running` interval covers it or when none does after the first recorded
+  one, `not_recorded` before the first recorded interval. A unit with no
+  Status history (a Workflow from before schema v12) is therefore entirely
+  `not_recorded`. An open interval lasts to the window's end. Queue time falls
+  in the repeated step's window, not in the item's, which starts when the
+  item does. The Usage tab (`StepCost`) shows Elapsed, Active and Waiting
+  time, with a row for each cause that has some time.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

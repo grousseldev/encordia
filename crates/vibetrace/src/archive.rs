@@ -18,6 +18,7 @@ use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
 use vibetrace_core::stats::SessionCalls;
+use vibetrace_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
 use vibetrace_core::workflow::Item;
 
 use crate::project;
@@ -3264,6 +3265,106 @@ mod reads {
         Ok(Some(project_calls))
     }
 
+    /// The activity intervals of every agent of an archived session, read
+    /// from `llm_calls` and `tool_calls` with no re-parse, by the rule of
+    /// [`vibetrace_core::stats::activity_intervals`]. What a Workflow
+    /// unit's Active time unites (ADR 0019); a session that is not
+    /// archived gives none.
+    pub fn read_session_activity(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Vec<Interval>> {
+        let dates = |row: &rusqlite::Row, from: usize| -> rusqlite::Result<DatedSpan> {
+            Ok((
+                timestamp_column(row, from)?,
+                timestamp_column(row, from + 1)?,
+            ))
+        };
+        let calls: Vec<DatedSpan> = conn
+            .prepare(
+                "SELECT started_at, ended_at FROM llm_calls \
+                 WHERE source = ?1 AND session_id = ?2",
+            )
+            .context("preparing the activity calls query")?
+            .query_map(params![source, session_id], |row| dates(row, 0))
+            .context("querying the calls' dates")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the calls' dates")?;
+        let mut intervals = activity_intervals(&calls, &[], None);
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.started_at, t.ended_at, a.ended_at FROM tool_calls t \
+                 JOIN agents a ON a.source = t.source AND a.session_id = t.session_id \
+                              AND a.id = t.agent_id \
+                 WHERE t.source = ?1 AND t.session_id = ?2",
+            )
+            .context("preparing the activity tools query")?;
+        let tools = stmt
+            .query_map(params![source, session_id], |row| {
+                Ok((dates(row, 0)?, timestamp_column(row, 2)?))
+            })
+            .context("querying the tools' dates")?;
+        for tool in tools {
+            let (span, agent_ended_at) = tool.context("reading a tool's dates")?;
+            intervals.extend(activity_intervals(&[], &[span], agent_ended_at));
+        }
+        Ok(intervals)
+    }
+
+    /// One row of `workflow_unit_states`: the Status history of a unit
+    /// (ADR 0019).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredUnitState {
+        pub step_id: String,
+        /// `None` for a step that does not repeat.
+        pub item_id: Option<String>,
+        pub interval: StateInterval,
+    }
+
+    /// The Status history of the Workflow `workflow_id`, every unit's
+    /// intervals in the order they were written; empty for a Workflow
+    /// launched before schema v12.
+    pub fn read_unit_states(conn: &Connection, workflow_id: i64) -> Result<Vec<StoredUnitState>> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT step_id, item_id, state, started_at, ended_at \
+                 FROM workflow_unit_states WHERE workflow_id = ?1 ORDER BY rowid",
+            )
+            .context("preparing the status history read")?;
+        let rows = stmt
+            .query_map(params![workflow_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .context("reading the status history")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("reading a status history row")?;
+        rows.into_iter()
+            .map(|(step_id, item_id, state, started, ended)| {
+                let state = UnitState::parse(&state).with_context(|| {
+                    format!("workflow {workflow_id} has the unit state {state:?}")
+                })?;
+                let started_at = parse_timestamp(Some(&started))?.expect("a start was given");
+                Ok(StoredUnitState {
+                    step_id,
+                    item_id,
+                    interval: StateInterval {
+                        state,
+                        started_at,
+                        ended_at: parse_timestamp(ended.as_deref())?,
+                    },
+                })
+            })
+            .collect()
+    }
+
     /// The rows of `llm_calls` of one session, as the calls the common
     /// model carries, per agent id, each agent's in file order. What the
     /// session list prices: the same calls the detail re-parses.
@@ -3923,11 +4024,12 @@ mod reads {
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredWorkflow,
-    StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions, list_workflows,
-    newest_frozen_template, open_read_only, project_root, read_project, read_project_session_calls,
-    read_session, read_session_agent_calls, read_unit_diff, read_workflow, session_launch,
-    session_project, session_resume_target, session_workflow,
+    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
+    StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions,
+    list_workflows, newest_frozen_template, open_read_only, project_root, read_project,
+    read_project_session_calls, read_session, read_session_activity, read_session_agent_calls,
+    read_unit_diff, read_unit_states, read_workflow, session_launch, session_project,
+    session_resume_target, session_workflow,
 };
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::execution::UnitState;
 use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, TimelineEntry, Usage};
 use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs};
 
@@ -16,27 +17,51 @@ pub type Interval = (DateTime<Utc>, DateTime<Utc>);
 /// never beyond; a call or tool missing a date, or ending before it
 /// starts, adds nothing.
 pub fn agent_intervals(agent: &Agent) -> Vec<Interval> {
+    let calls: Vec<DatedSpan> = agent
+        .calls
+        .iter()
+        .map(|call| (call.started_at, call.ended_at))
+        .collect();
+    let tools: Vec<DatedSpan> = agent
+        .tool_calls
+        .iter()
+        .map(|tool| (tool.started_at, tool.ended_at))
+        .collect();
+    activity_intervals(&calls, &tools, agent.ended_at)
+}
+
+/// A call's or tool's start and end, either missing.
+pub type DatedSpan = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// The rule of [`agent_intervals`] over bare dates, for the Archive's rows:
+/// `calls` and `tools` are `(started_at, ended_at)`, `agent_ended_at` the
+/// agent's last timestamp.
+pub fn activity_intervals(
+    calls: &[DatedSpan],
+    tools: &[DatedSpan],
+    agent_ended_at: Option<DateTime<Utc>>,
+) -> Vec<Interval> {
     let mut intervals = Vec::new();
-    for call in &agent.calls {
-        if let (Some(start), Some(end)) = (call.started_at, call.ended_at) {
-            intervals.push((start, end));
+    for (start, end) in calls {
+        if let (Some(start), Some(end)) = (start, end) {
+            intervals.push((*start, *end));
         }
     }
-    for tool in &agent.tool_calls {
-        let Some(start) = tool.started_at else {
+    for (start, end) in tools {
+        let Some(start) = start else {
             continue;
         };
-        if let Some(end) = tool.ended_at.or(agent.ended_at) {
-            intervals.push((start, end));
+        if let Some(end) = end.or(agent_ended_at) {
+            intervals.push((*start, end));
         }
     }
     intervals.retain(|(start, end)| start < end);
     intervals
 }
 
-/// The length of the union of `intervals`, overlaps counted once, clipped
-/// to `window` when there is one.
-pub fn union_length(intervals: &[Interval], window: Option<Interval>) -> TimeDelta {
+/// The union of `intervals`, overlaps merged, clipped to `window` when
+/// there is one: disjoint intervals in order.
+pub fn union_intervals(intervals: &[Interval], window: Option<Interval>) -> Vec<Interval> {
     let mut clipped: Vec<Interval> = intervals
         .iter()
         .map(|&(start, end)| match window {
@@ -47,23 +72,23 @@ pub fn union_length(intervals: &[Interval], window: Option<Interval>) -> TimeDel
         .collect();
     clipped.sort();
 
-    let mut total = TimeDelta::zero();
-    // The union built so far, its last interval still open to growth.
-    let mut current: Option<Interval> = None;
+    let mut union: Vec<Interval> = Vec::new();
     for (start, end) in clipped {
-        match current {
-            Some((from, to)) if start <= to => current = Some((from, to.max(end))),
-            Some((from, to)) => {
-                total += to - from;
-                current = Some((start, end));
-            }
-            None => current = Some((start, end)),
+        match union.last_mut() {
+            Some((_, to)) if start <= *to => *to = (*to).max(end),
+            _ => union.push((start, end)),
         }
     }
-    if let Some((from, to)) = current {
-        total += to - from;
-    }
-    total
+    union
+}
+
+/// The length of the union of `intervals`, overlaps counted once, clipped
+/// to `window` when there is one.
+pub fn union_length(intervals: &[Interval], window: Option<Interval>) -> TimeDelta {
+    union_intervals(intervals, window)
+        .iter()
+        .map(|(start, end)| *end - *start)
+        .fold(TimeDelta::zero(), |total, length| total + length)
 }
 
 /// The Active time of one agent.
@@ -87,6 +112,128 @@ pub fn agents_active_time(agents: &[&Agent], window: Option<Interval>) -> TimeDe
 pub fn session_active_time(session: &Session) -> TimeDelta {
     let agents: Vec<&Agent> = session.agents.iter().collect();
     agents_active_time(&agents, None)
+}
+
+/// An interval of a unit's Status history (`workflow_unit_states`, ADR
+/// 0019): the unit spent `[started_at, ended_at]` in `state`; `ended_at` is
+/// `None` while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateInterval {
+    pub state: UnitState,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// A unit's or a Workflow's Waiting time (ADR 0019), its Elapsed time minus
+/// its Active time, told apart by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WaitingTime {
+    pub gate: TimeDelta,
+    pub user: TimeDelta,
+    pub queue: TimeDelta,
+    pub stopped: TimeDelta,
+    /// Not active while the unit runs, or after its last recorded interval.
+    pub other: TimeDelta,
+    /// Before the first recorded interval: a Workflow from before 7b has no
+    /// Status history, its whole Waiting time is this.
+    pub not_recorded: TimeDelta,
+}
+
+/// The window of a unit or a Workflow: from `started_at` to `ended_at`, or
+/// to `now` while it has not ended. Never negative.
+pub fn unit_window(
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Interval {
+    (started_at, ended_at.unwrap_or(now).max(started_at))
+}
+
+/// The Elapsed time of a `window` ([`unit_window`]).
+pub fn elapsed_time(window: Interval) -> TimeDelta {
+    window.1 - window.0
+}
+
+/// The Waiting time of `window`: every instant in it that no `active`
+/// interval covers, by cause (spec #214). `states` are the Status history
+/// intervals of the unit, or of all the units of a repeated step or a
+/// Workflow; where several cover an instant the first cause in the order
+/// gate, user, queue, stopped wins, `running` standing for `other`. An
+/// instant no interval covers is `not_recorded` before the first interval
+/// and `other` after it.
+pub fn waiting_time(
+    window: Interval,
+    active: &[Interval],
+    states: &[StateInterval],
+) -> WaitingTime {
+    // The idle stretches of the window: what no active interval covers.
+    let mut idle: Vec<Interval> = Vec::new();
+    let mut cursor = window.0;
+    for (start, end) in union_intervals(active, Some(window)) {
+        if cursor < start {
+            idle.push((cursor, start));
+        }
+        cursor = end;
+    }
+    if cursor < window.1 {
+        idle.push((cursor, window.1));
+    }
+
+    let intervals: Vec<(UnitState, Interval)> = states
+        .iter()
+        .map(|interval| {
+            let end = interval.ended_at.unwrap_or(window.1);
+            (interval.state, (interval.started_at, end))
+        })
+        .collect();
+    let first = intervals.iter().map(|(_, (start, _))| *start).min();
+
+    let mut waiting = WaitingTime::default();
+    for (from, to) in idle {
+        // Cut the stretch where an interval starts or ends: the cause is
+        // the same inside each piece.
+        let mut cuts = vec![from, to];
+        for (_, (start, end)) in &intervals {
+            cuts.extend(
+                [*start, *end]
+                    .into_iter()
+                    .filter(|cut| from < *cut && *cut < to),
+            );
+        }
+        cuts.sort();
+        cuts.dedup();
+        for piece in cuts.windows(2) {
+            let (start, end) = (piece[0], piece[1]);
+            let covering = intervals
+                .iter()
+                .filter(|(_, (from, to))| *from <= start && start < *to)
+                .map(|(state, _)| *state)
+                .min_by_key(|state| cause_rank(*state));
+            let slot = match covering {
+                Some(UnitState::Gate) => &mut waiting.gate,
+                Some(UnitState::User) => &mut waiting.user,
+                Some(UnitState::Queue) => &mut waiting.queue,
+                Some(UnitState::Stopped) => &mut waiting.stopped,
+                Some(UnitState::Running) => &mut waiting.other,
+                None if first.is_some_and(|first| first <= start) => &mut waiting.other,
+                None => &mut waiting.not_recorded,
+            };
+            *slot += end - start;
+        }
+    }
+    waiting
+}
+
+/// Which cause wins when several intervals cover an instant: the lowest.
+/// `running` is no cause of its own, it comes last.
+fn cause_rank(state: UnitState) -> u8 {
+    match state {
+        UnitState::Gate => 0,
+        UnitState::User => 1,
+        UnitState::Queue => 2,
+        UnitState::Stopped => 3,
+        UnitState::Running => 4,
+    }
 }
 
 /// What one model did in a set of LLM calls (spec #214): the calls it made,
@@ -990,6 +1137,159 @@ mod tests {
         assert_eq!(
             seen(&points),
             vec![(900, false, Some("model-a".to_string()), 1.0)]
+        );
+    }
+
+    fn state(state: UnitState, start: i64, end: Option<i64>) -> StateInterval {
+        StateInterval {
+            state,
+            started_at: t(start),
+            ended_at: end.map(t),
+        }
+    }
+
+    /// `[gate, user, queue, stopped, other, not_recorded]` in seconds.
+    fn causes(waiting: WaitingTime) -> [i64; 6] {
+        [
+            secs(waiting.gate),
+            secs(waiting.user),
+            secs(waiting.queue),
+            secs(waiting.stopped),
+            secs(waiting.other),
+            secs(waiting.not_recorded),
+        ]
+    }
+
+    #[test]
+    fn a_running_units_window_goes_up_to_now_and_an_ended_ones_stops_at_its_end() {
+        let running = unit_window(t(100), None, t(160));
+        assert_eq!(secs(elapsed_time(running)), 60);
+        let ended = unit_window(t(100), Some(t(130)), t(160));
+        assert_eq!(secs(elapsed_time(ended)), 30);
+    }
+
+    #[test]
+    fn waiting_time_of_a_unit_goes_to_the_cause_of_the_interval_covering_each_idle_instant() {
+        let states = [
+            state(UnitState::Running, 0, Some(30)),
+            state(UnitState::Gate, 30, Some(60)),
+            state(UnitState::User, 60, Some(80)),
+            state(UnitState::Stopped, 80, Some(90)),
+            state(UnitState::Running, 90, Some(100)),
+        ];
+        // Active 5..25 and 35..40: idle 0..5 and 25..30 running, 30..35 and
+        // 40..60 gate, 60..80 user, 80..90 stopped, 90..100 running.
+        let active = [(t(5), t(25)), (t(35), t(40))];
+
+        let waiting = waiting_time((t(0), t(100)), &active, &states);
+
+        assert_eq!(causes(waiting), [25, 20, 0, 10, 20, 0]);
+    }
+
+    #[test]
+    fn an_instant_no_interval_covers_is_other_after_the_first_interval_and_not_recorded_before() {
+        let states = [
+            state(UnitState::Running, 10, Some(20)),
+            state(UnitState::Gate, 30, Some(40)),
+        ];
+
+        let waiting = waiting_time((t(0), t(50)), &[], &states);
+
+        // 0..10 before the first interval; running 10..20, then 20..30 and
+        // 40..50 uncovered after it.
+        assert_eq!(causes(waiting), [10, 0, 0, 0, 30, 10]);
+    }
+
+    #[test]
+    fn a_unit_with_no_status_history_waits_entirely_not_recorded() {
+        let active = [(t(10), t(20))];
+
+        let waiting = waiting_time((t(0), t(50)), &active, &[]);
+
+        assert_eq!(causes(waiting), [0, 0, 0, 0, 0, 40]);
+    }
+
+    #[test]
+    fn an_open_interval_lasts_to_the_end_of_the_window() {
+        let states = [state(UnitState::Gate, 20, None)];
+
+        let waiting = waiting_time((t(0), t(50)), &[], &states);
+
+        assert_eq!(causes(waiting), [30, 0, 0, 0, 0, 20]);
+    }
+
+    #[test]
+    fn activity_outside_the_window_does_not_reduce_the_waiting_time() {
+        let states = [state(UnitState::Running, 0, None)];
+        let active = [(t(0), t(40)), (t(60), t(90))];
+
+        let waiting = waiting_time((t(30), t(70)), &active, &states);
+
+        // Idle 40..60 only.
+        assert_eq!(causes(waiting), [0, 0, 0, 0, 20, 0]);
+    }
+
+    #[test]
+    fn an_interactive_steps_agent_work_is_active_and_the_rest_of_its_terminal_is_waiting_for_the_user()
+     {
+        let window = (t(0), t(60));
+        let states = [state(UnitState::User, 0, Some(60))];
+        // The agent works 10..20 and 30..35 inside the Terminal.
+        let active = [(t(10), t(20)), (t(30), t(35))];
+
+        let waiting = waiting_time(window, &active, &states);
+
+        assert_eq!(secs(union_length(&active, Some(window))), 15);
+        assert_eq!(causes(waiting), [0, 45, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn waiting_time_of_a_repeated_step_takes_the_strongest_cause_over_all_its_items() {
+        let states = [
+            state(UnitState::Gate, 0, Some(20)),
+            state(UnitState::User, 10, Some(30)),
+            state(UnitState::Queue, 0, Some(40)),
+            state(UnitState::Stopped, 35, Some(50)),
+            state(UnitState::Running, 0, Some(50)),
+        ];
+
+        let waiting = waiting_time((t(0), t(50)), &[], &states);
+
+        // 0..20 gate, 20..30 user, 30..40 queue, 40..50 stopped; `running`
+        // never beats a cause.
+        assert_eq!(causes(waiting), [20, 10, 10, 10, 0, 0]);
+    }
+
+    #[test]
+    fn queue_time_falls_in_the_steps_window_not_in_the_items() {
+        // An item waits 10..30 for a place, then runs 30..60.
+        let states = [
+            state(UnitState::Queue, 10, Some(30)),
+            state(UnitState::Running, 30, Some(60)),
+        ];
+
+        let step = waiting_time((t(10), t(60)), &[], &states);
+        let item = waiting_time((t(30), t(60)), &[], &states);
+
+        assert_eq!(causes(step), [0, 0, 20, 0, 30, 0]);
+        assert_eq!(causes(item), [0, 0, 0, 0, 30, 0]);
+    }
+
+    #[test]
+    fn a_waiting_time_and_the_active_time_add_up_to_the_elapsed_time() {
+        let states = [
+            state(UnitState::Running, 0, Some(40)),
+            state(UnitState::Gate, 40, None),
+        ];
+        let active = [(t(5), t(15)), (t(10), t(20)), (t(70), t(80))];
+        let window = (t(0), t(100));
+
+        let waiting = waiting_time(window, &active, &states);
+
+        let total: i64 = causes(waiting).iter().sum();
+        assert_eq!(
+            total + secs(union_length(&active, Some(window))),
+            secs(elapsed_time(window))
         );
     }
 }

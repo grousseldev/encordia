@@ -1,14 +1,18 @@
 // The Step cost of a step or item in its Usage tab (milestone 7a, spec #214,
 // ADR 0017): what the unit cost over every session it ran, earlier ones and
 // subagents included, with its Cache hit rate, the cost by model and by
-// token kind and, for a repeated step, the detail per item. All figures come
-// from `UnitStats`, which the API computes; nothing is priced here.
+// token kind and, for a repeated step, the detail per item. Its time
+// (milestone 7b, ADR 0019) is there too: Elapsed time (up to now for a unit
+// that has not ended, as of the last read), Active time and Waiting time by
+// cause. All figures come from `UnitStats`, which the API computes; nothing
+// is priced or measured here.
 
 import type { Cost } from '../bindings/Cost'
 import type { KindCosts } from '../bindings/KindCosts'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { UnitStats } from '../bindings/UnitStats'
-import { formatCacheHitRate, formatCost, formatTokens } from '../lib/format'
+import type { WaitingTime } from '../bindings/WaitingTime'
+import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from '../lib/format'
 import { CostText } from './CostText'
 import { UsageField } from './SessionUsagePanel'
 
@@ -35,6 +39,17 @@ const KINDS: [keyof KindCosts, string][] = [
   ['unsplit', 'Unsplit cost'],
 ]
 
+/** The Waiting time's causes, in the order of the Status history's states,
+ * then what no interval covers. */
+const WAITING_CAUSES: [keyof WaitingTime, string][] = [
+  ['gate_ms', 'Gate'],
+  ['user_ms', 'User'],
+  ['queue_ms', 'Queue'],
+  ['stopped_ms', 'Stopped'],
+  ['other_ms', 'Other'],
+  ['not_recorded_ms', 'Not recorded'],
+]
+
 export function StepCost({ stats, items = [] }: StepCostProps) {
   const started = items.filter((item) => item.stats !== null)
   return (
@@ -42,6 +57,14 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
       <dl>
         <UsageField label="Step cost" value={<CostText cost={stats.cost} />} />
         <UsageField label="Cache hit rate" value={formatCacheHitRate(stats.cache_hit_rate)} />
+        <UsageField label="Elapsed time" value={formatDurationMs(stats.elapsed_ms)} />
+        <UsageField label="Active time" value={formatDurationMs(stats.active_ms)} />
+        <UsageField label="Waiting time" value={formatDurationMs(waitingMs(stats.waiting))} />
+      </dl>
+      <dl className="mt-1 pl-4">
+        {WAITING_CAUSES.filter(([cause]) => stats.waiting[cause] > 0).map(([cause, label]) => (
+          <UsageField key={cause} label={label} value={formatDurationMs(stats.waiting[cause])} />
+        ))}
       </dl>
 
       {stats.by_model.length > 0 && (
@@ -125,4 +148,9 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
  * estimated total, `$?` for one with no known part. */
 function kindCost(total: Cost, usd: number): string {
   return formatCost({ kind: total.kind, usd, unknown_calls: 0 })
+}
+
+/** The whole Waiting time: its causes added up. */
+function waitingMs(waiting: WaitingTime): number {
+  return WAITING_CAUSES.reduce((total, [cause]) => total + waiting[cause], 0)
 }
