@@ -65,6 +65,12 @@ export type LiveEvent =
  * `resync` and `reconnect` touch every query key the app ever holds: the
  * lists, every Terminal and Workflow query, and the open session and
  * project page if there are any.
+ * The figures of milestone 7c follow their own rule: the open project's
+ * Stats query on every `session-change` and on a `workflow-change` of that
+ * project, and every template's Workflows query (a prefix: only those on
+ * screen are read) on every `session-change` and, for that project's
+ * templates, on a `workflow-change`; a `terminal-change` moves neither, and
+ * `resync` and `reconnect` touch both.
  */
 export function queryKeysForEvent(
   event: LiveEvent,
@@ -188,7 +194,8 @@ export function invalidateForEvent(
 const rereadScheduled = new WeakSet<object>()
 
 /**
- * Invalidates a Repository status (ADR 0015) or a project's Stats query
+ * Invalidates a Repository status (ADR 0015), a project's Stats query or a
+ * template's Workflows query (milestone 7c), every query a prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in
