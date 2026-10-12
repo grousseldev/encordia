@@ -238,6 +238,25 @@ pub enum StopOutcome {
     NotRunning,
 }
 
+/// What cancelling a Workflow did (milestone 6g, ADR 0021).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// The stopped or failed Workflow now records its cancellation date,
+    /// nothing else changed.
+    Cancelled,
+    /// The Archive has no such Workflow.
+    Unknown,
+    /// The Workflow is `done`: it keeps its status.
+    Done,
+    /// The Workflow was cancelled already.
+    AlreadyCancelled,
+    /// The Workflow is running or waiting: it has to be stopped first.
+    /// Nothing changed.
+    NotOver,
+    /// The Archive could not be read or written: why. Nothing changed.
+    Failed(String),
+}
+
 /// What ending an interactive step ("Step done") did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DoneOutcome {
@@ -400,6 +419,13 @@ enum Request {
     /// From the helper thread of a user's Stop: every process and Terminal
     /// of the Workflow is gone. Sent before the Stop is answered.
     StopEnded { workflow_id: i64 },
+    /// From the API: the user cancels a Workflow. Decided on the manager
+    /// thread, so it never races a Retry or a Takeover that reloads the
+    /// same Workflow from the Archive.
+    Cancel {
+        workflow_id: i64,
+        reply: oneshot::Sender<CancelOutcome>,
+    },
     /// From `serve`'s shutdown: every Workflow is stopped with reason
     /// `serve`. Answered once their processes are gone.
     Shutdown { reply: oneshot::Sender<()> },
@@ -638,6 +664,17 @@ impl Workflows {
         let (reply, answer) = oneshot::channel();
         self.requests
             .send(Request::Stop { workflow_id, reply })
+            .map_err(|_| manager_gone())?;
+        answer.await.map_err(|_| manager_gone())
+    }
+
+    /// Cancels the Workflow `workflow_id` for the user (milestone 6g, ADR
+    /// 0021): a `stopped` or `failed` one records its cancellation date and
+    /// nothing else, and can no longer be resumed, retried or taken over.
+    pub async fn cancel(&self, workflow_id: i64) -> Result<CancelOutcome> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(Request::Cancel { workflow_id, reply })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())
     }
@@ -1146,6 +1183,9 @@ impl Manager {
                 Request::StopEnded { workflow_id } => {
                     self.stopping.remove(&workflow_id);
                 }
+                Request::Cancel { workflow_id, reply } => {
+                    let _ = reply.send(self.cancel(workflow_id));
+                }
                 Request::Shutdown { reply } => {
                     // The manager waits itself (unlike for a user's Stop):
                     // a second shutdown, queued behind this one, is only
@@ -1307,6 +1347,44 @@ impl Manager {
             processes,
             terminals: active.terminals.into_values().collect(),
         })
+    }
+
+    /// The user cancels the Workflow `workflow_id`: read back from the
+    /// Archive, it must be over (`stopped`, which includes a Stop that is
+    /// still ending its processes, or `failed`). The write records its
+    /// cancellation date only and is announced. A Workflow the manager
+    /// holds is running or waiting: refused, nothing is written.
+    fn cancel(&mut self, workflow_id: i64) -> CancelOutcome {
+        let stored = match self.read_stored(workflow_id) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return CancelOutcome::Unknown,
+            Err(err) => return CancelOutcome::Failed(format!("{err:#}")),
+        };
+        if stored.cancelled_at.is_some() {
+            return CancelOutcome::AlreadyCancelled;
+        }
+        if self.active.contains_key(&workflow_id) {
+            return CancelOutcome::NotOver;
+        }
+        match view(&stored) {
+            Ok(view) => match view.status {
+                WorkflowStatus::Done => return CancelOutcome::Done,
+                WorkflowStatus::Stopped | WorkflowStatus::Failed => {}
+                WorkflowStatus::Running | WorkflowStatus::Waiting | WorkflowStatus::Cancelled => {
+                    return CancelOutcome::NotOver;
+                }
+            },
+            Err(err) => return CancelOutcome::Failed(format!("{err:#}")),
+        }
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::CancelWorkflow {
+            workflow_id,
+            reply,
+        });
+        if let Err(err) = recorded {
+            return CancelOutcome::Failed(format!("cannot record the cancel: {err:#}"));
+        }
+        self.announce(workflow_id, stored.project_id);
+        CancelOutcome::Cancelled
     }
 
     /// Runs `then` on a helper thread once everything `ended` holds is gone
@@ -2542,6 +2620,11 @@ impl Manager {
             .read_stored(workflow_id)
             .map_err(unreadable)?
             .ok_or_else(|| RetryOutcome::Refused("unknown workflow".to_string()))?;
+        if stored.cancelled_at.is_some() {
+            return Err(RetryOutcome::Refused(retry_refusal_message(
+                RetryRefusal::Cancelled,
+            )));
+        }
         if stored.stop_reason.is_some() {
             return Err(RetryOutcome::Refused(retry_refusal_message(
                 RetryRefusal::Stopped,
@@ -2581,7 +2664,7 @@ impl Manager {
             )));
         };
         let status = active.status_of(&unit).expect("a known unit");
-        if let Some(refusal) = execution::retry_refusal(status, None) {
+        if let Some(refusal) = execution::retry_refusal(status, None, false) {
             return RetryOutcome::Refused(retry_refusal_message(refusal));
         }
         if let Some(other) = active.other_active_item(&unit) {
@@ -2660,18 +2743,22 @@ impl Manager {
     /// parallel step needs is there ([`parallel_refusal`]). Then
     /// [`Manager::put_back`].
     fn resume(&mut self, workflow_id: i64, indexed: &[Source]) -> ResumeOutcome {
-        if self.stopping.contains(&workflow_id) {
-            return ResumeOutcome::Refused(
-                "the workflow's stop is still ending: its processes are not all gone yet"
-                    .to_string(),
-            );
-        }
         let failed = |err: anyhow::Error| ResumeOutcome::Failed(format!("{err:#}"));
         let stored = match self.read_stored(workflow_id) {
             Ok(Some(stored)) => stored,
             Ok(None) => return ResumeOutcome::Refused("unknown workflow".to_string()),
             Err(err) => return failed(err),
         };
+        // Before every other check: a cancelled Workflow never runs again.
+        if stored.cancelled_at.is_some() {
+            return ResumeOutcome::Refused(CANCELLED_MESSAGE.to_string());
+        }
+        if self.stopping.contains(&workflow_id) {
+            return ResumeOutcome::Refused(
+                "the workflow's stop is still ending: its processes are not all gone yet"
+                    .to_string(),
+            );
+        }
         if stored.stop_reason.is_none() || self.active.contains_key(&workflow_id) {
             return ResumeOutcome::Refused(
                 "the workflow is not stopped: only a stopped workflow can be resumed".to_string(),
@@ -2773,7 +2860,7 @@ impl Manager {
             }
         }
         let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None),
+            execution::workflow_status(&active.steps, &active.statuses, None, false),
             WorkflowStatus::Done | WorkflowStatus::Failed
         );
         let project_id = active.project_id;
@@ -2990,6 +3077,11 @@ impl Manager {
             .read_stored(workflow_id)
             .map_err(unreadable)?
             .ok_or_else(|| TakeoverOutcome::Refused("unknown workflow".to_string()))?;
+        if stored.cancelled_at.is_some() {
+            return Err(TakeoverOutcome::Refused(refusal_message(
+                TakeoverRefusal::Cancelled,
+            )));
+        }
         if stored.stop_reason.is_some() {
             return Err(TakeoverOutcome::Refused(refusal_message(
                 TakeoverRefusal::Stopped,
@@ -3128,9 +3220,14 @@ impl Manager {
         let status = active.status_of(&unit).expect("a known unit");
         let taken_over = active.taken_over.contains(&unit);
         let session_id = active.sessions.get(&unit).cloned();
-        if let Some(refusal) =
-            execution::takeover_refusal(&step, status, taken_over, session_id.is_some(), None)
-        {
+        if let Some(refusal) = execution::takeover_refusal(
+            &step,
+            status,
+            taken_over,
+            session_id.is_some(),
+            None,
+            false,
+        ) {
             return TakeoverOutcome::Refused(refusal_message(refusal));
         }
         if let Some(other) = active.other_active_item(&unit) {
@@ -3377,7 +3474,7 @@ impl Manager {
             );
         }
         let over = matches!(
-            execution::workflow_status(&active.steps, &active.statuses, None),
+            execution::workflow_status(&active.steps, &active.statuses, None, false),
             WorkflowStatus::Done | WorkflowStatus::Failed
         );
         let project_id = active.project_id;
@@ -3736,9 +3833,14 @@ fn launch_failure(err: LaunchError) -> String {
     }
 }
 
+/// What a refusal of a cancelled Workflow says, whichever action it
+/// refuses (Resume, Retry, Takeover).
+const CANCELLED_MESSAGE: &str = "the workflow is cancelled";
+
 /// The message of a Takeover refused by the pure rule.
 fn refusal_message(refusal: TakeoverRefusal) -> String {
     match refusal {
+        TakeoverRefusal::Cancelled => CANCELLED_MESSAGE.to_string(),
         TakeoverRefusal::Stopped => {
             "the workflow is stopped: a step of a stopped workflow cannot be taken over".to_string()
         }
@@ -3765,6 +3867,7 @@ fn one_at_a_time_message(step_id: &str, other: &str) -> String {
 /// The message of a Retry refused by the pure rule.
 fn retry_refusal_message(refusal: RetryRefusal) -> String {
     match refusal {
+        RetryRefusal::Cancelled => CANCELLED_MESSAGE.to_string(),
         RetryRefusal::Stopped => "the workflow is stopped: resume the workflow first".to_string(),
         RetryRefusal::Status(status) => format!(
             "the step is {}: only a failed step can be retried",
@@ -4102,7 +4205,9 @@ pub fn view(stored: &StoredWorkflow) -> Result<WorkflowView> {
     }
     let template_steps: Vec<Step> = steps.iter().map(|(step, _)| step.clone()).collect();
     let statuses: Vec<_> = steps.iter().map(|(_, row)| row.status).collect();
-    let status = execution::workflow_status(&template_steps, &statuses, stored.stop_reason);
+    let cancelled = stored.cancelled_at.is_some();
+    let status =
+        execution::workflow_status(&template_steps, &statuses, stored.stop_reason, cancelled);
     Ok(WorkflowView { status, steps })
 }
 

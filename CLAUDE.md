@@ -27,7 +27,9 @@ writes, and its Rework cost with its counters of failures, Retries, Takeovers
 and gate refusals. These figures are followed over time (milestone 7c, ADR
 0020): a project's Stats tab (cost per day, week or month, the time of its
 Workflows, the templates that have Workflows), a template's Workflows tab, a
-Workflow's header figures and a step's context curve, drawn with Recharts. Design
+Workflow's header figures and a step's context curve, drawn with Recharts. A
+Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
+good, nothing of it can run again. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -329,6 +331,36 @@ milestones and their status: `docs/roadmap.md`.
   `404` as for approve) and
   `POST /api/workflows/{id}/stop` (`204`;
   `409` when the Workflow is already `done`, `failed` or `stopped`; `404`).
+  `POST /api/workflows/{id}/cancel` (milestone 6g, ADR 0021, spec #238,
+  ticket #240: the user cancels a `stopped` or `failed` Workflow; `204`;
+  `409` "the workflow is done" for a `done` one, "the workflow is already
+  cancelled" for a cancelled one, and, until the implicit Stop of a running
+  or waiting Workflow exists, "the workflow is running or waiting: stop it
+  first" with nothing written; `404` for an unknown id; `500` when the
+  Archive cannot be read or written; same token, `Origin` and `Host` guard).
+  The Workflow's `status` becomes `cancelled` (`WorkflowStatus::Cancelled`,
+  precedence cancelled > stopped > waiting > running > failed > done) and
+  `GET /api/workflows/{id}` carries `cancelled_at` (`string | null`); the
+  stop reason, the failures, the step statuses and `ended_at` stay as they
+  were, and the header figures do not change (the Status history's open
+  intervals are closed at the Cancel, none is opened, and the Workflow's
+  window still ends at `ended_at`). `status` can be `cancelled` everywhere a
+  `WorkflowStatus` appears. Resume, Retry and Take over (step and item
+  routes) answer `409` "the workflow is cancelled", checked before every
+  other check and before the reload from the Archive
+  (`RetryRefusal::Cancelled`, `TakeoverRefusal::Cancelled`), and every
+  step and item row carries `can_retry` and `can_take_over` `false`;
+  Approve, Refuse, Done and Reopen keep their own `409`s. The pure rules
+  `workflow_status`, `retry_refusal`, `can_retry`, `takeover_refusal` and
+  `can_take_over` take whether the Workflow was cancelled. The Cancel is
+  decided on the manager thread (`Manager::cancel`), so it never races a
+  Retry or a Take over reloading the same `failed` Workflow, and a Cancel
+  sent while the Workflow's Stop is still ending its processes is accepted
+  (it writes `cancelled_at` only). `workflow-change` is sent. The sessions
+  of a cancelled Workflow's steps keep their Workflow badge and resume
+  through `POST /api/terminals` as Launched sessions; the worktrees and
+  branches of parallel items are kept; a `serve` restart leaves a cancelled
+  Workflow as it is.
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
@@ -654,6 +686,17 @@ milestones and their status: `docs/roadmap.md`.
   migrated Workflow has no row. `ToolCall.ended_at` is filled by both
   adapters with the Timeline's own pairing (a repeated result gives the
   last one).
+  Archive schema v13 (one migration from v12 in one transaction, every row
+  kept; ADR 0021, spec #238): `workflows` gains `cancelled_at`, nullable
+  text (the date of the Cancel, same UTC text format as the other dates),
+  `NULL` for every migrated Workflow. User data: indexing never reads,
+  rebuilds or deletes it. The `CancelWorkflow` write (`archive::cancel_workflow`)
+  runs in one transaction: it sets `cancelled_at` only (the stop reason,
+  failures, steps and `ended_at` are left as they are) and closes every
+  open interval of the Workflow's Status history at that time, opening
+  none; it writes nothing for a Workflow that has not ended or is already
+  cancelled. `StopWorkflowsInProgress` at startup never touches a cancelled
+  Workflow (it has an end date).
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

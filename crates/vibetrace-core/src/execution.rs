@@ -92,8 +92,8 @@ impl StopReason {
     }
 }
 
-/// Where a Workflow stands. Derived from its steps and its stop reason,
-/// never stored.
+/// Where a Workflow stands. Derived from its steps, its stop reason and
+/// whether it was cancelled, never stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
@@ -103,6 +103,8 @@ pub enum WorkflowStatus {
     Failed,
     Stopped,
     Done,
+    /// The user cancelled it (milestone 6g, ADR 0021): closed for good.
+    Cancelled,
 }
 
 /// The ids of the steps that can start now, in template order: pending,
@@ -221,6 +223,8 @@ pub fn unit_state(status: StepStatus, waiting_for: Option<WaitingFor>) -> Option
 /// [`takeover_refusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TakeoverRefusal {
+    /// Its Workflow was cancelled: nothing of it can run again.
+    Cancelled,
     /// Its Workflow has a stop reason: resuming it is milestone 6c.
     Stopped,
     /// The step is interactive: it already waits for the user.
@@ -233,21 +237,25 @@ pub enum TakeoverRefusal {
     NoSession,
 }
 
-/// Why the user cannot take a step over, `None` when they can: it must be
-/// autonomous, its Workflow without a stop reason, `failed` or waiting for
-/// its gate (not already taken over), with a session id. The engine adds
-/// the checks that need the disk (the session is in the Archive, no
-/// running Terminal has it as its current session).
+/// Why the user cannot take a step over, `None` when they can: its
+/// Workflow must not be cancelled, the step autonomous, its Workflow
+/// without a stop reason, `failed` or waiting for its gate (not already
+/// taken over), with a session id. The engine adds the checks that need the
+/// disk (the session is in the Archive, no running Terminal has it as its
+/// current session).
 pub fn takeover_refusal(
     step: &Step,
     status: StepStatus,
     taken_over: bool,
     has_session: bool,
     stop_reason: Option<StopReason>,
+    cancelled: bool,
 ) -> Option<TakeoverRefusal> {
     let failed_or_gated = status == StepStatus::Failed
         || waiting_for(step, status, taken_over) == Some(WaitingFor::Gate);
-    if stop_reason.is_some() {
+    if cancelled {
+        Some(TakeoverRefusal::Cancelled)
+    } else if stop_reason.is_some() {
         Some(TakeoverRefusal::Stopped)
     } else if step.interactive {
         Some(TakeoverRefusal::Interactive)
@@ -269,13 +277,22 @@ pub fn can_take_over(
     taken_over: bool,
     has_session: bool,
     stop_reason: Option<StopReason>,
+    cancelled: bool,
 ) -> bool {
-    takeover_refusal(step, status, taken_over, has_session, stop_reason).is_none()
+    takeover_refusal(
+        step,
+        status,
+        taken_over,
+        has_session,
+        stop_reason,
+        cancelled,
+    )
+    .is_none()
 }
 
-/// The Workflow's status. Precedence: stopped (a stop reason) > waiting (a
-/// step is waiting) > running (a step is running or can start) > failed (a
-/// step failed) > done (every step done).
+/// The Workflow's status. Precedence: cancelled > stopped (a stop reason) >
+/// waiting (a step is waiting) > running (a step is running or can start) >
+/// failed (a step failed) > done (every step done).
 ///
 /// A stopped step without a stop reason (not produced by the engine, which
 /// records both together) reads as stopped rather than as a Workflow that
@@ -284,9 +301,12 @@ pub fn workflow_status(
     steps: &[Step],
     statuses: &[StepStatus],
     stop_reason: Option<StopReason>,
+    cancelled: bool,
 ) -> WorkflowStatus {
     let any = |wanted: StepStatus| statuses.contains(&wanted);
-    if stop_reason.is_some() {
+    if cancelled {
+        WorkflowStatus::Cancelled
+    } else if stop_reason.is_some() {
         WorkflowStatus::Stopped
     } else if any(StepStatus::Waiting) {
         WorkflowStatus::Waiting
@@ -631,6 +651,8 @@ pub fn repeated_deliverable(deliverables: &[ItemDeliverable]) -> String {
 /// [`retry_refusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryRefusal {
+    /// Its Workflow was cancelled: nothing of it can run again.
+    Cancelled,
     /// Its Workflow has a stop reason: resume the Workflow first.
     Stopped,
     /// The step or item is not `failed`: its status.
@@ -638,10 +660,16 @@ pub enum RetryRefusal {
 }
 
 /// Why a step or item cannot be retried, `None` when it can: its Workflow
-/// has no stop reason and it is `failed`. The engine adds the
-/// checks that need the disk (directory, Sources, skills).
-pub fn retry_refusal(status: StepStatus, stop_reason: Option<StopReason>) -> Option<RetryRefusal> {
-    if stop_reason.is_some() {
+/// is not cancelled and has no stop reason and it is `failed`. The engine
+/// adds the checks that need the disk (directory, Sources, skills).
+pub fn retry_refusal(
+    status: StepStatus,
+    stop_reason: Option<StopReason>,
+    cancelled: bool,
+) -> Option<RetryRefusal> {
+    if cancelled {
+        Some(RetryRefusal::Cancelled)
+    } else if stop_reason.is_some() {
         Some(RetryRefusal::Stopped)
     } else if status != StepStatus::Failed {
         Some(RetryRefusal::Status(status))
@@ -651,8 +679,8 @@ pub fn retry_refusal(status: StepStatus, stop_reason: Option<StopReason>) -> Opt
 }
 
 /// Whether a step can be retried: no [`retry_refusal`].
-pub fn can_retry(status: StepStatus, stop_reason: Option<StopReason>) -> bool {
-    retry_refusal(status, stop_reason).is_none()
+pub fn can_retry(status: StepStatus, stop_reason: Option<StopReason>, cancelled: bool) -> bool {
+    retry_refusal(status, stop_reason, cancelled).is_none()
 }
 
 /// What a step or item was doing when its Workflow was stopped.

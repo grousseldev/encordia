@@ -11,6 +11,7 @@ const STYLES: Record<StepStatus | WorkflowStatus, string> = {
   done: 'bg-green-100 text-green-800',
   failed: 'bg-red-100 text-red-800',
   stopped: 'bg-neutral-200 text-neutral-700',
+  cancelled: 'bg-neutral-300 text-neutral-800',
 }
 
 export function StatusBadge({ status }: { status: StepStatus | WorkflowStatus }) {

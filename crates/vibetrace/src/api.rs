@@ -193,6 +193,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/workflows/{workflow_id}/resume", post(resume_workflow))
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
+        .route("/api/workflows/{workflow_id}/cancel", post(cancel_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -1803,6 +1804,9 @@ struct WorkflowDetail {
     stop_reason: Option<StopReason>,
     started_at: DateTime<Utc>,
     ended_at: Option<DateTime<Utc>>,
+    /// When the user cancelled the Workflow (milestone 6g, ADR 0021);
+    /// `null` for one that was not. `status` is then `cancelled`.
+    cancelled_at: Option<DateTime<Utc>>,
     stats: WorkflowStats,
     steps: Vec<WorkflowStepRow>,
 }
@@ -2503,8 +2507,14 @@ fn items_json(
                         taken_over,
                         item.session_id.is_some(),
                         stored.stop_reason,
+                        stored.cancelled_at.is_some(),
                     ),
-                can_retry: alone && execution::can_retry(item.status, stored.stop_reason),
+                can_retry: alone
+                    && execution::can_retry(
+                        item.status,
+                        stored.stop_reason,
+                        stored.cancelled_at.is_some(),
+                    ),
                 session: item
                     .session_id
                     .clone()
@@ -2549,6 +2559,7 @@ fn workflow_detail_json(
         stop_reason: stored.stop_reason,
         started_at: stored.started_at,
         ended_at: stored.ended_at,
+        cancelled_at: stored.cancelled_at,
         stats: workflow_stats(stored, &view.steps, &steps_figures, figures),
         steps: view
             .steps
@@ -2569,8 +2580,14 @@ fn workflow_detail_json(
                             taken_over,
                             row.session_id.is_some(),
                             stored.stop_reason,
+                            stored.cancelled_at.is_some(),
                         ),
-                    can_retry: own && execution::can_retry(row.status, stored.stop_reason),
+                    can_retry: own
+                        && execution::can_retry(
+                            row.status,
+                            stored.stop_reason,
+                            stored.cancelled_at.is_some(),
+                        ),
                     session: row
                         .session_id
                         .clone()
@@ -3675,6 +3692,43 @@ async fn stop_workflow(
         Ok(workflows::StopOutcome::NotRunning) => {
             (StatusCode::CONFLICT, "the workflow is not running").into_response()
         }
+        Err(err) => internal_error(err),
+    }
+}
+
+/// `POST /api/workflows/{workflow_id}/cancel`: the user cancels a stopped
+/// or failed Workflow (milestone 6g, ADR 0021): its status becomes
+/// `cancelled`, its stop reason, failures and end date stay as they were,
+/// and Resume, Retry and Takeover are refused from then on. `204`; `409`
+/// when it is `done` ("the workflow is done"), already cancelled ("the
+/// workflow is already cancelled") or still running or waiting (stop it
+/// first); `404` for an unknown id; `500` when the Archive cannot be read
+/// or written. Every refusal changes nothing.
+async fn cancel_workflow(
+    State(state): State<AppState>,
+    Path(workflow_segment): Path<String>,
+) -> Response {
+    let id = match find_workflow(&state, &workflow_segment).await {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+    match state.workflows.cancel(id).await {
+        Ok(workflows::CancelOutcome::Cancelled) => StatusCode::NO_CONTENT.into_response(),
+        Ok(workflows::CancelOutcome::Unknown) => {
+            (StatusCode::NOT_FOUND, "unknown workflow").into_response()
+        }
+        Ok(workflows::CancelOutcome::Done) => {
+            (StatusCode::CONFLICT, "the workflow is done").into_response()
+        }
+        Ok(workflows::CancelOutcome::AlreadyCancelled) => {
+            (StatusCode::CONFLICT, "the workflow is already cancelled").into_response()
+        }
+        Ok(workflows::CancelOutcome::NotOver) => (
+            StatusCode::CONFLICT,
+            "the workflow is running or waiting: stop it first",
+        )
+            .into_response(),
+        Ok(workflows::CancelOutcome::Failed(reason)) => internal_error(anyhow::anyhow!(reason)),
         Err(err) => internal_error(err),
     }
 }

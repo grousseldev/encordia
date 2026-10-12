@@ -72,7 +72,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -85,6 +85,7 @@ const MIGRATIONS: [&str; 12] = [
     MIGRATION_V10_SQL,
     MIGRATION_V11_SQL,
     MIGRATION_V12_SQL,
+    MIGRATION_V13_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -535,6 +536,15 @@ CREATE TABLE workflow_unit_states (
 );
 
 CREATE INDEX workflow_unit_states_by_workflow ON workflow_unit_states (workflow_id);
+";
+
+/// The v12 -> v13 step (spec #238, ADR 0021): `workflows` gains
+/// `cancelled_at`, the date of the user's Cancel (RFC 3339 text like the
+/// other dates), NULL for a Workflow that was not cancelled and for every
+/// migrated one. The `cancelled` status is derived from it and wins over
+/// every other. User data: indexing never reads, rebuilds or deletes it.
+const MIGRATION_V13_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN cancelled_at TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -2396,6 +2406,41 @@ pub fn stop_workflows_in_progress(
     Ok(stopped)
 }
 
+/// Records the Cancel of the stopped or failed Workflow `workflow_id` at
+/// `now`, in one transaction (spec #238, ADR 0021): only `cancelled_at` is
+/// set, so the stop reason, the failures, the steps and the end date stay
+/// as they were, and every interval of the Status history still open is
+/// closed at `now`, none being opened (the Workflow's window already ends
+/// at its end date, which clips what the closed intervals add). An error,
+/// with nothing written, when there is no such Workflow, when it has not
+/// ended (it is running or waiting) or when it is already cancelled.
+/// Written by the writer thread only; user data, like [`create_workflow`].
+pub fn cancel_workflow(conn: &mut Connection, workflow_id: i64, now: DateTime<Utc>) -> Result<()> {
+    let now = now.to_rfc3339();
+    let tx = conn
+        .transaction()
+        .context("starting the workflow cancel transaction")?;
+    let changed = tx
+        .execute(
+            "UPDATE workflows SET cancelled_at = ?2
+             WHERE id = ?1 AND ended_at IS NOT NULL AND cancelled_at IS NULL",
+            params![workflow_id, now],
+        )
+        .context("cancelling the workflow")?;
+    if changed == 0 {
+        anyhow::bail!(
+            "workflow {workflow_id} does not exist, has not ended or is already cancelled"
+        );
+    }
+    tx.execute(
+        "UPDATE workflow_unit_states SET ended_at = ?2
+         WHERE workflow_id = ?1 AND ended_at IS NULL",
+        params![workflow_id, now],
+    )
+    .context("closing the intervals of the workflow")?;
+    tx.commit().context("committing the workflow cancel")
+}
+
 /// The writes of a stop inside `tx`; `false` when the Workflow is unknown.
 /// The Step diff of the `frozen` units of the Workflow that are still
 /// `running` or `waiting` is written first, then each of those steps and
@@ -3544,6 +3589,9 @@ mod reads {
         pub started_at: DateTime<Utc>,
         pub ended_at: Option<DateTime<Utc>>,
         pub stop_reason: Option<StopReason>,
+        /// When the user cancelled the Workflow; `None` for one that was
+        /// not.
+        pub cancelled_at: Option<DateTime<Utc>>,
         /// One per step of the template, in the order they were recorded.
         pub steps: Vec<StoredWorkflowStep>,
     }
@@ -3738,7 +3786,7 @@ mod reads {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
-                        started_at, ended_at, stop_reason
+                        started_at, ended_at, stop_reason, cancelled_at
                  FROM workflows WHERE {condition} ORDER BY id DESC"
             ))
             .context("preparing the workflows read")?;
@@ -3754,6 +3802,7 @@ mod reads {
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             })
             .context("reading the workflows")?
@@ -3761,8 +3810,18 @@ mod reads {
             .context("reading a workflow row")?;
 
         let mut workflows = Vec::new();
-        for (id, project_id, template_name, template_text, name, cwd, started, ended, reason) in
-            rows
+        for (
+            id,
+            project_id,
+            template_name,
+            template_text,
+            name,
+            cwd,
+            started,
+            ended,
+            reason,
+            cancelled,
+        ) in rows
         {
             let stop_reason = match reason {
                 None => None,
@@ -3781,6 +3840,7 @@ mod reads {
                 started_at: parse_timestamp(Some(&started))?.expect("a start date was given"),
                 ended_at: parse_timestamp(ended.as_deref())?,
                 stop_reason,
+                cancelled_at: parse_timestamp(cancelled.as_deref())?,
                 steps: read_workflow_steps(conn, id)?,
             });
         }
@@ -8098,6 +8158,7 @@ mod tests {
                  DROP TABLE IF EXISTS model_prices;
                  DROP TABLE IF EXISTS workflow_unit_states;
                  ALTER TABLE tool_calls DROP COLUMN ended_at;
+                 ALTER TABLE workflows DROP COLUMN cancelled_at;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -8451,7 +8512,7 @@ mod tests {
         let session_id = "ca110003-0000-4000-8000-000000000003";
         {
             let mut conn = Connection::open(&path).unwrap();
-            for sql in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            for sql in &MIGRATIONS[..11] {
                 conn.execute_batch(sql).unwrap();
             }
             // The raw layer only, as an Archive whose files are gone has it.
@@ -8487,8 +8548,7 @@ mod tests {
                 [],
             )
             .unwrap();
-            conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64 - 1)
-                .unwrap();
+            conn.pragma_update(None, "user_version", 11).unwrap();
         }
 
         let conn = open(&path).unwrap();
@@ -8532,5 +8592,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(states, 0);
+    }
+
+    // --- Schema v13 (spec #238, ADR 0021): `workflows` gains the nullable
+    // `cancelled_at`.
+
+    #[test]
+    fn opening_the_previous_archive_adds_a_null_cancellation_date_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..12] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'running one', '/work/app', '2026-09-21T09:00:00Z');
+                 INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at, ended_at, stop_reason)
+                 VALUES (2, 1, 'feature', 'version: 1\nsteps: []\n', 'stopped one', '/work/app', '2026-09-21T10:00:00Z', '2026-09-21T10:30:00Z', 'user');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 12).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let in_progress = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(in_progress.name, "running one");
+        assert_eq!(in_progress.stop_reason, None);
+        assert_eq!(in_progress.ended_at, None);
+        assert_eq!(in_progress.cancelled_at, None);
+        let stopped = read_workflow(&conn, 2).unwrap().unwrap();
+        assert_eq!(stopped.name, "stopped one");
+        assert_eq!(stopped.stop_reason, Some(StopReason::User));
+        assert_eq!(
+            stopped.ended_at,
+            Some("2026-09-21T10:30:00Z".parse::<DateTime<Utc>>().unwrap())
+        );
+        assert_eq!(stopped.cancelled_at, None);
     }
 }

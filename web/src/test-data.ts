@@ -263,6 +263,7 @@ export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): Workflo
     stop_reason: null,
     started_at: '2026-01-01T10:00:00Z',
     ended_at: null,
+    cancelled_at: null,
     stats: workflowStats(),
     steps: [workflowStepRow()],
     ...overrides,
