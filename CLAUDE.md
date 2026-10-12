@@ -118,7 +118,29 @@ milestones and their status: `docs/roadmap.md`.
   `session-change`, on a `terminal-change` or `workflow-change` of the open
   project, on `resync`/reconnect, on window focus and by the Refresh button,
   a read in flight being neither cancelled nor doubled, an event during it
-  scheduling one read after it), and
+  scheduling one read after it), the project's Stats
+  (milestone 7c, spec #214, ticket #232) `GET /api/projects/{id}/stats`
+  (`{cost_points: [{at, in_workflow, model, provider, cost, cost_by_kind}]}`:
+  the LLM calls of every session of the project, read from `llm_calls`,
+  priced per agent by the core cost rule with the server's Price history and
+  summed per 15-minute UTC bucket (`at` is its start; every real time-zone
+  offset is a multiple of 15 minutes, so the browser groups the buckets by
+  local day, ISO week or month exactly), per `in_workflow` (the session is in
+  `workflow_sessions`), model and provider (`model` null for a call that names
+  none, priced unknown; `<synthetic>` calls and calls with neither a start nor
+  an end date left out; empty buckets omitted; sorted by bucket, outside before
+  inside a Workflow, model, provider); `404` for an unknown project and for
+  `none`, `200` otherwise, a hidden project included; `500` when the Archive
+  cannot be read; only reads, with the same token, `Origin` and `Host` guard;
+  `time_points` and `templates` come with the next ticket). The project page
+  has the tabs "Overview" (the default) and "Stats" (`?tab=stats`; "No project"
+  has no tabs); the Stats tab (`ProjectStatsTab`, Recharts) stacks the cost per
+  day, week or month in the browser's local time as "In a workflow / Outside a
+  workflow", by model or by token kind, grouped by the pure
+  `web/src/lib/costPeriods.ts`; its query (`projectKeys.stats`) is read only
+  while the tab is on screen and refetched on every `session-change`, on a
+  `workflow-change` of the open project and on `resync`/reconnect, a read in
+  flight being neither cancelled nor doubled, and
   the Terminal routes (launch or resume a session in a server-side PTY):
   `POST/GET /api/terminals`, `GET/DELETE /api/terminals/{id}` and the
   WebSocket `GET /api/terminals/{id}/ws` (binary = PTY bytes, JSON text =

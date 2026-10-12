@@ -17,6 +17,8 @@ import { CostText } from './CostText'
 import { NewSessionForm, type NewSession } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryProps } from './ProjectRepository'
+import { ProjectStatsTab, type ProjectStatsTabProps } from './ProjectStatsTab'
+import { PROJECT_TABS, type ProjectTab } from '../lib/projectTab'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
@@ -75,6 +77,10 @@ export interface ProjectViewProps {
   /** A Terminal close is on its way. */
   closingTerminal: boolean
   repository: RepositoryState
+  /** The tab on screen: Stats only for a real project. */
+  tab: ProjectTab
+  onTab: (tab: ProjectTab) => void
+  stats: ProjectStatsTabProps
 }
 
 export function ProjectView({
@@ -91,6 +97,9 @@ export function ProjectView({
   onCloseTerminal,
   closingTerminal,
   repository,
+  tab,
+  onTab,
+  stats,
 }: ProjectViewProps) {
   const { project, sessions } = detail
   const count = project.session_count
@@ -139,64 +148,90 @@ export function ProjectView({
         </span>
       </p>
 
-      {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}
-      {project.id !== null && project.root !== null && (
-        <section className="mt-6">
-          <div className="flex items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold">Terminals</h2>
-            {!formOpen && (
-              <button
-                type="button"
-                onClick={() => setFormOpen(true)}
-                className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
-              >
-                New session
-              </button>
-            )}
-          </div>
-          {formOpen && (
-            <NewSessionForm
+      {project.id !== null && (
+        <div role="tablist" className="mt-4 flex gap-1 border-b border-neutral-200">
+          {PROJECT_TABS.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={tab === value}
+              onClick={() => onTab(value)}
+              className={`-mb-px border-b-2 px-3 py-1 ${
+                tab === value
+                  ? 'border-neutral-900 font-medium'
+                  : 'border-transparent text-neutral-500 hover:text-neutral-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === 'stats' ? (
+        <ProjectStatsTab {...stats} />
+      ) : (
+        <>
+          {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}
+          {project.id !== null && project.root !== null && (
+            <section className="mt-6">
+              <div className="flex items-center justify-between gap-4">
+                <h2 className="text-lg font-semibold">Terminals</h2>
+                {!formOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setFormOpen(true)}
+                    className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+                  >
+                    New session
+                  </button>
+                )}
+              </div>
+              {formOpen && (
+                <NewSessionForm
+                  root={project.root}
+                  worktrees={detail.worktrees}
+                  sessions={archivedSessions}
+                  error={launch.error}
+                  pending={launch.pending}
+                  onSubmit={launch.onSubmit}
+                  onCancel={closeForm}
+                />
+              )}
+              <ProjectTerminals
+                terminals={terminals}
+                onClose={onCloseTerminal}
+                closing={closingTerminal}
+              />
+            </section>
+          )}
+
+          {project.id !== null && project.root !== null && (
+            <ProjectTemplates projectId={project.id} templates={templates} onRun={run.onOpen} />
+          )}
+          {runOpen !== null && project.root !== null && (
+            <RunWorkflowDialog
+              templateName={runOpen.name}
               root={project.root}
               worktrees={detail.worktrees}
-              sessions={archivedSessions}
-              error={launch.error}
-              pending={launch.pending}
-              onSubmit={launch.onSubmit}
-              onCancel={closeForm}
+              template={runOpen.template}
+              error={run.error}
+              pending={run.pending}
+              onSubmit={(choice) => run.onSubmit(runOpen.name, choice)}
+              onClose={run.onClose}
             />
           )}
-          <ProjectTerminals
-            terminals={terminals}
-            onClose={onCloseTerminal}
-            closing={closingTerminal}
-          />
-        </section>
-      )}
 
-      {project.id !== null && project.root !== null && (
-        <ProjectTemplates projectId={project.id} templates={templates} onRun={run.onOpen} />
-      )}
-      {runOpen !== null && project.root !== null && (
-        <RunWorkflowDialog
-          templateName={runOpen.name}
-          root={project.root}
-          worktrees={detail.worktrees}
-          template={runOpen.template}
-          error={run.error}
-          pending={run.pending}
-          onSubmit={(choice) => run.onSubmit(runOpen.name, choice)}
-          onClose={run.onClose}
-        />
-      )}
+          {project.id !== null && project.root !== null && <ProjectWorkflows workflows={workflows} />}
 
-      {project.id !== null && project.root !== null && <ProjectWorkflows workflows={workflows} />}
-
-      {sessions.length === 0 ? (
-        <p className="mt-6 text-neutral-500">
-          No session in this project yet. Sessions run in it show up here as serve indexes them.
-        </p>
-      ) : (
-        <SessionTable rows={sessions} showProject={false} />
+          {sessions.length === 0 ? (
+            <p className="mt-6 text-neutral-500">
+              No session in this project yet. Sessions run in it show up here as serve indexes them.
+            </p>
+          ) : (
+            <SessionTable rows={sessions} showProject={false} />
+          )}
+        </>
       )}
     </main>
   )

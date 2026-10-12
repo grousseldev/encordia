@@ -7,6 +7,7 @@
 import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
+import type { ProjectStats } from '../bindings/ProjectStats'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
@@ -33,6 +34,11 @@ export const sessionKeys = {
  * `live.ts` recognises a Repository status query by. */
 export const REPOSITORY_KEY_ROOT = 'project-repository'
 
+/** The first element of every `projectKeys.stats` key: what `live.ts`
+ * recognises a project's Stats query by, to refresh it without cancelling
+ * a read in flight, as the Repository status's. */
+export const PROJECT_STATS_KEY_ROOT = 'project-stats'
+
 export const projectKeys = {
   /** Both the list and every project page: what a declare or a hide
    * invalidates (prefix match). */
@@ -45,6 +51,10 @@ export const projectKeys = {
    * for it. `projectId` is the numeric project id (`none` has no
    * repository). */
   repository: (projectId: number) => [REPOSITORY_KEY_ROOT, projectId] as const,
+  /** A project's Stats tab (milestone 7c), under its own root as the
+   * Repository status's. `projectId` is the numeric project id (`none` has
+   * no Stats tab). */
+  stats: (projectId: number) => [PROJECT_STATS_KEY_ROOT, projectId] as const,
 }
 
 /** Template queries (milestone 5, spec #87), under their own root so no
@@ -216,6 +226,28 @@ export function repositoryQuery(projectId: number, enabled = true) {
     queryFn: () => fetchRepository(projectId),
     enabled,
     refetchOnWindowFocus: true,
+  }
+}
+
+/** `GET /api/projects/{project_id}/stats`: the project's cost over time,
+ * as 15-minute UTC buckets. */
+export async function fetchProjectStats(projectId: number): Promise<ProjectStats> {
+  const url = `/api/projects/${projectId}/stats`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as ProjectStats
+}
+
+/** The Stats query of a project page: read only while the Stats tab is on
+ * screen (`enabled`), kept live by `live.ts`'s invalidations, which never
+ * cancel nor double a read in flight. */
+export function projectStatsQuery(projectId: number, enabled = true) {
+  return {
+    queryKey: projectKeys.stats(projectId),
+    queryFn: () => fetchProjectStats(projectId),
+    enabled,
   }
 }
 

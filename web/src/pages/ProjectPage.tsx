@@ -9,7 +9,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
   closeTerminal,
@@ -23,12 +23,14 @@ import {
   launchTerminal,
   launchWorkflow,
   projectKeys,
+  projectStatsQuery,
   sessionKeys,
   setProjectHidden,
   templateKeys,
   terminalKeys,
   workflowKeys,
 } from '../lib/api'
+import { projectTab, type ProjectTab } from '../lib/projectTab'
 import { runTemplate } from '../lib/workflowRun'
 import { terminalPath, workflowPath } from '../lib/format'
 
@@ -104,6 +106,25 @@ export function ProjectPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: terminalKeys.all() }),
   })
 
+  // The tab outlives a reload: Overview is the default, left out of the URL;
+  // "No project" has no Stats tab.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = projectTab(searchParams.get('tab'), id !== null)
+  const selectTab = (next: ProjectTab) => {
+    setSearchParams(
+      (current) => {
+        const params = new URLSearchParams(current)
+        if (next === 'overview') params.delete('tab')
+        else params.set('tab', next)
+        return params
+      },
+      { replace: true },
+    )
+  }
+  // The project's cost over time, read only while its tab is on screen and
+  // kept live by `live.ts` (a read in flight is neither cancelled nor doubled).
+  const stats = useQuery(projectStatsQuery(id ?? 0, id !== null && tab === 'stats'))
+
   if (isPending) {
     return <p className="p-8 text-neutral-500">Loading project…</p>
   }
@@ -167,6 +188,12 @@ export function ProjectPage() {
         onRefresh: () => {
           void repository.refetch()
         },
+      }}
+      tab={tab}
+      onTab={selectTab}
+      stats={{
+        points: stats.data?.cost_points ?? null,
+        error: stats.error ? `Could not read the stats: ${stats.error.message}` : null,
       }}
     />
   )

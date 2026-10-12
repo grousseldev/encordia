@@ -73,7 +73,13 @@ describe('queryKeysForEvent', () => {
   it('touches the open project page on any session-change, since the event does not name a project', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, '12')
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['projects', '12'], ['project-repository', 12]])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['projects', '12'],
+      ['project-repository', 12],
+      ['project-stats', 12],
+    ])
   })
 
   it("touches the open project's Repository status on a terminal-change or workflow-change of that project, not of another", () => {
@@ -94,6 +100,23 @@ describe('queryKeysForEvent', () => {
     expect(workflow(12)).toContainEqual(projectKeys.repository(12))
     expect(terminal(13)).not.toContainEqual(projectKeys.repository(12))
     expect(workflow(13)).not.toContainEqual(projectKeys.repository(12))
+  })
+
+  it("touches the open project's Stats on a session-change and a workflow-change of that project, not on a Terminal change nor another project's", () => {
+    const stats = projectKeys.stats(12)
+    const keys = (event: Parameters<typeof queryKeysForEvent>[0]) =>
+      queryKeysForEvent(event, null, '12')
+
+    expect(keys({ type: 'session-change', change: change() })).toContainEqual(stats)
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 12 }) }),
+    ).toContainEqual(stats)
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 13 }) }),
+    ).not.toContainEqual(stats)
+    expect(
+      keys({ type: 'terminal-change', change: terminalChange({ project_id: 12 }) }),
+    ).not.toContainEqual(stats)
   })
 
   it('touches the open "No project" page like any other project page', () => {
@@ -120,6 +143,7 @@ describe('queryKeysForEvent', () => {
       ['workflows'],
       ['projects', '12'],
       ['project-repository', 12],
+      ['project-stats', 12],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
@@ -185,6 +209,7 @@ describe('queryKeysForEvent', () => {
       ['sessions', 'omp', 's1'],
       ['projects', '12'],
       ['project-repository', 12],
+      ['project-stats', 12],
     ])
   })
 

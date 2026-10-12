@@ -1,5 +1,7 @@
 //! Pure statistics over parsed sessions (spec #214): no I/O, no clock.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, TimelineEntry, Usage};
@@ -236,6 +238,84 @@ pub fn context_points(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<Con
             });
             (tokens != 0).then_some(ContextPoint { at, tokens, window })
         })
+        .collect()
+}
+
+/// The width of a bucket of the project's cost points, in seconds: every
+/// real time-zone offset is a multiple of 15 minutes, so the browser can
+/// group the buckets by local day, week or month exactly (spec #214, 7c).
+pub const BUCKET_SECONDS: i64 = 15 * 60;
+
+/// The calls of one archived session, as the project's cost points sum them:
+/// one list per agent (the cost rule is an agent's, ADR 0002), and whether
+/// a Workflow step or item ran the session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionCalls {
+    pub in_workflow: bool,
+    pub agents: Vec<Vec<LlmCallUsage>>,
+}
+
+/// What the calls of one model cost in one 15-minute bucket, inside or
+/// outside a Workflow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostPoint {
+    /// The start of the bucket, UTC.
+    pub at: DateTime<Utc>,
+    pub in_workflow: bool,
+    /// `None` for calls that name no model (they are priced unknown).
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub cost: CostSum,
+    pub cost_by_kind: KindCosts,
+}
+
+/// The project's cost over time (spec #214, 7c): every call of `sessions`
+/// priced by the core rule, summed per 15-minute UTC bucket, per
+/// in-a-Workflow or not, model and provider. A call belongs to the bucket
+/// of its start, else of its end; one with neither date has no place on a
+/// time axis and is left out, as are `<synthetic>` calls (no model's, they
+/// cost nothing). Empty buckets are omitted; the points are sorted by
+/// bucket, then outside before inside a Workflow, then model, then provider.
+pub fn cost_points(sessions: &[SessionCalls], history: &PriceHistory) -> Vec<CostPoint> {
+    type Key = (i64, bool, Option<String>, Option<String>);
+    let mut sums: BTreeMap<Key, (CostSum, KindCosts)> = BTreeMap::new();
+    for session in sessions {
+        for calls in &session.agents {
+            let costs = call_costs(calls, history);
+            let kinds = call_kind_costs(calls, history);
+            for ((call, cost), kind) in calls.iter().zip(costs).zip(kinds) {
+                if call.model.as_deref() == Some(SYNTHETIC_MODEL) {
+                    continue;
+                }
+                let Some(at) = call.started_at.or(call.ended_at) else {
+                    continue;
+                };
+                let bucket = at.timestamp().div_euclid(BUCKET_SECONDS) * BUCKET_SECONDS;
+                let key = (
+                    bucket,
+                    session.in_workflow,
+                    call.model.clone(),
+                    call.provider.clone(),
+                );
+                let sum = sums.entry(key).or_default();
+                sum.0 += cost;
+                sum.1 += kind;
+            }
+        }
+    }
+    sums.into_iter()
+        .filter_map(
+            |((bucket, in_workflow, model, provider), (cost, cost_by_kind))| {
+                Some(CostPoint {
+                    at: DateTime::from_timestamp(bucket, 0)?,
+                    in_workflow,
+                    model,
+                    provider,
+                    cost,
+                    cost_by_kind,
+                })
+            },
+        )
         .collect()
 }
 
@@ -760,6 +840,156 @@ mod tests {
                 (150, 300, Some(2000)),
                 (160, 40, None)
             ]
+        );
+    }
+
+    // --- Project cost points (7c)
+
+    fn call_at(seconds: i64, model: &str, usage: Usage) -> LlmCallUsage {
+        LlmCallUsage {
+            started_at: Some(t(seconds)),
+            ended_at: Some(t(seconds + 1)),
+            ..model_call(model, usage)
+        }
+    }
+
+    fn session_of(in_workflow: bool, calls: Vec<LlmCallUsage>) -> SessionCalls {
+        SessionCalls {
+            in_workflow,
+            agents: vec![calls],
+        }
+    }
+
+    /// `(bucket start, in a workflow, model, USD)` of each point.
+    fn seen(points: &[CostPoint]) -> Vec<(i64, bool, Option<String>, f64)> {
+        points
+            .iter()
+            .map(|point| {
+                (
+                    point.at.timestamp(),
+                    point.in_workflow,
+                    point.model.clone(),
+                    usd(point.cost),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn calls_are_summed_per_15_minute_utc_bucket() {
+        let sessions = [session_of(
+            false,
+            vec![
+                call_at(0, "model-a", usage(1, 0, 0, 0)),
+                // The last second of the bucket, then the first of the next.
+                call_at(899, "model-a", usage(2, 0, 0, 0)),
+                call_at(900, "model-a", usage(4, 0, 0, 0)),
+                // Two empty buckets in between are omitted.
+                call_at(3 * 900 + 5, "model-a", usage(8, 0, 0, 0)),
+            ],
+        )];
+
+        let points = cost_points(&sessions, &history());
+
+        assert_eq!(
+            seen(&points),
+            vec![
+                (0, false, Some("model-a".to_string()), 3.0),
+                (900, false, Some("model-a".to_string()), 4.0),
+                (2700, false, Some("model-a".to_string()), 8.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bucket_is_split_by_workflow_model_and_provider_in_a_stable_order() {
+        let mut other_provider = call_at(20, "model-a", usage(16, 0, 0, 0));
+        other_provider.provider = Some("anthropic".to_string());
+        let sessions = [
+            session_of(
+                true,
+                vec![
+                    call_at(10, "model-b", usage(1, 0, 0, 0)),
+                    call_at(11, "model-a", usage(1, 0, 0, 0)),
+                ],
+            ),
+            session_of(
+                false,
+                vec![call_at(30, "model-a", usage(2, 0, 0, 0)), other_provider],
+            ),
+            // A second agent of the same session adds to the same point.
+            SessionCalls {
+                in_workflow: true,
+                agents: vec![
+                    vec![call_at(12, "model-a", usage(4, 0, 0, 0))],
+                    vec![call_at(13, "model-a", usage(8, 0, 0, 0))],
+                ],
+            },
+        ];
+
+        let points = cost_points(&sessions, &history());
+
+        let model_a = Some("model-a".to_string());
+        assert_eq!(
+            seen(&points),
+            vec![
+                (0, false, model_a.clone(), 2.0),
+                // `model-a` through a provider the history does not know
+                // under that key is its own point.
+                (0, false, model_a.clone(), 16.0),
+                (0, true, model_a, 13.0),
+                (0, true, Some("model-b".to_string()), 2.0),
+            ]
+        );
+        assert_eq!(points[0].provider, None);
+        assert_eq!(points[1].provider.as_deref(), Some("anthropic"));
+    }
+
+    #[test]
+    fn a_point_carries_the_cost_by_kind_and_counts_the_unknown_calls() {
+        let sessions = [session_of(
+            false,
+            vec![
+                call_at(0, "model-a", usage(1, 2, 4, 8)),
+                call_at(1, "mystery", usage(5, 0, 0, 0)),
+                call_at(2, "mystery", usage(5, 0, 0, 0)),
+                // A `<synthetic>` call is no model's: no point of its own.
+                call_at(3, SYNTHETIC_MODEL, usage(0, 0, 0, 0)),
+            ],
+        )];
+
+        let points = cost_points(&sessions, &history());
+
+        assert_eq!(points.len(), 2);
+        let known = &points[0];
+        assert_eq!(known.model.as_deref(), Some("model-a"));
+        assert_eq!(known.cost.kind(), CostKind::Estimated);
+        // Prices of `model-a`: 1, 10, 0.5 and 2 per token.
+        assert_eq!(known.cost_by_kind.input, 1.0);
+        assert_eq!(known.cost_by_kind.output, 20.0);
+        assert_eq!(known.cost_by_kind.cache_read, 2.0);
+        assert_eq!(known.cost_by_kind.cache_write, 16.0);
+        let unknown = &points[1];
+        assert_eq!(unknown.model.as_deref(), Some("mystery"));
+        assert_eq!(unknown.cost.kind(), CostKind::Unknown);
+        assert_eq!(unknown.cost.unknown_calls, 2);
+    }
+
+    #[test]
+    fn a_call_is_dated_by_its_start_then_its_end_and_an_undated_one_has_no_bucket() {
+        let mut only_end = call_at(0, "model-a", usage(1, 0, 0, 0));
+        only_end.started_at = None;
+        only_end.ended_at = Some(t(1000));
+        let mut undated = call_at(0, "model-a", usage(2, 0, 0, 0));
+        undated.started_at = None;
+        undated.ended_at = None;
+        let sessions = [session_of(false, vec![only_end, undated])];
+
+        let points = cost_points(&sessions, &history());
+
+        assert_eq!(
+            seen(&points),
+            vec![(900, false, Some("model-a".to_string()), 1.0)]
         );
     }
 }
