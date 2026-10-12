@@ -926,6 +926,45 @@ describe('WorkflowStepPanel, Usage tab', () => {
       expect(markup).not.toContain('>Other<')
     })
 
+    it('shows the Rework cost and the failures, retries, takeovers and gate refusals', () => {
+      const markup = renderUsage(
+        row(
+          unitStats({
+            rework_cost: { kind: 'estimated', usd: 0.0543, unknown_calls: 0 },
+            failures: 2,
+            retries: 1,
+            takeovers: 1,
+            gate_refusals: 3,
+          }),
+        ),
+        { s1: twoAgentDetail() },
+      )
+
+      expect(fieldValue(markup, 'Rework cost')).toBe('~$0.0543')
+      expect(fieldValue(markup, 'Failures')).toBe('2')
+      expect(fieldValue(markup, 'Retries')).toBe('1')
+      expect(fieldValue(markup, 'Takeovers')).toBe('1')
+      expect(fieldValue(markup, 'Gate refusals')).toBe('3')
+    })
+
+    it('shows a zero count as 0, not as missing', () => {
+      const markup = renderUsage(row(unitStats({ failures: 0, gate_refusals: 0 })), { s1: twoAgentDetail() })
+
+      expect(fieldValue(markup, 'Failures')).toBe('0')
+      expect(fieldValue(markup, 'Gate refusals')).toBe('0')
+    })
+
+    it('shows the Rework cost and the gate refusals of a workflow from before 7b as not recorded', () => {
+      const markup = renderUsage(row(unitStats({ rework_cost: null, gate_refusals: null, failures: 1 })), {
+        s1: twoAgentDetail(),
+      })
+
+      expect(fieldValue(markup, 'Rework cost')).toBe('not recorded')
+      expect(fieldValue(markup, 'Gate refusals')).toBe('not recorded')
+      // what the Archive did record stays shown
+      expect(fieldValue(markup, 'Failures')).toBe('1')
+    })
+
     it('marks a cost with unknown calls +? and explains it in a tooltip', () => {
       const markup = renderUsage(
         row(

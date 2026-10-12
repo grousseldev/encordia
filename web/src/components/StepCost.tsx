@@ -4,8 +4,10 @@
 // token kind and, for a repeated step, the detail per item. Its time
 // (milestone 7b, ADR 0019) is there too: Elapsed time (up to now for a unit
 // that has not ended, as of the last read), Active time and Waiting time by
-// cause. All figures come from `UnitStats`, which the API computes; nothing
-// is priced or measured here.
+// cause, then its Rework cost and its counters of failures, Retries,
+// Takeovers and gate refusals (`null` figures of a Workflow launched before
+// 7b read "not recorded"). All figures come from `UnitStats`, which the API
+// computes; nothing is priced or measured here.
 
 import type { Cost } from '../bindings/Cost'
 import type { KindCosts } from '../bindings/KindCosts'
@@ -50,6 +52,9 @@ const WAITING_CAUSES: [keyof WaitingTime, string][] = [
   ['not_recorded_ms', 'Not recorded'],
 ]
 
+/** What a figure the Archive did not record shows, never a zero. */
+const NOT_RECORDED = 'not recorded'
+
 export function StepCost({ stats, items = [] }: StepCostProps) {
   const started = items.filter((item) => item.stats !== null)
   return (
@@ -65,6 +70,19 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
         {WAITING_CAUSES.filter(([cause]) => stats.waiting[cause] > 0).map(([cause, label]) => (
           <UsageField key={cause} label={label} value={formatDurationMs(stats.waiting[cause])} />
         ))}
+      </dl>
+      <dl className="mt-1">
+        <UsageField
+          label="Rework cost"
+          value={stats.rework_cost === null ? NOT_RECORDED : <CostText cost={stats.rework_cost} />}
+        />
+        <UsageField label="Failures" value={String(stats.failures)} />
+        <UsageField label="Retries" value={String(stats.retries)} />
+        <UsageField label="Takeovers" value={String(stats.takeovers)} />
+        <UsageField
+          label="Gate refusals"
+          value={stats.gate_refusals === null ? NOT_RECORDED : String(stats.gate_refusals)}
+        />
       </dl>
 
       {stats.by_model.length > 0 && (

@@ -182,9 +182,31 @@ _Avoid_: rerun, restart, relaunch
 Putting a stopped workflow back in progress, so its steps continue from where the stop left them. Not to be confused with a Source resuming a session (`--resume`), which is how a gate refusal, a reopen or a takeover continues one session.
 _Avoid_: restart, unpause, continue
 
+### Workflow statistics
+
 **Step cost**:
 What a step or an item cost: the cost of every LLM call of every session it ran (the current one and the earlier ones replaced by a Retry or a Resume), with all their agents, subagents included. For a repeated step, the sum of its items; for a Workflow, the sum of its steps. Shown with its breakdown by model and by token kind and its Cache hit rate.
 _Avoid_: step price, workflow cost (that is the sum of the Step costs), usage
+
+**Rework cost**:
+The part of a Step cost that came from replaced sessions (Retry, Resume) and from the work redone after a refused gate or a Takeover: the cost of the earlier sessions, plus that of the current session's calls that started after the first refusal or Takeover, each call counted once. Unknown ("not recorded") for a gated step of a workflow launched before its Status history existed, since a refusal left no trace there.
+_Avoid_: waste, retry cost
+
+**Active time**:
+The time during which at least one agent was working (an LLM call or a tool call in progress), overlapping intervals counted once. For an agent, it replaces the span between its first and last timestamps as its duration, which stays shown next to it.
+_Avoid_: effective time, busy time, duration
+
+**Elapsed time**:
+From the start to the end of a step, an item or a workflow, or to now while it has not ended.
+_Avoid_: total time, wall clock, span
+
+**Waiting time**:
+Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped, other. For a workflow launched before its Status history existed, the whole of it is "not recorded".
+_Avoid_: idle time, pause
+
+**Status history**:
+The dated intervals during which a step or an item was running, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
+_Avoid_: timeline (that is an agent's), log, events
 
 ### Agents
 

@@ -26,4 +26,31 @@ elapsed_ms: number,
  * The time the unit's agents were working, in all its sessions
  * (`stats::union_length` of their activity), within the window.
  */
-active_ms: number, waiting: WaitingTime, };
+active_ms: number, waiting: WaitingTime, 
+/**
+ * The part of the Step cost that came from replaced sessions (Retry,
+ * Resume) and from the work redone after a refused gate or a Takeover
+ * (spec #214, ADR 0019). `null` ("not recorded") for a gated unit of a
+ * Workflow launched before schema v12: a refusal left no trace, so the
+ * refusal part is unknown. A repeated step's is its items'.
+ */
+rework_cost: Cost | null, 
+/**
+ * The earlier sessions that carry a failure, plus one when the unit is
+ * `failed` now; a repeated step's is its items'.
+ */
+failures: number, 
+/**
+ * The earlier sessions a Retry replaced.
+ */
+retries: number, 
+/**
+ * One when the unit was taken over.
+ */
+takeovers: number, 
+/**
+ * The `gate` intervals of its Status history that a `running` interval
+ * directly follows (only a Refuse does that); `null` for a Workflow
+ * with no Status history.
+ */
+gate_refusals: number | null, };

@@ -236,6 +236,116 @@ fn cause_rank(state: UnitState) -> u8 {
     }
 }
 
+/// The cost of one LLM call and the date it counts at for the Rework cost.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DatedCost {
+    /// The call's start, else its end; `None` for a call with neither.
+    pub at: Option<DateTime<Utc>>,
+    pub cost: CostSum,
+}
+
+/// The cost of each of an agent's `calls` ([`call_costs`]: the agent's own
+/// rule, so `calls` must be all of its calls) with its date.
+pub fn dated_call_costs(calls: &[LlmCallUsage], history: &PriceHistory) -> Vec<DatedCost> {
+    calls
+        .iter()
+        .zip(call_costs(calls, history))
+        .map(|(call, cost)| DatedCost {
+            at: call.started_at.or(call.ended_at),
+            cost,
+        })
+        .collect()
+}
+
+/// When the gates of a unit were refused (spec #214): the end of each `gate`
+/// interval of `states` (one unit's Status history) that a `running`
+/// interval starts right at, which only a Refuse does. A gate that was
+/// approved, cut short by a Stop or is still open is no refusal.
+pub fn gate_refusals(states: &[StateInterval]) -> Vec<DateTime<Utc>> {
+    states
+        .iter()
+        .filter(|gate| gate.state == UnitState::Gate)
+        .filter_map(|gate| gate.ended_at)
+        .filter(|end| {
+            states
+                .iter()
+                .any(|next| next.state == UnitState::Running && next.started_at == *end)
+        })
+        .collect()
+}
+
+/// Where the current session's rework begins (spec #214): the earliest of
+/// the end of a refused gate (`refusals`) and `taken_over_at`, among those
+/// that came after `session_started_at` (a refusal or Takeover of a session
+/// a Retry or Resume replaced has its cost in that session already). `None`
+/// when there is none.
+pub fn rework_since(
+    refusals: &[DateTime<Utc>],
+    taken_over_at: Option<DateTime<Utc>>,
+    session_started_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    refusals
+        .iter()
+        .copied()
+        .chain(taken_over_at)
+        .filter(|at| session_started_at.is_none_or(|start| *at > start))
+        .min()
+}
+
+/// The Rework cost of a unit (spec #214): the cost of its `earlier`
+/// sessions, each a whole, plus that of the calls of its `current` session
+/// that started after `since` ([`rework_since`]), each counted once. A call
+/// with no date is never rework. A unit with no part has a known cost of 0.
+pub fn rework_cost(
+    earlier: &[CostSum],
+    current: &[DatedCost],
+    since: Option<DateTime<Utc>>,
+) -> CostSum {
+    let redone = current
+        .iter()
+        .filter(|call| call.at.zip(since).is_some_and(|(at, since)| at > since))
+        .map(|call| call.cost);
+    let parts: Vec<CostSum> = earlier.iter().copied().chain(redone).collect();
+    if parts.is_empty() {
+        CostSum::recorded(0.0)
+    } else {
+        parts.into_iter().sum()
+    }
+}
+
+/// A session a unit ran before its current one, as the counters see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlierSession {
+    /// A Retry replaced it (else a Resume did).
+    pub replaced_by_retry: bool,
+    /// It carries a failure.
+    pub failed: bool,
+}
+
+/// What went wrong with a unit, but for gate refusals ([`gate_refusals`]),
+/// which come from the Status history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub failures: u32,
+    pub retries: u32,
+    pub takeovers: u32,
+}
+
+/// The counters of a unit (spec #214): failures are its `earlier` sessions
+/// that carry a failure plus one when it is `failed_now`, Retries the
+/// sessions a Retry replaced, Takeovers one when it was `taken_over`.
+pub fn counters(earlier: &[EarlierSession], failed_now: bool, taken_over: bool) -> Counters {
+    Counters {
+        failures: earlier.iter().filter(|session| session.failed).count() as u32
+            + u32::from(failed_now),
+        retries: earlier
+            .iter()
+            .filter(|session| session.replaced_by_retry)
+            .count() as u32,
+        takeovers: u32::from(taken_over),
+    }
+}
+
 /// What one model did in a set of LLM calls (spec #214): the calls it made,
 /// their tokens and their cost. `model` is `None` for calls that name none
 /// (they are priced unknown).
@@ -1291,5 +1401,199 @@ mod tests {
             total + secs(union_length(&active, Some(window))),
             secs(elapsed_time(window))
         );
+    }
+
+    /// An LLM call costing `usd` (recorded) that started at `at`.
+    fn dated(at: Option<i64>, usd: f64) -> DatedCost {
+        DatedCost {
+            at: at.map(t),
+            cost: CostSum::recorded(usd),
+        }
+    }
+
+    #[test]
+    fn a_call_counts_at_its_start_or_else_its_end_with_its_own_cost() {
+        let mut calls = [
+            billed(model_call("model-a", usage(1, 0, 0, 0)), 2.0, None),
+            billed(model_call("model-a", usage(1, 0, 0, 0)), 3.0, None),
+            billed(model_call("model-a", usage(1, 0, 0, 0)), 4.0, None),
+        ];
+        calls[0].started_at = Some(t(10));
+        calls[1].started_at = None;
+        calls[1].ended_at = Some(t(20));
+        calls[2].started_at = None;
+        calls[2].ended_at = None;
+
+        let priced = dated_call_costs(&calls, &history());
+
+        assert_eq!(
+            priced.iter().map(|call| call.at).collect::<Vec<_>>(),
+            [Some(t(10)), Some(t(20)), None]
+        );
+        assert_eq!(
+            priced.iter().map(|call| usd(call.cost)).collect::<Vec<_>>(),
+            [2.0, 3.0, 4.0]
+        );
+    }
+
+    #[test]
+    fn a_gate_refusal_is_a_gate_interval_directly_followed_by_running() {
+        let states = [
+            state(UnitState::Running, 0, Some(10)),
+            state(UnitState::Gate, 10, Some(20)),
+            state(UnitState::Running, 20, Some(30)),
+            state(UnitState::Gate, 30, Some(40)),
+            state(UnitState::Running, 40, Some(50)),
+            state(UnitState::Gate, 50, Some(60)),
+        ];
+
+        let refusals = gate_refusals(&states);
+
+        // The last gate was approved: nothing follows it.
+        assert_eq!(refusals, [t(20), t(40)]);
+    }
+
+    #[test]
+    fn a_gate_followed_later_by_running_is_not_a_refusal() {
+        // Approved (the unit then failed, which opens no interval), then
+        // retried: running starts after the gate ended.
+        let approved_then_retried = [
+            state(UnitState::Gate, 10, Some(20)),
+            state(UnitState::Running, 25, Some(30)),
+        ];
+        // A gate cut short by a Stop is followed by `stopped`.
+        let stopped = [
+            state(UnitState::Gate, 10, Some(20)),
+            state(UnitState::Stopped, 20, Some(30)),
+            state(UnitState::Running, 30, None),
+        ];
+        // An open gate has not been answered.
+        let open = [state(UnitState::Gate, 10, None)];
+
+        assert!(gate_refusals(&approved_then_retried).is_empty());
+        assert!(gate_refusals(&stopped).is_empty());
+        assert!(gate_refusals(&open).is_empty());
+    }
+
+    #[test]
+    fn rework_starts_at_the_earliest_refusal_or_takeover_of_the_current_session() {
+        assert_eq!(
+            rework_since(&[t(40), t(20)], Some(t(30)), None),
+            Some(t(20))
+        );
+        assert_eq!(rework_since(&[t(40)], Some(t(30)), None), Some(t(30)));
+        assert_eq!(rework_since(&[], Some(t(30)), None), Some(t(30)));
+        assert_eq!(rework_since(&[], None, None), None);
+    }
+
+    #[test]
+    fn rework_ignores_what_happened_before_the_current_session_started() {
+        // A refusal at 20 belongs to the session a Retry replaced at 25:
+        // the new session's calls are not rework for it.
+        assert_eq!(
+            rework_since(&[t(20), t(60)], None, Some(t(25))),
+            Some(t(60))
+        );
+        assert_eq!(rework_since(&[t(20)], Some(t(10)), Some(t(25))), None);
+    }
+
+    #[test]
+    fn the_rework_cost_is_the_earlier_sessions_plus_the_calls_after_the_start_of_the_rework() {
+        let current = [
+            dated(Some(10), 1.0),
+            dated(Some(20), 2.0),
+            dated(Some(30), 4.0),
+            dated(Some(40), 8.0),
+        ];
+
+        let after_a_refusal = rework_cost(&[CostSum::recorded(16.0)], &current, Some(t(20)));
+
+        // The call that starts at the refusal's end is not after it.
+        assert_eq!(usd(after_a_refusal), 16.0 + 4.0 + 8.0);
+    }
+
+    #[test]
+    fn the_rework_cost_counts_each_call_once_whether_refused_taken_over_or_both() {
+        let current = [
+            dated(Some(10), 1.0),
+            dated(Some(30), 4.0),
+            dated(Some(40), 8.0),
+        ];
+        // A refusal at 20 then a Takeover at 35: one start, the earliest.
+        let since = rework_since(&[t(20)], Some(t(35)), None);
+
+        let cost = rework_cost(&[], &current, since);
+
+        assert_eq!(usd(cost), 4.0 + 8.0);
+    }
+
+    #[test]
+    fn the_rework_cost_without_a_refusal_or_takeover_is_the_earlier_sessions_alone() {
+        let current = [dated(Some(10), 1.0)];
+
+        let cost = rework_cost(&[CostSum::recorded(5.0)], &current, None);
+
+        assert_eq!(usd(cost), 5.0);
+    }
+
+    #[test]
+    fn a_call_with_no_date_is_never_rework_and_the_cost_keeps_its_kind() {
+        let current = [
+            dated(None, 1.0),
+            DatedCost {
+                at: Some(t(30)),
+                cost: CostSum::estimated(2.0),
+            },
+            DatedCost {
+                at: Some(t(31)),
+                cost: CostSum::unknown_call(),
+            },
+        ];
+
+        let cost = rework_cost(&[], &current, Some(t(20)));
+
+        assert_eq!(usd(cost), 2.0);
+        assert_eq!(cost.kind(), crate::pricing::CostKind::Estimated);
+        assert_eq!(cost.unknown_calls, 1);
+    }
+
+    #[test]
+    fn a_rework_cost_over_no_call_is_a_known_zero() {
+        let cost = rework_cost(&[], &[], Some(t(0)));
+
+        assert_eq!(usd(cost), 0.0);
+        assert_eq!(cost.kind(), crate::pricing::CostKind::Recorded);
+    }
+
+    fn earlier(retry: bool, failed: bool) -> EarlierSession {
+        EarlierSession {
+            replaced_by_retry: retry,
+            failed,
+        }
+    }
+
+    #[test]
+    fn failures_are_the_earlier_sessions_with_a_failure_plus_one_when_failed_now() {
+        // A Retry replaced a failed session; a Resume one that did not fail.
+        let sessions = [earlier(true, true), earlier(false, false)];
+
+        let live = counters(&sessions, false, false);
+        let failed = counters(&sessions, true, false);
+
+        assert_eq!((live.failures, failed.failures), (1, 2));
+    }
+
+    #[test]
+    fn retries_are_the_earlier_sessions_a_retry_replaced_and_a_takeover_counts_once() {
+        let sessions = [
+            earlier(true, true),
+            earlier(false, false),
+            earlier(true, true),
+        ];
+
+        let counted = counters(&sessions, false, true);
+
+        assert_eq!((counted.retries, counted.takeovers), (2, 1));
+        assert_eq!(counters(&[], false, false), Counters::default());
     }
 }

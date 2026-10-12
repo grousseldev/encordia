@@ -21,7 +21,10 @@ table, as a "Context window" gauge and in `inspect`. Each LLM call is priced
 (milestone 7a, ADRs 0017 and 0018) with its own model at the price in force
 on its date, from a Price history kept in the Archive, and a step's or item's
 Usage tab shows its Step cost by model and by token kind with its Cache hit
-rate. Design
+rate. Its time (milestone 7b, ADR 0019, closes #16) is its Active time, the
+Waiting time of each step and item by cause from a Status history the engine
+writes, and its Rework cost with its counters of failures, Retries, Takeovers
+and gate refusals. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -608,6 +611,30 @@ milestones and their status: `docs/roadmap.md`.
   in the repeated step's window, not in the item's, which starts when the
   item does. The Usage tab (`StepCost`) shows Elapsed, Active and Waiting
   time, with a row for each cause that has some time.
+  The Rework cost and the counters (ADR 0019, spec #214, ticket #225) are in
+  `UnitStats` next to the time: `rework_cost` (`Cost | null`), `failures`,
+  `retries`, `takeovers` (numbers) and `gate_refusals` (`number | null`).
+  The Rework cost of a unit is the Step cost of its earlier sessions
+  (`replaced_by` retry or resume) plus the cost of the calls of its current
+  session that started after the earliest of the end of a refused gate and
+  `taken_over_at` (only those that came after the current session started:
+  a refusal or Takeover of a session a Retry or Resume replaced is in that
+  session's cost already); each call counts once, a call with no date is
+  never rework, and a unit with nothing redone costs a known 0. Failures
+  are the earlier sessions carrying a failure plus 1 when the unit is
+  `failed` now, Retries the earlier sessions replaced by `retry`,
+  Takeovers 1 when `taken_over_at` is set, Gate refusals the `gate`
+  intervals of the unit's Status history that a `running` interval starts
+  right at the end of (only a Refuse does gate to running; an approved gate
+  followed later by a Retry is not one). A Workflow with no Status history
+  (launched before schema v12) has `gate_refusals: null`, and the
+  `rework_cost` of a unit whose step has a `gate` is `null` too (a refusal
+  left no trace, so that part is unknown), while one with no gate, which no
+  refusal could touch, has its known cost. For a repeated step the figures
+  are the sums over its items'. The pure rules are
+  `vibetrace_core::stats::dated_call_costs`, `gate_refusals`,
+  `rework_since`, `rework_cost` and `counters`; the Usage tab shows "not
+  recorded" for a `null` figure.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

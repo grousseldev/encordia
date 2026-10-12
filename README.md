@@ -26,6 +26,15 @@ in a terminal shown in the browser, with its live usage.
   change never rewrites a past cost; calls of a model no price is known for
   are flagged `+?`, never counted as zero. A step's Usage tab shows its step
   cost by model and by token kind, with its cache hit rate.
+- **Time per step**: an agent's duration is its active time (`active … / span …`
+  in `inspect`, on the session pages and on the graph nodes). `serve` records
+  when each workflow step and item was running, waiting for its gate, for you,
+  for a place in the parallel queue or stopped, so a step's Usage tab shows its
+  elapsed time, its active time and its waiting time by cause, its rework cost
+  (what failed attempts, refused gates and takeovers cost) and its counts of
+  failures, retries, takeovers and gate refusals. A workflow launched before
+  this was recorded shows its waiting time, its gate refusals and the rework
+  cost of its gated steps as "not recorded".
 - **Repository status**: a project's page shows where the repository stands in
   its root and each worktree (branch, ahead and behind, uncommitted files),
   read from git, never written, see Serve below.
@@ -66,10 +75,10 @@ resolved cost — `$` for a cost oh-my-pi recorded itself, `$?` when none can be
 
 ```text
 session 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f · OhMyPi · /Users/demo/code/omp-app
-01a0d900 [main] claude-opus-5-5 · 7 LLM call(s) · 3 tool call(s) (1 failed) · 24s · in 60 · out 233 · cache read 25.5k · cache write 300 · $0.0013
-├─ DemoSubagent [explore: DemoSubagent] claude-sonnet-5 · 2 LLM call(s) · 1 tool call(s) · 9s · in 12 · out 38 · cache read 2.4k · cache write 0 · $0.0002
-│  └─ DemoSubagent.NestedChild [review: NestedChild] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · 5s · in 8 · out 21 · cache read 1.6k · cache write 0 · $0.0000
-└─ SmokeOpus [smoke: SmokeOpus] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · 3s · in 9 · out 18 · cache read 0 · cache write 0 · $?
+01a0d900 [main] claude-opus-5-5 · 7 LLM call(s) · 3 tool call(s) (1 failed) · active 7s / span 24s · in 60 · out 233 · cache read 25.5k · cache write 300 · $0.0013
+├─ DemoSubagent [explore: DemoSubagent] claude-sonnet-5 · 2 LLM call(s) · 1 tool call(s) · active 2s / span 9s · in 12 · out 38 · cache read 2.4k · cache write 0 · $0.0002
+│  └─ DemoSubagent.NestedChild [review: NestedChild] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 5s · in 8 · out 21 · cache read 1.6k · cache write 0 · $0.0000
+└─ SmokeOpus [smoke: SmokeOpus] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 3s · in 9 · out 18 · cache read 0 · cache write 0 · $?
 
 total · in 89 · out 310 · cache read 29.5k · cache write 300 · $0.0015
 ```
@@ -80,12 +89,17 @@ every cost is estimated from the LiteLLM price table, marked `~$`. This is the d
 
 ```text
 session 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f · ClaudeCode · /Users/demo/code/demo-app
-0f6c2a4e [main] claude-sonnet-4-5-20250929 · 3 LLM call(s) · 2 tool call(s) · 1m20s · in 40 · out 270 · cache read 53.3k · cache write 4.3k · ~$0.0363
-└─ a1b2c3d4 [Explore: Find config loading] claude-haiku-4-5-20251001 · 4 LLM call(s) · 3 tool call(s) (1 failed) · 1m02s · in 5.7k · out 295 · cache read 4.8k · cache write 0 · ~$0.0061
-   └─ e5f6a7b8 [Explore: Check config tests] claude-haiku-4-5-20251001 · 1 LLM call(s) · 0 tool call(s) · 14s · in 800 · out 40 · cache read 0 · cache write 0 · ~$0.0008
+0f6c2a4e [main] claude-sonnet-4-5-20250929 · 3 LLM call(s) · 2 tool call(s) · active 1m20s / span 1m20s · in 40 · out 270 · cache read 53.3k · cache write 4.3k · ~$0.0363
+└─ a1b2c3d4 [Explore: Find config loading] claude-haiku-4-5-20251001 · 4 LLM call(s) · 3 tool call(s) (1 failed) · active 1m02s / span 1m02s · in 5.7k · out 295 · cache read 4.8k · cache write 0 · ~$0.0061
+   └─ e5f6a7b8 [Explore: Check config tests] claude-haiku-4-5-20251001 · 1 LLM call(s) · 0 tool call(s) · active 14s / span 14s · in 800 · out 40 · cache read 0 · cache write 0 · ~$0.0008
 
 total · in 6.5k · out 605 · cache read 58.1k · cache write 4.3k · ~$0.0432
 ```
+
+An agent's duration is its **active time**: the time an LLM call or a tool call was in
+progress, overlaps counted once, next to its **span**, the time between its first and
+last timestamps. A subagent woken up hours apart shows minutes of active time, not
+hours.
 
 **The price table.** The first time `inspect` needs one, it downloads the LiteLLM
 `model_prices_and_context_window.json` and keeps it in your system cache directory
@@ -926,7 +940,12 @@ by model, the cost by token kind (input, output, cache read, cache write,
 and "unsplit" when oh-my-pi's recorded cost has no split) and, for a repeated
 step shown without an item, the detail per item; a cost with calls of a model
 the price history does not know ends with `+?` and a tooltip giving how many
-calls are missing. Then **Current session**: what that session used so far,
+calls are missing. The same tab gives the unit's **Elapsed time**, its **Active
+time** and its **Waiting time** by cause (gate, user, queue, stopped, other), its
+**Rework cost** (the cost of the sessions a Retry or a Resume replaced, plus that
+of the calls made after a refused gate or a Takeover) and its counts of failures,
+Retries, Takeovers and gate refusals; what a workflow launched before this was
+recorded cannot tell reads "not recorded". Then **Current session**: what that session used so far,
 summed over its agents (cost, elapsed time, input, output, cache read and
 cache write tokens, LLM calls, agents), as the Terminal's Usage section shows
 it, updated live; the elapsed time ticks while the step or item, or its

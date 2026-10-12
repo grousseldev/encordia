@@ -1,0 +1,37 @@
+---
+source: crates/vibetrace/src/api.rs
+expression: figures
+---
+build:
+  failures: 0
+  gate_refusals: 0
+  retries: 0
+  rework_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0.003002
+  takeovers: 1
+plan:
+  failures: 1
+  gate_refusals: 1
+  retries: 1
+  rework_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0.054303
+  takeovers: 0
+t1:
+  failures: 0
+  gate_refusals: 0
+  retries: 0
+  rework_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0.003002
+  takeovers: 1
+t2:
+  failures: ~
+  gate_refusals: ~
+  retries: ~
+  rework_cost: ~
+  takeovers: ~

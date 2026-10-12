@@ -170,6 +170,11 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
       other_ms: 1_800_000,
       not_recorded_ms: 0,
     },
+    rework_cost: { kind: 'estimated', usd: 0.1, unknown_calls: 0 },
+    failures: 0,
+    retries: 0,
+    takeovers: 0,
+    gate_refusals: 0,
     ...overrides,
   }
 }
