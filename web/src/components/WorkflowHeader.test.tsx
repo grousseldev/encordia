@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
-import { fieldValue, workflowDetail, workflowStats } from '../test-data'
+import { fieldValue, workflowDetail, workflowItemRow, workflowStats, workflowStepRow } from '../test-data'
 import { WorkflowHeader, type WorkflowHeaderProps } from './WorkflowHeader'
 
 function render(
@@ -187,6 +187,39 @@ describe('WorkflowHeader', () => {
 
   it('shows no cancellation date on a Workflow that was not cancelled', () => {
     expect(render(workflowDetail({ status: 'failed' }))).not.toMatch(/cancelled \d/)
+  })
+
+  it('names the units a cancelled Workflow had failed in, items of a repeated step by their item', () => {
+    const markup = render(
+      workflowDetail({
+        status: 'cancelled',
+        cancelled_at: '2026-01-02T09:15:00Z',
+        steps: [
+          workflowStepRow({ step: { id: 'spec' }, status: 'done' }),
+          workflowStepRow({ step: { id: 'review' }, status: 'failed', failure: 'exit code 3' }),
+          workflowStepRow({
+            step: { id: 'implement' },
+            status: 'failed',
+            items: [
+              workflowItemRow({ id: 't1', status: 'done' }),
+              workflowItemRow({ id: 't2', status: 'failed' }),
+            ],
+          }),
+        ],
+      }),
+    )
+
+    expect(markup).toContain('failed before: review, implement · t2')
+  })
+
+  it('says no earlier failure for a cancelled Workflow that had none, nor for one that is only failed', () => {
+    const failedStep = workflowStepRow({ status: 'failed' })
+    expect(
+      render(workflowDetail({ status: 'cancelled', cancelled_at: '2026-01-02T09:15:00Z' })),
+    ).not.toContain('failed before')
+    expect(render(workflowDetail({ status: 'failed', steps: [failedStep] }))).not.toContain(
+      'failed before',
+    )
   })
 
   it("shows the Workflow's Step cost, Rework cost, Elapsed, Active and Waiting time", () => {
