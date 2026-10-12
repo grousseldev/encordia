@@ -458,7 +458,8 @@ impl CallsStats {
 }
 
 /// The number of compactions of an agent: its `CompactionSummary` Timeline
-/// entries. A unit's is the sum over its sessions' main agents.
+/// entries. Per agent only: a unit's are never summed, as the Archive does
+/// not keep the Timelines its figures would need.
 pub fn compactions(agent: &Agent) -> u32 {
     agent
         .timeline
