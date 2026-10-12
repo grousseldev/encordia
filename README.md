@@ -755,6 +755,21 @@ included, is marked stopped with the reason `serve` before any request is
 served: no step Terminal survives a restart, and **Resume** puts the
 Workflow back in progress.
 
+**Cancel.** The "Cancel workflow" button of a running, waiting, stopped or
+failed Workflow (`POST /api/workflows/{id}/cancel`) closes it for good,
+after a confirmation ("Keep workflow" backs out). A running or waiting
+Workflow is stopped first, exactly as by Stop (reason `user`), and the
+request answers once no step process or Terminal is left; a stopped or
+failed one only records the cancellation date and keeps its stop reason,
+failures and end date. Its status is then `cancelled`, which wins over every
+other: Resume, Retry and Take over are refused ("the workflow is
+cancelled"), and the page shows "cancelled <date>" in place of the buttons.
+Its cost and time still count in the project's Stats and its template's
+series (solid grey points), "In progress (N)" no longer counts it, its
+sessions keep their Workflow badge and can be resumed from a Terminal as
+ordinary sessions, and the worktrees and branches of its parallel items are
+kept. A Cancel cannot be undone.
+
 **Storage.** Workflows live in the Archive (schema version 8, migrated in
 place from version 7 without losing a row): `workflows` (id, project,
 template name and frozen text, name, directory, start and end dates, stop
@@ -911,7 +926,10 @@ frozen template's graph with a status badge on each step node, and a
 header with the name, the template (link to its page), the project, the
 directory, the status (with the stop reason when stopped), the dates, a
 "Stop" button while it runs or waits and a "Resume" button in its place
-once it is stopped (the server's `409` or `422` message shows next to it).
+once it is stopped (the server's `409` or `422` message shows next to it),
+and a "Cancel workflow" button next to them (alone once it failed) that asks
+for confirmation first (see Cancel above; a refusal shows in the
+confirmation); a cancelled Workflow shows "cancelled <date>" instead.
 A repeated step is one node, with its `× <step>` badge, until its items are
 frozen; it is then replaced by one node per item (`implement · t42`) with
 the item's status, linked by the items' `needs` (items without `needs` are
@@ -1513,7 +1531,8 @@ answers `403`, a missing or wrong token `401`):
   Messages are plain text.
 - `GET /api/projects/{project_id}/workflows`: the project's Workflows,
   newest first, `[]` when it has none; `404` for an unknown id and for
-  `none`. `status` is `running`, `waiting`, `failed`, `stopped` or `done`:
+  `none`. `status` is `running`, `waiting`, `failed`, `stopped`, `done` or
+  `cancelled` (which wins over the others):
 
   ```json
   [
@@ -1533,18 +1552,19 @@ answers `403`, a missing or wrong token `401`):
   object as a template's step above, read from the frozen text; `status` is
   `pending`, `running`, `waiting`, `done`, `failed` or `stopped`; `session`
   is `null` until the step has one; `stop_reason` is `user` or `serve` when
-  the Workflow was stopped, else `null`; `failure` is the one-line reason
+  the Workflow was stopped, else `null`; `cancelled_at` is the date of the
+  Workflow's Cancel, `null` when it was not cancelled; `failure` is the one-line reason
   of a failed step. Each step also says what it offers, so a client holds
   no rule: `waiting_for` is `"gate"` (the user's Approve or Refuse) or
   `"user"` (the step waits for the user, not for a gate) for a `waiting`
   step and `null` otherwise; `can_take_over` tells whether the user can
   take the step over (an autonomous step that failed, or that waits for its
-  gate, has a session and whose Workflow was not stopped); `taken_over_at`
+  gate, has a session and whose Workflow was neither stopped nor cancelled); `taken_over_at`
   is the date of that Takeover, `null` for a step not taken over; `terminal`
   is `{id, state: "running" | "exited"}` while the step has an open
   Terminal (an interactive step, from the moment it starts until the
   Terminal is closed), `null` otherwise; `can_retry` tells whether the step
-  can be retried (it is `failed` and its Workflow is not stopped).
+  can be retried (it is `failed` and its Workflow is neither stopped nor cancelled).
   `input` is the text the user gave the step at launch, `null` for a step
   that declares no `input` (the question itself is `step.input`).
 
@@ -1741,8 +1761,16 @@ answers `403`, a missing or wrong token `401`):
   unknown id. A refusal changes nothing.
 - `POST /api/workflows/{workflow_id}/stop`: stops a running or waiting
   Workflow (see Workflows above), answering once the step processes and
-  Terminals are gone. `204`; `409` when it is already `done`, `failed` or
-  `stopped`; `404` for an unknown id.
+  Terminals are gone. `204`; `409` when it is already `done`, `failed`,
+  `stopped` or `cancelled`; `404` for an unknown id.
+- `POST /api/workflows/{workflow_id}/cancel`: cancels a running, waiting,
+  stopped or failed Workflow (see Cancel above); a running or waiting one is
+  stopped first and the request answers once the step processes and
+  Terminals are gone. `204`; `409` "the workflow is done" for a `done` one
+  and "the workflow is already cancelled" for a cancelled one; `404` for an
+  unknown id; `500` when the Archive cannot be read or written. Once
+  cancelled, Resume, Retry and Take over (step and item routes) answer `409`
+  "the workflow is cancelled". A refusal changes nothing.
 - `POST /api/terminals` (JSON, like the other writes): starts a Terminal
   and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
   launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |
