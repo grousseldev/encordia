@@ -374,16 +374,40 @@ struct UnitStats {
     /// without a sized call (spec #214, 7c).
     #[ts(type = "number | null")]
     peak_context: Option<u64>,
+    /// From the unit's start to its end, or to now while it has not ended
+    /// (spec #214, ADR 0019). For a repeated step, its own window, which
+    /// holds its items'.
+    elapsed_ms: i64,
+    /// The time the unit's agents were working, in all its sessions
+    /// (`stats::union_length` of their activity), within the window.
+    active_ms: i64,
+    waiting: WaitingTime,
 }
 
-impl From<&CallsStats> for UnitStats {
-    fn from(stats: &CallsStats) -> Self {
-        UnitStats {
-            cost: CostJson::from(stats.cost),
-            by_model: model_stats_json(stats),
-            cost_by_kind: stats.cost_by_kind,
-            cache_hit_rate: stats.cache_hit_rate(),
-            peak_context: stats.peak_context,
+/// A unit's Waiting time (spec #214, ADR 0019): its Elapsed time minus its
+/// Active time, by cause, in milliseconds. Every cause but `not_recorded`
+/// comes from the unit's Status history; a Workflow launched before 7b has
+/// none, and its whole Waiting time is `not_recorded`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WaitingTime {
+    gate_ms: i64,
+    user_ms: i64,
+    queue_ms: i64,
+    stopped_ms: i64,
+    other_ms: i64,
+    not_recorded_ms: i64,
+}
+
+impl From<stats::WaitingTime> for WaitingTime {
+    fn from(waiting: stats::WaitingTime) -> Self {
+        WaitingTime {
+            gate_ms: waiting.gate.num_milliseconds(),
+            user_ms: waiting.user.num_milliseconds(),
+            queue_ms: waiting.queue.num_milliseconds(),
+            stopped_ms: waiting.stopped.num_milliseconds(),
+            other_ms: waiting.other.num_milliseconds(),
+            not_recorded_ms: waiting.not_recorded.num_milliseconds(),
         }
     }
 }
@@ -1880,41 +1904,63 @@ fn earlier_sessions_json(
 /// and session id: what its units' Step costs sum.
 type SessionStats = HashMap<(String, String), CallsStats>;
 
-/// Reads, from `llm_calls`, the figures of every session the steps and
-/// items of `stored` ran, current and earlier ones. A session missing from
-/// the Archive has none.
-fn workflow_session_stats(
+/// What a Workflow's units' figures are computed from, all read from the
+/// Archive with no re-parse.
+struct WorkflowFigures {
+    /// The LLM calls of each session a unit ran.
+    sessions: SessionStats,
+    /// The activity intervals of each of those sessions.
+    activity: HashMap<(String, String), Vec<stats::Interval>>,
+    /// The Status history of every unit.
+    states: Vec<archive::StoredUnitState>,
+    /// The end of the window of a unit that has not ended.
+    now: DateTime<Utc>,
+}
+
+/// Reads, from `llm_calls`, `tool_calls` and `workflow_unit_states`, the
+/// figures of every session the steps and items of `stored` ran, current
+/// and earlier ones, and the Workflow's Status history. A session missing
+/// from the Archive has none.
+fn workflow_figures(
     conn: &rusqlite::Connection,
     stored: &archive::StoredWorkflow,
     prices: &PriceHistory,
-) -> anyhow::Result<SessionStats> {
-    let mut sessions = SessionStats::new();
+    now: DateTime<Utc>,
+) -> anyhow::Result<WorkflowFigures> {
+    let mut figures = WorkflowFigures {
+        sessions: SessionStats::new(),
+        activity: HashMap::new(),
+        states: archive::read_unit_states(conn, stored.id)?,
+        now,
+    };
     for row in &stored.steps {
         let unit_sessions = row_session_ids(row)
             .chain(row.items.iter().flat_map(item_session_ids))
             .map(|session_id| (row.source.clone(), session_id));
         for key in unit_sessions {
-            if sessions.contains_key(&key) {
+            if figures.sessions.contains_key(&key) {
                 continue;
             }
             // The main agent is first. A subagent's calls count for the
             // unit's cost, but its context is its own: the Peak context
             // size is the main agent's.
             let agents = archive::read_session_agent_calls(conn, &key.0, &key.1)?;
-            let mut stats = CallsStats::default();
+            let mut calls = CallsStats::default();
             let mut main_peak = None;
-            for (position, calls) in agents.iter().enumerate() {
-                let agent = CallsStats::of_agent(calls, prices);
+            for (position, agent_calls) in agents.iter().enumerate() {
+                let agent = CallsStats::of_agent(agent_calls, prices);
                 if position == 0 {
                     main_peak = agent.peak_context;
                 }
-                stats.merge(&agent);
+                calls.merge(&agent);
             }
-            stats.peak_context = main_peak;
-            sessions.insert(key, stats);
+            calls.peak_context = main_peak;
+            let activity = archive::read_session_activity(conn, &key.0, &key.1)?;
+            figures.activity.insert(key.clone(), activity);
+            figures.sessions.insert(key, calls);
         }
     }
-    Ok(sessions)
+    Ok(figures)
 }
 
 /// The sessions a step ran itself, in the order they ran: its earlier ones,
@@ -1951,42 +1997,122 @@ fn unit_calls_stats(
     stats
 }
 
+/// The Elapsed, Active and Waiting time of a unit that started at
+/// `started_at` and ended at `ended_at` (`None` while it has not): its
+/// window ends at now. `sessions` are the sessions it ran, `states` the
+/// Status history intervals of the unit, or of all the items of a repeated
+/// step.
+fn unit_time(
+    figures: &WorkflowFigures,
+    source: &str,
+    sessions: impl Iterator<Item = String>,
+    states: &[stats::StateInterval],
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+) -> (i64, i64, WaitingTime) {
+    let window = stats::unit_window(started_at, ended_at, figures.now);
+    let active: Vec<stats::Interval> = sessions
+        .filter_map(|session_id| figures.activity.get(&(source.to_string(), session_id)))
+        .flatten()
+        .copied()
+        .collect();
+    (
+        stats::elapsed_time(window).num_milliseconds(),
+        stats::union_length(&active, Some(window)).num_milliseconds(),
+        stats::waiting_time(window, &active, states).into(),
+    )
+}
+
+/// The Status history intervals of the unit `step_id`, `item_id` (`None`
+/// for a step), or of all the items of the repeated step `step_id` when
+/// `all_items` is set.
+fn unit_states(
+    figures: &WorkflowFigures,
+    step_id: &str,
+    item_id: Option<&str>,
+    all_items: bool,
+) -> Vec<stats::StateInterval> {
+    figures
+        .states
+        .iter()
+        .filter(|stored| {
+            stored.step_id == step_id && (all_items || stored.item_id.as_deref() == item_id)
+        })
+        .map(|stored| stored.interval)
+        .collect()
+}
+
+/// A [`UnitStats`] from the unit's calls and its time figures.
+fn unit_stats(calls: &CallsStats, time: (i64, i64, WaitingTime)) -> UnitStats {
+    UnitStats {
+        cost: CostJson::from(calls.cost),
+        by_model: model_stats_json(calls),
+        cost_by_kind: calls.cost_by_kind,
+        cache_hit_rate: calls.cache_hit_rate(),
+        peak_context: calls.peak_context,
+        elapsed_ms: time.0,
+        active_ms: time.1,
+        waiting: time.2,
+    }
+}
+
 /// The [`UnitStats`] of a step: `null` until it first starts. A repeated
 /// step has no session of its own, so its figures are the sums over its
-/// items'.
-fn step_stats(row: &archive::StoredWorkflowStep, sessions: &SessionStats) -> Option<UnitStats> {
-    row.started_at?;
-    let mut stats = unit_calls_stats(&row.source, row_session_ids(row), sessions);
+/// items'; its time is that of its own window, over all its items'
+/// sessions and Status history.
+fn step_stats(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> Option<UnitStats> {
+    let started_at = row.started_at?;
+    let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
-        stats.merge(&unit_calls_stats(
+        calls.merge(&unit_calls_stats(
             &row.source,
             item_session_ids(item),
-            sessions,
+            &figures.sessions,
         ));
     }
-    Some(UnitStats::from(&stats))
+    let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
+    let states = unit_states(figures, &row.step_id, None, true);
+    let time = unit_time(
+        figures,
+        &row.source,
+        sessions,
+        &states,
+        started_at,
+        row.ended_at,
+    );
+    Some(unit_stats(&calls, time))
 }
 
 /// The [`UnitStats`] of an item: `null` until it first starts.
 fn item_stats(
     source: &str,
+    step_id: &str,
     item: &archive::StoredWorkflowItem,
-    sessions: &SessionStats,
+    figures: &WorkflowFigures,
 ) -> Option<UnitStats> {
-    item.started_at?;
-    let stats = unit_calls_stats(source, item_session_ids(item), sessions);
-    Some(UnitStats::from(&stats))
+    let started_at = item.started_at?;
+    let calls = unit_calls_stats(source, item_session_ids(item), &figures.sessions);
+    let states = unit_states(figures, step_id, Some(&item.item_id), false);
+    let time = unit_time(
+        figures,
+        source,
+        item_session_ids(item),
+        &states,
+        started_at,
+        item.ended_at,
+    );
+    Some(unit_stats(&calls, time))
 }
 
 /// The items of a repeated step in run order ([`execution::item_order`]);
 /// `None` until they are frozen. `terminals` are the step Terminals open
-/// now, `sessions` the figures of the Workflow's sessions.
+/// now, `figures` those of the Workflow's units.
 fn items_json(
     stored: &archive::StoredWorkflow,
     step: &Step,
     row: &archive::StoredWorkflowStep,
     terminals: &[terminal::TerminalInfo],
-    sessions: &SessionStats,
+    figures: &WorkflowFigures,
 ) -> Option<Vec<WorkflowItemRow>> {
     if row.items.is_empty() {
         return None;
@@ -2034,7 +2160,7 @@ fn items_json(
                     .as_ref()
                     .map(|worktree| worktree.branch.clone()),
                 merge: item.merge.as_ref().map(WorkflowItemMerge::from),
-                stats: item_stats(&row.source, item, sessions),
+                stats: item_stats(&row.source, &row.step_id, item, figures),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
         })
@@ -2048,7 +2174,7 @@ fn items_json(
 fn workflow_detail_json(
     stored: &archive::StoredWorkflow,
     terminals: &[terminal::TerminalInfo],
-    sessions: &SessionStats,
+    figures: &WorkflowFigures,
 ) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
     Ok(WorkflowDetail {
@@ -2089,8 +2215,8 @@ fn workflow_detail_json(
                     failure: row.failure.clone(),
                     taken_over_at: row.taken_over_at.filter(|_| own),
                     terminal: step_terminal(terminals, stored.id, &step.id, None),
-                    items: items_json(stored, &step, &row, terminals, sessions),
-                    stats: step_stats(&row, sessions),
+                    items: items_json(stored, &step, &row, terminals, figures),
+                    stats: step_stats(&row, figures),
                     earlier_sessions: if own {
                         earlier_sessions_json(&row.source, &row.earlier_sessions)
                     } else {
@@ -2356,8 +2482,8 @@ async fn workflow_detail(
         let Some(stored) = archive::read_workflow(&conn, id)? else {
             return Ok(None);
         };
-        let sessions = workflow_session_stats(&conn, &stored, &prices)?;
-        workflow_detail_json(&stored, &terminals, &sessions).map(Some)
+        let figures = workflow_figures(&conn, &stored, &prices, Utc::now())?;
+        workflow_detail_json(&stored, &terminals, &figures).map(Some)
     })
     .await;
     match detail {
@@ -7042,6 +7168,24 @@ mod tests {
 
     /// [`calls_workflow`] served with the Price history `prices`.
     fn calls_workflow_priced(prices: PriceHistory) -> (tempfile::TempDir, Router, i64) {
+        calls_workflow_built(prices, false)
+    }
+
+    /// [`calls_workflow`] launched after schema v12: its changes record the
+    /// Status history, and `plan` waits for its gate from 10:10 to its
+    /// approval at 10:30.
+    fn calls_workflow_with_history() -> (tempfile::TempDir, Router, i64) {
+        calls_workflow_built(PriceHistory::single(test_prices()), true)
+    }
+
+    /// The Workflow of [`calls_workflow`], its changes writing the Status
+    /// history when `history` is set.
+    fn calls_workflow_built(
+        prices: PriceHistory,
+        history: bool,
+    ) -> (tempfile::TempDir, Router, i64) {
+        use vibetrace_core::execution::UnitState;
+        let running = history.then_some(UnitState::Running);
         let (temp, path) = temp_archive();
         let id = {
             let mut conn = Connection::open(&path).unwrap();
@@ -7085,18 +7229,22 @@ mod tests {
                     state: None,
                 };
             let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
-            archive::update_workflow_step(
-                &mut conn,
-                &update("plan", StepStatus::Running, Some(CALLS_MAIN)),
-                at("2026-10-01T09:00:00Z"),
-            )
-            .unwrap();
+            let mut start = update("plan", StepStatus::Running, Some(CALLS_MAIN));
+            start.state = running;
+            archive::update_workflow_step(&mut conn, &start, at("2026-10-01T09:00:00Z")).unwrap();
             let mut failed = update("plan", StepStatus::Failed, None);
             failed.failure = Some("boom".to_string());
             archive::update_workflow_step(&mut conn, &failed, at("2026-10-01T09:30:00Z")).unwrap();
             let mut retry = update("plan", StepStatus::Running, Some(CALLS_RETRY));
             retry.retried = true;
+            retry.state = running;
             archive::update_workflow_step(&mut conn, &retry, at("2026-10-01T10:00:00Z")).unwrap();
+            if history {
+                let mut gate = update("plan", StepStatus::Waiting, None);
+                gate.state = Some(UnitState::Gate);
+                archive::update_workflow_step(&mut conn, &gate, at("2026-10-01T10:10:00Z"))
+                    .unwrap();
+            }
             let mut done = update("plan", StepStatus::Done, None);
             done.freeze = vec![archive::ItemsToFreeze {
                 step_id: "build".to_string(),
@@ -7122,6 +7270,7 @@ mod tests {
                 merge: None,
                 diff: archive::DiffUpdate::default(),
             });
+            build.state = running;
             archive::update_workflow_step(&mut conn, &build, at("2026-10-01T11:00:00Z")).unwrap();
             id
         };
@@ -7275,6 +7424,21 @@ mod tests {
                 })
             })
             .collect();
+        // The time figures have their own tests: a live unit's Elapsed time
+        // goes up to now.
+        fn without_time(value: &mut Value) {
+            match value {
+                Value::Array(items) => items.iter_mut().for_each(without_time),
+                Value::Object(map) => {
+                    for key in ["elapsed_ms", "active_ms", "waiting"] {
+                        map.remove(key);
+                    }
+                    map.values_mut().for_each(without_time);
+                }
+                _ => {}
+            }
+        }
+        units.iter_mut().for_each(without_time);
         units.iter_mut().for_each(round_floats);
         insta::assert_yaml_snapshot!(units);
     }
@@ -7317,5 +7481,89 @@ mod tests {
             let (status, _) = request(&router, &format!("/api/projects/{segment}/stats")).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
         }
+    }
+
+    /// The `elapsed_ms`, `active_ms` and `waiting` of a unit's `stats`.
+    fn time_figures(unit: &Value) -> Value {
+        let stats = &unit["stats"];
+        serde_json::json!({
+            "elapsed_ms": stats["elapsed_ms"],
+            "active_ms": stats["active_ms"],
+            "waiting": stats["waiting"],
+        })
+    }
+
+    #[tokio::test]
+    async fn a_workflow_from_before_7b_waits_entirely_not_recorded() {
+        let (_temp, router, id) = calls_workflow();
+
+        let before = Utc::now();
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+        let after = Utc::now();
+
+        assert_eq!(status, StatusCode::OK);
+        // `plan` ran 09:00 to 10:30; its two sessions, inside that window,
+        // were active as long as the session pages say (they re-parse the
+        // files, the Workflow reads the Archive's rows).
+        let mut sessions_active = 0;
+        for session in [CALLS_MAIN, CALLS_RETRY] {
+            let (_, body) = request(&router, &format!("/api/sessions/omp/{session}")).await;
+            let main_id = body["session"]["agents"][0]["id"].as_str().unwrap();
+            sessions_active += body["agent_stats"][main_id]["active_ms"].as_i64().unwrap();
+        }
+        let plan = &detail["steps"][0];
+        assert_eq!(plan["stats"]["elapsed_ms"], 5_400_000);
+        assert_eq!(plan["stats"]["active_ms"], sessions_active);
+        assert_eq!(sessions_active, 30_200);
+        assert_eq!(
+            plan["stats"]["waiting"],
+            serde_json::json!({
+                "gate_ms": 0,
+                "user_ms": 0,
+                "queue_ms": 0,
+                "stopped_ms": 0,
+                "other_ms": 0,
+                "not_recorded_ms": 5_400_000 - 30_200,
+            })
+        );
+        // `t1` started at 11:00 and has not ended: its Elapsed time goes up
+        // to now. Its main agent and its subagent worked 92 s together.
+        let started: DateTime<Utc> = "2026-10-01T11:00:00Z".parse().unwrap();
+        let build = &detail["steps"][1];
+        for unit in [&build["items"][0], build] {
+            let elapsed = unit["stats"]["elapsed_ms"].as_i64().unwrap();
+            assert!(elapsed >= (before - started).num_milliseconds());
+            assert!(elapsed <= (after - started).num_milliseconds());
+            assert_eq!(unit["stats"]["active_ms"], 92_000);
+            assert_eq!(
+                unit["stats"]["waiting"]["not_recorded_ms"]
+                    .as_i64()
+                    .unwrap(),
+                elapsed - 92_000
+            );
+        }
+        assert_eq!(build["items"][1]["stats"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_units_waiting_time_is_told_apart_by_the_causes_its_status_history_records() {
+        let (_temp, router, id) = calls_workflow_with_history();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // `plan`: running 09:00 to 09:30, failed, running again 10:00 to
+        // 10:10, waiting for its gate 10:10 to 10:30. The failed stretch has
+        // no interval: `other`. Nothing is `not_recorded`.
+        insta::assert_yaml_snapshot!(time_figures(&detail["steps"][0]));
+        let build = &detail["steps"][1];
+        let item = &build["items"][0]["stats"];
+        assert_eq!(item["waiting"]["gate_ms"], 0);
+        assert_eq!(item["waiting"]["not_recorded_ms"], 0);
+        assert_eq!(
+            item["waiting"]["other_ms"].as_i64().unwrap() + 92_000,
+            item["elapsed_ms"].as_i64().unwrap()
+        );
+        assert_eq!(build["stats"]["waiting"], item["waiting"]);
     }
 }

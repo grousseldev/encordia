@@ -870,6 +870,62 @@ describe('WorkflowStepPanel, Usage tab', () => {
       expect(fieldValue(markup, 'Cache hit rate')).toBe('—')
     })
 
+    it('shows the Elapsed time, the Active time and the Waiting time by cause', () => {
+      const markup = renderUsage(
+        row(
+          unitStats({
+            elapsed_ms: 5_400_000,
+            active_ms: 30_200,
+            waiting: {
+              gate_ms: 1_200_000,
+              user_ms: 600_000,
+              queue_ms: 0,
+              stopped_ms: 60_000,
+              other_ms: 3_509_800,
+              not_recorded_ms: 0,
+            },
+          }),
+        ),
+        { s1: twoAgentDetail() },
+      )
+
+      expect(fieldValue(markup, 'Elapsed time')).toBe('1h30m')
+      expect(fieldValue(markup, 'Active time')).toBe('30s')
+      expect(fieldValue(markup, 'Waiting time')).toBe('1h29m')
+      expect(fieldValue(markup, 'Gate')).toBe('20m00s')
+      expect(fieldValue(markup, 'User')).toBe('10m00s')
+      expect(fieldValue(markup, 'Stopped')).toBe('1m00s')
+      expect(fieldValue(markup, 'Other')).toBe('58m29s')
+      // a cause with no time has no row
+      expect(markup).not.toContain('>Queue<')
+      expect(markup).not.toContain('Not recorded')
+    })
+
+    it('shows the whole Waiting time of a workflow from before 7b as not recorded', () => {
+      const markup = renderUsage(
+        row(
+          unitStats({
+            elapsed_ms: 600_000,
+            active_ms: 120_000,
+            waiting: {
+              gate_ms: 0,
+              user_ms: 0,
+              queue_ms: 0,
+              stopped_ms: 0,
+              other_ms: 0,
+              not_recorded_ms: 480_000,
+            },
+          }),
+        ),
+        { s1: twoAgentDetail() },
+      )
+
+      expect(fieldValue(markup, 'Waiting time')).toBe('8m00s')
+      expect(fieldValue(markup, 'Not recorded')).toBe('8m00s')
+      expect(markup).not.toContain('>Gate<')
+      expect(markup).not.toContain('>Other<')
+    })
+
     it('marks a cost with unknown calls +? and explains it in a tooltip', () => {
       const markup = renderUsage(
         row(
@@ -988,13 +1044,13 @@ describe('WorkflowStepPanel, Usage tab', () => {
     const row = workflowStepRow({
       status: 'done',
       session: { source: 'omp', session_id: 's1' },
-      stats: {
+      stats: unitStats({
         cost: { kind: 'recorded', usd: 1, unknown_calls: 0 },
         by_model: [],
         cost_by_kind: agentStats.cost_by_kind,
         cache_hit_rate: null,
         peak_context: 210_000,
-      },
+      }),
     })
 
     it("shows the unit's Peak context size and the main agent's compactions", () => {
