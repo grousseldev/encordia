@@ -830,12 +830,15 @@ total cost, `~$` as soon as part of it is estimated) that refreshes live as
 `serve` indexes new activity; type an absolute directory path in "Add
 project" to declare a project before it has any session (a path inside a
 repository declares that repository), and tick "Show hidden" (`?hidden=1`)
-to list hidden projects. `/projects/:projectId` is a project's page, its
-sessions (marked "worktree x" when they ran in a git worktree) with a
-"Hide project" / "Unhide project" button, a "New session" button and its
-Terminals (see below), its "Repository" section, its "Templates" section and its "Workflows" section (see below);
+to list hidden projects. `/projects/:projectId` is a project's page, with a
+"Hide project" / "Unhide project" button, the session count, last activity
+and cost, and four tabs (`?tab=workflows`, `?tab=sessions`, `?tab=stats`;
+Overview is the default): **Overview** (a "New session" button and its
+Terminals (see below), its "Repository" section and its "Templates" section),
+**Workflows** (see below), **Sessions** (its sessions, marked "worktree x"
+when they ran in a git worktree) and **Stats**;
 `/projects/none` groups the sessions with no working directory, and has
-neither Repository, Terminals, Templates nor Workflows. `/sessions` is the flat list of every
+neither tabs, Repository, Terminals, Templates nor Workflows. `/sessions` is the flat list of every
 session. A session page shows the Agent graph and a detail panel with the
 selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
@@ -879,7 +882,10 @@ window gets the focus back, and when you click "Refresh".
 templates found in the project's root (the main repository, even when
 the project's sessions ran in worktrees): one row per template with its
 name, description and step count, or "invalid · N errors" for a template
-that does not validate; when there is none, it says templates go in
+that does not validate; a template with workflows still `running`, `waiting`
+or `stopped` also has an "In progress (N)" button before "Run", which opens a
+small panel listing them (a coloured status dot and the name linking to the
+workflow; Escape or a click outside closes it); when there is none, it says templates go in
 `.vibetrace/workflows/<name>.yaml`. A row opens
 `/projects/:projectId/templates/:name`, the template's page: its steps as a
 graph laid out left to right (a step's dependants on its right, unlike the
@@ -992,9 +998,9 @@ Workflow launched before this feature says no diff was recorded. A repeated
 step shown without an item says "Select an item". (`?tab=session`,
 `?tab=usage` and `?tab=diff` keep the tab open while you
 click from node to node; the diff loads only while its tab is open.)
-The project page's "Workflows" section lists the project's
+The project page's "Workflows" tab lists the project's
 Workflows, newest first (name, template, status, launch date); when there is
-none it invites you to run a template. A session that ran a step shows
+none it invites you to run a template from the Overview tab. A session that ran a step shows
 "Workflow <name> · step <id>" (and " · item <item>" for an item), a link to
 its Workflow, in the session lists and on its page, earlier sessions
 included. Every view updates live, from the `workflow-change` event.

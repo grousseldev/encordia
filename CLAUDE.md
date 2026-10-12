@@ -157,8 +157,22 @@ milestones and their status: `docs/roadmap.md`.
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
-  has the tabs "Overview" (the default) and "Stats" (`?tab=stats`; "No project"
-  has no tabs); the Stats tab (`ProjectStatsTab`, Recharts) stacks the cost per
+  has the tabs "Overview" (the default), "Workflows", "Sessions" and "Stats"
+  (`?tab=workflows|sessions|stats`, an unknown value is Overview; spec #236,
+  web only; "No project" has no tabs and shows its sessions table directly,
+  whatever `?tab=` says; the header strip of the session count, last activity
+  and cost stays above the tabs). Overview shows Repository, Terminals (with
+  "New session") and Templates (with the Run box), Workflows the project's
+  Workflows (`ProjectWorkflows`), Sessions its sessions table. Each template
+  row of Overview has an "In progress (N)" button before "Run": N counts the
+  project's Workflows recorded under exactly that template name that are
+  `running`, `waiting` or `stopped` (`inProgressWorkflows`; `failed` and
+  `done` left out); hidden at 0 (the row keeps its column), shown on an
+  invalid template too; it opens a panel (`TemplateInProgress`, local state,
+  Escape or a click outside closes it) with one row per Workflow, newest
+  first: a status dot (blue running, amber waiting, grey stopped, with a
+  `title` and an `aria-label`) and its name linking to its page. The Stats
+  tab (`ProjectStatsTab`, Recharts) stacks the cost per
   day, week or month in the browser's local time as "In a workflow / Outside a
   workflow", by model or by token kind, grouped by the pure
   `web/src/lib/costPeriods.ts` (`groupCostPoints`), then draws the Active and
