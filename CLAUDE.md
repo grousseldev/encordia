@@ -157,8 +157,8 @@ milestones and their status: `docs/roadmap.md`.
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
-  has the tabs "Overview" (the default), "Workflows", "Sessions" and "Stats"
-  (`?tab=workflows|sessions|stats`, an unknown value is Overview; spec #236,
+  has the tabs "Overview" (the default), "Workflows", "Stats" and "Sessions"
+  (`?tab=workflows|stats|sessions`, an unknown value is Overview; spec #236,
   web only; "No project" has no tabs and shows its sessions table directly,
   whatever `?tab=` says; the header strip of the session count, last activity
   and cost stays above the tabs). Overview shows Repository, Terminals (with

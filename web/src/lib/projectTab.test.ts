@@ -20,12 +20,12 @@ describe('projectTab', () => {
     expect(projectTab('stats', false)).toBe('overview')
   })
 
-  it('draws the tab bar as Overview, Workflows, Sessions, Stats', () => {
+  it('draws the tab bar as Overview, Workflows, Stats, Sessions', () => {
     expect(PROJECT_TABS).toEqual([
       ['overview', 'Overview'],
       ['workflows', 'Workflows'],
-      ['sessions', 'Sessions'],
       ['stats', 'Stats'],
+      ['sessions', 'Sessions'],
     ])
   })
 })
