@@ -139,7 +139,10 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
   )
 }
 
-/** A Workflow of a chart: its bar next to the label of the x-axis. */
+/** A Workflow of a chart: its bar next to the label of the x-axis. The
+ * series' values stay under `values`: a series key (a step id) may be any
+ * name, `id`, `status` or `total` included, and must not shadow the bar's
+ * own fields. */
 type Datum = WorkflowBar & {
   values: Record<string, number | null>
   total: number | null
@@ -172,7 +175,7 @@ function WorkflowChart({
   marks: Set<number>
   onOpen: (workflowId: number) => void
 }) {
-  const data: Datum[] = bars.map((bar) => ({ ...bar, ...bar.values, label: `#${bar.id}` }))
+  const data: Datum[] = bars.map((bar) => ({ ...bar, label: `#${bar.id}` }))
   return (
     <>
       <div className="mt-6 flex flex-wrap items-baseline justify-between gap-4 first:mt-0">
@@ -202,7 +205,7 @@ function WorkflowChart({
             {series.map((entry, index) => (
               <Bar
                 key={entry.key}
-                dataKey={entry.key}
+                dataKey={(datum: Datum) => datum.values[entry.key]}
                 name={entry.label}
                 stackId={stackId}
                 fill={PALETTE[index % PALETTE.length]}
