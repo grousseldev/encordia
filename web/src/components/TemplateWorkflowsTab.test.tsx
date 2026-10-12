@@ -34,7 +34,7 @@ describe('TemplateWorkflowsTab', () => {
     const unknown = { kind: 'estimated' as const, usd: 1, unknown_calls: 2 }
 
     expect(render([templateWorkflowRow({ cost: unknown })])).toContain(
-      '2 LLM calls of a model the price table does not know are missing',
+      '2 LLM calls of a model the price history does not know are missing',
     )
   })
 

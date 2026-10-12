@@ -21,7 +21,14 @@ import {
   type Stacking,
   type CostPeriod,
 } from '../lib/costPeriods'
-import { formatCostPart, formatDurationMs, formatUsd, plural, templatePath } from '../lib/format'
+import {
+  formatCostPart,
+  formatDurationMs,
+  formatUsd,
+  plural,
+  templatePath,
+  unknownCallsText,
+} from '../lib/format'
 import { Choice } from './Choice'
 import { CostText } from './CostText'
 
@@ -95,7 +102,7 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
       )}
       {unknownCalls > 0 && (
         <p className="mt-2 text-sm text-neutral-500">
-          {`${plural(unknownCalls, 'LLM call')} of a model the price table does not know ${unknownCalls === 1 ? 'is' : 'are'} missing from these figures.`}
+          {`${unknownCallsText(unknownCalls, 'these figures')}.`}
         </p>
       )}
       <h2 className="mt-8 text-lg font-semibold">Time of the workflows</h2>
