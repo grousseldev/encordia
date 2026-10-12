@@ -40,9 +40,13 @@ in a terminal shown in the browser, with its live usage.
   model or by token kind), the active and waiting time of its workflows, and
   the templates that have workflows with the cost of the last one. A
   template's Workflows tab follows its workflows in launch order: cost per
-  workflow (by step, model or token kind), flagging the workflows where the
-  frozen template changed. A workflow's page header carries its cost, rework
-  cost and time, and a step's Usage tab draws the context curve with its peak
+  workflow (by step, model or token kind), time per workflow (active and
+  waiting time, the waiting broken down by cause on request) and, per step,
+  one row on its own scale for the chosen figure (cost, active, waiting,
+  rework, peak context or cache hit) with the step's failures, retries,
+  takeovers and gate refusals, flagging the workflows where the frozen
+  template changed. A workflow's page header carries its cost, rework cost
+  and time, and a step's Usage tab draws the context curve with its peak
   size and compactions.
 - **Repository status**: a project's page shows where the repository stands in
   its root and each worktree (branch, ahead and behind, uncommitted files),
