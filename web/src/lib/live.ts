@@ -14,6 +14,7 @@ import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
+  TEMPLATE_WORKFLOWS_KEY_ROOT,
   projectKeys,
   sessionKeys,
   terminalKeys,
@@ -125,6 +126,16 @@ export function queryKeysForEvent(
       }
     }
   }
+  // The Workflows tab of a template page (milestone 7c): a Workflow's work is
+  // a `workflow-change` of its project, a new LLM call a `session-change`
+  // that names no project; no project page is open on a template page, so the
+  // keys are prefixes and only the queries on screen are read again. A
+  // Terminal change moves no figure.
+  if (event.type === 'workflow-change') {
+    keys.push([TEMPLATE_WORKFLOWS_KEY_ROOT, event.change.project_id])
+  } else if (event.type !== 'terminal-change') {
+    keys.push([TEMPLATE_WORKFLOWS_KEY_ROOT])
+  }
   return keys
 }
 
@@ -161,7 +172,11 @@ export function invalidateForEvent(
     openTerminalId,
     openWorkflowId,
   )) {
-    if (queryKey[0] === REPOSITORY_KEY_ROOT || queryKey[0] === PROJECT_STATS_KEY_ROOT) {
+    if (
+      queryKey[0] === REPOSITORY_KEY_ROOT ||
+      queryKey[0] === PROJECT_STATS_KEY_ROOT ||
+      queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
+    ) {
       invalidateWithoutCancelling(queryClient, queryKey)
     } else {
       queryClient.invalidateQueries({ queryKey, exact: LIST_KEYS[hashKey(queryKey)] === true })
@@ -180,18 +195,29 @@ const rereadScheduled = new WeakSet<object>()
  * flight and one after it.
  */
 function invalidateWithoutCancelling(queryClient: QueryClient, queryKey: QueryKey): void {
-  const query = queryClient.getQueryCache().find({ queryKey, exact: true })
-  if (query?.state.fetchStatus !== 'fetching') {
-    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false })
-    return
+  // A key may be a prefix (a template's Workflows queries of a project): each
+  // query it matches is read on its own.
+  for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+    if (query.state.fetchStatus !== 'fetching') {
+      void queryClient.invalidateQueries(
+        { queryKey: query.queryKey, exact: true },
+        { cancelRefetch: false },
+      )
+      continue
+    }
+    if (rereadScheduled.has(query)) continue
+    rereadScheduled.add(query)
+    // With `cancelRefetch: false` this is the read in flight's own promise.
+    void queryClient
+      .refetchQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false })
+      .then(() => {
+        rereadScheduled.delete(query)
+        void queryClient.invalidateQueries(
+          { queryKey: query.queryKey, exact: true },
+          { cancelRefetch: false },
+        )
+      })
   }
-  if (rereadScheduled.has(query)) return
-  rereadScheduled.add(query)
-  // With `cancelRefetch: false` this is the read in flight's own promise.
-  void queryClient.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false }).then(() => {
-    rereadScheduled.delete(query)
-    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false })
-  })
 }
 
 /** The list keys `invalidateForEvent` matches exactly, never as a prefix,

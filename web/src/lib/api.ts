@@ -14,6 +14,7 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { StepDiff } from '../bindings/StepDiff'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
+import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
@@ -38,6 +39,18 @@ export const REPOSITORY_KEY_ROOT = 'project-repository'
  * recognises a project's Stats query by, to refresh it without cancelling
  * a read in flight, as the Repository status's. */
 export const PROJECT_STATS_KEY_ROOT = 'project-stats'
+
+/** The first element of every `templateWorkflowsKey`: what `live.ts`
+ * recognises a template's Workflows query by, to refresh it without
+ * cancelling a read in flight. Its own root, so no `templateKeys` or
+ * `projectKeys` prefix reaches it. */
+export const TEMPLATE_WORKFLOWS_KEY_ROOT = 'template-workflows'
+
+/** A template's Workflows tab (milestone 7c). `projectId` is the numeric
+ * project id (`none` has no templates). */
+export function templateWorkflowsKey(projectId: number, name: string) {
+  return [TEMPLATE_WORKFLOWS_KEY_ROOT, projectId, name] as const
+}
 
 export const projectKeys = {
   /** Both the list and every project page: what a declare or a hide
@@ -247,6 +260,33 @@ export function projectStatsQuery(projectId: number, enabled = true) {
   return {
     queryKey: projectKeys.stats(projectId),
     queryFn: () => fetchProjectStats(projectId),
+    enabled,
+  }
+}
+
+/** `GET /api/projects/{project_id}/templates/{name}/workflows`: the
+ * template's Workflows in launch order, each with its figures. A `404` is
+ * an unknown template, which the page already told apart. */
+export async function fetchTemplateWorkflows(
+  projectId: number,
+  name: string,
+): Promise<TemplateWorkflowRow[]> {
+  const url = `/api/projects/${projectId}/templates/${encodeURIComponent(name)}/workflows`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TemplateWorkflowRow[]
+}
+
+/** The Workflows query of a template page: read only while the Workflows
+ * tab is on screen (`enabled`), kept live by `live.ts`'s invalidations
+ * (`workflow-change` of the project, `session-change`, `resync`), which
+ * never cancel nor double a read in flight. */
+export function templateWorkflowsQuery(projectId: number, name: string, enabled = true) {
+  return {
+    queryKey: templateWorkflowsKey(projectId, name),
+    queryFn: () => fetchTemplateWorkflows(projectId, name),
     enabled,
   }
 }

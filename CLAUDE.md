@@ -173,7 +173,43 @@ milestones and their status: `docs/roadmap.md`.
   `description`, `steps` and `errors` come from the newest Workflow's frozen
   template, read with `workflow::check_frozen`; the page then shows a "no
   longer in the repository" notice, that template and no Run button, and a
-  launch of it is still refused (`404`: no file). `serve` also
+  launch of it is still refused (`404`: no file). The template's series
+  (milestone 7c, spec #214, ticket #228, ADR 0020) is
+  `GET /api/projects/{id}/templates/{name}/workflows`:
+  `TemplateWorkflowRow[]` in launch order, `{id, name, status, started_at,
+  ended_at, template_changed, cost, cost_by_kind, by_model, rework_cost,
+  elapsed_ms, active_ms, waiting, steps: [{id, status, stats, items}]}`; the
+  Workflows are those of the project recorded under `workflows.template_name
+  = name`, whatever the `cwd` (a renamed template starts a new series),
+  `200 []` for a template file with no Workflow, `404` for an unknown
+  project, `none` and a name with neither a file nor a Workflow; read from
+  the Archive and the template files at each request, no new table, no SSE
+  event, the same token, `Origin` and `Host` guard. A Workflow's own
+  `cost` (a `Cost`), `cost_by_kind`, `by_model` and `rework_cost` are its
+  steps' added up (`rework_cost` is `null`, "not recorded", when a step
+  that started has a gate and the Workflow has no Status history), its
+  `elapsed_ms`, `active_ms` and `waiting` are those of its own window over
+  all its sessions and all its Status history (`stats::waiting_time`);
+  `steps` holds one entry per step of *that Workflow's* frozen template, in
+  its order (a step the template does not have is absent, so the browser
+  matches steps by `id` and draws a gap), `stats` being the step's
+  `UnitStats` (`null` until it starts) and `items` each item of a repeated
+  step in run order, `{id, stats}` (`null` for a step that does not repeat
+  and until its items are frozen). `template_changed` is
+  `stats::template_changes`: the Workflow's frozen template text differs,
+  exactly, from the previous Workflow's of the series (never for the first).
+  The template page has the tabs "Steps" (the default) and "Workflows"
+  (`?tab=workflows`, `TemplateWorkflowsTab`, Recharts): "Cost per workflow",
+  bars stacked by step, model or token kind on one common scale (the pure
+  `web/src/lib/templateSeries.ts`: the range "Last 20 / 50 / All", 20 by
+  default, the series of each step by metric with a gap, never a zero, where
+  a Workflow has no such step, the template-change marks and the point style
+  by status: done plain, failed red, stopped orange, in progress hollow); a
+  click on a bar or a point opens the Workflow. Its query
+  (`templateWorkflowsQuery`, read only while the tab is on screen) is
+  refetched on every `session-change`, on a `workflow-change` of its
+  project and on `resync`/reconnect, a read in flight being neither
+  cancelled nor doubled, as `projectKeys.repository`. `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
   `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, cwd}`:
   `201 {id}`; `400` for a bad name or a `cwd` that is neither the project's

@@ -127,6 +127,10 @@ pub fn router(state: AppState) -> Router {
             get(template_detail),
         )
         .route(
+            "/api/projects/{project_id}/templates/{name}/workflows",
+            get(template_workflows),
+        )
+        .route(
             "/api/projects/{project_id}/workflows",
             get(list_workflows).post(launch_workflow),
         )
@@ -2166,16 +2170,9 @@ fn unit_stats(
     }
 }
 
-/// The [`UnitStats`] of a step: `null` until it first starts. A repeated
-/// step has no session of its own, so its figures are the sums over its
-/// items'; its time is that of its own window, over all its items'
-/// sessions and Status history.
-fn step_stats(
-    row: &archive::StoredWorkflowStep,
-    step: &Step,
-    figures: &WorkflowFigures,
-) -> Option<UnitStats> {
-    let started_at = row.started_at?;
+/// The Step cost and breakdowns of a step: its own sessions' calls and, for
+/// a repeated step, its items'.
+fn step_calls(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> CallsStats {
     let mut calls = unit_calls_stats(&row.source, row_session_ids(row), &figures.sessions);
     for item in &row.items {
         calls.merge(&unit_calls_stats(
@@ -2184,19 +2181,13 @@ fn step_stats(
             &figures.sessions,
         ));
     }
-    let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
-    let states = unit_states(figures, &row.step_id, None, true);
-    let time = unit_time(
-        figures,
-        &row.source,
-        sessions,
-        &states,
-        started_at,
-        row.ended_at,
-    );
-    // The step's own sessions, or, for a repeated step, its items'. Its
-    // status is derived from theirs: it counts for a failure only when
-    // there is no item that failed.
+    calls
+}
+
+/// The [`Rework`] of a step: its own sessions', or, for a repeated step,
+/// its items' added up. A repeated step's status is derived from its
+/// items', so it counts for a failure only through them.
+fn step_rework(row: &archive::StoredWorkflowStep, figures: &WorkflowFigures) -> Rework {
     let mut rework = Rework::none();
     if row.items.is_empty() {
         let own_states = unit_states(figures, &row.step_id, None, false);
@@ -2213,6 +2204,31 @@ fn step_stats(
     for item in &row.items {
         rework.add(&item_rework(figures, &row.source, &row.step_id, item));
     }
+    rework
+}
+
+/// The [`UnitStats`] of a step: `null` until it first starts. A repeated
+/// step has no session of its own, so its figures are the sums over its
+/// items'; its time is that of its own window, over all its items'
+/// sessions and Status history.
+fn step_stats(
+    row: &archive::StoredWorkflowStep,
+    step: &Step,
+    figures: &WorkflowFigures,
+) -> Option<UnitStats> {
+    let started_at = row.started_at?;
+    let calls = step_calls(row, figures);
+    let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
+    let states = unit_states(figures, &row.step_id, None, true);
+    let time = unit_time(
+        figures,
+        &row.source,
+        sessions,
+        &states,
+        started_at,
+        row.ended_at,
+    );
+    let rework = step_rework(row, figures);
     Some(unit_stats(figures, step.gate, &calls, time, &rework))
 }
 
@@ -2385,6 +2401,181 @@ fn workflow_detail_json(
             })
             .collect(),
     })
+}
+
+/// One item of a [`TemplateStepStats`]: its figures, `null` until it first
+/// starts.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TemplateItemStats {
+    id: String,
+    stats: Option<UnitStats>,
+}
+
+/// One step of a [`TemplateWorkflowRow`], matched across the series by its
+/// `id`: the figures of the step as the Workflow page gives them
+/// ([`UnitStats`], `null` until the step first starts) and, for a repeated
+/// step, each of its items in run order (`null` for a step that does not
+/// repeat and until its items are frozen).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TemplateStepStats {
+    id: String,
+    status: StepStatus,
+    stats: Option<UnitStats>,
+    items: Option<Vec<TemplateItemStats>>,
+}
+
+/// One Workflow of `GET /api/projects/{project_id}/templates/{name}/workflows`
+/// (spec #214, 7c): its status and dates, whether the template it froze
+/// differs from the previous Workflow's, its own figures (its steps' added
+/// up; its time is the Workflow's own window over all its sessions and
+/// Status history) and one [`TemplateStepStats`] per step of that frozen
+/// template. A step the frozen template does not have is absent from
+/// `steps`, not a zero.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TemplateWorkflowRow {
+    id: i64,
+    name: String,
+    status: WorkflowStatus,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    template_changed: bool,
+    cost: CostJson,
+    cost_by_kind: KindCosts,
+    by_model: Vec<ModelStatsJson>,
+    /// `null` ("not recorded") when a step that started has a gate and the
+    /// Workflow has no Status history, as [`UnitStats::rework_cost`].
+    rework_cost: Option<CostJson>,
+    elapsed_ms: i64,
+    active_ms: i64,
+    waiting: WaitingTime,
+    steps: Vec<TemplateStepStats>,
+}
+
+/// The [`TemplateStepStats`] of a step.
+fn template_step_stats(
+    step: &Step,
+    row: &archive::StoredWorkflowStep,
+    figures: &WorkflowFigures,
+) -> TemplateStepStats {
+    let items = (!row.items.is_empty()).then(|| {
+        execution::item_order(&row_items(row))
+            .iter()
+            .filter_map(|id| row.items.iter().find(|item| &item.item_id == id))
+            .map(|item| TemplateItemStats {
+                id: item.item_id.clone(),
+                stats: item_stats(&row.source, step, item, figures),
+            })
+            .collect()
+    });
+    TemplateStepStats {
+        id: step.id.clone(),
+        status: row.status,
+        stats: step_stats(row, step, figures),
+        items,
+    }
+}
+
+/// The [`TemplateWorkflowRow`] of `stored`; `template_changed` is whether
+/// its frozen template differs from the previous Workflow's of the series.
+fn template_workflow_row(
+    stored: &archive::StoredWorkflow,
+    template_changed: bool,
+    figures: &WorkflowFigures,
+) -> anyhow::Result<TemplateWorkflowRow> {
+    let view = workflows::view(stored)?;
+    let mut calls = CallsStats::default();
+    let mut rework = Rework::none();
+    let mut active: Vec<stats::Interval> = Vec::new();
+    let mut gated = false;
+    let mut steps = Vec::new();
+    for (step, row) in &view.steps {
+        calls.merge(&step_calls(row, figures));
+        rework.add(&step_rework(row, figures));
+        gated |= step.gate && row.started_at.is_some();
+        let sessions = row_session_ids(row).chain(row.items.iter().flat_map(item_session_ids));
+        active.extend(
+            sessions
+                .filter_map(|id| figures.activity.get(&(row.source.clone(), id)))
+                .flatten()
+                .copied(),
+        );
+        steps.push(template_step_stats(step, row, figures));
+    }
+    let window = stats::unit_window(stored.started_at, stored.ended_at, figures.now);
+    let states: Vec<stats::StateInterval> =
+        figures.states.iter().map(|state| state.interval).collect();
+    let recorded = !figures.states.is_empty();
+    Ok(TemplateWorkflowRow {
+        id: stored.id,
+        name: stored.name.clone(),
+        status: view.status,
+        started_at: stored.started_at,
+        ended_at: stored.ended_at,
+        template_changed,
+        cost: CostJson::from(calls.cost),
+        cost_by_kind: calls.cost_by_kind,
+        by_model: model_stats_json(&calls),
+        rework_cost: (recorded || !gated).then(|| CostJson::from(rework.cost)),
+        elapsed_ms: stats::elapsed_time(window).num_milliseconds(),
+        active_ms: stats::union_length(&active, Some(window)).num_milliseconds(),
+        waiting: stats::waiting_time(window, &active, &states).into(),
+        steps,
+    })
+}
+
+/// `GET /api/projects/{project_id}/templates/{name}/workflows` (spec #214,
+/// 7c): the Workflows of the template `name` in launch order, grouped by
+/// the template name the Archive recorded within the project whatever
+/// their directory (a renamed template is another series), each a
+/// [`TemplateWorkflowRow`]. `200 []` for a template file with no Workflow;
+/// `404` for an unknown project, `none` and a name with neither a file nor
+/// a Workflow. Reads the Archive and the project's template files, writes
+/// nothing.
+async fn template_workflows(
+    State(state): State<AppState>,
+    Path((project_id, name)): Path<(String, String)>,
+) -> Response {
+    let reports = match read_project_templates(&state, &project_id).await {
+        Ok(reports) => reports,
+        Err(response) => return *response,
+    };
+    // `read_project_templates` answered, so the id is a project's.
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return (StatusCode::NOT_FOUND, "unknown project").into_response();
+    };
+    let in_repository = reports.iter().any(|report| report.name == name);
+    let db_path = Arc::clone(&state.db_path);
+    let prices = Arc::clone(&state.prices);
+    let rows = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let series = archive::list_template_workflows(&conn, id, &name)?;
+        let texts: Vec<&str> = series
+            .iter()
+            .map(|stored| stored.template_text.as_str())
+            .collect();
+        let changes = stats::template_changes(&texts);
+        let now = Utc::now();
+        let rows = series
+            .iter()
+            .zip(changes)
+            .map(|(stored, changed)| {
+                let figures = workflow_figures(&conn, stored, &prices, now)?;
+                template_workflow_row(stored, changed, &figures)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .await;
+    match rows {
+        Ok(rows) if rows.is_empty() && !in_repository => {
+            (StatusCode::NOT_FOUND, "unknown template").into_response()
+        }
+        Ok(rows) => Json(rows).into_response(),
+        Err(response) => *response,
+    }
 }
 
 /// A `{workflow_id}` URL segment: ASCII digits only (no sign); anything
@@ -6945,7 +7136,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 30] = [
+    const API_ROUTES: [(&str, &str); 31] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
@@ -6963,6 +7154,7 @@ mod tests {
         ("PATCH", "/api/projects/1"),
         ("GET", "/api/projects/1/templates"),
         ("GET", "/api/projects/1/templates/some-template"),
+        ("GET", "/api/projects/1/templates/some-template/workflows"),
         ("POST", "/api/projects/1/workflows"),
         ("GET", "/api/projects/1/workflows"),
         ("GET", "/api/workflows/1"),
@@ -7821,5 +8013,172 @@ mod tests {
         // known 0.
         assert_eq!(item["stats"]["rework_cost"]["usd"], 0.0);
         assert_eq!(item["stats"]["gate_refusals"], Value::Null);
+    }
+
+    // --- The template's Workflows (spec #214, ticket #228)
+
+    /// The frozen text of a template whose only step is `plan`.
+    const PLAN_ONLY: &str = "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Plan again.\n";
+
+    /// Three Workflows of the template `flow` (launched 10-01, 10-02 and
+    /// 10-03; the first is [`calls_workflow`], still in progress): the
+    /// second froze another template with only `plan` and is done on the
+    /// retried session, in another directory; the third froze the same text
+    /// as the second and failed. A Workflow of the template `other` and
+    /// one of another project stand beside them. Returns the project's id.
+    fn template_series() -> (tempfile::TempDir, Router, i64) {
+        let (temp, router, _) = calls_workflow();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let project_id: i64 = conn
+            .query_row("SELECT id FROM projects LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let launch = |conn: &mut Connection, template: &str, text: &str, cwd: &str, day: &str| {
+            archive::create_workflow(
+                conn,
+                &archive::NewWorkflow {
+                    project_id,
+                    template_name: template.to_string(),
+                    template_text: text.to_string(),
+                    name: "Series".to_string(),
+                    cwd: cwd.to_string(),
+                    steps: vec![archive::NewWorkflowStep {
+                        step_id: "plan".to_string(),
+                        source: "omp".to_string(),
+                        input: None,
+                    }],
+                },
+                at(&format!("2026-10-{day}T08:00:00Z")),
+            )
+            .unwrap()
+        };
+        let update = |id: i64, status: StepStatus, session: Option<&str>, failure: Option<&str>| {
+            archive::StepUpdate {
+                workflow_id: id,
+                step_id: "plan".to_string(),
+                status,
+                session_id: session.map(str::to_string),
+                deliverable: None,
+                failure: failure.map(str::to_string),
+                workflow_ends: status != StepStatus::Running,
+                taken_over: false,
+                retried: false,
+                item: None,
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state: None,
+            }
+        };
+        let second = launch(&mut conn, "flow", PLAN_ONLY, "/tmp/elsewhere", "02");
+        let start = update(second, StepStatus::Running, Some(CALLS_RETRY), None);
+        archive::update_workflow_step(&mut conn, &start, at("2026-10-02T09:00:00Z")).unwrap();
+        let done = update(second, StepStatus::Done, None, None);
+        archive::update_workflow_step(&mut conn, &done, at("2026-10-02T09:30:00Z")).unwrap();
+        let third = launch(&mut conn, "flow", PLAN_ONLY, "/tmp", "03");
+        let start = update(third, StepStatus::Running, None, None);
+        archive::update_workflow_step(&mut conn, &start, at("2026-10-03T09:00:00Z")).unwrap();
+        let failed = update(third, StepStatus::Failed, None, Some("boom"));
+        archive::update_workflow_step(&mut conn, &failed, at("2026-10-03T09:10:00Z")).unwrap();
+        launch(&mut conn, "other", PLAN_ONLY, "/tmp", "04");
+        (temp, router, project_id)
+    }
+
+    /// Drops the figures that go up to now in a live Workflow's units.
+    fn without_live_time(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(without_live_time),
+            Value::Object(map) => {
+                for key in ["elapsed_ms", "waiting"] {
+                    map.remove(key);
+                }
+                map.values_mut().for_each(without_live_time);
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn a_templates_workflows_are_its_series_in_launch_order_with_their_figures() {
+        let (_temp, router, id) = template_series();
+
+        let (status, mut body) = request(
+            &router,
+            &format!("/api/projects/{id}/templates/flow/workflows"),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        // Launch order, whatever the directory; `other` is another series.
+        let rows = body.as_array().unwrap();
+        let statuses: Vec<&str> = rows
+            .iter()
+            .map(|row| row["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(statuses, ["running", "done", "failed"]);
+        // The second froze another template, the third the same as it.
+        let changed: Vec<bool> = rows
+            .iter()
+            .map(|row| row["template_changed"].as_bool().unwrap())
+            .collect();
+        assert_eq!(changed, [false, true, false]);
+        // Steps are matched by id: the second and third have no `build`.
+        let steps: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| {
+                row["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|step| step["id"].as_str().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(steps, [vec!["plan", "build"], vec!["plan"], vec!["plan"]]);
+
+        // A Workflow's figures are its steps' added up.
+        let first = &rows[0];
+        let step_usd = |step: &Value| step["stats"]["cost"]["usd"].as_f64().unwrap();
+        let sum = step_usd(&first["steps"][0]) + step_usd(&first["steps"][1]);
+        assert!((first["cost"]["usd"].as_f64().unwrap() - sum).abs() < 1e-9);
+        // The failed one never started a session: nothing costs, nothing
+        // is known.
+        assert_eq!(rows[2]["cost"]["kind"], "unknown");
+
+        without_live_time(&mut body);
+        round_floats(&mut body);
+        insta::assert_yaml_snapshot!(body);
+    }
+
+    #[tokio::test]
+    async fn a_templates_workflows_answer_404_for_no_such_name_and_an_empty_series_for_a_file() {
+        let (temp, router, id) = template_series();
+
+        for uri in [
+            format!("/api/projects/{id}/templates/nowhere/workflows"),
+            "/api/projects/999999/templates/flow/workflows".to_string(),
+            "/api/projects/none/templates/flow/workflows".to_string(),
+        ] {
+            let (status, _) = request(&router, &uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        // A template file with no Workflow is a known name with no series.
+        let root = temp.path().join("repo");
+        let workflows = root.join(".vibetrace/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(workflows.join("fresh.yaml"), PLAN_ONLY).unwrap();
+        let conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        conn.execute(
+            "UPDATE projects SET root = ?1 WHERE id = ?2",
+            rusqlite::params![root.to_str().unwrap(), id],
+        )
+        .unwrap();
+        let (status, body) = request(
+            &router,
+            &format!("/api/projects/{id}/templates/fresh/workflows"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!([]));
     }
 }

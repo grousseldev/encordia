@@ -8,6 +8,7 @@
 import { useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { CostPoint } from '../bindings/CostPoint'
+import { PALETTE, usd } from '../lib/chartPalette'
 import {
   groupCostPoints,
   PERIODS,
@@ -16,6 +17,7 @@ import {
   type Stacking,
 } from '../lib/costPeriods'
 import { plural } from '../lib/format'
+import { Choice } from './Choice'
 
 export interface ProjectStatsTabProps {
   /** The project's cost points; `null` until the first read. */
@@ -26,23 +28,7 @@ export interface ProjectStatsTabProps {
 
 const CHART_HEIGHT = 280
 
-/** The bars' colors, in series order; the Workflow stacking has its own. */
-const PALETTE = [
-  '#2563eb',
-  '#d97706',
-  '#16a34a',
-  '#9333ea',
-  '#dc2626',
-  '#0891b2',
-  '#ca8a04',
-  '#db2777',
-  '#4b5563',
-]
 const WORKFLOW_COLORS = ['#2563eb', '#a3a3a3']
-
-function usd(value: number): string {
-  return `$${value.toFixed(4)}`
-}
 
 export function ProjectStatsTab({ points, error }: ProjectStatsTabProps) {
   const [period, setPeriod] = useState<Period>('day')
@@ -98,39 +84,5 @@ export function ProjectStatsTab({ points, error }: ProjectStatsTabProps) {
         </p>
       )}
     </section>
-  )
-}
-
-/** A row of exclusive buttons. */
-function Choice<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string
-  options: [T, string][]
-  value: T
-  onChange: (value: T) => void
-}) {
-  return (
-    <div role="group" aria-label={label} className="flex items-center gap-1">
-      <span className="text-neutral-500">{label}</span>
-      {options.map(([option, text]) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={value === option}
-          onClick={() => onChange(option)}
-          className={`rounded border px-2 py-0.5 ${
-            value === option
-              ? 'border-neutral-900 bg-neutral-900 text-white'
-              : 'border-neutral-300 hover:bg-neutral-50'
-          }`}
-        >
-          {text}
-        </button>
-      ))}
-    </div>
   )
 }

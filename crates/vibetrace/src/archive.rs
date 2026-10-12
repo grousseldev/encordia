@@ -3645,7 +3645,7 @@ mod reads {
 
     /// The Workflow `id`; `None` when there is none.
     pub fn read_workflow(conn: &Connection, id: i64) -> Result<Option<StoredWorkflow>> {
-        let mut workflows = read_workflows_where(conn, "id = ?1", id)?;
+        let mut workflows = read_workflows_where(conn, "id = ?1", &[&id])?;
         Ok(workflows.pop())
     }
 
@@ -3694,7 +3694,24 @@ mod reads {
     /// The Workflows of project `project_id`, newest first (ids grow with
     /// every launch); empty when it has none.
     pub fn list_workflows(conn: &Connection, project_id: i64) -> Result<Vec<StoredWorkflow>> {
-        read_workflows_where(conn, "project_id = ?1", project_id)
+        read_workflows_where(conn, "project_id = ?1", &[&project_id])
+    }
+
+    /// The Workflows of project `project_id` recorded under
+    /// `template_name` (whatever their directory), oldest first: the
+    /// template's series in launch order (ids grow with every launch).
+    pub fn list_template_workflows(
+        conn: &Connection,
+        project_id: i64,
+        template_name: &str,
+    ) -> Result<Vec<StoredWorkflow>> {
+        let mut series = read_workflows_where(
+            conn,
+            "project_id = ?1 AND template_name = ?2",
+            &[&project_id, &template_name],
+        )?;
+        series.reverse();
+        Ok(series)
     }
 
     /// The template text the newest Workflow of project `project_id` froze
@@ -3714,25 +3731,25 @@ mod reads {
         .context("reading the newest frozen template")
     }
 
-    /// The Workflows matching `condition` (one `?1` parameter), newest
-    /// first, with their steps. Read in one transaction: the steps, items
-    /// and sessions of a Workflow come from one snapshot, never a mix of
-    /// before and after a write of the engine.
+    /// The Workflows matching `condition` (its `?1`, `?2`… bound to
+    /// `parameters`), newest first, with their steps. Read in one
+    /// transaction: the steps, items and sessions of a Workflow come from
+    /// one snapshot, never a mix of before and after a write of the engine.
     fn read_workflows_where(
         conn: &Connection,
         condition: &str,
-        parameter: i64,
+        parameters: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<StoredWorkflow>> {
         let snapshot = conn
             .unchecked_transaction()
             .context("starting the workflows read")?;
-        read_workflows_in(&snapshot, condition, parameter)
+        read_workflows_in(&snapshot, condition, parameters)
     }
 
     fn read_workflows_in(
         conn: &Connection,
         condition: &str,
-        parameter: i64,
+        parameters: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<StoredWorkflow>> {
         let mut stmt = conn
             .prepare(&format!(
@@ -3742,7 +3759,7 @@ mod reads {
             ))
             .context("preparing the workflows read")?;
         let rows = stmt
-            .query_map(params![parameter], |row| {
+            .query_map(parameters, |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
@@ -4026,10 +4043,10 @@ pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
     StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions,
-    list_workflows, newest_frozen_template, open_read_only, project_root, read_project,
-    read_project_session_calls, read_session, read_session_activity, read_session_agent_calls,
-    read_unit_diff, read_unit_states, read_workflow, session_launch, session_project,
-    session_resume_target, session_workflow,
+    list_template_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
+    read_project, read_project_session_calls, read_session, read_session_activity,
+    read_session_agent_calls, read_unit_diff, read_unit_states, read_workflow, session_launch,
+    session_project, session_resume_target, session_workflow,
 };
 
 #[cfg(test)]
