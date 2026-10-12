@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectTab } from './projectTab'
+import { PROJECT_TABS, projectTab } from './projectTab'
 
 describe('projectTab', () => {
   it('is Overview by default and for an unknown value', () => {
@@ -8,11 +8,24 @@ describe('projectTab', () => {
     expect(projectTab('terminals', true)).toBe('overview')
   })
 
-  it('is Stats for ?tab=stats', () => {
+  it('names Workflows, Sessions and Stats by their ?tab= value', () => {
+    expect(projectTab('workflows', true)).toBe('workflows')
+    expect(projectTab('sessions', true)).toBe('sessions')
     expect(projectTab('stats', true)).toBe('stats')
   })
 
-  it('is Overview for ?tab=stats on a page with no Stats tab', () => {
+  it('is Overview for every other tab on a page with no tabs ("No project")', () => {
+    expect(projectTab('workflows', false)).toBe('overview')
+    expect(projectTab('sessions', false)).toBe('overview')
     expect(projectTab('stats', false)).toBe('overview')
+  })
+
+  it('draws the tab bar as Overview, Workflows, Sessions, Stats', () => {
+    expect(PROJECT_TABS).toEqual([
+      ['overview', 'Overview'],
+      ['workflows', 'Workflows'],
+      ['sessions', 'Sessions'],
+      ['stats', 'Stats'],
+    ])
   })
 })

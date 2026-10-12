@@ -78,7 +78,7 @@ export interface ProjectViewProps {
   /** A Terminal close is on its way. */
   closingTerminal: boolean
   repository: RepositoryState
-  /** The tab on screen: Stats only for a real project. */
+  /** The tab on screen; "No project" has no tabs and shows its sessions. */
   tab: ProjectTab
   onTab: (tab: ProjectTab) => void
   stats: Omit<ProjectStatsTabProps, 'projectId'>
@@ -152,12 +152,22 @@ export function ProjectView({
       {project.id !== null && (
         <Tabs tabs={PROJECT_TABS} value={tab} onChange={onTab} className="mt-4" />
       )}
-      {tab === 'stats' && project.id !== null ? (
+      {project.id === null || tab === 'sessions' ? (
+        sessions.length === 0 ? (
+          <p className="mt-6 text-neutral-500">
+            No session in this project yet. Sessions run in it show up here as serve indexes them.
+          </p>
+        ) : (
+          <SessionTable rows={sessions} showProject={false} />
+        )
+      ) : tab === 'stats' ? (
         <ProjectStatsTab {...stats} projectId={project.id} />
+      ) : tab === 'workflows' ? (
+        project.root !== null && <ProjectWorkflows workflows={workflows} />
       ) : (
         <>
-          {project.id !== null && project.root !== null && <ProjectRepository {...repository} />}
-          {project.id !== null && project.root !== null && (
+          {project.root !== null && <ProjectRepository {...repository} />}
+          {project.root !== null && (
             <section className="mt-6">
               <div className="flex items-center justify-between gap-4">
                 <h2 className="text-lg font-semibold">Terminals</h2>
@@ -190,8 +200,13 @@ export function ProjectView({
             </section>
           )}
 
-          {project.id !== null && project.root !== null && (
-            <ProjectTemplates projectId={project.id} templates={templates} onRun={run.onOpen} />
+          {project.root !== null && (
+            <ProjectTemplates
+              projectId={project.id}
+              templates={templates}
+              workflows={workflows}
+              onRun={run.onOpen}
+            />
           )}
           {runOpen !== null && project.root !== null && (
             <RunWorkflowDialog
@@ -204,16 +219,6 @@ export function ProjectView({
               onSubmit={(choice) => run.onSubmit(runOpen.name, choice)}
               onClose={run.onClose}
             />
-          )}
-
-          {project.id !== null && project.root !== null && <ProjectWorkflows workflows={workflows} />}
-
-          {sessions.length === 0 ? (
-            <p className="mt-6 text-neutral-500">
-              No session in this project yet. Sessions run in it show up here as serve indexes them.
-            </p>
-          ) : (
-            <SessionTable rows={sessions} showProject={false} />
           )}
         </>
       )}

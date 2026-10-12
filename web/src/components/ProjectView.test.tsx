@@ -62,39 +62,86 @@ function render(
 }
 
 describe('ProjectView tabs', () => {
-  it('offers Overview and Stats for a project, Overview on screen by default', () => {
-    const markup = render({
-      project: projectRow({ id: 3, root: '/Users/demo/code/my-app' }),
-      sessions: [],
-    })
+  const project = { project: projectRow({ id: 3, root: '/Users/demo/code/my-app' }), sessions: [sessionRow()] }
+  const workflows = [workflowRow({ id: 9, name: 'Release 1.2' })]
+  const renderTab = (tab: ProjectTab) => render(project, [], [templateRow()], workflows, {}, tab)
+
+  it('offers Overview, Workflows, Sessions and Stats in that order, Overview on screen by default', () => {
+    const markup = render(project)
 
     expect(markup).toMatch(/aria-selected="true"[^>]*>Overview</)
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Workflows</)
+    expect(markup).toMatch(/aria-selected="false"[^>]*>Sessions</)
     expect(markup).toMatch(/aria-selected="false"[^>]*>Stats</)
+    const labels = ['>Overview<', '>Workflows<', '>Sessions<', '>Stats<'].map((label) =>
+      markup.indexOf(label),
+    )
+    expect(labels).toEqual([...labels].sort((a, b) => a - b))
+  })
+
+  it('keeps the header strip above every tab', () => {
+    for (const tab of ['overview', 'workflows', 'sessions', 'stats'] as const) {
+      expect(renderTab(tab)).toContain('Last activity')
+    }
+  })
+
+  it('shows Repository, Terminals and Templates in Overview, and neither Workflows nor sessions', () => {
+    const markup = renderTab('overview')
+
+    expect(markup).toContain('Repository')
     expect(markup).toContain('Terminals')
+    expect(markup).toContain('New session')
+    expect(markup).toContain('href="/projects/3/templates/feature"')
+    expect(markup).not.toContain('href="/workflows/9"')
+    expect(markup).not.toContain('<table')
+  })
+
+  it('shows only the Workflows section in the Workflows tab', () => {
+    const markup = renderTab('workflows')
+
+    expect(markup).toContain('href="/workflows/9"')
+    expect(markup).not.toContain('Repository')
+    expect(markup).not.toContain('Terminals')
+    expect(markup).not.toContain('Templates')
+    expect(markup).not.toContain('<table')
+  })
+
+  it('shows only the sessions table in the Sessions tab', () => {
+    const markup = renderTab('sessions')
+
+    expect(markup).toContain('<table')
+    expect(markup).not.toContain('Repository')
+    expect(markup).not.toContain('Terminals')
+    expect(markup).not.toContain('Templates')
+    expect(markup).not.toContain('href="/workflows/9"')
   })
 
   it('shows the Stats tab instead of the overview when it is selected', () => {
-    const markup = render(
-      { project: projectRow({ id: 3, root: '/Users/demo/code/my-app' }), sessions: [] },
-      [],
-      [],
-      [],
-      {},
-      'stats',
-    )
+    const markup = renderTab('stats')
 
     expect(markup).toContain('Cost over time')
     expect(markup).not.toContain('Terminals')
+    expect(markup).not.toContain('<table')
   })
 
-  it('gives "No project" no tabs at all', () => {
-    const markup = render({
-      project: projectRow({ id: null, root: null }),
-      sessions: [sessionRow()],
-    })
+  it('gives "No project" no tabs at all, and its sessions table whatever the tab says', () => {
+    for (const tab of ['overview', 'workflows', 'sessions', 'stats'] as const) {
+      const markup = render(
+        {
+          project: projectRow({ id: null, root: null }),
+          sessions: [sessionRow()],
+        },
+        [],
+        [],
+        [],
+        {},
+        tab,
+      )
 
-    expect(markup).not.toContain('role="tab"')
-    expect(markup).not.toContain('Stats')
+      expect(markup).not.toContain('role="tab"')
+      expect(markup).not.toContain('Stats')
+      expect(markup).toContain('<table')
+    }
   })
 })
 
@@ -116,15 +163,22 @@ describe('ProjectView', () => {
   })
 
   it("lists the project's sessions without a Project column, marking those run in a worktree", () => {
-    const markup = render({
-      project: projectRow(),
-      sessions: [
-        sessionRow({
-          session_id: 'in-worktree',
-          project: { id: 1, root: '/Users/demo/code/my-app', worktree: 'feat-x' },
-        }),
-      ],
-    })
+    const markup = render(
+      {
+        project: projectRow(),
+        sessions: [
+          sessionRow({
+            session_id: 'in-worktree',
+            project: { id: 1, root: '/Users/demo/code/my-app', worktree: 'feat-x' },
+          }),
+        ],
+      },
+      [],
+      [],
+      [],
+      {},
+      'sessions',
+    )
 
     expect(markup).toContain('worktree feat-x')
     expect(markup).not.toContain('>Project<')
@@ -157,7 +211,14 @@ describe('ProjectView', () => {
   })
 
   it('says so when the project has no session yet', () => {
-    const markup = render({ project: projectRow({ session_count: 0 }), sessions: [] })
+    const markup = render(
+      { project: projectRow({ session_count: 0 }), sessions: [] },
+      [],
+      [],
+      [],
+      {},
+      'sessions',
+    )
 
     expect(markup).toContain('No session in this project yet')
     expect(markup).not.toContain('<table')
@@ -219,9 +280,14 @@ describe('ProjectView, templates (spec #87)', () => {
 
 describe('ProjectView, workflows (spec #97)', () => {
   it("lists the project's Workflows in a Workflows section", () => {
-    const markup = render({ project: projectRow({ id: 4 }), sessions: [] }, [], [], [
-      workflowRow({ id: 9, name: 'Release 1.2' }),
-    ])
+    const markup = render(
+      { project: projectRow({ id: 4 }), sessions: [] },
+      [],
+      [],
+      [workflowRow({ id: 9, name: 'Release 1.2' })],
+      {},
+      'workflows',
+    )
 
     expect(markup).toContain('Workflows')
     expect(markup).toContain('href="/workflows/9"')

@@ -53,10 +53,10 @@ describe('ProjectWorkflows', () => {
     }
   })
 
-  it('says Workflows are launched by running a template when there is none', () => {
+  it('points to the Overview tab to run a template when there is no Workflow yet', () => {
     const markup = render([])
 
-    expect(markup).toContain('Run a template above to launch one')
+    expect(markup).toContain('No workflow yet. Run a template from the Overview tab.')
     expect(markup).not.toContain('<ul')
   })
 
@@ -64,7 +64,7 @@ describe('ProjectWorkflows', () => {
     const markup = render(null)
 
     expect(markup).toContain('Loading workflows')
-    expect(markup).not.toContain('Run a template above')
+    expect(markup).not.toContain('No workflow yet')
   })
 
   it('renders a Workflow name as text, never as HTML', () => {
