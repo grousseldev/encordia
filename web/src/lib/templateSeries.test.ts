@@ -6,8 +6,10 @@ import {
   changeMarks,
   costChart,
   DEFAULT_RANGE,
+  formatStepMetric,
   inRange,
   pointStyle,
+  stepRows,
   stepSeries,
   timeChart,
 } from './templateSeries'
@@ -105,6 +107,113 @@ describe('the series of a step', () => {
     expect(values('cache_hit')).toEqual([0.5, null])
     expect(values('peak_context')).toEqual([null, null])
     expect(values('rework')).toEqual([null, null])
+  })
+})
+
+describe('the rows of the per-step view', () => {
+  const cost = (usd: number) => step('plan', usd)
+
+  it('puts each point on its own row scale, its min at the bottom and its max at the top', () => {
+    const rows = [workflow(1, [cost(2)]), workflow(2, [cost(4)]), workflow(3, [cost(6)])]
+
+    expect(stepRows(rows, 'cost')).toMatchObject([
+      { id: 'plan', min: 2, max: 6, positions: [0, 0.5, 1] },
+    ])
+  })
+
+  it('scales every step on its own, whatever the size of the others', () => {
+    const rows = [
+      workflow(1, [cost(1), step('build', 100)]),
+      workflow(2, [cost(3), step('build', 300)]),
+    ]
+
+    const [plan, build] = stepRows(rows, 'cost')
+    expect(plan).toMatchObject({ min: 1, max: 3, positions: [0, 1] })
+    expect(build).toMatchObject({ min: 100, max: 300, positions: [0, 1] })
+  })
+
+  it('draws a flat row, one value or all equal, at mid-height', () => {
+    const equal = [workflow(1, [cost(3)]), workflow(2, [cost(3)])]
+    expect(stepRows(equal, 'cost')[0]).toMatchObject({ min: 3, max: 3, positions: [0.5, 0.5] })
+
+    const single = [workflow(1, [cost(3)])]
+    expect(stepRows(single, 'cost')[0]).toMatchObject({ positions: [0.5] })
+  })
+
+  it('leaves a gap, never a zero, for a step a Workflow lacks, outside the scale', () => {
+    const rows = [workflow(1, [cost(2)]), workflow(2, []), workflow(3, [cost(6)])]
+
+    expect(stepRows(rows, 'cost')[0]).toMatchObject({
+      values: [2, null, 6],
+      min: 2,
+      max: 6,
+      positions: [0, null, 1],
+    })
+  })
+
+  it('has no scale for a row with no known figure', () => {
+    const rows = [workflow(1, [step('plan', 1, { stats: null })])]
+
+    expect(stepRows(rows, 'cost')[0]).toMatchObject({
+      values: [null],
+      min: null,
+      max: null,
+      positions: [null],
+    })
+  })
+
+  it('follows the selected metric', () => {
+    const rows = [
+      workflow(1, [step('plan', 1, { stats: unitStats({ active_ms: 1_000, cache_hit_rate: 0.2 }) })]),
+      workflow(2, [step('plan', 9, { stats: unitStats({ active_ms: 3_000, cache_hit_rate: 0.8 }) })]),
+    ]
+
+    expect(stepRows(rows, 'active')[0]).toMatchObject({ values: [1_000, 3_000], min: 1_000, max: 3_000 })
+    expect(stepRows(rows, 'cache_hit')[0]).toMatchObject({ values: [0.2, 0.8], min: 0.2, max: 0.8 })
+  })
+
+  it('adds the counters of a step over the Workflows given, whatever the metric', () => {
+    const counted = (failures: number, retries: number, takeovers: number, refusals: number | null) =>
+      step('plan', 1, {
+        stats: unitStats({ failures, retries, takeovers, gate_refusals: refusals }),
+      })
+    const rows = [
+      workflow(1, [counted(1, 2, 0, 1)]),
+      workflow(2, [counted(0, 1, 1, 2)]),
+      workflow(3, []),
+      workflow(4, [step('plan', 1, { stats: null })]),
+    ]
+
+    for (const metric of ['cost', 'peak_context'] as const) {
+      expect(stepRows(rows, metric)[0]?.counters).toEqual({
+        failures: 1,
+        retries: 3,
+        takeovers: 1,
+        gateRefusals: 3,
+      })
+    }
+  })
+
+  it('has no gate-refusal count when no Workflow recorded one, and counts the recorded ones otherwise', () => {
+    const refusals = (value: number | null) =>
+      step('plan', 1, { stats: unitStats({ gate_refusals: value }) })
+
+    const none = [workflow(1, [refusals(null)]), workflow(2, [refusals(null)])]
+    expect(stepRows(none, 'cost')[0]?.counters.gateRefusals).toBeNull()
+
+    const some = [workflow(1, [refusals(null)]), workflow(2, [refusals(2)])]
+    expect(stepRows(some, 'cost')[0]?.counters.gateRefusals).toBe(2)
+  })
+})
+
+describe('the text of a step figure', () => {
+  it('writes each metric in its unit', () => {
+    expect(formatStepMetric('cost', 0.5)).toBe('$0.5000')
+    expect(formatStepMetric('rework', 0.25)).toBe('$0.2500')
+    expect(formatStepMetric('active', 185_000)).toBe('3m05s')
+    expect(formatStepMetric('waiting', 3_600_000)).toBe('1h00m')
+    expect(formatStepMetric('peak_context', 12_300)).toBe('12.3k')
+    expect(formatStepMetric('cache_hit', 0.75)).toBe('75.0%')
   })
 })
 

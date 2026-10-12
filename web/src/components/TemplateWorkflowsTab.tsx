@@ -42,6 +42,7 @@ import {
   type WorkflowBar,
 } from '../lib/templateSeries'
 import { Choice } from './Choice'
+import { TemplateStepRows } from './TemplateStepRows'
 
 export interface TemplateWorkflowsTabProps {
   /** The template's Workflows in launch order; `null` until the first read. */
@@ -133,6 +134,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
           {`The waiting of ${plural(notRecorded, 'workflow')} launched before waiting causes were recorded is shown as not recorded.`}
         </p>
       )}
+      <TemplateStepRows shown={shown} onOpen={onOpen} />
     </section>
   )
 }
