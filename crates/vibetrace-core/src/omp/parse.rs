@@ -97,7 +97,7 @@ fn progress_entries(details: &serde_json::Value) -> impl Iterator<Item = (&str, 
 /// it sits on.
 ///
 /// Subagent identity and parent linkage (dotted filename ids, orphan
-/// fallback) are resolved by the caller (`OmpAdapter::load_session`), which
+/// fallback) are resolved by the caller (`OmpAdapter::parse_session`), which
 /// knows every loaded file. This function only aggregates the entries of
 /// the one file it is given, and returns the `Spawns` it learned from any
 /// `task` tool result so the caller can link across files.

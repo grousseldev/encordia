@@ -22,24 +22,69 @@ use vibetrace_core::source::SourceAdapter;
 use crate::archive::{self, SessionChange};
 use crate::writer::WriterRequest;
 
-/// One Source being watched: its adapter, its root, and that root's
-/// canonical path (`fs::canonicalize`, computed once when watching
-/// starts). A changed path is matched against both: macOS reports
-/// resolved paths (a symlinked `~/.claude`), Linux reports paths as
-/// watched.
+/// One path watching registered for a Source, as the adapter gave it and
+/// canonicalized (`fs::canonicalize`, computed once when watching starts):
+/// a changed path is matched against both, as macOS reports resolved paths
+/// (a symlinked `~/.claude`) and Linux reports paths as watched.
+pub struct WatchedLocation {
+    pub path: PathBuf,
+    pub canonical_path: PathBuf,
+    pub recursive: bool,
+}
+
+/// One Source being watched: its adapter, its root, and the paths
+/// [`SourceAdapter::watched_paths`] gave for that root that exist.
 pub struct WatchedSource {
     pub adapter: &'static (dyn SourceAdapter + Sync),
     pub root: PathBuf,
-    pub canonical_root: PathBuf,
+    pub locations: Vec<WatchedLocation>,
 }
 
 impl WatchedSource {
-    /// Whether `path` lies under this Source's root or its canonical
-    /// path, component-wise (`Path::starts_with`), so a sibling directory
-    /// whose name merely starts like the root (`sessions-old` vs
-    /// `sessions`) never matches.
+    /// The paths `adapter` asks to watch for `root` that exist now, each
+    /// canonicalized; no watcher is involved. Empty `locations` when
+    /// there is nothing to watch.
+    pub fn resolve(
+        adapter: &'static (dyn SourceAdapter + Sync),
+        root: PathBuf,
+    ) -> Result<WatchedSource> {
+        let mut locations = Vec::new();
+        for watched in adapter.watched_paths(&root) {
+            if !watched.path.exists() {
+                continue;
+            }
+            let canonical_path = fs::canonicalize(&watched.path)
+                .with_context(|| format!("cannot watch {}", watched.path.display()))?;
+            locations.push(WatchedLocation {
+                path: watched.path,
+                canonical_path,
+                recursive: watched.recursive,
+            });
+        }
+        Ok(WatchedSource {
+            adapter,
+            root,
+            locations,
+        })
+    }
+
+    /// The watched paths, as the adapter gave them.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.locations
+            .iter()
+            .map(|location| location.path.clone())
+            .collect()
+    }
+
+    /// Whether `path` lies under one of the watched paths or its canonical
+    /// path, component-wise (`Path::starts_with`), so a sibling whose name
+    /// merely starts like a watched directory (`sessions-old` vs
+    /// `sessions`) never matches, and a file next to a watched file never
+    /// does either.
     fn matches(&self, path: &Path) -> bool {
-        path.starts_with(&self.root) || path.starts_with(&self.canonical_root)
+        self.locations.iter().any(|location| {
+            path.starts_with(&location.path) || path.starts_with(&location.canonical_path)
+        })
     }
 }
 
@@ -49,9 +94,10 @@ impl WatchedSource {
 /// list), and the batch's [`SessionChange`]s are returned in that order.
 ///
 /// Re-indexing a touched Source is the same two steps as a full index:
-/// [`SourceAdapter::discover`] then [`archive::index_main_paths`], so an
-/// unchanged session is skipped exactly as `index` skips it (size and
-/// modification time), with no mapping from a changed path to a session.
+/// [`SourceAdapter::discover`] then [`archive::index_discovered`], so an
+/// unchanged session is skipped exactly as `index` skips it (by the
+/// fingerprints of its files), with no mapping from a changed path to a
+/// session.
 /// A scan failure (e.g. the root was deleted) is a warning on stderr:
 /// that Source is skipped for this batch only, the others go on. Only a
 /// genuine Archive error (a failed SQL statement) ends the batch early,
@@ -66,8 +112,8 @@ pub fn handle_batch(
         if !paths.iter().any(|path| source.matches(path)) {
             continue;
         }
-        let main_paths = match source.adapter.discover(&source.root) {
-            Ok(main_paths) => main_paths,
+        let discovered = match source.adapter.discover(&source.root) {
+            Ok(discovered) => discovered,
             Err(err) => {
                 eprintln!(
                     "warning: skipping {} for this batch: {err}",
@@ -77,7 +123,7 @@ pub fn handle_batch(
             }
         };
         let (_counts, mut source_changes) =
-            archive::index_main_paths(conn, source.adapter, &main_paths)?;
+            archive::index_discovered(conn, source.adapter, &source.root, &discovered)?;
         changes.append(&mut source_changes);
     }
     Ok(changes)
@@ -107,23 +153,24 @@ impl Drop for Watching {
     }
 }
 
-/// Starts watching every `adapters` Source whose default root under
-/// `home` exists: for each, canonicalizes the root (macOS reports
-/// resolved paths for a symlinked root, e.g. `~/.claude`) and watches
-/// it recursively. Access events (a file opened or closed without
-/// writing, reported by inotify on Linux) are filtered out before a
-/// batch is sent, so re-indexing the roots never triggers a new batch
-/// every second forever. On top of the file-system events, a batch naming
-/// every watched root is sent every [`RESCAN_INTERVAL`].
+/// Starts watching every `adapters` Source: for each, the paths its
+/// adapter gives for its default root under `home` ([`SourceAdapter::watched_paths`])
+/// that exist, each canonicalized (macOS reports resolved paths for a
+/// symlinked root, e.g. `~/.claude`) and watched with the recursion the
+/// adapter says. Access events (a file opened or closed without writing,
+/// reported by inotify on Linux) are filtered out before a batch is sent,
+/// so re-indexing the roots never triggers a new batch every second
+/// forever. On top of the file-system events, a batch naming every
+/// watched path is sent every [`RESCAN_INTERVAL`].
 ///
 /// Debounced path batches are sent to `requests` as
 /// [`WriterRequest::Batch`] (the writer thread's one input channel, see
 /// `crate::writer`). Returns the [`Watching`] guard (it must stay alive
 /// for the whole watch: dropping it stops watching), and the
-/// [`WatchedSource`]s actually watched. A missing
-/// root is silently skipped (nothing to watch there); no selected
-/// Source having a session directory to watch at all is the error
-/// `index --watch` gives. Shared by `index --watch` and `serve`.
+/// [`WatchedSource`]s actually watched. A Source with no path to watch
+/// is silently skipped (nothing there); no selected Source having
+/// anything to watch at all is the error `index --watch` gives. Shared by
+/// `index --watch` and `serve`.
 pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
     home: &Path,
@@ -155,27 +202,28 @@ pub fn start_watching(
 
     let mut watched = Vec::new();
     for &adapter in adapters {
-        let root = adapter.default_root(home);
-        if !root.exists() {
+        let source = WatchedSource::resolve(adapter, adapter.default_root(home))?;
+        if source.locations.is_empty() {
             continue;
         }
-        let canonical_root =
-            fs::canonicalize(&root).with_context(|| format!("cannot watch {}", root.display()))?;
-        debouncer
-            .watch(&root, RecursiveMode::Recursive)
-            .with_context(|| format!("cannot watch {}", root.display()))?;
-        watched.push(WatchedSource {
-            adapter,
-            root,
-            canonical_root,
-        });
+        for location in &source.locations {
+            let mode = if location.recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            debouncer
+                .watch(&location.path, mode)
+                .with_context(|| format!("cannot watch {}", location.path.display()))?;
+        }
+        watched.push(source);
     }
     if watched.is_empty() {
         bail!("no selected Source has a session directory to watch");
     }
 
     let stop_rescan = Arc::new(AtomicBool::new(false));
-    let roots: Vec<PathBuf> = watched.iter().map(|source| source.root.clone()).collect();
+    let roots: Vec<PathBuf> = watched.iter().flat_map(WatchedSource::paths).collect();
     let stop = Arc::clone(&stop_rescan);
     thread::spawn(move || {
         loop {
@@ -246,19 +294,29 @@ mod tests {
         }
     }
 
+    /// A Source watching its root recursively, `canonical_root` being what
+    /// the file-system watcher would report it as.
+    fn watched_root(
+        adapter: &'static (dyn SourceAdapter + Sync),
+        root: &Path,
+        canonical_root: &Path,
+    ) -> WatchedSource {
+        WatchedSource {
+            adapter,
+            root: root.to_path_buf(),
+            locations: vec![WatchedLocation {
+                path: root.to_path_buf(),
+                canonical_path: canonical_root.to_path_buf(),
+                recursive: true,
+            }],
+        }
+    }
+
     impl Setup {
         fn watched_sources(&self) -> [WatchedSource; 2] {
             [
-                WatchedSource {
-                    adapter: &OmpAdapter,
-                    root: self.omp_root.clone(),
-                    canonical_root: self.omp_root.clone(),
-                },
-                WatchedSource {
-                    adapter: &ClaudeCodeAdapter,
-                    root: self.claude_root.clone(),
-                    canonical_root: self.claude_root.clone(),
-                },
+                watched_root(&OmpAdapter, &self.omp_root, &self.omp_root),
+                watched_root(&ClaudeCodeAdapter, &self.claude_root, &self.claude_root),
             ]
         }
     }
@@ -334,16 +392,8 @@ mod tests {
             .unwrap()
             .join("resolved-omp-sessions-symlink-target");
         let sources = [
-            WatchedSource {
-                adapter: &OmpAdapter,
-                root: setup.omp_root.clone(),
-                canonical_root: resolved.clone(),
-            },
-            WatchedSource {
-                adapter: &ClaudeCodeAdapter,
-                root: setup.claude_root.clone(),
-                canonical_root: setup.claude_root.clone(),
-            },
+            watched_root(&OmpAdapter, &setup.omp_root, &resolved),
+            watched_root(&ClaudeCodeAdapter, &setup.claude_root, &setup.claude_root),
         ];
         let paths = [resolved.join("some-bucket/some-session.jsonl")];
 
@@ -471,6 +521,105 @@ mod tests {
             }
         }
         drop(held);
+    }
+
+    /// A Source whose Session store is one file in its root, next to files
+    /// that are none of its business: it asks to watch that file alone, not
+    /// recursively.
+    struct OneFileStore;
+
+    impl SourceAdapter for OneFileStore {
+        fn name(&self) -> &'static str {
+            "one-file"
+        }
+
+        fn default_root(&self, home: &Path) -> PathBuf {
+            home.join("one-file-store")
+        }
+
+        fn watched_paths(&self, root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
+            vec![vibetrace_core::source::WatchedPath {
+                path: root.join("store.db"),
+                recursive: false,
+            }]
+        }
+
+        fn discover(
+            &self,
+            _root: &Path,
+        ) -> Result<
+            Vec<vibetrace_core::source::DiscoveredSession>,
+            vibetrace_core::source::SourceError,
+        > {
+            Ok(Vec::new())
+        }
+
+        fn read_session(
+            &self,
+            _root: &Path,
+            reference: &str,
+        ) -> Result<vibetrace_core::source::SessionRead, vibetrace_core::source::SourceError>
+        {
+            Err(vibetrace_core::source::SourceError::NotASession(
+                PathBuf::from(reference),
+            ))
+        }
+
+        fn parse_session(
+            &self,
+            _files: &[vibetrace_core::source::SessionFile],
+        ) -> Result<vibetrace_core::model::Session, vibetrace_core::source::SourceError> {
+            Err(vibetrace_core::source::SourceError::NotASession(
+                PathBuf::new(),
+            ))
+        }
+    }
+
+    #[test]
+    fn watching_registers_the_paths_the_adapter_gives_and_nothing_else_of_the_root() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let root = OneFileStore.default_root(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        let store = root.join("store.db");
+        std::fs::write(&store, "").unwrap();
+        let (requests, batches) = std::sync::mpsc::channel();
+
+        let (_watching, watched) = start_watching(&[&OneFileStore], &home, requests).unwrap();
+
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].root, root);
+        assert_eq!(watched[0].paths(), std::slice::from_ref(&store));
+        assert!(watched[0].matches(&store));
+        assert!(!watched[0].matches(&root.join("churning.log")));
+
+        // The file's own writes are reported; the debounced batch names it.
+        std::fs::write(&store, "x").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            match batches.recv_timeout(wait) {
+                Ok(WriterRequest::Batch(paths)) if paths.contains(&store) => break,
+                Ok(_) => {}
+                Err(err) => panic!("the watcher never reported {}: {err}", store.display()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_whose_watched_paths_do_not_exist_is_not_watched() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap();
+        // The root exists, the one file the adapter wants watched does not.
+        std::fs::create_dir_all(OneFileStore.default_root(&home)).unwrap();
+        let (requests, _batches) = std::sync::mpsc::channel();
+
+        let err = match start_watching(&[&OneFileStore], &home, requests) {
+            Ok(_) => panic!("nothing to watch must be an error"),
+            Err(err) => err,
+        };
+
+        assert!(err.to_string().contains("no selected Source"), "{err:#}");
     }
 
     #[test]

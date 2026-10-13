@@ -28,7 +28,7 @@ docs/               besoin fonctionnel, architecture
 | Tests | insta (snapshots sur les fixtures) | 0 ✅ |
 | Stockage | rusqlite (feature `bundled`), mode WAL, busy timeout. Jalon 1 (`vibetrace index`) : écriture séquentielle, une transaction par session. Depuis le jalon 2b (`vibetrace serve`), un thread écrivain unique + channels (`std::sync::mpsc`) est l'unique chemin d'écriture vers l'Archive, partagé par `index`, `index --watch` et `serve` ; chaque requête de l'API lit par sa propre connexion lecture seule, dans une transaction de lecture (un snapshot cohérent, WAL). Lignes brutes conservées pour pouvoir re-parser. Depuis le jalon 3 bis (ADR 0004), le magasin contient aussi des données utilisateur qu'aucune reconstruction ne touche (projets déclarés ou masqués, puis sessions lancées) : elles passent par le même thread écrivain, sous forme de requêtes (`WriterRequest`) à réponse par channel, jamais par une connexion d'écriture de l'API | 1, 3 bis |
 | Async / HTTP / SSE | tokio + axum (`axum::response::sse`) | 2b |
-| Surveillance des fichiers | notify + notify-debouncer-full, plus un lot qui nomme chaque racine surveillée toutes les 2 s (`watch::RESCAN_INTERVAL`) : FSEvents (macOS) ne signale aucune écriture faite par un fichier tenu ouvert avant sa fermeture, et oh-my-pi garde son fichier de session ouvert toute la session ; un passage sur des sessions inchangées ne fait que des `stat` | 2a |
+| Surveillance des fichiers | notify + notify-debouncer-full : chaque Source donne les chemins à surveiller et s'ils le sont récursivement (`SourceAdapter::watched_paths` : pour Claude Code et oh-my-pi, leur racine, récursivement), `watch` ne connaît aucune Source en particulier ; plus un lot qui nomme chaque chemin surveillé toutes les 2 s (`watch::RESCAN_INTERVAL`) : FSEvents (macOS) ne signale aucune écriture faite par un fichier tenu ouvert avant sa fermeture, et oh-my-pi garde son fichier de session ouvert toute la session ; un passage sur des sessions inchangées ne compare que des empreintes (pour les deux Sources actuelles, des `stat`) | 2a |
 | Types partagés avec le front | ts-rs | 3 |
 | Front embarqué | rust-embed | 3 |
 | Distribution | cargo-dist (Homebrew, installateur shell) | release |
@@ -36,6 +36,16 @@ docs/               besoin fonctionnel, architecture
 | Terminal du navigateur | `portable-pty` (PTY côté serveur), `libc` (signaux), WebSocket d'axum (`tokio-tungstenite` seulement pour les tests) ; côté front `@xterm/xterm` et `@xterm/addon-fit` | 3 bis |
 | Templates de workflow | `serde-saphyr` 1.1 (YAML avec erreurs positionnées : `Spanned` donne la ligne de chaque valeur, `strict_booleans` ne lit comme booléens que `true`/`false`), dépendance du workspace utilisée par `vibetrace-core` ; la 1.3 demande Rust 1.89 alors que le workspace est en 1.88 | 5 |
 | Exécution des workflows | aucune nouvelle dépendance : `std::process`, threads et channels, `libc` (signaux de groupe), `tokio::sync::broadcast` pour l'événement SSE | 6a |
+
+### `SourceAdapter` indépendant du stockage (jalon 9a, ADR 0022)
+`SourceAdapter` cache la façon dont une Source garde ses sessions (le **Session store** : un dossier de fichiers pour Claude Code et oh-my-pi, une base de données pour OpenCode) ; l'Archive, le watcher et le CLI n'en savent rien. Quatre méthodes, plus `name` et `default_root` :
+- `discover(root)` rend les **Session references** (le chemin du fichier principal, ou l'id que la Source donne à la session) avec l'**empreinte** (`Fingerprint { size, version }`, deux entiers) de chacun de leurs Session files, le plus économiquement possible et sans lire de contenu (Claude Code et oh-my-pi : la liste des fichiers de la session et leur `stat`, taille et date de modification en nanosecondes). Une session dont les empreintes ne peuvent pas être connues est rendue avec l'erreur : l'Archive l'ignore avec un avertissement, les autres continuent.
+- `read_session(root, reference)` rend les Session files avec leur contenu, le principal en tête, chacun avec son empreinte à cette lecture (un fichier est `stat` puis lu, donc un fichier qui grossit pendant la lecture garde l'ancienne version et sera relu), et les problèmes de lecture : un fichier autre que le principal qui ne se lit pas est laissé de côté et consigné en `ParseIssue` (le principal qui ne se lit pas est une erreur `Io`). `SessionRead::parse(adaptateur)` enchaîne `parse_session` et ces problèmes (c'est ce que font `inspect` et les tests).
+- `parse_session(files)` ne change pas : pure, sur des contenus en mémoire, sans entrée-sortie ; `rebuild_derived` s'en sert sur les lignes brutes de l'Archive.
+- `watched_paths(root)` donne les chemins à surveiller et leur récursivité.
+- `SourceError::Store { path, reason }` : un Session store illisible (base qui ne s'ouvre pas, occupée au-delà de son délai, sans la table attendue).
+
+L'Archive compare les empreintes que `discover` donne à `raw_files` (`size` et `mtime_ns` les stockent, `raw_sessions.main_file_path` la Session reference) ; elle n'appelle plus `fs::metadata`. Pour Claude Code et oh-my-pi les valeurs sont celles d'avant (longueur du contenu lu, date de modification en ns) : une Archive déjà indexée n'est ni relue ni réécrite. Aucune migration.
 
 ## Projets (jalon 3 bis a)
 - La résolution d'un répertoire de travail en projet vit dans le binaire `vibetrace` (`project.rs`), pas dans `vibetrace-core` : elle lit le système de fichiers. Elle remonte jusqu'au premier `.git` (dossier : racine du projet ; fichier : worktree ou sous-module, lu via `gitdir` et `commondir`), sans jamais lancer `git` : seul l'état du dépôt (jalon 6f, voir « État du dépôt » plus bas) lance `git`, à la demande, et jamais pendant la résolution. Sans dépôt git, le projet est le répertoire de travail lui-même. Une session sans `cwd` n'a pas de ligne : elle appartient au projet virtuel « No project ».
@@ -184,7 +194,7 @@ Les quatre panneaux latéraux (session, template, workflow, Terminal) partagent 
 ## Règles pour débuter en Rust
 - Structures qui possèdent leurs données (`String`, `Vec`), cloner sans complexe, pas de lifetimes dans les structs.
 - Threads + channels plutôt qu'état partagé (`Arc<Mutex<…>>` seulement si nécessaire).
-- Un seul trait, `SourceAdapter`, pour les sources (claude-code, omp). Pas de généricité avancée au début.
+- Un seul trait, `SourceAdapter`, pour les sources (claude-code, omp ; OpenCode au jalon 9a). Pas de généricité avancée au début.
 - `RUST_BACKTRACE=1`, `RUST_LOG=debug`, rust-analyzer + CodeLLDB dans l'éditeur.
 
 ## Jalons

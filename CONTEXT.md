@@ -9,7 +9,7 @@ cost, and launches new sessions on a Source from the browser.
 ### Sources and cost
 
 **Source**:
-A coding agent whose session files vibetrace reads: Claude Code or oh-my-pi.
+A coding agent whose sessions vibetrace reads: Claude Code, oh-my-pi or OpenCode.
 _Avoid_: provider (that is the model vendor), harness, tool
 
 **LLM call**:
@@ -54,20 +54,28 @@ _Avoid_: max context
 The run of one main agent and its subagents, as a Source records it. Identified by its Source and the id the Source gives it; the same id under two Sources is two sessions.
 _Avoid_: conversation, transcript (that is one agent's file)
 
+**Session store**:
+Where a Source keeps its sessions: a directory of Session files (Claude Code, oh-my-pi) or a database (OpenCode).
+_Avoid_: storage, backend, database (for the concept)
+
 **Session file**:
-One file a Source writes for a session: an agent's transcript, or a file that describes a subagent (Claude Code's `.meta.json`). Files the Source writes alongside but vibetrace does not read (logs, tombstones) are not session files.
-_Avoid_: log, trace
+One file a Source writes for a session: an agent's transcript, or a file that describes a subagent (Claude Code's `.meta.json`); or, for a Source whose Session store is a database, one session's rows read from it, one record per line. Files the Source writes alongside but vibetrace does not read (logs, tombstones) are not session files.
+_Avoid_: log, trace, virtual file
+
+**Session reference**:
+What designates a session in its Session store: the path of its main file, or the id the Source gives it.
+_Avoid_: locator, handle, key
 
 **Archive**:
 vibetrace's local copy of the raw lines of every session file it has read, kept even after the Source deletes the file. It holds the last content read from each session file, not a history of its versions.
 _Avoid_: index, cache, database
 
 **Indexing**:
-Adding sessions found on disk to the archive, or updating those whose session files changed.
+Adding sessions found in the Sources' Session stores to the archive, or updating those whose session files changed.
 _Avoid_: import, sync, ingestion
 
 **Watching**:
-Indexing again every time a Source writes a session file, until the user stops it.
+Indexing again every time a Source writes to its Session store, until the user stops it.
 _Avoid_: live mode, tailing, sync
 
 **Session change**:
@@ -231,7 +239,7 @@ Subagents spawned by the same parent agent. Siblings are listed most recently st
 _Avoid_: peers, batch (a batch is one spawn call, siblings may come from several)
 
 **Agent id**:
-The identifier a source gives an agent, unique within a session. Hex and UUID ids are shortened when displayed; other ids (oh-my-pi dotted ids) are displayed in full.
+The identifier a source gives an agent, unique within a session. Hex and UUID ids are shortened when displayed; other ids (oh-my-pi dotted ids, OpenCode `ses_…` ids) are displayed in full.
 _Avoid_: agent name (that is the description)
 
 **Agent graph**:

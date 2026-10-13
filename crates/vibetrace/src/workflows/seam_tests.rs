@@ -137,16 +137,13 @@ impl Watch {
         let watched: Vec<source_watch::WatchedSource> = adapters
             .iter()
             .map(|adapter| {
-                let root = adapter.default_root(home);
-                let canonical_root = std::fs::canonicalize(&root).unwrap();
-                source_watch::WatchedSource {
-                    adapter: *adapter,
-                    root,
-                    canonical_root,
-                }
+                source_watch::WatchedSource::resolve(*adapter, adapter.default_root(home)).unwrap()
             })
             .collect();
-        let roots: Vec<PathBuf> = watched.iter().map(|source| source.root.clone()).collect();
+        let roots: Vec<PathBuf> = watched
+            .iter()
+            .flat_map(source_watch::WatchedSource::paths)
+            .collect();
         let requests = requests.clone();
         let flag = std::sync::Arc::clone(&stop);
         std::thread::spawn(move || {

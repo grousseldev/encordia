@@ -24,7 +24,10 @@ pub use parse::{ParsedFile, build_agent, parse_lines};
 
 use crate::fs_util::{file_stem, read_dir, relative_file_name, stem_of_relative_path};
 use crate::model::{ParseIssue, Session, SourceKind};
-use crate::source::{SessionFile, SourceAdapter, SourceError};
+use crate::source::{
+    DiscoveredSession, SessionFile, SessionRead, SourceAdapter, SourceError, WatchedPath,
+    discover_files, read_files,
+};
 
 use raw::{RawLine, RawSubagentMeta};
 
@@ -40,8 +43,15 @@ impl SourceAdapter for ClaudeCodeAdapter {
         home.join(".claude").join("projects")
     }
 
-    fn discover(&self, root: &Path) -> Result<Vec<PathBuf>, SourceError> {
-        let mut sessions = Vec::new();
+    fn watched_paths(&self, root: &Path) -> Vec<WatchedPath> {
+        vec![WatchedPath {
+            path: root.to_path_buf(),
+            recursive: true,
+        }]
+    }
+
+    fn discover(&self, root: &Path) -> Result<Vec<DiscoveredSession>, SourceError> {
+        let mut mains = Vec::new();
         for project in read_dir(root)? {
             if !project.is_dir() {
                 continue;
@@ -50,25 +60,20 @@ impl SourceAdapter for ClaudeCodeAdapter {
                 let is_jsonl = file.extension().is_some_and(|ext| ext == "jsonl");
                 let is_legacy_subagent = file_stem(&file).starts_with("agent-");
                 if file.is_file() && is_jsonl && !is_legacy_subagent {
-                    sessions.push(file);
+                    mains.push(file);
                 }
             }
         }
-        sessions.sort();
-        Ok(sessions)
+        mains.sort();
+        Ok(mains
+            .iter()
+            .map(|main| discover_files(main, files_of_session(main)))
+            .collect())
     }
 
-    fn session_files(&self, main: &Path) -> Result<Vec<PathBuf>, SourceError> {
-        let mut files = vec![main.to_path_buf()];
-        for transcript in subagent_files(main)? {
-            let meta_path = transcript.with_extension("meta.json");
-            let has_meta = meta_path.is_file();
-            files.push(transcript);
-            if has_meta {
-                files.push(meta_path);
-            }
-        }
-        Ok(files)
+    fn read_session(&self, _root: &Path, reference: &str) -> Result<SessionRead, SourceError> {
+        let main = Path::new(reference);
+        read_files(main, files_of_session(main)?)
     }
 
     fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
@@ -193,6 +198,22 @@ fn parse_meta(content: &[u8], label: &str, issues: &mut Vec<ParseIssue>) -> RawS
     }
 }
 
+/// Every file of the session whose main file is `main`: the main file
+/// first, then the subagent transcripts and the `agent-<id>.meta.json`
+/// files that exist, in file name order. Only lists directories.
+fn files_of_session(main: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    let mut files = vec![main.to_path_buf()];
+    for transcript in subagent_files(main)? {
+        let meta_path = transcript.with_extension("meta.json");
+        let has_meta = meta_path.is_file();
+        files.push(transcript);
+        if has_meta {
+            files.push(meta_path);
+        }
+    }
+    Ok(files)
+}
+
 /// `<dir>/<sessionId>.jsonl` → files in `<dir>/<sessionId>/subagents/`.
 fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SourceError> {
     let dir = session_path.with_extension("").join("subagents");
@@ -273,6 +294,7 @@ mod tests {
         let files = [SessionFile {
             relative_path: "sess-utf8.jsonl".to_string(),
             content,
+            ..SessionFile::default()
         }];
 
         let session = ClaudeCodeAdapter.parse_session(&files).unwrap();
@@ -302,14 +324,17 @@ mod tests {
             SessionFile {
                 relative_path: "sess.jsonl".to_string(),
                 content: line("sess"),
+                ..SessionFile::default()
             },
             SessionFile {
                 relative_path: "sess/subagents/helper.jsonl".to_string(),
                 content: line("sess"),
+                ..SessionFile::default()
             },
             SessionFile {
                 relative_path: "sess/subagents/helper.meta.json".to_string(),
                 content: b"{\"description\":\"Helper task\"}".to_vec(),
+                ..SessionFile::default()
             },
         ];
 

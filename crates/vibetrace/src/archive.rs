@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -16,7 +16,9 @@ use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom, UnitState};
 use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
-use vibetrace_core::source::{SessionFile, SourceAdapter, SourceError, relative_path_str};
+use vibetrace_core::source::{
+    DiscoveredSession, FileFingerprint, Fingerprint, SessionFile, SourceAdapter, SourceError,
+};
 use vibetrace_core::stats::SessionCalls;
 use vibetrace_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
 use vibetrace_core::workflow::Item;
@@ -597,16 +599,6 @@ impl fmt::Display for SessionChange {
     }
 }
 
-/// A session file's stats, either as recorded in `raw_files` or as freshly
-/// `stat`ed on disk: everything [`decide_change`] needs to tell an
-/// unchanged file from a changed one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStat {
-    relative_path: String,
-    size: i64,
-    mtime_ns: i64,
-}
-
 /// Whether a session must be read and re-parsed, decided by
 /// [`decide_change`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,116 +609,82 @@ enum Change {
 }
 
 /// Pure decision (ticket #29): whether a session is new, updated or
-/// unchanged, from the archived file stats (`None` when no `raw_sessions`
-/// row matches this main file path yet) and the file stats found on disk
-/// right now.
+/// unchanged, from the archived files' fingerprints (`None` when no
+/// `raw_sessions` row matches this Session reference yet) and the
+/// fingerprints its Source gives right now.
 ///
-/// Not archived → [`Change::New`]. Otherwise: any on-disk file missing
-/// from the archive, or archived with a different size or modification
-/// time, → [`Change::Updated`]. A file present only in the archive
-/// (deleted on disk since) is not by itself a change: it stays archived,
-/// untouched. Everything else → [`Change::Unchanged`], and the session is
-/// not read.
-fn decide_change(archived: Option<&[FileStat]>, on_disk: &[FileStat]) -> Change {
+/// Not archived → [`Change::New`]. Otherwise: any file the Source gives
+/// that is missing from the archive, or archived with a different
+/// fingerprint, → [`Change::Updated`]. A file present only in the archive
+/// (gone from the Source since) is not by itself a change: it stays
+/// archived, untouched. Everything else → [`Change::Unchanged`], and the
+/// session is not read.
+fn decide_change(archived: Option<&[FileFingerprint]>, found: &[FileFingerprint]) -> Change {
     let Some(archived) = archived else {
         return Change::New;
     };
-    let changed = on_disk.iter().any(|file| {
-        !archived.iter().any(|a| {
-            a.relative_path == file.relative_path
-                && a.size == file.size
-                && a.mtime_ns == file.mtime_ns
-        })
-    });
-    if changed {
+    if found.iter().any(|file| !archived.contains(file)) {
         Change::Updated
     } else {
         Change::Unchanged
     }
 }
 
-/// A modification time as nanoseconds since the Unix epoch, `raw_files`'
-/// own unit. A `mtime` before the epoch (a clock oddity, or a copied file
-/// with a bogus timestamp) still yields a comparable, negative value
-/// instead of panicking.
-fn mtime_ns(mtime: SystemTime) -> i64 {
-    match mtime.duration_since(UNIX_EPOCH) {
-        Ok(since_epoch) => since_epoch.as_nanos() as i64,
-        Err(before_epoch) => -(before_epoch.duration().as_nanos() as i64),
-    }
-}
-
-/// `stat`s every file of a session, relative to `base` (the main file's
-/// parent directory). Any listing or `stat` failure aborts the whole
-/// session (the caller counts it skipped): a half-known set of file stats
-/// would make [`decide_change`] unreliable. The error names the file that
-/// failed, so the skip warning points at it rather than at the main file.
-fn stat_on_disk_files(paths: &[PathBuf], base: &Path) -> Result<Vec<FileStat>, SourceError> {
-    paths
-        .iter()
-        .map(|path| {
-            let io_error = |source| SourceError::Io {
-                path: path.clone(),
-                source,
-            };
-            let meta = fs::metadata(path).map_err(io_error)?;
-            Ok(FileStat {
-                relative_path: relative_path_str(path, base),
-                size: meta.len() as i64,
-                mtime_ns: mtime_ns(meta.modified().map_err(io_error)?),
-            })
-        })
-        .collect()
-}
-
-/// The archived files' stats of the session whose `raw_sessions` row has
-/// this exact main file path, or `None` when no such session is archived.
-/// Looking a session up by its main file path first, before anything is
-/// read or parsed, is what lets an unchanged session be skipped without
+/// The archived files' fingerprints of the session whose `raw_sessions`
+/// row has this exact Session reference, or `None` when no such session is
+/// archived. Looking a session up by its reference first, before anything
+/// is read or parsed, is what lets an unchanged session be skipped without
 /// reading it.
-fn archived_files_by_main_path(
+fn archived_files_by_reference(
     conn: &Connection,
     source: &str,
-    main_file_path: &str,
-) -> Result<Option<Vec<FileStat>>> {
+    reference: &str,
+) -> Result<Option<Vec<FileFingerprint>>> {
     let session_id: Option<String> = conn
         .query_row(
             "SELECT session_id FROM raw_sessions WHERE source = ?1 AND main_file_path = ?2",
-            params![source, main_file_path],
+            params![source, reference],
             |row| row.get(0),
         )
         .optional()
-        .context("looking up the archived session by its main file path")?;
+        .context("looking up the archived session by its reference")?;
     let Some(session_id) = session_id else {
         return Ok(None);
     };
-    let files = archived_file_stats(conn, source, &session_id)?;
+    let files = archived_fingerprints(conn, source, &session_id)?;
     Ok(Some(files))
 }
 
-/// Every archived file's stats for one session, in no particular order
-/// (only [`decide_change`] reads this, which does not care about order).
-fn archived_file_stats(conn: &Connection, source: &str, session_id: &str) -> Result<Vec<FileStat>> {
+/// Every archived file's fingerprint for one session, in no particular
+/// order (only [`decide_change`] reads this, which does not care about
+/// order).
+fn archived_fingerprints(
+    conn: &Connection,
+    source: &str,
+    session_id: &str,
+) -> Result<Vec<FileFingerprint>> {
     let mut stmt = conn
         .prepare(
             "SELECT relative_path, size, mtime_ns FROM raw_files \
              WHERE source = ?1 AND session_id = ?2",
         )
-        .context("preparing the archived file stats query")?;
+        .context("preparing the archived fingerprints query")?;
     stmt.query_map(params![source, session_id], |row| {
-        Ok(FileStat {
+        Ok(FileFingerprint {
             relative_path: row.get(0)?,
-            size: row.get(1)?,
-            mtime_ns: row.get(2)?,
+            fingerprint: Fingerprint {
+                size: row.get(1)?,
+                version: row.get(2)?,
+            },
         })
     })
-    .context("querying the archived file stats")?
+    .context("querying the archived fingerprints")?
     .collect::<rusqlite::Result<Vec<_>>>()
-    .context("reading the archived file stats")
+    .context("reading the archived fingerprints")
 }
 
 /// Whether some session of this Source is already archived under this id,
-/// whatever its main file path: tells a session that changed folder
+/// whatever its Session reference: tells a session that changed folder
 /// (`updated`) apart from a genuinely new one.
 fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<bool> {
     let found: Option<i64> = conn
@@ -740,20 +698,21 @@ fn session_exists(conn: &Connection, source: &str, session_id: &str) -> Result<b
     Ok(found.is_some())
 }
 
-/// Indexes an already-discovered list of session main files
+/// Indexes sessions already found in a Source's Session store at `root`
 /// ([`SourceAdapter::discover`]) into `conn`: the indexing step of
 /// [`index_source`], on its own so a batch during watching can treat a
 /// discovery failure (e.g. the root was deleted) as a warning instead of
 /// the error [`index_source`] returns for plain `index`.
-pub fn index_main_paths(
+pub fn index_discovered(
     conn: &mut Connection,
     adapter: &dyn SourceAdapter,
-    main_paths: &[PathBuf],
+    root: &Path,
+    discovered: &[DiscoveredSession],
 ) -> Result<(IndexCounts, Vec<SessionChange>)> {
     let mut counts = IndexCounts::default();
     let mut changes = Vec::new();
-    for main_path in main_paths {
-        index_one_session(conn, adapter, main_path, &mut counts, &mut changes)?;
+    for session in discovered {
+        index_one_session(conn, adapter, root, session, &mut counts, &mut changes)?;
     }
     Ok((counts, changes))
 }
@@ -767,75 +726,69 @@ pub fn index_source(
     adapter: &dyn SourceAdapter,
     root: &Path,
 ) -> Result<(IndexCounts, Vec<SessionChange>)> {
-    let main_paths = adapter.discover(root).with_context(|| {
+    let discovered = adapter.discover(root).with_context(|| {
         format!(
             "scanning {} sessions under {}",
             adapter.name(),
             root.display()
         )
     })?;
-    index_main_paths(conn, adapter, &main_paths)
+    index_discovered(conn, adapter, root, &discovered)
 }
 
-/// Indexes one session: `stat`s its files, decides whether it changed,
-/// and, if so, reads it, writes its raw lines and rebuilds its derived
-/// rows in one transaction. A file that cannot be read, or a main file
-/// that is not a session, is skipped: warned on stderr, counted, nothing
-/// written, `Ok(())` so the run goes on to the next session. Only a
-/// genuine Archive error (a failed SQL statement) is returned as `Err`.
+/// Indexes one session: compares the fingerprints its Source gave with the
+/// archived ones, and, if it changed, reads it, writes its raw lines and
+/// rebuilds its derived rows in one transaction. A session whose files
+/// cannot be fingerprinted or read, or whose main file is not a session, is
+/// skipped: warned on stderr, counted, nothing written, `Ok(())` so the run
+/// goes on to the next session. Only a genuine Archive error (a failed SQL
+/// statement) is returned as `Err`.
 fn index_one_session(
     conn: &mut Connection,
     adapter: &dyn SourceAdapter,
-    main_path: &Path,
+    root: &Path,
+    discovered: &DiscoveredSession,
     counts: &mut IndexCounts,
     changes: &mut Vec<SessionChange>,
 ) -> Result<()> {
     let source = adapter.name();
-    let base = main_path.parent().unwrap_or_else(|| Path::new(""));
-
-    let paths = match adapter.session_files(main_path) {
-        Ok(paths) => paths,
-        Err(err) => return skip(counts, main_path, &err),
-    };
-    let on_disk = match stat_on_disk_files(&paths, base) {
-        Ok(stats) => stats,
-        Err(err) => return skip(counts, main_path, &err),
+    let reference = discovered.reference.as_str();
+    let found = match &discovered.files {
+        Ok(found) => found,
+        Err(err) => return skip(counts, reference, err),
     };
 
-    let main_file_path = main_path.to_string_lossy().into_owned();
-    let archived = archived_files_by_main_path(conn, source, &main_file_path)?;
-    let change = decide_change(archived.as_deref(), &on_disk);
+    let archived = archived_files_by_reference(conn, source, reference)?;
+    let change = decide_change(archived.as_deref(), found);
     if change == Change::Unchanged {
         counts.unchanged += 1;
         return Ok(());
     }
 
     // New or updated: read every file once, and parse it to learn the
-    // session id (the archive is keyed by id, not by main file path).
-    let mut files = Vec::with_capacity(paths.len());
-    for path in &paths {
-        match fs::read(path) {
-            Ok(content) => files.push(SessionFile {
-                relative_path: relative_path_str(path, base),
-                content,
-            }),
-            Err(source) => {
-                let err = SourceError::Io {
-                    path: path.clone(),
-                    source,
-                };
-                return skip(counts, main_path, &err);
-            }
-        }
+    // session id (the archive is keyed by id, not by reference).
+    let read = match adapter.read_session(root, reference) {
+        Ok(read) => read,
+        Err(err) => return skip(counts, reference, &err),
+    };
+    // A file that failed to read would make the stored fingerprints
+    // describe a session this pass did not archive whole.
+    if let Some(issue) = read.issues.first() {
+        return skip(
+            counts,
+            reference,
+            &format!("cannot read {}: {}", issue.file, issue.message),
+        );
     }
+    let files = read.files;
     let session = match adapter.parse_session(&files) {
         Ok(session) => session,
-        Err(SourceError::NotASession(_)) => return skip(counts, main_path, &"not a session"),
-        Err(err) => return skip(counts, main_path, &err),
+        Err(SourceError::NotASession(_)) => return skip(counts, reference, &"not a session"),
+        Err(err) => return skip(counts, reference, &err),
     };
     let session_id = session.id.clone();
-    // New under this main file path, but maybe already archived under
-    // another one (the session's folder moved): that counts as updated.
+    // New under this reference, but maybe already archived under another
+    // one (the session's folder moved): that counts as updated.
     let is_new = change == Change::New && !session_exists(conn, source, &session_id)?;
 
     let tx = conn
@@ -844,17 +797,17 @@ fn index_one_session(
     tx.execute(
         "INSERT INTO raw_sessions (source, session_id, main_file_path) VALUES (?1, ?2, ?3)
          ON CONFLICT (source, session_id) DO UPDATE SET main_file_path = excluded.main_file_path",
-        params![source, session_id, main_file_path],
+        params![source, session_id, reference],
     )
     .context("upserting the raw session")?;
-    for (stat, file) in on_disk.iter().zip(&files) {
+    for file in &files {
         write_raw_file(
             &tx,
             source,
             &session_id,
-            &stat.relative_path,
+            &file.relative_path,
             &file.content,
-            stat.mtime_ns,
+            file.fingerprint,
         )?;
     }
     rebuild_derived(&tx, adapter, source, &session_id)?;
@@ -877,12 +830,12 @@ fn index_one_session(
     Ok(())
 }
 
-/// Prints a `warning:` line naming `main_path` and `reason` on stderr
-/// (`eprintln!`, not `tracing`, so it always shows: same choice as the
-/// price table), counts the session skipped, and returns `Ok(())` so
+/// Prints a `warning:` line naming the session's `reference` and `reason`
+/// on stderr (`eprintln!`, not `tracing`, so it always shows: same choice
+/// as the price table), counts the session skipped, and returns `Ok(())` so
 /// indexing goes on to the next session.
-fn skip(counts: &mut IndexCounts, main_path: &Path, reason: &dyn std::fmt::Display) -> Result<()> {
-    eprintln!("warning: skipping {}: {reason}", main_path.display());
+fn skip(counts: &mut IndexCounts, reference: &str, reason: &dyn std::fmt::Display) -> Result<()> {
+    eprintln!("warning: skipping {reference}: {reason}");
     counts.skipped += 1;
     Ok(())
 }
@@ -906,7 +859,7 @@ fn write_raw_file(
     session_id: &str,
     relative_path: &str,
     content: &[u8],
-    mtime_ns: i64,
+    fingerprint: Fingerprint,
 ) -> Result<()> {
     if let Some(archived) = archived_file(tx, source, session_id, relative_path)? {
         let last_line = last_complete_archived_line(
@@ -923,13 +876,13 @@ fn write_raw_file(
                 session_id,
                 relative_path,
                 content,
-                mtime_ns,
+                fingerprint,
                 &archived,
             );
         }
     }
 
-    rewrite_raw_file(tx, source, session_id, relative_path, content, mtime_ns)
+    rewrite_raw_file(tx, source, session_id, relative_path, content, fingerprint)
 }
 
 /// What the Archive already holds for one file, as the append needs it:
@@ -1034,7 +987,7 @@ fn append_raw_file(
     session_id: &str,
     relative_path: &str,
     content: &[u8],
-    mtime_ns: i64,
+    fingerprint: Fingerprint,
     archived: &ArchivedFile,
 ) -> Result<()> {
     let complete_lines = archived.complete_lines;
@@ -1066,8 +1019,8 @@ fn append_raw_file(
         "UPDATE raw_files SET size = ?1, mtime_ns = ?2, offset = ?3 \
          WHERE source = ?4 AND session_id = ?5 AND relative_path = ?6",
         params![
-            content.len() as i64,
-            mtime_ns,
+            fingerprint.size,
+            fingerprint.version,
             new_offset,
             source,
             session_id,
@@ -1088,7 +1041,7 @@ fn rewrite_raw_file(
     session_id: &str,
     relative_path: &str,
     content: &[u8],
-    mtime_ns: i64,
+    fingerprint: Fingerprint,
 ) -> Result<()> {
     let (lines, offset) = split_lines(content);
     tx.execute(
@@ -1105,8 +1058,8 @@ fn rewrite_raw_file(
             source,
             session_id,
             relative_path,
-            content.len() as i64,
-            mtime_ns,
+            fingerprint.size,
+            fingerprint.version,
             offset as i64
         ],
     )
@@ -1181,6 +1134,9 @@ fn read_archived_files(
         files.push(SessionFile {
             content: join_lines(&lines, offset as usize),
             relative_path,
+            // A fingerprint is what a Source's own read gives, stored in
+            // `raw_files`; `parse_session` never reads it.
+            fingerprint: Fingerprint::default(),
         });
     }
     Ok(files)
@@ -4533,11 +4489,10 @@ mod tests {
 
     // --- decide_change: pure, no disk, no SQLite.
 
-    fn file_stat(relative_path: &str, size: i64, mtime_ns: i64) -> FileStat {
-        FileStat {
+    fn file_stat(relative_path: &str, size: i64, version: i64) -> FileFingerprint {
+        FileFingerprint {
             relative_path: relative_path.to_string(),
-            size,
-            mtime_ns,
+            fingerprint: Fingerprint { size, version },
         }
     }
 
@@ -4594,6 +4549,16 @@ mod tests {
 
     fn fixture_root(sub: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
+    }
+
+    /// The session whose main file is `main`: read from disk, then parsed.
+    fn load(
+        adapter: &dyn SourceAdapter,
+        main: &Path,
+    ) -> Result<Session, vibetrace_core::source::SourceError> {
+        adapter
+            .read_session(main.parent().unwrap(), &main.to_string_lossy())?
+            .parse(adapter)
     }
 
     fn in_memory_archive() -> Connection {
@@ -4678,6 +4643,222 @@ mod tests {
         );
         assert!(omp_changes.is_empty());
         assert!(claude_code_changes.is_empty());
+    }
+
+    /// A Source whose Session store is in memory: no directory, no file,
+    /// no `stat`, a Session reference that is no path. What the Archive
+    /// sees of any Source that does not keep Session files on disk.
+    struct MemoryStore {
+        sessions: std::cell::RefCell<Vec<MemorySession>>,
+        reads: std::cell::Cell<usize>,
+    }
+
+    #[derive(Clone)]
+    struct MemorySession {
+        reference: String,
+        content: String,
+        fingerprint: vibetrace_core::source::Fingerprint,
+    }
+
+    impl MemoryStore {
+        fn holding(sessions: Vec<MemorySession>) -> Self {
+            MemoryStore {
+                sessions: std::cell::RefCell::new(sessions),
+                reads: std::cell::Cell::new(0),
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.get()
+        }
+
+        fn replace(&self, session: MemorySession) {
+            let mut sessions = self.sessions.borrow_mut();
+            sessions.retain(|s| s.reference != session.reference);
+            sessions.push(session);
+        }
+    }
+
+    impl SourceAdapter for MemoryStore {
+        fn name(&self) -> &'static str {
+            "memory"
+        }
+
+        fn default_root(&self, home: &Path) -> PathBuf {
+            home.join("memory")
+        }
+
+        fn watched_paths(&self, _root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
+            Vec::new()
+        }
+
+        fn discover(
+            &self,
+            _root: &Path,
+        ) -> Result<Vec<vibetrace_core::source::DiscoveredSession>, SourceError> {
+            Ok(self
+                .sessions
+                .borrow()
+                .iter()
+                .map(|s| vibetrace_core::source::DiscoveredSession {
+                    reference: s.reference.clone(),
+                    files: Ok(vec![vibetrace_core::source::FileFingerprint {
+                        relative_path: s.reference.clone(),
+                        fingerprint: s.fingerprint,
+                    }]),
+                })
+                .collect())
+        }
+
+        fn read_session(
+            &self,
+            _root: &Path,
+            reference: &str,
+        ) -> Result<vibetrace_core::source::SessionRead, SourceError> {
+            self.reads.set(self.reads.get() + 1);
+            let sessions = self.sessions.borrow();
+            let session = sessions
+                .iter()
+                .find(|s| s.reference == reference)
+                .expect("a discovered session");
+            Ok(vibetrace_core::source::SessionRead {
+                reference: reference.to_string(),
+                files: vec![SessionFile {
+                    relative_path: session.reference.clone(),
+                    content: session.content.clone().into_bytes(),
+                    fingerprint: session.fingerprint,
+                }],
+                issues: Vec::new(),
+            })
+        }
+
+        /// The session's id is the first line of its only file.
+        fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
+            let text = String::from_utf8_lossy(&files[0].content).into_owned();
+            let id = text.lines().next().unwrap_or_default().to_string();
+            Ok(Session {
+                id: id.clone(),
+                source: vibetrace_core::SourceKind::OhMyPi,
+                cwd: Some("/work/memory".to_string()),
+                agents: vec![vibetrace_core::Agent {
+                    id,
+                    parent_id: None,
+                    spawned_by_tool_call: None,
+                    agent_type: None,
+                    description: None,
+                    model: None,
+                    provider: None,
+                    started_at: None,
+                    ended_at: None,
+                    llm_calls: 0,
+                    usage: Usage::default(),
+                    recorded_cost: None,
+                    context: None,
+                    calls: Vec::new(),
+                    tool_calls: Vec::new(),
+                    timeline: Vec::new(),
+                }],
+                issues: Vec::new(),
+            })
+        }
+    }
+
+    fn memory_session(id: &str, content: &str, size: i64, version: i64) -> MemorySession {
+        MemorySession {
+            reference: id.to_string(),
+            content: content.to_string(),
+            fingerprint: vibetrace_core::source::Fingerprint { size, version },
+        }
+    }
+
+    #[test]
+    fn a_session_of_a_store_that_is_no_directory_is_indexed_and_followed_by_its_fingerprint() {
+        // The size (5) is deliberately not the content's length (6): the
+        // Archive stores what the Source says, it never measures anything.
+        let store = MemoryStore::holding(vec![memory_session("ses_a", "ses_a\n", 5, 7)]);
+        let root = Path::new("/no/such/store");
+        let mut conn = in_memory_archive();
+
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+
+        assert_eq!(
+            counts,
+            IndexCounts {
+                new: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].to_string(), "memory ses_a: new");
+        let (reference, size, version): (String, i64, i64) = conn
+            .query_row(
+                "SELECT s.main_file_path, f.size, f.mtime_ns FROM raw_sessions s \
+                 JOIN raw_files f USING (source, session_id)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((reference.as_str(), size, version), ("ses_a", 5, 7));
+        assert_eq!(store.reads(), 1);
+
+        // Same fingerprint: nothing is read, nothing is reported.
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+        assert_eq!(
+            counts,
+            IndexCounts {
+                unchanged: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert!(changes.is_empty());
+        assert_eq!(store.reads(), 1);
+
+        // A new version of the file: the session is read again.
+        store.replace(memory_session("ses_a", "ses_a\nmore\n", 11, 8));
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+        assert_eq!(
+            counts,
+            IndexCounts {
+                updated: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(changes[0].to_string(), "memory ses_a: updated");
+        assert_eq!(store.reads(), 2);
+    }
+
+    #[test]
+    fn a_directory_session_keeps_its_file_size_and_modification_time_in_raw_files() {
+        // What an Archive indexed before the storage-agnostic trait holds:
+        // the file's length and its modification time in nanoseconds.
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.main_file_path, f.relative_path, f.size, f.mtime_ns \
+                 FROM raw_sessions s JOIN raw_files f USING (source, session_id)",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(rows.len() > 4, "{rows:?}");
+        for (main, relative_path, size, mtime) in rows {
+            let file = Path::new(&main).parent().unwrap().join(&relative_path);
+            let stat = fs::metadata(&file).unwrap();
+            let modified = stat
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            assert_eq!(size, stat.len() as i64, "{}", file.display());
+            assert_eq!(mtime, modified.as_nanos() as i64, "{}", file.display());
+        }
     }
 
     fn query_rows(
@@ -4855,7 +5036,7 @@ mod tests {
         ];
 
         for (adapter, path) in cases {
-            let expected = adapter.load_session(&path).unwrap();
+            let expected = load(adapter, &path).unwrap();
             let rebuilt_files = read_archived_files(&conn, adapter.name(), &expected.id).unwrap();
             let actual = adapter.parse_session(&rebuilt_files).unwrap();
             assert_eq!(actual, expected, "{path:?}");
@@ -4893,7 +5074,7 @@ mod tests {
         ];
 
         for (adapter, path) in cases {
-            let expected = adapter.load_session(&path).unwrap();
+            let expected = load(adapter, &path).unwrap();
             let outcome = read_session(&conn, adapter, &expected.id).unwrap();
             assert_eq!(outcome, SessionReadOutcome::Found(expected), "{path:?}");
         }
@@ -5533,7 +5714,7 @@ mod tests {
     }
 
     /// Independently recomputes what a fixture session's summary should be
-    /// from a full parse (`SourceAdapter::load_session`), the same cost
+    /// from a full parse (`SourceAdapter::parse_session`), the same cost
     /// rule `render::tree` uses. `list_sessions` builds the same numbers
     /// from the derived tables alone (no full parse): the two must agree.
     fn expected_summary_from_full_parse(
@@ -5601,7 +5782,7 @@ mod tests {
         assert_eq!(summaries.len(), 4);
 
         for (adapter, path) in cases {
-            let session = adapter.load_session(&path).unwrap();
+            let session = load(adapter, &path).unwrap();
             let expected = expected_summary_from_full_parse(&session, &prices);
             let row = summaries
                 .iter()
@@ -8553,16 +8734,17 @@ mod tests {
                 params![session_id, main.to_string_lossy()],
             )
             .unwrap();
-            let base = main.parent().unwrap();
-            for file in ClaudeCodeAdapter.session_files(&main).unwrap() {
-                let content = fs::read(&file).unwrap();
+            let read = ClaudeCodeAdapter
+                .read_session(main.parent().unwrap(), &main.to_string_lossy())
+                .unwrap();
+            for file in &read.files {
                 write_raw_file(
                     &tx,
                     "claude-code",
                     session_id,
-                    &relative_path_str(&file, base),
-                    &content,
-                    0,
+                    &file.relative_path,
+                    &file.content,
+                    file.fingerprint,
                 )
                 .unwrap();
             }
