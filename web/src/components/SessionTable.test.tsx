@@ -41,6 +41,16 @@ describe('SessionTable', () => {
     expect(markup).toContain('demo-model')
   })
 
+  it.each([
+    ['claude-code', 'Claude Code'],
+    ['omp', 'oh-my-pi'],
+    ['opencode', 'OpenCode'],
+  ])('labels a %s session %s', (source, label) => {
+    const markup = render([sessionRow({ source })], true)
+
+    expect(markup).toContain(label)
+  })
+
   it.each([true, false])(
     'marks a session run in a worktree, with the worktree name (Project column %s)',
     (showProject) => {

@@ -5,12 +5,17 @@ import type { TerminalRow } from '../bindings/TerminalRow'
 import { terminalRow } from '../test-data'
 import { SessionResume } from './SessionResume'
 
-function render(props: { hasProject?: boolean; terminals?: TerminalRow[]; error?: string | null }) {
+function render(props: {
+  hasProject?: boolean
+  source?: string
+  terminals?: TerminalRow[]
+  error?: string | null
+}) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <SessionResume
         hasProject={props.hasProject ?? true}
-        source="omp"
+        source={props.source ?? 'omp'}
         sessionId="s1"
         terminals={props.terminals ?? []}
         error={props.error ?? null}
@@ -32,6 +37,13 @@ describe('SessionResume', () => {
 
   it('offers nothing for a session without a project', () => {
     const markup = render({ hasProject: false })
+
+    expect(markup).not.toContain('Resume')
+    expect(markup).not.toContain('Open terminal')
+  })
+
+  it('offers nothing for an OpenCode session: a Terminal cannot run that Source', () => {
+    const markup = render({ source: 'opencode' })
 
     expect(markup).not.toContain('Resume')
     expect(markup).not.toContain('Open terminal')

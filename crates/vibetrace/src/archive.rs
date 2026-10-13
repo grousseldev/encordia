@@ -5532,7 +5532,7 @@ mod tests {
 
         let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
 
-        assert_eq!(counts, opencode_counts(3, 0, 0));
+        assert_eq!(counts, opencode_counts(4, 0, 0));
         let mut ids: Vec<&str> = changes.iter().map(|c| c.session_id.as_str()).collect();
         ids.sort();
         let mut expected = FIXTURE_SESSION_IDS.to_vec();
@@ -5559,7 +5559,7 @@ mod tests {
 
         let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
 
-        assert_eq!(counts, opencode_counts(0, 0, 3));
+        assert_eq!(counts, opencode_counts(0, 0, 4));
         assert!(changes.is_empty());
         assert_eq!(conn.total_changes(), written, "the pass wrote a row");
     }
@@ -5584,7 +5584,7 @@ mod tests {
 
         let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
 
-        assert_eq!(counts, opencode_counts(0, 1, 2));
+        assert_eq!(counts, opencode_counts(0, 1, 3));
         assert_eq!(
             changes,
             vec![SessionChange {
@@ -5638,7 +5638,7 @@ mod tests {
 
         let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
 
-        assert_eq!(counts, opencode_counts(0, 1, 2));
+        assert_eq!(counts, opencode_counts(0, 1, 3));
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].session_id, "ses_orphan");
         assert!(matches!(changes[0].kind, SessionChangeKind::Updated));
@@ -5692,7 +5692,7 @@ mod tests {
         tx.commit().unwrap();
 
         assert_eq!(row_count(&conn, "llm_calls"), calls_before);
-        assert_eq!(row_count(&conn, "sessions"), 3);
+        assert_eq!(row_count(&conn, "sessions"), 4);
     }
 
     #[test]

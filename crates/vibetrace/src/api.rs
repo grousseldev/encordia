@@ -694,7 +694,7 @@ enum TerminalState {
 struct TerminalRow {
     id: String,
     project_id: i64,
-    #[ts(type = "\"claude-code\" | \"omp\"")]
+    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\"")]
     source: String,
     cwd: String,
     started_at: DateTime<Utc>,
@@ -1950,7 +1950,7 @@ struct WorkflowStepTerminal {
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowSession {
-    #[ts(type = "\"claude-code\" | \"omp\"")]
+    #[ts(type = "\"claude-code\" | \"omp\" | \"opencode\"")]
     source: String,
     session_id: String,
 }
@@ -4065,14 +4065,14 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
     }
 
-    /// The session whose main file is `main`: read from disk, then parsed.
+    /// The session `reference` of the Session store at `root`: read, then
+    /// parsed.
     fn load(
         adapter: &dyn vibetrace_core::SourceAdapter,
-        main: &Path,
+        root: &Path,
+        reference: &str,
     ) -> Result<vibetrace_core::Session, vibetrace_core::source::SourceError> {
-        adapter
-            .read_session(main.parent().unwrap(), &main.to_string_lossy())?
-            .parse(adapter)
+        adapter.read_session(root, reference)?.parse(adapter)
     }
 
     /// Made-up prices covering only two of the fixtures' models, the
@@ -4266,43 +4266,76 @@ mod tests {
         }
     }
 
-    /// `(adapter, main file path)` for each of the 4 fixture sessions,
-    /// the same list the Archive's own `list_sessions` test uses.
-    fn fixture_cases() -> [(&'static (dyn SourceAdapter + Sync), PathBuf); 4] {
-        [
+    /// `(adapter, Session store root, Session reference)` for each fixture
+    /// session: the 4 file sessions the Archive's own `list_sessions` test
+    /// uses, then the OpenCode fixture's roots, read from the store at
+    /// `opencode_root`.
+    fn fixture_cases(
+        opencode_root: &Path,
+    ) -> Vec<(&'static (dyn SourceAdapter + Sync), PathBuf, String)> {
+        let file_case = |adapter: &'static (dyn SourceAdapter + Sync), main: PathBuf| {
             (
+                adapter,
+                main.parent().unwrap().to_path_buf(),
+                main.to_string_lossy().into_owned(),
+            )
+        };
+        let mut cases = vec![
+            file_case(
                 &OmpAdapter,
                 fixture_root("omp/sessions").join(
                     "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
                 ),
             ),
-            (
+            file_case(
                 &OmpAdapter,
                 fixture_root("omp/sessions").join(
                     "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
                 ),
             ),
-            (
+            file_case(
                 &ClaudeCodeAdapter,
                 fixture_root("claude-code/projects")
                     .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl"),
             ),
-            (
+            file_case(
                 &ClaudeCodeAdapter,
                 fixture_root("claude-code/projects")
                     .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
             ),
-        ]
+        ];
+        for session_id in crate::opencode_store::FIXTURE_SESSION_IDS {
+            cases.push((
+                &vibetrace_core::opencode::OpenCodeAdapter,
+                opencode_root.to_path_buf(),
+                session_id.to_string(),
+            ));
+        }
+        cases
+    }
+
+    /// [`index_fixtures_at`], then the OpenCode fixture's store at
+    /// `opencode_root`.
+    fn index_fixtures_with_opencode_at(path: &Path, opencode_root: &Path) {
+        index_fixtures_at(path);
+        let mut conn = Connection::open(path).unwrap();
+        index_source(
+            &mut conn,
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            opencode_root,
+        )
+        .unwrap();
     }
 
     #[tokio::test]
     async fn session_detail_matches_inspect_json_and_has_one_agent_cost_per_agent() {
         let (_temp, path) = temp_archive();
-        index_fixtures_at(&path);
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, file_path) in fixture_cases() {
-            let expected = load(adapter, &file_path).unwrap();
+        for (adapter, root, reference) in fixture_cases(store.root()) {
+            let expected = load(adapter, &root, &reference).unwrap();
             let uri = format!("/api/sessions/{}/{}", adapter.name(), expected.id);
 
             let (status, body) = request(&router, &uri).await;
@@ -4376,6 +4409,156 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["agent_context_windows"], serde_json::json!({}));
         assert_eq!(body["session"]["agents"][0]["context"]["tokens"], 19308);
+    }
+
+    // --- OpenCode through the read routes (milestone 9a, spec #248): costs,
+    // agent stats and Context windows come from the same rules as the other
+    // Sources', whatever the Source.
+
+    /// Prices for the OpenCode fixture: the sonnet and haiku models of
+    /// `ses_root_priced` with a Context window each, `gpt-5-mini` (the
+    /// models of `ses_root_unpriced`) with an input price only.
+    fn opencode_prices() -> PriceTable {
+        PriceTable::from_litellm_json(
+            r#"{"anthropic/claude-sonnet-5-5": {"input_cost_per_token": 0.000003,
+                                                "max_input_tokens": 200000},
+                "anthropic/claude-haiku-5-5": {"input_cost_per_token": 0.000001,
+                                               "max_input_tokens": 100000},
+                "openai/gpt-5-mini": {"input_cost_per_token": 0.000001}}"#,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_recorded_opencode_cost_is_recorded_and_unsplit_by_kind() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+
+        let (status, body) = request(&router, "/api/sessions/opencode/ses_root_priced").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // Both calls recorded a cost (0.0123 and a known 0), OpenCode gives
+        // no split by token kind: the whole of it is `unsplit`.
+        assert_eq!(body["total_cost"]["kind"], "recorded");
+        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.0123).abs() < 1e-12);
+        let stats = &body["agent_stats"]["ses_root_priced"];
+        assert!((stats["cost_by_kind"]["unsplit"].as_f64().unwrap() - 0.0123).abs() < 1e-12);
+        for kind in ["input", "output", "cache_read", "cache_write"] {
+            assert_eq!(stats["cost_by_kind"][kind], 0.0, "{kind}");
+        }
+        let models: Vec<&str> = stats["by_model"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["model"].as_str().unwrap())
+            .collect();
+        assert_eq!(models, ["claude-sonnet-5-5", "claude-haiku-5-5"]);
+        // The Context window is the model of the last sized call's:
+        // haiku (30 input + 4300 cache read).
+        assert_eq!(
+            body["session"]["agents"][0]["context"],
+            serde_json::json!({
+                "tokens": 4330,
+                "model": "claude-haiku-5-5",
+                "provider": "anthropic",
+            })
+        );
+        assert_eq!(
+            body["agent_context_windows"],
+            serde_json::json!({ "ses_root_priced": 100000 })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_opencode_call_without_a_recorded_cost_makes_the_agents_cost_an_estimate() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let uri = "/api/sessions/opencode/ses_root_unpriced";
+
+        // One call has no `cost`: the recorded cost is incomplete, every
+        // call is estimated with its own model's price, 200 + 210 input
+        // tokens at $1/M, nothing for the kinds the table has no price for.
+        let priced = router(state_at(&path, Some(opencode_prices())));
+        let (_, detail) = request(&priced, uri).await;
+        let (_, rows) = request(&priced, "/api/sessions").await;
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == "ses_root_unpriced")
+            .expect("the session is listed");
+
+        assert_eq!(detail["total_cost"]["kind"], "estimated");
+        assert_eq!(detail["total_cost"]["unknown_calls"], 0);
+        assert!((detail["total_cost"]["usd"].as_f64().unwrap() - 0.00041).abs() < 1e-12);
+        assert_eq!(row["cost"], detail["total_cost"]);
+        assert_eq!(row["source"], "opencode");
+
+        // A table that does not know the model: nothing is known.
+        let unpriced = router(state_at(&path, Some(test_prices())));
+        let (_, detail) = request(&unpriced, uri).await;
+
+        assert_eq!(detail["total_cost"]["kind"], "unknown");
+        assert_eq!(detail["total_cost"]["unknown_calls"], 2);
+        assert_eq!(detail["total_cost"]["usd"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_opencode_sessions_of_a_directory_are_one_project_with_their_cost_and_stats() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+        let id = project_id_of(&router, "/Users/demo/code/opencode-app").await;
+
+        let (status, project) = request(&router, &format!("/api/projects/{id}")).await;
+        let (stats_status, stats) = request(&router, &format!("/api/projects/{id}/stats")).await;
+
+        assert_eq!(status, StatusCode::OK, "{project}");
+        assert_eq!(project["project"]["session_count"], 3);
+        let ids: std::collections::BTreeSet<&str> = project["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            ["ses_root_priced", "ses_root_tools", "ses_root_unpriced"].into()
+        );
+        assert!(
+            project["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["source"] == "opencode")
+        );
+        assert_ne!(project["project"]["cost"]["kind"], "unknown");
+        assert!(project["project"]["cost"]["usd"].as_f64().unwrap() > 0.0123);
+        // Stats: every call is outside a workflow, by model and provider,
+        // and the recorded cost of `ses_root_priced` has no split.
+        assert_eq!(stats_status, StatusCode::OK, "{stats}");
+        let points = stats["cost_points"].as_array().unwrap();
+        assert!(points.iter().all(|point| point["in_workflow"] == false));
+        let models: std::collections::BTreeSet<(&str, &str)> = points
+            .iter()
+            .map(|point| {
+                (
+                    point["provider"].as_str().unwrap(),
+                    point["model"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(models.contains(&("anthropic", "claude-sonnet-5-5")));
+        assert!(models.contains(&("openai", "gpt-5-mini")));
+        let unsplit: f64 = points
+            .iter()
+            .map(|point| point["cost_by_kind"]["unsplit"].as_f64().unwrap())
+            .sum();
+        assert!(unsplit >= 0.0123, "{unsplit}");
     }
 
     /// The fixtures' sonnet model in three Price history versions. The
@@ -4612,11 +4795,12 @@ mod tests {
     #[tokio::test]
     async fn agent_timeline_matches_a_full_parse_for_every_agent() {
         let (_temp, path) = temp_archive();
-        index_fixtures_at(&path);
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, file_path) in fixture_cases() {
-            let expected = load(adapter, &file_path).unwrap();
+        for (adapter, root, reference) in fixture_cases(store.root()) {
+            let expected = load(adapter, &root, &reference).unwrap();
 
             for agent in &expected.agents {
                 let uri = format!(
@@ -6625,7 +6809,15 @@ mod tests {
             .map(|row| row["session_id"].as_str().unwrap())
             .collect();
         ids.sort();
-        assert_eq!(ids, ["ses_orphan", "ses_root_priced", "ses_root_unpriced"]);
+        assert_eq!(
+            ids,
+            [
+                "ses_orphan",
+                "ses_root_priced",
+                "ses_root_tools",
+                "ses_root_unpriced"
+            ]
+        );
     }
 
     #[tokio::test]

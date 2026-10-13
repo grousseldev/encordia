@@ -13,6 +13,7 @@ import {
   projectPath,
   sessionPath,
 } from '../lib/format'
+import { sourceLabel } from '../lib/terminal'
 import { LaunchedMark } from './LaunchedMark'
 import { WorkflowBadge } from './WorkflowBadge'
 
@@ -55,7 +56,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
               className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50"
             >
               <td className="py-2 pr-4">
-                {row.source}
+                {sourceLabel(row.source)}
                 {row.parse_issue_count > 0 && (
                   <span
                     className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"

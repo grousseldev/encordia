@@ -12,7 +12,7 @@ import { SessionResume } from '../components/SessionResume'
 import { WorkflowBadge } from '../components/WorkflowBadge'
 import { fetchTerminals, resumeTerminal, terminalKeys } from '../lib/api'
 import { formatProject, projectPath, terminalPath } from '../lib/format'
-import type { TerminalSource } from '../lib/terminal'
+import { sourceLabel, type TerminalSource } from '../lib/terminal'
 import { useSessionDetail } from '../lib/useSessionDetail'
 
 export function SessionPage() {
@@ -96,7 +96,7 @@ export function SessionPage() {
           {backLink.label}
         </Link>
         <span className="text-sm text-neutral-500">
-          {source} / {sessionId}
+          {source === undefined ? '' : sourceLabel(source)} / {sessionId}
         </span>
         {data?.found && (
           <span className="text-sm">
