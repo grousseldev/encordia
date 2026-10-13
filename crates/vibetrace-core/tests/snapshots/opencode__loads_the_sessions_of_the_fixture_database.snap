@@ -181,3 +181,151 @@ expression: sessions
           timestamp: "2026-09-21T14:16:40.500Z"
           text: Who is my parent?
   issues: []
+- id: ses_root_tools
+  source: opencode
+  cwd: /Users/demo/code/opencode-app
+  agents:
+    - id: ses_root_tools
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:20:00.500Z"
+      ended_at: "2026-09-21T14:20:10.300Z"
+      llm_calls: 3
+      usage:
+        input: 1200
+        output: 220
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.023
+      context:
+        tokens: 900
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:20:01Z"
+          ended_at: "2026-09-21T14:20:05Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 300
+            output: 60
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.02
+            by_kind: ~
+        - started_at: "2026-09-21T14:20:09Z"
+          ended_at: ~
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 900
+            output: 160
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.003
+            by_kind: ~
+        - started_at: "2026-09-21T14:20:10Z"
+          ended_at: ~
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 0
+            output: 0
+            cache_read: 0
+            cache_write: 0
+          recorded_cost: ~
+      tool_calls:
+        - id: toolu_read1
+          name: read
+          is_error: false
+          started_at: "2026-09-21T14:20:01.500Z"
+          ended_at: "2026-09-21T14:20:02Z"
+        - id: toolu_bash1
+          name: bash
+          is_error: true
+          started_at: "2026-09-21T14:20:02.500Z"
+          ended_at: "2026-09-21T14:20:03Z"
+        - id: sh_status
+          name: shell
+          is_error: false
+          started_at: "2026-09-21T14:20:06Z"
+          ended_at: "2026-09-21T14:20:06.500Z"
+        - id: sh_watch
+          name: shell
+          is_error: false
+          started_at: "2026-09-21T14:20:07Z"
+          ended_at: ~
+        - id: toolu_grep1
+          name: grep
+          is_error: false
+          started_at: "2026-09-21T14:20:10.100Z"
+          ended_at: ~
+        - id: toolu_write1
+          name: write
+          is_error: false
+          started_at: "2026-09-21T14:20:10.300Z"
+          ended_at: ~
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:20:00.500Z"
+          text: Check the build.
+        - kind: reply
+          timestamp: "2026-09-21T14:20:01Z"
+          text: Let me read the manifest.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:01.500Z"
+          id: toolu_read1
+          name: read
+          arguments:
+            path: Cargo.toml
+          result:
+            content: "[workspace]\nmembers = [\"crates/*\"]"
+            is_error: false
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:02.500Z"
+          id: toolu_bash1
+          name: bash
+          arguments:
+            command: cargo build
+          result:
+            content: "bash: cargo: command not found"
+            is_error: true
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:06Z"
+          id: sh_status
+          name: shell
+          arguments:
+            command: git status --short
+          result:
+            content: " M Cargo.toml\n"
+            is_error: false
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:07Z"
+          id: sh_watch
+          name: shell
+          arguments:
+            command: tail -f build.log
+          result: ~
+        - kind: compaction_summary
+          timestamp: "2026-09-21T14:20:09Z"
+          text: The user asked to check the build; cargo is missing.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:10.100Z"
+          id: toolu_grep1
+          name: grep
+          arguments:
+            pattern: TODO
+          result: ~
+        - kind: tool_call
+          timestamp: "2026-09-21T14:20:10.300Z"
+          id: toolu_write1
+          name: write
+          arguments: "{\"path\":\"notes.t"
+          result: ~
+  issues: []

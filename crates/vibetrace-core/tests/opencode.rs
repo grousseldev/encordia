@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use tempfile::TempDir;
 use vibetrace_core::SourceAdapter;
-use vibetrace_core::model::{RecordedCost, Session, SourceKind, TimelineEntry, Usage};
+use vibetrace_core::model::{RecordedCost, Session, SourceKind, TimelineEntry, ToolResult, Usage};
 use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::source::{DiscoveredSession, FileKind, Fingerprint, SessionFile, SourceError};
 
@@ -86,7 +86,12 @@ fn discover_lists_the_roots_and_never_a_descendant() {
     // `ses_orphan`'s parent does not exist: it is a root, so no session is lost.
     assert_eq!(
         references(&sessions),
-        ["ses_root_priced", "ses_root_unpriced", "ses_orphan"]
+        [
+            "ses_root_priced",
+            "ses_root_unpriced",
+            "ses_orphan",
+            "ses_root_tools"
+        ]
     );
 }
 
@@ -574,4 +579,214 @@ fn a_file_that_does_not_start_with_a_session_row_is_not_a_session() {
     let err = OpenCodeAdapter.parse_session(&[file]).unwrap_err();
 
     assert!(matches!(err, SourceError::NotASession(path) if path == Path::new("ses_x")));
+}
+
+/// The main agent of the fixture's tools session.
+fn tools_agent(store: &Store) -> vibetrace_core::model::Agent {
+    load(store, "ses_root_tools").agents.remove(0)
+}
+
+/// The Tool call entries of a Timeline: id, name, arguments, result.
+fn timeline_tools(
+    timeline: &[TimelineEntry],
+) -> Vec<(&str, &str, &serde_json::Value, Option<&ToolResult>)> {
+    timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::ToolCall {
+                id,
+                name,
+                arguments,
+                result,
+                ..
+            } => Some((id.as_str(), name.as_str(), arguments, result.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ms(date: Option<chrono::DateTime<chrono::Utc>>) -> Option<i64> {
+    date.map(|d| d.timestamp_millis())
+}
+
+#[test]
+fn a_completed_tool_shows_its_arguments_and_its_result() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let tools = timeline_tools(&agent.timeline);
+    let (id, name, arguments, result) = tools[0];
+    assert_eq!((id, name), ("toolu_read1", "read"));
+    assert_eq!(arguments, &serde_json::json!({"path": "Cargo.toml"}));
+    assert_eq!(
+        result,
+        Some(&ToolResult {
+            content: "[workspace]\nmembers = [\"crates/*\"]".to_string(),
+            is_error: false
+        })
+    );
+}
+
+#[test]
+fn a_failed_tool_shows_its_error_text_as_an_error_result() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let tools = timeline_tools(&agent.timeline);
+    let (id, name, arguments, result) = tools[1];
+    assert_eq!((id, name), ("toolu_bash1", "bash"));
+    assert_eq!(arguments, &serde_json::json!({"command": "cargo build"}));
+    assert_eq!(
+        result,
+        Some(&ToolResult {
+            content: "bash: cargo: command not found".to_string(),
+            is_error: true
+        })
+    );
+    assert!(agent.tool_calls[1].is_error);
+    assert!(!agent.tool_calls[0].is_error);
+}
+
+#[test]
+fn a_running_or_streaming_tool_has_no_result_yet() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let tools = timeline_tools(&agent.timeline);
+    let running = tools.iter().find(|t| t.0 == "toolu_grep1").unwrap();
+    assert_eq!(running.2, &serde_json::json!({"pattern": "TODO"}));
+    assert_eq!(running.3, None);
+    // A streaming tool has only the text of its input so far.
+    let streaming = tools.iter().find(|t| t.0 == "toolu_write1").unwrap();
+    assert_eq!(streaming.2, &serde_json::json!("{\"path\":\"notes.t"));
+    assert_eq!(streaming.3, None);
+}
+
+#[test]
+fn a_tool_call_ends_when_its_tool_completed() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let tools: Vec<_> = agent
+        .tool_calls
+        .iter()
+        .map(|t| (t.id.as_str(), ms(t.started_at), ms(t.ended_at)))
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("toolu_read1", Some(1790000401500), Some(1790000402000)),
+            ("toolu_bash1", Some(1790000402500), Some(1790000403000)),
+            // The user's `shell` commands come next in file order.
+            ("sh_status", Some(1790000406000), Some(1790000406500)),
+            ("sh_watch", Some(1790000407000), None),
+            // Not completed: no end yet.
+            ("toolu_grep1", Some(1790000410100), None),
+            ("toolu_write1", Some(1790000410300), None),
+        ]
+    );
+}
+
+#[test]
+fn a_shell_command_the_user_ran_is_a_shell_tool_call_with_its_output() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let tools = timeline_tools(&agent.timeline);
+    let done = tools.iter().find(|t| t.0 == "sh_status").unwrap();
+    assert_eq!(done.1, "shell");
+    assert_eq!(
+        done.2,
+        &serde_json::json!({"command": "git status --short"})
+    );
+    assert_eq!(
+        done.3,
+        Some(&ToolResult {
+            content: " M Cargo.toml\n".to_string(),
+            is_error: false
+        })
+    );
+    // Still running: no result yet.
+    let running = tools.iter().find(|t| t.0 == "sh_watch").unwrap();
+    assert_eq!(running.1, "shell");
+    assert_eq!(running.3, None);
+}
+
+#[test]
+fn a_completed_compaction_is_a_summary_and_a_running_or_failed_one_adds_nothing() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    let summaries: Vec<_> = agent
+        .timeline
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::CompactionSummary { timestamp, text } => {
+                Some((ms(*timestamp), text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        [(
+            Some(1790000409000),
+            "The user asked to check the build; cargo is missing."
+        )]
+    );
+}
+
+#[test]
+fn a_completed_compaction_with_tokens_is_an_llm_call_with_its_model_and_cost() {
+    let store = Store::fixture();
+
+    let agent = tools_agent(&store);
+
+    // The assistant row, the completed compaction, the streaming assistant
+    // row; the failed compaction, which has tokens too, is not a call.
+    assert_eq!(agent.llm_calls, 3);
+    let compaction = &agent.calls[1];
+    assert_eq!(compaction.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(compaction.provider.as_deref(), Some("anthropic"));
+    assert_eq!(ms(compaction.started_at), Some(1790000409000));
+    // Reasoning tokens count as output here too.
+    assert_eq!(
+        compaction.usage,
+        Usage {
+            input: 900,
+            output: 160,
+            cache_read: 0,
+            cache_write: 0
+        }
+    );
+    assert_eq!(
+        compaction.recorded_cost,
+        Some(RecordedCost {
+            total: 0.003,
+            by_kind: None
+        })
+    );
+}
+
+#[test]
+fn a_completed_compaction_without_tokens_is_no_llm_call() {
+    let session_row = r#"{"table":"session_v2","id":"ses_x","parent_id":null,"directory":"/Users/demo/x","time_created":1,"time_updated":1}"#;
+    let message = r#"{"table":"session_message","id":"m1","session_id":"ses_x","type":"compaction","seq":1,"time_created":2,"time_updated":2,"data":"{\"time\":{\"created\":2},\"status\":\"completed\",\"reason\":\"manual\",\"summary\":\"Short.\",\"recent\":\"\"}"}"#;
+    let file = SessionFile {
+        relative_path: "ses_x".to_string(),
+        content: format!("{session_row}\n{message}\n").into_bytes(),
+        ..SessionFile::default()
+    };
+
+    let session = OpenCodeAdapter.parse_session(&[file]).unwrap();
+
+    assert!(session.issues.is_empty(), "{:?}", session.issues);
+    assert_eq!(session.agents[0].llm_calls, 0);
+    assert_eq!(session.agents[0].timeline.len(), 1);
 }

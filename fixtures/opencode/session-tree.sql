@@ -12,6 +12,10 @@
 --   ses_child          a descendant of ses_root_priced
 --   ses_root_unpriced  a root with a call that has tokens and no `cost`
 --   ses_orphan         a session whose parent does not exist: a root
+--   ses_root_tools     a root with a completed tool, a tool error, a running
+--                      tool, a tool still streaming its input, a user shell
+--                      command (done, then running) and three compactions
+--                      (running, failed and completed with tokens)
 
 CREATE TABLE `session_v2` (
   `id` text PRIMARY KEY,
@@ -71,7 +75,8 @@ VALUES
   ('ses_root_priced', 'prj_demo', NULL, 'quiet-river', '/Users/demo/code/opencode-app', 'Add a health endpoint', '2.0.28', 99.5, 777, 1790000000000, 1790000020000),
   ('ses_child', 'prj_demo', 'ses_root_priced', 'brave-lake', '/Users/demo/code/opencode-app', 'Look at the routes', '2.0.28', 0, 0, 1790000006000, 1790000009000),
   ('ses_root_unpriced', 'prj_demo', NULL, 'calm-field', '/Users/demo/code/opencode-app', NULL, '2.0.28', 0, 0, 1790000100000, 1790000105000),
-  ('ses_orphan', 'prj_demo', 'ses_gone', 'odd-hill', '/Users/demo/code/other-app', NULL, '2.0.28', 0, 0, 1790000200000, 1790000201000);
+  ('ses_orphan', 'prj_demo', 'ses_gone', 'odd-hill', '/Users/demo/code/other-app', NULL, '2.0.28', 0, 0, 1790000200000, 1790000201000),
+  ('ses_root_tools', 'prj_demo', NULL, 'tidy-forest', '/Users/demo/code/opencode-app', 'Check the build', '2.0.28', 0, 0, 1790000400000, 1790000410000);
 
 INSERT INTO `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`)
 VALUES
@@ -110,4 +115,20 @@ VALUES
   ('msg_u03', 'ses_root_unpriced', 'assistant', 3, 1790000104000, 1790000105000,
    '{"time":{"created":1790000104000,"completed":1790000105000},"agent":"build","model":{"id":"gpt-5-mini","providerID":"openai"},"content":[{"type":"text","text":"And a web app."}],"finish":"stop","cost":0.0004,"tokens":{"input":210,"output":20,"reasoning":0,"cache":{"read":150,"write":0}}}'),
   ('msg_o01', 'ses_orphan', 'user', 1, 1790000200500, 1790000200500,
-   '{"time":{"created":1790000200500},"text":"Who is my parent?","files":[],"agents":[]}');
+   '{"time":{"created":1790000200500},"text":"Who is my parent?","files":[],"agents":[]}'),
+  ('msg_t01', 'ses_root_tools', 'user', 1, 1790000400500, 1790000400500,
+   '{"time":{"created":1790000400500},"text":"Check the build.","files":[],"agents":[]}'),
+  ('msg_t02', 'ses_root_tools', 'assistant', 2, 1790000401000, 1790000405000,
+   '{"time":{"created":1790000401000,"completed":1790000405000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"Let me read the manifest."},{"type":"tool","id":"toolu_read1","name":"read","executed":false,"state":{"status":"completed","input":{"path":"Cargo.toml"},"content":[{"type":"text","text":"[workspace]\nmembers = [\"crates/*\"]"}],"metadata":{"truncated":false}},"time":{"created":1790000401500,"ran":1790000401600,"completed":1790000402000}},{"type":"tool","id":"toolu_bash1","name":"bash","executed":false,"state":{"status":"error","input":{"command":"cargo build"},"error":{"type":"unknown","message":"bash: cargo: command not found"}},"time":{"created":1790000402500,"ran":1790000402600,"completed":1790000403000}}],"finish":"tool-calls","cost":0.02,"tokens":{"input":300,"output":60,"reasoning":0,"cache":{"read":0,"write":0}}}'),
+  ('msg_t03', 'ses_root_tools', 'shell', 3, 1790000406000, 1790000406500,
+   '{"time":{"created":1790000406000,"completed":1790000406500},"shellID":"sh_status","command":"git status --short","status":"exited","exit":0,"output":{"output":" M Cargo.toml\n","cursor":14,"size":14,"truncated":false}}'),
+  ('msg_t04', 'ses_root_tools', 'shell', 4, 1790000407000, 1790000407000,
+   '{"time":{"created":1790000407000},"shellID":"sh_watch","command":"tail -f build.log","status":"running"}'),
+  ('msg_t05', 'ses_root_tools', 'compaction', 5, 1790000408000, 1790000408000,
+   '{"time":{"created":1790000408000},"status":"running","reason":"manual","summary":"","recent":""}'),
+  ('msg_t06', 'ses_root_tools', 'compaction', 6, 1790000408500, 1790000408600,
+   '{"time":{"created":1790000408500},"status":"failed","reason":"auto","error":{"type":"unknown","message":"summary too long"},"cost":0.001,"tokens":{"input":50,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}}'),
+  ('msg_t07', 'ses_root_tools', 'compaction', 7, 1790000409000, 1790000409500,
+   '{"time":{"created":1790000409000},"status":"completed","reason":"auto","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"summary":"The user asked to check the build; cargo is missing.","recent":"Check the build.","cost":0.003,"tokens":{"input":900,"output":150,"reasoning":10,"cache":{"read":0,"write":0}}}'),
+  ('msg_t08', 'ses_root_tools', 'assistant', 8, 1790000410000, 1790000410000,
+   '{"time":{"created":1790000410000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"tool","id":"toolu_grep1","name":"grep","state":{"status":"running","input":{"pattern":"TODO"},"metadata":{}},"time":{"created":1790000410100,"ran":1790000410200}},{"type":"tool","id":"toolu_write1","name":"write","state":{"status":"streaming","input":"{\"path\":\"notes.t"},"time":{"created":1790000410300}}]}');
