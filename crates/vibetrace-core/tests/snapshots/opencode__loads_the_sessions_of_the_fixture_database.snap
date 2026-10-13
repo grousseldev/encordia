@@ -1,0 +1,183 @@
+---
+source: crates/vibetrace-core/tests/opencode.rs
+expression: sessions
+---
+- id: ses_root_priced
+  source: opencode
+  cwd: /Users/demo/code/opencode-app
+  agents:
+    - id: ses_root_priced
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:13:21Z"
+      ended_at: "2026-09-21T14:13:37Z"
+      llm_calls: 3
+      usage:
+        input: 150
+        output: 130
+        cache_read: 8300
+        cache_write: 300
+      recorded_cost: 0.0123
+      context:
+        tokens: 4330
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:13:22Z"
+          ended_at: "2026-09-21T14:13:25Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 120
+            output: 120
+            cache_read: 4000
+            cache_write: 300
+          recorded_cost:
+            total: 0.0123
+            by_kind: ~
+        - started_at: "2026-09-21T14:13:29Z"
+          ended_at: "2026-09-21T14:13:32Z"
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 30
+            output: 10
+            cache_read: 4300
+            cache_write: 0
+          recorded_cost:
+            total: 0
+            by_kind: ~
+        - started_at: "2026-09-21T14:13:37Z"
+          ended_at: ~
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 0
+            output: 0
+            cache_read: 0
+            cache_write: 0
+          recorded_cost: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:21Z"
+          text: Add a health endpoint.
+        - kind: thinking
+          timestamp: "2026-09-21T14:13:22.100Z"
+          text: Plan the endpoint first.
+        - kind: reply
+          timestamp: "2026-09-21T14:13:22Z"
+          text: I will add it to the router.
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:26Z"
+          text: Remember to run the tests.
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:27Z"
+          text: The date is Monday.
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:28Z"
+          text: Review the diff before answering.
+        - kind: reply
+          timestamp: "2026-09-21T14:13:29Z"
+          text: Done.
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:36Z"
+          text: Now stream something.
+        - kind: reply
+          timestamp: "2026-09-21T14:13:37Z"
+          text: Streaming
+  issues:
+    - file: ses_root_priced
+      line: 11
+      message: "the data of the `assistant` message is not understood: expected ident at line 1 column 2"
+- id: ses_root_unpriced
+  source: opencode
+  cwd: /Users/demo/code/opencode-app
+  agents:
+    - id: ses_root_unpriced
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: gpt-5-mini
+      provider: openai
+      started_at: "2026-09-21T14:15:01Z"
+      ended_at: "2026-09-21T14:15:05Z"
+      llm_calls: 2
+      usage:
+        input: 410
+        output: 95
+        cache_read: 150
+        cache_write: 0
+      recorded_cost: ~
+      context:
+        tokens: 360
+        model: gpt-5-mini
+        provider: openai
+      calls:
+        - started_at: "2026-09-21T14:15:02Z"
+          ended_at: "2026-09-21T14:15:03Z"
+          model: gpt-5-mini
+          provider: openai
+          usage:
+            input: 200
+            output: 75
+            cache_read: 0
+            cache_write: 0
+          recorded_cost: ~
+        - started_at: "2026-09-21T14:15:04Z"
+          ended_at: "2026-09-21T14:15:05Z"
+          model: gpt-5-mini
+          provider: openai
+          usage:
+            input: 210
+            output: 20
+            cache_read: 150
+            cache_write: 0
+          recorded_cost:
+            total: 0.0004
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:15:01Z"
+          text: Explain the build.
+        - kind: reply
+          timestamp: "2026-09-21T14:15:02Z"
+          text: It is a cargo workspace.
+        - kind: reply
+          timestamp: "2026-09-21T14:15:04Z"
+          text: And a web app.
+  issues: []
+- id: ses_orphan
+  source: opencode
+  cwd: /Users/demo/code/other-app
+  agents:
+    - id: ses_orphan
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: ~
+      provider: ~
+      started_at: "2026-09-21T14:16:40.500Z"
+      ended_at: "2026-09-21T14:16:40.500Z"
+      llm_calls: 0
+      usage:
+        input: 0
+        output: 0
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: ~
+      context: ~
+      calls: []
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:16:40.500Z"
+          text: Who is my parent?
+  issues: []
