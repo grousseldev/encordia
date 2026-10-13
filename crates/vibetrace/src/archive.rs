@@ -15,6 +15,7 @@ use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom, UnitState};
 use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
 use vibetrace_core::omp::OmpAdapter;
+use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{
     DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
@@ -1186,7 +1187,8 @@ fn rebuild_derived(
 /// The adapter of the Source named `source` in the Archive, `None` for a
 /// name this build does not know.
 fn adapter_named(source: &str) -> Option<&'static dyn SourceAdapter> {
-    let adapters: [&'static dyn SourceAdapter; 2] = [&OmpAdapter, &ClaudeCodeAdapter];
+    let adapters: [&'static dyn SourceAdapter; 3] =
+        [&OmpAdapter, &ClaudeCodeAdapter, &OpenCodeAdapter];
     adapters
         .into_iter()
         .find(|adapter| adapter.name() == source)
@@ -4115,6 +4117,8 @@ mod tests {
     use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, PriceTable, calls_cost};
     use vibetrace_core::{Session, Usage};
 
+    use crate::opencode_store::{FIXTURE_SESSION_IDS, OpenCodeStore};
+
     use super::*;
 
     #[test]
@@ -5498,6 +5502,197 @@ mod tests {
         )
         .optional()
         .unwrap()
+    }
+
+    // --- OpenCode in the Archive (milestone 9a, ADR 0022): sessions of a
+    // database Session store, found by the real adapter.
+
+    fn opencode_counts(new: u32, updated: u32, unchanged: u32) -> IndexCounts {
+        IndexCounts {
+            new,
+            updated,
+            unchanged,
+            skipped: 0,
+        }
+    }
+
+    fn archived_text(conn: &Connection, session_id: &str, relative_path: &str) -> String {
+        let files = read_archived_files(conn, "opencode", session_id).unwrap();
+        let file = files
+            .iter()
+            .find(|file| file.relative_path == relative_path)
+            .unwrap_or_else(|| panic!("{relative_path} is not archived"));
+        String::from_utf8(file.content.clone()).unwrap()
+    }
+
+    #[test]
+    fn an_opencode_store_indexed_once_reports_every_root_as_a_new_session() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = in_memory_archive();
+
+        let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+
+        assert_eq!(counts, opencode_counts(3, 0, 0));
+        let mut ids: Vec<&str> = changes.iter().map(|c| c.session_id.as_str()).collect();
+        ids.sort();
+        let mut expected = FIXTURE_SESSION_IDS.to_vec();
+        expected.sort();
+        assert_eq!(ids, expected);
+        assert!(changes.iter().all(|c| c.source == "opencode"));
+        assert!(
+            changes
+                .iter()
+                .all(|c| matches!(c.kind, SessionChangeKind::New))
+        );
+        // The descendant is a file of its root's session, never a session.
+        let files = read_archived_files(&conn, "opencode", "ses_root_priced").unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(paths, ["ses_root_priced", "ses_child"]);
+    }
+
+    #[test]
+    fn a_second_pass_over_an_unchanged_opencode_store_reads_and_writes_nothing() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+        let written = conn.total_changes();
+
+        let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+
+        assert_eq!(counts, opencode_counts(0, 0, 3));
+        assert!(changes.is_empty());
+        assert_eq!(conn.total_changes(), written, "the pass wrote a row");
+    }
+
+    #[test]
+    fn an_assistant_row_updated_in_place_at_the_same_length_rewrites_that_sessions_file() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+        // `0.0004` becomes `0.0005`: the message's text keeps its length, as
+        // the fingerprint's size (a row count) does; OpenCode bumps the row's
+        // `time_updated`.
+        let updated = store
+            .writer()
+            .execute(
+                "UPDATE session_message SET data = replace(data, '\"cost\":0.0004', '\"cost\":0.0005'), \
+                 time_updated = time_updated + 1 WHERE id = 'msg_u03'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+
+        assert_eq!(counts, opencode_counts(0, 1, 2));
+        assert_eq!(
+            changes,
+            vec![SessionChange {
+                source: "opencode".to_string(),
+                session_id: "ses_root_unpriced".to_string(),
+                kind: SessionChangeKind::Updated,
+            }]
+        );
+        let text = archived_text(&conn, "ses_root_unpriced", "ses_root_unpriced");
+        // `data` is a JSON string inside the record: its quotes are escaped.
+        assert!(text.contains(r#"cost\":0.0005"#), "{text}");
+        assert!(!text.contains(r#"cost\":0.0004"#), "{text}");
+        // The derived rows follow the rewritten raw lines.
+        let recorded: Option<f64> = conn
+            .query_row(
+                "SELECT recorded_cost FROM agents WHERE source = 'opencode' \
+                 AND session_id = 'ses_root_unpriced'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            recorded, None,
+            "an agent with an unpriced call stays estimated"
+        );
+        let call_cost: f64 = conn
+            .query_row(
+                "SELECT recorded_cost FROM llm_calls WHERE source = 'opencode' \
+                 AND session_id = 'ses_root_unpriced' AND recorded_cost IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(call_cost, 0.0005);
+    }
+
+    #[test]
+    fn a_new_descendant_adds_a_file_to_its_session() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+        store
+            .writer()
+            .execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, version, \
+                 time_created, time_updated) VALUES ('ses_late', 'prj_demo', 'ses_orphan', \
+                 'late-sea', '/Users/demo/code/other-app', '2.0.28', 1790000300000, 1790000300000)",
+                [],
+            )
+            .unwrap();
+
+        let (counts, changes) = index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+
+        assert_eq!(counts, opencode_counts(0, 1, 2));
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].session_id, "ses_orphan");
+        assert!(matches!(changes[0].kind, SessionChangeKind::Updated));
+        let files = read_archived_files(&conn, "opencode", "ses_orphan").unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(paths, ["ses_orphan", "ses_late"]);
+    }
+
+    #[test]
+    fn indexing_opencode_leaves_the_claude_code_and_oh_my_pi_sessions_as_they_were() {
+        let mut conn = in_memory_archive();
+        index_fixtures(&mut conn);
+        let ids = [
+            ("omp", "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f"),
+            ("claude-code", "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f"),
+        ];
+        let before: Vec<_> = ids
+            .iter()
+            .map(|(source, id)| dump_session_archive(&conn, source, id))
+            .collect();
+        let store = OpenCodeStore::fixture();
+
+        index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+
+        let after: Vec<_> = ids
+            .iter()
+            .map(|(source, id)| dump_session_archive(&conn, source, id))
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn an_opencode_session_is_rebuilt_from_the_archive_alone() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &OpenCodeAdapter, store.root()).unwrap();
+        let calls_before = row_count(&conn, "llm_calls");
+        assert!(calls_before > 0);
+        for table in [
+            "parse_issues",
+            "llm_calls",
+            "tool_calls",
+            "agents",
+            "sessions",
+        ] {
+            conn.execute(&format!("DELETE FROM {table}"), []).unwrap();
+        }
+
+        let tx = conn.transaction().unwrap();
+        rebuild_all_derived(&tx).unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(row_count(&conn, "llm_calls"), calls_before);
+        assert_eq!(row_count(&conn, "sessions"), 3);
     }
 
     #[test]

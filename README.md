@@ -20,10 +20,18 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 [Workflows](#workflows) · [Serve](#serve) · [Roadmap](#roadmap) ·
 [Development](#development) · [Privacy](#privacy) · [License](#license)
 
-- **Zero config**: reads the session files your tools already write on disk.
+- **Zero config**: reads the session data your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
   is downloading the public LiteLLM price table (see below).
-- **Sources**: Claude Code and oh-my-pi, picked with `--source` (`omp` by default).
+- **Sources**: Claude Code, oh-my-pi and OpenCode (v2). `index` and `serve`
+  read all three by default and take `--source omp|claude-code|opencode`;
+  `sessions` and `inspect` take `omp` (default) or `claude-code`. OpenCode
+  keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
+  (else `~/.local/share/opencode/opencode.db`, on macOS too): vibetrace opens
+  it read only and never writes it, though SQLite may create or update its
+  `opencode.db-shm` sidecar, as for any reader of a WAL database. A session
+  with its subagents is one session; a fork's copied messages are not counted
+  twice; OpenCode's v1 history shows once OpenCode has imported it.
 - **Projects**: sessions are grouped by the git repository they ran in (worktrees
   count with their main repository), see Serve below.
 - **Context window**: each agent's context size (the prompt of its last LLM
@@ -79,7 +87,10 @@ Prerequisites:
 - `git`: projects, the Repository status, Step diffs and parallel items;
 - `claude` (Claude Code) and/or `omp` (oh-my-pi) on the `PATH` to launch
   sessions and run workflow steps. Reading the sessions they already wrote
-  needs neither. Launching is macOS and Linux only.
+  needs neither, and reading OpenCode's sessions needs no `opencode` program
+  or running service either. Launching is macOS and Linux only, and stays
+  Claude Code and oh-my-pi: OpenCode is observed, not launched, and a
+  workflow step cannot use it.
 
 From a checkout:
 
@@ -125,7 +136,7 @@ by hand:
 The worktrees are inside the data directory, so deleting it removes them; the
 branches `vibetrace/<workflow id>/<item id>` they used stay in your
 repositories until you delete them with git. The Archive keeps sessions that
-Claude Code or oh-my-pi have since deleted: deleting it loses them.
+Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 
 ## Quick start
 
@@ -286,11 +297,12 @@ oldest version.
 drops transcripts after `cleanupPeriodDays`, 30 days by default):
 
 ```sh
-# Index both sources (oh-my-pi then Claude Code) from their default locations
+# Index all three sources (oh-my-pi, Claude Code, then OpenCode) from their
+# default locations
 cargo run -- index
 
-# Restrict to one source
-cargo run -- index --source claude-code
+# Restrict to one source: omp, claude-code or opencode
+cargo run -- index --source opencode
 
 # Use another archive file, e.g. for a test run
 cargo run -- index --db /tmp/vibetrace-test.db
@@ -309,11 +321,17 @@ By default the archive lives in your system's data directory
 (`~/Library/Application Support/vibetrace/vibetrace.db` on macOS,
 `~/.local/share/vibetrace/vibetrace.db` on Linux), created on first use;
 pass `--db <path>` to use another file. A source whose default directory
-does not exist is reported with zero counts, not an error. Re-running
+does not exist is reported with zero counts, not an error (no
+`opencode.db` is no OpenCode session and no warning at all). A database
+OpenCode has locked past a second, that cannot be opened or that has no
+`session_v2` table (an OpenCode too old to have one) is a warning on
+stderr: OpenCode is skipped for that pass, tried again at the next, and
+`index` and `serve` go on with the other Sources. Re-running
 `index` only re-reads sessions that changed since the last run, and a
 session's files stay archived even after the Source deletes them.
-`sessions` and `inspect` still read straight from disk; later milestones
-(live view, web UI) read from the archive.
+`sessions` and `inspect` still read straight from disk, for Claude Code and
+oh-my-pi only (they are frozen: `--source opencode` is refused); the web
+interface reads from the archive.
 
 **Live indexing.** `vibetrace index --watch` keeps the Archive up to date
 while your coding agents run: it starts with the same full index as above
@@ -330,10 +348,16 @@ omp 7f3a91c2d4e5: updated
 claude-code 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f: new
 ```
 
-Both sources are watched by default, same as `index`; `--source` and `--db`
-work the same way. It runs until you stop it with Ctrl-C: each session is
-written in one transaction, so stopping at any moment never leaves the
-Archive half-written.
+All three sources are watched by default, same as `index`; `--source` and
+`--db` work the same way. OpenCode's database is not a directory of files:
+only `opencode.db` and its write-ahead log are watched (never OpenCode's
+whole data directory, whose logs and snapshot repositories never stop
+changing), and, since OpenCode's background service keeps the database open
+and macOS reports none of its writes, the rescan `index --watch` and `serve`
+run every 2 seconds is what picks up an OpenCode session while it runs: a
+store nothing changed in costs one query and reads no session. It runs until
+you stop it with Ctrl-C: each session is written in one transaction, so
+stopping at any moment never leaves the Archive half-written.
 
 ## Templates
 

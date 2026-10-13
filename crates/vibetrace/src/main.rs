@@ -4,6 +4,8 @@ mod api;
 mod archive;
 mod front;
 mod git;
+#[cfg(test)]
+mod opencode_store;
 mod prices;
 mod project;
 mod render;
@@ -30,11 +32,13 @@ use tracing_subscriber::EnvFilter;
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
+use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{PriceHistory, PriceTable};
 use vibetrace_core::source::SourceError;
 
-/// Which tool's sessions to read. Picked once in `main` as `&dyn
-/// SourceAdapter`, so the rest of the CLI stays source-agnostic.
+/// Which tool's sessions vibetrace can also run: `sessions` and `inspect`
+/// (frozen, issue #247), the Terminals and the Workflow steps. OpenCode is
+/// not one of them (milestone 9b and 9c): see [`IndexedSource`].
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Omp,
@@ -58,6 +62,38 @@ impl Source {
         match self {
             Source::Omp => "claude-code",
             Source::ClaudeCode => "omp",
+        }
+    }
+}
+
+/// Which tool's sessions `index` and `serve` read into the Archive: every
+/// [`Source`], and OpenCode, which vibetrace only observes for now (ADR
+/// 0024: the frozen `sessions` and `inspect` refuse it, a Terminal cannot
+/// run it).
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum IndexedSource {
+    Omp,
+    ClaudeCode,
+    #[value(name = "opencode")]
+    OpenCode,
+}
+
+impl IndexedSource {
+    fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
+        match self {
+            IndexedSource::Omp => &OmpAdapter,
+            IndexedSource::ClaudeCode => &ClaudeCodeAdapter,
+            IndexedSource::OpenCode => &OpenCodeAdapter,
+        }
+    }
+
+    /// The [`Source`] a Terminal or a Workflow step can run, `None` for a
+    /// Source that is only observed.
+    fn runnable(self) -> Option<Source> {
+        match self {
+            IndexedSource::Omp => Some(Source::Omp),
+            IndexedSource::ClaudeCode => Some(Source::ClaudeCode),
+            IndexedSource::OpenCode => None,
         }
     }
 }
@@ -121,10 +157,10 @@ enum Command {
         /// Port to listen on (`127.0.0.1` only, never the network).
         #[arg(long, default_value_t = 4317)]
         port: u16,
-        /// Restrict indexing and watching to one Source (default: both).
-        /// The API always serves the whole Archive regardless.
+        /// Restrict indexing and watching to one Source (default: all
+        /// three). The API always serves the whole Archive regardless.
         #[arg(long, value_enum)]
-        source: Option<Source>,
+        source: Option<IndexedSource>,
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
@@ -143,14 +179,15 @@ enum Command {
         )]
         max_parallel_items: u32,
     },
-    /// Copy every session found on disk into the local Archive, so it
-    /// survives the Source's own cleanup. Unlike `sessions`/`inspect`,
-    /// `--source` omitted means both Sources (indexing is about the whole
-    /// history), oh-my-pi then Claude Code.
+    /// Copy every session found in a Source's Session store into the local
+    /// Archive, so it survives the Source's own cleanup. Unlike
+    /// `sessions`/`inspect`, `--source` omitted means all three Sources
+    /// (indexing is about the whole history), oh-my-pi, Claude Code then
+    /// OpenCode.
     Index {
-        /// Restrict indexing to one Source (default: both).
+        /// Restrict indexing to one Source (default: all three).
         #[arg(long, value_enum)]
-        source: Option<Source>,
+        source: Option<IndexedSource>,
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
@@ -383,19 +420,33 @@ fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
     Ok(db_path)
 }
 
-/// `--source` resolved to the Sources to index and watch: both, oh-my-pi
-/// then Claude Code, when omitted. Shared by `index` and `serve`.
-fn selected_sources(source: Option<Source>) -> Vec<Source> {
+/// `--source` resolved to the Sources to index and watch: all three,
+/// oh-my-pi, Claude Code then OpenCode, when omitted. Shared by `index`
+/// and `serve`.
+fn selected_sources(source: Option<IndexedSource>) -> Vec<IndexedSource> {
     match source {
         Some(source) => vec![source],
-        None => vec![Source::Omp, Source::ClaudeCode],
+        None => vec![
+            IndexedSource::Omp,
+            IndexedSource::ClaudeCode,
+            IndexedSource::OpenCode,
+        ],
     }
+}
+
+/// Among the Sources indexed, those the Workflow engine can run (a step on
+/// any other would find no session of its own in the Archive).
+fn runnable_sources(indexed: &[IndexedSource]) -> Vec<Source> {
+    indexed
+        .iter()
+        .filter_map(|source| source.runnable())
+        .collect()
 }
 
 /// `sources`, each resolved to its adapter and default root under
 /// `home`: the writer thread's full-index list. Shared by `index` and
 /// `serve`.
-fn full_index_sources(sources: &[Source], home: &Path) -> Vec<writer::FullIndexSource> {
+fn full_index_sources(sources: &[IndexedSource], home: &Path) -> Vec<writer::FullIndexSource> {
     sources
         .iter()
         .map(|&source| writer::FullIndexSource {
@@ -408,7 +459,7 @@ fn full_index_sources(sources: &[Source], home: &Path) -> Vec<writer::FullIndexS
 /// `sources`, each resolved to its adapter: what
 /// [`watch::start_watching`] watches. Shared by `index --watch` and
 /// `serve`.
-fn adapters(sources: &[Source]) -> Vec<&'static (dyn SourceAdapter + Sync)> {
+fn adapters(sources: &[IndexedSource]) -> Vec<&'static (dyn SourceAdapter + Sync)> {
     sources.iter().map(|&source| source.adapter()).collect()
 }
 
@@ -491,7 +542,7 @@ fn serve_price_history(
 /// transaction was in flight (WAL).
 async fn run_serve(
     port: u16,
-    source: Option<Source>,
+    source: Option<IndexedSource>,
     db: Option<PathBuf>,
     prices_path: Option<PathBuf>,
     max_parallel_items: u32,
@@ -609,7 +660,7 @@ async fn run_serve(
             step_events_rx,
         ),
         terminals,
-        sources: Arc::new(sources),
+        sources: Arc::new(runnable_sources(&sources)),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

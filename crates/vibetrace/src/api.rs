@@ -82,19 +82,20 @@ pub struct AppState {
 }
 
 /// Resolves a `{source}` URL segment to its adapter, by
-/// [`SourceAdapter::name`], among every Source the CLI knows
-/// ([`crate::Source`]). Always all of them, whatever `--source`
-/// restricted indexing and watching to (spec #39): the API serves the
-/// whole Archive.
+/// [`SourceAdapter::name`], among every Source the CLI indexes
+/// ([`crate::IndexedSource`], OpenCode included: the routes only read).
+/// Always all of them, whatever `--source` restricted indexing and
+/// watching to (spec #39): the API serves the whole Archive.
 fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
-    crate::Source::value_variants()
+    crate::IndexedSource::value_variants()
         .iter()
         .map(|source| source.adapter())
         .find(|adapter| adapter.name() == name)
 }
 
 /// Resolves a Source name (as [`SourceAdapter::name`] gives it) to the
-/// [`crate::Source`] the Terminals run.
+/// [`crate::Source`] the Terminals run: `None` for a name no Terminal can
+/// run, OpenCode's included.
 fn find_source(name: &str) -> Option<crate::Source> {
     crate::Source::value_variants()
         .iter()
@@ -1598,7 +1599,8 @@ fn step_writing_session(
 /// Resume mode of `POST /api/terminals` `{"resume": {"source",
 /// "session_id"}, "model"?, "name"?}`: the archived session runs again in
 /// a new Terminal of its project, in the working directory it recorded.
-/// `400` for an invalid model or name; `404` for an unknown Source or a
+/// `400` for an invalid model or name, or a Source no Terminal runs
+/// (OpenCode's); `404` for an unknown Source or a
 /// session not archived under it; `409` with a message pointing to the
 /// Workflow when the session is that of a step that is `running` or
 /// waiting for the user (no second process writes a session a step is
@@ -1616,8 +1618,16 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         Err(response) => return *response,
     };
     let ResumedSession { source, session_id } = body.resume;
-    let (Some(source), Some(adapter)) = (find_source(&source), find_adapter(&source)) else {
+    let Some(adapter) = find_adapter(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+    // Known to the Archive, but no Terminal runs it (milestone 9b).
+    let Some(source) = find_source(&source) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "sessions of this source cannot be resumed from vibetrace",
+        )
+            .into_response();
     };
 
     let db_path = Arc::clone(&state.db_path);
@@ -4126,7 +4136,7 @@ mod tests {
             port: TEST_PORT,
             terminals,
             workflows,
-            sources: Arc::new(crate::selected_sources(None)),
+            sources: Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
         }
     }
 
@@ -4773,7 +4783,7 @@ mod tests {
             port: TEST_PORT,
             terminals,
             workflows,
-            sources: Arc::new(crate::selected_sources(None)),
+            sources: Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
         }
     }
 
@@ -6528,6 +6538,94 @@ mod tests {
             StatusCode::CREATED,
             "the other Source's program is found"
         );
+    }
+
+    // --- OpenCode is observed, not launched (milestone 9a): 9b adds that.
+
+    #[tokio::test]
+    async fn launching_an_opencode_session_answers_400_and_starts_no_terminal() {
+        let setup = launch_setup().await;
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "source": "opencode" }))
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn resuming_an_opencode_session_answers_400_and_starts_no_terminal() {
+        let setup = launch_setup().await;
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        let mut conn = Connection::open(&setup.path).unwrap();
+        index_source(
+            &mut conn,
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            store.root(),
+        )
+        .unwrap();
+
+        let (status, text) = json_request(
+            &setup.router,
+            "POST",
+            "/api/terminals",
+            serde_json::json!({
+                "resume": { "source": "opencode", "session_id": "ses_root_priced" },
+            }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn resuming_a_session_of_a_source_vibetrace_does_not_know_still_answers_404() {
+        let setup = launch_setup().await;
+
+        let (status, _) = json_request(
+            &setup.router,
+            "POST",
+            "/api/terminals",
+            serde_json::json!({ "resume": { "source": "not-a-source", "session_id": "x" } }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_opencode_session_is_served_by_the_read_routes() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        let mut conn = Connection::open(&path).unwrap();
+        index_source(
+            &mut conn,
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            store.root(),
+        )
+        .unwrap();
+        let router = router(state_at(&path, None));
+
+        let (status, detail) = request(&router, "/api/sessions/opencode/ses_root_priced").await;
+
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        assert_eq!(detail["session"]["source"], "opencode");
+        assert_eq!(detail["session"]["id"], "ses_root_priced");
+        let (status, list) = request(&router, "/api/sessions").await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let mut ids: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["source"] == "opencode")
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["ses_orphan", "ses_root_priced", "ses_root_unpriced"]);
     }
 
     #[tokio::test]

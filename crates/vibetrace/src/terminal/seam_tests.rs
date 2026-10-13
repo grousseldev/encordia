@@ -120,7 +120,7 @@ impl Server {
                 // The engine's own channel: this seam reads `step_events` itself.
                 std::sync::mpsc::channel().1,
             ),
-            sources: std::sync::Arc::new(crate::selected_sources(None)),
+            sources: std::sync::Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

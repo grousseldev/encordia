@@ -4,8 +4,8 @@ Guidance for AI coding agents working on vibetrace.
 
 ## Project
 vibetrace is a local, open-source tool to observe and drive AI-assisted dev
-workflows: it reads the session files written by coding agents (Claude Code,
-then oh-my-pi), shows agents/subagents as a graph with tokens, duration and
+workflows: it reads the session data written by coding agents (Claude Code,
+then oh-my-pi, then OpenCode), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
 and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
 reads and validates workflow Templates versioned in a repository, and
@@ -29,7 +29,10 @@ and gate refusals. These figures are followed over time (milestone 7c, ADR
 Workflows, the templates that have Workflows), a template's Workflows tab, a
 Workflow's header figures and a step's context curve, drawn with Recharts. A
 Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
-good, nothing of it can run again. Design
+good, nothing of it can run again. OpenCode is a third Source (milestone 9a,
+ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
+shown with their subagents, Timeline, costs and Stats like the others), never
+launched or run as a workflow step (milestones 9b and 9c). Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -43,7 +46,8 @@ milestones and their status: `docs/roadmap.md`.
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
 - `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
-  (default source is `omp`; use `--source claude-code` for Claude Code sessions;
+  (frozen, issue #247, ADR 0024: `--source opencode` is refused by the command
+  line; default source is `omp`; use `--source claude-code` for Claude Code sessions;
   each agent line shows `active <time> / span <time>` where its duration was
   (ADR 0019, closes #16): the Active time, the union of the agent's LLM call
   and Tool call intervals (a Tool call without a result lasts up to the
@@ -64,19 +68,31 @@ milestones and their status: `docs/roadmap.md`.
   to the agent's cost; a cost is `$1.2345` (recorded), `~$1.2345` (estimated)
   or `$?` (no part known), followed by ` +?` when calls of a model the table
   does not know are missing from it (ADR 0017)
-- `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code)
+- `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code;
+  frozen like `inspect` (issue #247, ADR 0024): `--source opencode` is refused
+  by the command line, nothing else changed)
 - `cargo run -- prices update`: force a fresh download of the price table now,
   whatever the cached file's age (`inspect` downloads and caches it automatically
   unless `--prices` is given).
-- `cargo run -- index [--source omp|claude-code] [--db <path>] [--watch]`: copy
-  sessions into the local SQLite Archive (both sources by default, unlike the
-  other commands; default archive path is the system data dir). `--watch`
+- `cargo run -- index [--source omp|claude-code|opencode] [--db <path>] [--watch]`: copy
+  sessions into the local SQLite Archive (all three sources by default, unlike
+  the other commands; default archive path is the system data dir). OpenCode
+  (milestone 9a, ADRs 0022 to 0024) is read from its database,
+  `$XDG_DATA_HOME/opencode/opencode.db` (else `~/.local/share/opencode`),
+  opened read only and never written, with no `opencode` program needed: no
+  database means nothing indexed and no warning, a store error (busy past 1 s,
+  unreadable, no `session_v2` table) is a warning on stderr, OpenCode is
+  skipped for that pass and retried at the next, never fatal. `--watch`
   keeps indexing after the full index, printing each Session change until
-  Ctrl-C (file-system events, plus a rescan of every watched root every
+  Ctrl-C (file-system events, plus a rescan of every watched path every
   2 s: FSEvents reports no write to a file held open, as oh-my-pi holds
-  its session file).
-- `cargo run -- serve [--port 4317] [--source omp|claude-code] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
-  full index then watch (like `index --watch`, both sources by default),
+  its session file, and OpenCode's service holds its database; for OpenCode
+  only `opencode.db` and `opencode.db-wal` are watched, never its data
+  directory, a path that does not exist at startup is named by the rescan
+  only, and an unchanged store costs one fingerprint query and reads no
+  session).
+- `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
+  full index then watch (like `index --watch`, all three sources by default),
   while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C:
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
@@ -195,7 +211,10 @@ milestones and their status: `docs/roadmap.md`.
   an item) that is `running` or waiting for the user: it is reopened from
   its Workflow only (a step or item `pending`, `done`, `failed`, `stopped`
   or waiting for its
-  gate resumes as a Launched session). Launching
+  gate resumes as a Launched session). A resume of an OpenCode session
+  (`resume.source` `opencode`) and a launch with `source: "opencode"` answer
+  `400` (milestone 9a observes OpenCode only; an unknown Source stays `404`
+  for a resume and `400` for a launch). Launching
   is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries
   `workflow: {id, name, step_id, item_id} | null` (non-null for a Terminal
