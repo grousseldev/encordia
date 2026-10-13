@@ -10,8 +10,8 @@ Une web app locale, open source, qui affiche en direct (et en replay) le graph d
 **Cap** : vibetrace évolue d'un outil d'observation de sessions vers un outil de workflows d'agents pour une équipe. L'équipe versionne dans son repo un template YAML qui décrit les étapes de son workflow : pour chacune la Source, le modèle, l'effort et les skills, plus les dépendances, le parallélisme, le caractère interactif ou autonome et les entrées/sorties. Chaque étape tourne dans une session indépendante. vibetrace exécute ce workflow, mesure le coût, la durée et les tokens de chaque étape et de chaque exécution et suit l'évolution des coûts dans le temps. But : maîtriser les dépenses de l'équipe et avoir des données pour optimiser le workflow (modèle par tâche, skills, fenêtre de contexte). Tout reste local, et le template optionnel : une session sans template reste observable comme aujourd'hui.
 
 ## Périmètre MVP
-- **Sources** : Claude Code (y compris Agent SDK) et oh-my-pi (fork de l'agent pi / pi-mono). Copilot hors périmètre pour l'instant.
-- **Collecte zéro config** : lecture et suivi (watch) des transcripts/sessions déjà écrits sur disque par les outils, sans modifier le code ni la config de l'utilisateur.
+- **Sources** : Claude Code (y compris Agent SDK), oh-my-pi (fork de l'agent pi / pi-mono) et OpenCode (v2 ; observation au jalon 9a, lancement au 9b, étapes de workflow au 9c). Copilot hors périmètre pour l'instant.
+- **Collecte zéro config** : lecture et suivi (watch) des transcripts/sessions déjà écrits par les outils, fichiers sur disque ou, pour OpenCode, sa base de données lue en lecture seule, sans modifier le code ni la config de l'utilisateur.
 - **Temporalité** : live (le graph se construit pendant l'exécution) + replay des sessions passées.
 - **Graph** : un nœud = un agent ou un sous-agent. Le détail s'affiche dans un panneau latéral quand on sélectionne un nœud.
 - **Détail par agent** : prompts et réponses, appels d'outils (arguments, résultats, erreurs), fichiers modifiés (diffs, reportés : jalon 3c).

@@ -4055,6 +4055,16 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
     }
 
+    /// The session whose main file is `main`: read from disk, then parsed.
+    fn load(
+        adapter: &dyn vibetrace_core::SourceAdapter,
+        main: &Path,
+    ) -> Result<vibetrace_core::Session, vibetrace_core::source::SourceError> {
+        adapter
+            .read_session(main.parent().unwrap(), &main.to_string_lossy())?
+            .parse(adapter)
+    }
+
     /// Made-up prices covering only two of the fixtures' models, the
     /// Archive's own `list_sessions` test prices plus one Context window:
     /// enough to exercise all three cost kinds (recorded from omp,
@@ -4282,7 +4292,7 @@ mod tests {
         let router = router(state_at(&path, Some(test_prices())));
 
         for (adapter, file_path) in fixture_cases() {
-            let expected = adapter.load_session(&file_path).unwrap();
+            let expected = load(adapter, &file_path).unwrap();
             let uri = format!("/api/sessions/{}/{}", adapter.name(), expected.id);
 
             let (status, body) = request(&router, &uri).await;
@@ -4590,13 +4600,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_timeline_matches_load_session_for_every_agent() {
+    async fn agent_timeline_matches_a_full_parse_for_every_agent() {
         let (_temp, path) = temp_archive();
         index_fixtures_at(&path);
         let router = router(state_at(&path, Some(test_prices())));
 
         for (adapter, file_path) in fixture_cases() {
-            let expected = adapter.load_session(&file_path).unwrap();
+            let expected = load(adapter, &file_path).unwrap();
 
             for agent in &expected.agents {
                 let uri = format!(

@@ -71,4 +71,9 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
    - [ ] Questions ouvertes : part du quota d'abonnement
 8. **Terminal de la Source dans l'interface** : jalon vidé, son contenu passe au jalon 3 bis b (terminal interactif dans le navigateur). Le numéro est conservé.
 
-V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 6 bis), vue d'équipe, autres Sources.
+9. **Adaptateur OpenCode** : troisième Source, OpenCode v2 (base SQLite `opencode.db`), sortie de « autres Sources » de la V2. Trois features successives, comme 0 bis et 3 bis. Le jalon 9 peut passer avant le jalon 4, déjà reporté ; le jalon 8 reste vidé. Ajouté avant la fin du jalon 7d, par décision explicite du mainteneur (grill de la spec #248).
+   - [ ] 9a observation (spec #248, ADR 0022, 0023, 0024) : `SourceAdapter` indépendant du stockage (références de session, empreintes), une session OpenCode = une session racine et ses descendantes, copies d'un fork exclues, raisonnement compté en sortie, coût enregistré par appel ; indexation, surveillance par la base et son WAL avec la relecture de 2 s, toutes les vues web ; CLI `sessions`/`inspect` gelée (#247) ; aucune migration de l'Archive
+   - [ ] 9b lancement et reprise d'une session OpenCode dans un Terminal (grill à part)
+   - [ ] 9c OpenCode comme Source d'une étape de workflow (grill à part)
+
+V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 6 bis), vue d'équipe, autres Sources (Copilot, Codex CLI, Cursor…).

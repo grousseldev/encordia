@@ -10,29 +10,26 @@ use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::model::{Session, TimelineEntry, ToolResult};
 use vibetrace_core::omp::OmpAdapter;
-use vibetrace_core::source::{SessionFile, SourceError, relative_path_str};
+use vibetrace_core::source::{SessionFile, SourceError};
 
 fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/omp/sessions")
 }
 
+/// Reads the session whose main file is `main` (read, then parse).
+fn load(adapter: &dyn SourceAdapter, main: &Path) -> Result<Session, SourceError> {
+    adapter
+        .read_session(main.parent().unwrap(), &main.to_string_lossy())?
+        .parse(adapter)
+}
+
 /// Reads every session file of `main` (main file first) into `SessionFile`s,
-/// exactly as the default `load_session` would, so a test can feed them to
-/// `parse_session` in a different order.
+/// so a test can feed them to `parse_session` in a different order.
 fn read_session_files(main: &Path) -> Vec<SessionFile> {
-    let base = main.parent().unwrap();
     OmpAdapter
-        .session_files(main)
+        .read_session(main.parent().unwrap(), &main.to_string_lossy())
         .unwrap()
-        .into_iter()
-        .map(|path| {
-            let content = fs::read(&path).unwrap();
-            SessionFile {
-                relative_path: relative_path_str(&path, base),
-                content,
-            }
-        })
-        .collect()
+        .files
 }
 
 #[test]
@@ -45,7 +42,7 @@ fn parse_session_is_independent_of_subagent_file_order() {
             "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
         ),
     ] {
-        let expected = OmpAdapter.load_session(&main_path).unwrap();
+        let expected = load(&OmpAdapter, &main_path).unwrap();
 
         let mut files = read_session_files(&main_path);
         let main_file = files.remove(0);
@@ -66,7 +63,10 @@ fn discovers_the_top_level_session_but_not_the_subagent_directory() {
     let sessions = OmpAdapter.discover(&fixtures_root()).unwrap();
     let names: Vec<String> = sessions
         .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|s| {
+            let path = Path::new(&s.reference);
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        })
         .collect();
     assert_eq!(
         names,
@@ -82,7 +82,7 @@ fn loads_session_with_subagent_tree() {
     let path = fixtures_root().join(
         "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
     );
-    let session = OmpAdapter.load_session(&path).unwrap();
+    let session = load(&OmpAdapter, &path).unwrap();
 
     insta::assert_yaml_snapshot!(session);
 }
@@ -92,7 +92,7 @@ fn loads_real_anonymized_session() {
     let path = fixtures_root().join(
         "-Users-demo-code-real-omp-session/2026-09-25T15-31-38-695Z_01a0d931-8e47-76b9-bc48-30070a3bd400.jsonl",
     );
-    let session = OmpAdapter.load_session(&path).unwrap();
+    let session = load(&OmpAdapter, &path).unwrap();
 
     assert!(
         session.issues.is_empty(),
@@ -108,7 +108,7 @@ fn omp_adapter_rejects_a_claude_code_file() {
         "../../fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
     );
 
-    let err = OmpAdapter.load_session(&path).unwrap_err();
+    let err = load(&OmpAdapter, &path).unwrap_err();
 
     assert!(matches!(err, SourceError::NotASession(rejected) if rejected == path));
 }
@@ -119,7 +119,7 @@ fn claude_code_adapter_rejects_an_omp_file() {
         "-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
     );
 
-    let err = ClaudeCodeAdapter.load_session(&path).unwrap_err();
+    let err = load(&ClaudeCodeAdapter, &path).unwrap_err();
 
     assert!(matches!(err, SourceError::NotASession(rejected) if rejected == path));
 }
@@ -148,7 +148,7 @@ fn orphaned_subagent_attaches_to_the_main_agent_and_records_a_parse_issue() {
     )
     .unwrap();
 
-    let session = OmpAdapter.load_session(&main_path).unwrap();
+    let session = load(&OmpAdapter, &main_path).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 
     let orphan = session
@@ -184,7 +184,7 @@ fn subagent_without_a_session_header_is_loaded_and_records_a_parse_issue() {
     )
     .unwrap();
 
-    let session = OmpAdapter.load_session(&main_path).unwrap();
+    let session = load(&OmpAdapter, &main_path).unwrap();
     fs::remove_dir_all(&dir).unwrap();
 
     let agent = session
@@ -207,7 +207,7 @@ fn load_synthetic_session(name: &str, lines: &str) -> Session {
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.jsonl");
     fs::write(&main_path, lines).unwrap();
-    let session = OmpAdapter.load_session(&main_path).unwrap();
+    let session = load(&OmpAdapter, &main_path).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     session
 }
@@ -636,7 +636,7 @@ fn calls_fixture(name: &str) -> Session {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/calls/omp/sessions/-Users-demo-code-calls-app")
         .join(name);
-    OmpAdapter.load_session(&path).unwrap()
+    load(&OmpAdapter, &path).unwrap()
 }
 
 fn at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {

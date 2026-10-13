@@ -309,7 +309,7 @@ pub fn spawn(
                     let roots: Vec<PathBuf> = watched
                         .iter()
                         .filter(|source| source.adapter.name() == adapter.name())
-                        .map(|source| source.root.clone())
+                        .flat_map(WatchedSource::paths)
                         .collect();
                     let indexed = watch::handle_batch(&mut conn, &watched, &roots).map(|changes| {
                         for change in changes {
@@ -395,16 +395,8 @@ mod tests {
 
         fn watched(&self) -> Vec<WatchedSource> {
             vec![
-                WatchedSource {
-                    adapter: &OmpAdapter,
-                    root: self.omp_root.clone(),
-                    canonical_root: self.omp_root.clone(),
-                },
-                WatchedSource {
-                    adapter: &ClaudeCodeAdapter,
-                    root: self.claude_root.clone(),
-                    canonical_root: self.claude_root.clone(),
-                },
+                WatchedSource::resolve(&OmpAdapter, self.omp_root.clone()).unwrap(),
+                WatchedSource::resolve(&ClaudeCodeAdapter, self.claude_root.clone()).unwrap(),
             ]
         }
     }

@@ -219,13 +219,23 @@ mod tests {
             .join(relative)
     }
 
+    /// The session whose main file is `main`: read from disk, then parsed.
+    fn load(
+        adapter: &dyn SourceAdapter,
+        main: &std::path::Path,
+    ) -> Result<Session, vibetrace_core::source::SourceError> {
+        adapter
+            .read_session(main.parent().unwrap(), &main.to_string_lossy())?
+            .parse(adapter)
+    }
+
     /// The synthetic Claude Code session: a sonnet main agent (Context size
     /// 19308) and two haiku subagents (4100 and 800).
     fn claude_code_fixture() -> Session {
         let path = fixture(
             "claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
         );
-        ClaudeCodeAdapter.load_session(&path).unwrap()
+        load(&ClaudeCodeAdapter, &path).unwrap()
     }
 
     /// A Claude Code main agent that starts on sonnet, switches to opus and
@@ -234,7 +244,7 @@ mod tests {
         let path = fixture(
             "calls/claude-code/projects/-Users-demo-code-calls-app/ca110001-0000-4000-8000-000000000001.jsonl",
         );
-        ClaudeCodeAdapter.load_session(&path).unwrap()
+        load(&ClaudeCodeAdapter, &path).unwrap()
     }
 
     /// An oh-my-pi main agent that starts on opus and switches to sonnet,
@@ -243,7 +253,7 @@ mod tests {
         let path = fixture(
             "calls/omp/sessions/-Users-demo-code-calls-app/2026-10-01T09-00-00-000Z_01a0d9c1-0000-7000-8000-000000000001.jsonl",
         );
-        OmpAdapter.load_session(&path).unwrap()
+        load(&OmpAdapter, &path).unwrap()
     }
 
     #[test]
@@ -251,7 +261,7 @@ mod tests {
         let path = fixture(
             "omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl",
         );
-        let session = OmpAdapter.load_session(&path).unwrap();
+        let session = load(&OmpAdapter, &path).unwrap();
 
         insta::assert_snapshot!(tree(&session, &PriceHistory::default()));
     }
@@ -369,7 +379,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
             "../../fixtures/calls/claude-code/projects/-Users-demo-code-calls-app/ca110003-0000-4000-8000-000000000003.jsonl",
         );
-        let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+        let session = load(&ClaudeCodeAdapter, &path).unwrap();
         let line = woken_subagent_line(&session);
 
         // 11:00:05 to 11:00:30 and 14:00:05 to 14:00:50, 3h00m apart.
@@ -381,7 +391,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
             "../../fixtures/calls/omp/sessions/-Users-demo-code-calls-app/2026-10-01T11-00-00-000Z_01a0d9c3-0000-7000-8000-000000000003.jsonl",
         );
-        let session = OmpAdapter.load_session(&path).unwrap();
+        let session = load(&OmpAdapter, &path).unwrap();
         let line = woken_subagent_line(&session);
 
         // Calls 11:00:07-10 and 13-30, a tool 10-12, then the same again

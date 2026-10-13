@@ -215,8 +215,8 @@ fn main() -> Result<()> {
             let sessions = adapter
                 .discover(&root)
                 .with_context(|| format!("cannot scan {}", root.display()))?;
-            for path in &sessions {
-                println!("{}", path.display());
+            for session in &sessions {
+                println!("{}", session.reference);
             }
             eprintln!("{} session(s) in {}", sessions.len(), root.display());
         }
@@ -227,15 +227,21 @@ fn main() -> Result<()> {
             source,
         } => {
             let adapter = source.adapter();
-            let session = adapter.load_session(&session).map_err(|err| match err {
-                SourceError::NotASession(path) => anyhow::anyhow!(
-                    "{} is not a session for --source {}; try --source {}",
-                    path.display(),
-                    adapter.name(),
-                    source.other()
-                ),
-                other => anyhow::Error::from(other),
-            })?;
+            // A file Source's reference is the path of its main file, so
+            // the directory read from is never looked at.
+            let root = session.parent().unwrap_or(Path::new(""));
+            let session = adapter
+                .read_session(root, &session.to_string_lossy())
+                .and_then(|read| read.parse(adapter))
+                .map_err(|err| match err {
+                    SourceError::NotASession(path) => anyhow::anyhow!(
+                        "{} is not a session for --source {}; try --source {}",
+                        path.display(),
+                        adapter.name(),
+                        source.other()
+                    ),
+                    other => anyhow::Error::from(other),
+                })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&session)?);
             } else {

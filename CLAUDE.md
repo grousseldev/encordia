@@ -1120,9 +1120,12 @@ Default vocabulary (needs-triage, needs-info, ready-for-agent, ready-for-human, 
 Single-context: `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
 ## Architecture rules
-- `crates/vibetrace-core`: library, no I/O besides reading session files.
-  Errors with `thiserror`. Every source implements `SourceAdapter`
-  (`src/source.rs`) and maps to the common model (`src/model.rs`).
+- `crates/vibetrace-core`: library, no I/O besides reading a Source's Session
+  store (ADR 0022). Errors with `thiserror`. Every source implements the
+  storage-agnostic `SourceAdapter` (`src/source.rs`: `discover` gives Session
+  references with the fingerprints of their Session files, `read_session`
+  reads one session, `parse_session` is pure, `watched_paths` says what
+  watching registers) and maps to the common model (`src/model.rs`).
 - `crates/vibetrace`: binary. Errors with `anyhow`.
 - Session formats are NOT stable APIs. Parsing must stay tolerant: optional
   fields, `#[serde(other)]` for unknown variants, broken lines recorded as

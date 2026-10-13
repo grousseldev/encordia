@@ -6,33 +6,31 @@
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::model::{ContextSize, Session, TimelineEntry, ToolResult};
-use vibetrace_core::source::{SessionFile, relative_path_str};
+use vibetrace_core::source::{SessionFile, SourceError};
 
 fn fixtures_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude-code/projects")
 }
 
+/// Reads the session whose main file is `main` (read, then parse).
+fn load(adapter: &dyn SourceAdapter, main: &Path) -> Result<Session, SourceError> {
+    adapter
+        .read_session(main.parent().unwrap(), &main.to_string_lossy())?
+        .parse(adapter)
+}
+
 /// Reads every session file of `main` (main file first) into `SessionFile`s,
-/// exactly as the default `load_session` would, so a test can feed them to
-/// `parse_session` in a different order.
+/// so a test can feed them to `parse_session` in a different order.
 fn read_session_files(main: &Path) -> Vec<SessionFile> {
-    let base = main.parent().unwrap();
     ClaudeCodeAdapter
-        .session_files(main)
+        .read_session(main.parent().unwrap(), &main.to_string_lossy())
         .unwrap()
-        .into_iter()
-        .map(|path| {
-            let content = fs::read(&path).unwrap();
-            SessionFile {
-                relative_path: relative_path_str(&path, base),
-                content,
-            }
-        })
-        .collect()
+        .files
 }
 
 #[test]
@@ -43,7 +41,7 @@ fn parse_session_is_independent_of_subagent_file_order() {
         fixtures_root()
             .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
     ] {
-        let expected = ClaudeCodeAdapter.load_session(&main_path).unwrap();
+        let expected = load(&ClaudeCodeAdapter, &main_path).unwrap();
 
         let mut files = read_session_files(&main_path);
         let main_file = files.remove(0);
@@ -64,7 +62,10 @@ fn discovers_sessions_but_not_subagent_files() {
     let sessions = ClaudeCodeAdapter.discover(&fixtures_root()).unwrap();
     let names: Vec<String> = sessions
         .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|s| {
+            let path = Path::new(&s.reference);
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        })
         .collect();
     assert_eq!(
         names,
@@ -76,10 +77,84 @@ fn discovers_sessions_but_not_subagent_files() {
 }
 
 #[test]
+fn discover_gives_each_session_reference_with_the_fingerprint_of_every_file() {
+    let sessions = ClaudeCodeAdapter.discover(&fixtures_root()).unwrap();
+
+    let demo = &sessions[0];
+    let main = fixtures_root()
+        .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl");
+    assert_eq!(demo.reference, main.to_string_lossy());
+    let files = demo.files.as_ref().unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl",
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f/subagents/agent-a1b2c3d4.jsonl",
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f/subagents/agent-a1b2c3d4.meta.json",
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f/subagents/agent-e5f6a7b8.jsonl",
+            "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f/subagents/agent-e5f6a7b8.meta.json",
+        ]
+    );
+    // A fingerprint is today's file stat: the size in bytes and the
+    // modification time in nanoseconds since the epoch.
+    let stat = fs::metadata(&main).unwrap();
+    let modified = stat.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+    assert_eq!(files[0].fingerprint.size, stat.len() as i64);
+    assert_eq!(files[0].fingerprint.version, modified.as_nanos() as i64);
+}
+
+#[test]
+fn read_session_gives_the_contents_with_the_fingerprints_discover_gave() {
+    let sessions = ClaudeCodeAdapter.discover(&fixtures_root()).unwrap();
+    let demo = &sessions[0];
+
+    let read = ClaudeCodeAdapter
+        .read_session(&fixtures_root(), &demo.reference)
+        .unwrap();
+
+    assert!(read.issues.is_empty());
+    let discovered = demo.files.as_ref().unwrap();
+    assert_eq!(read.files.len(), discovered.len());
+    for (file, expected) in read.files.iter().zip(discovered) {
+        assert_eq!(file.relative_path, expected.relative_path);
+        assert_eq!(file.fingerprint, expected.fingerprint);
+        assert_eq!(file.content.len() as i64, file.fingerprint.size);
+    }
+}
+
+#[test]
+fn a_subagent_file_that_fails_to_read_is_left_out_and_recorded_as_a_parse_issue() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let main = dir.path().join("proj").join("sess.jsonl");
+    let subagents = dir.path().join("proj/sess/subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::write(
+        &main,
+        "{\"type\":\"user\",\"sessionId\":\"sess\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
+    // Listed as a transcript, but a directory cannot be read as a file.
+    fs::create_dir(subagents.join("agent-broken.jsonl")).unwrap();
+
+    let read = ClaudeCodeAdapter
+        .read_session(dir.path(), &main.to_string_lossy())
+        .unwrap();
+
+    assert_eq!(read.files.len(), 1);
+    assert_eq!(read.issues.len(), 1);
+    assert_eq!(read.issues[0].file, "agent-broken.jsonl");
+    let issues = read.issues.clone();
+    let session = read.parse(&ClaudeCodeAdapter).unwrap();
+    assert_eq!(session.agents.len(), 1);
+    assert_eq!(session.issues, issues);
+}
+
+#[test]
 fn loads_session_with_subagent() {
     let path = fixtures_root()
         .join("-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl");
-    let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+    let session = load(&ClaudeCodeAdapter, &path).unwrap();
 
     insta::assert_yaml_snapshot!(session);
 }
@@ -88,7 +163,7 @@ fn loads_session_with_subagent() {
 fn loads_real_anonymized_session() {
     let path = fixtures_root()
         .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl");
-    let session = ClaudeCodeAdapter.load_session(&path).unwrap();
+    let session = load(&ClaudeCodeAdapter, &path).unwrap();
 
     assert!(
         session.issues.is_empty(),
@@ -107,7 +182,7 @@ fn load_synthetic_session(name: &str, lines: &str) -> Session {
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.jsonl");
     fs::write(&main_path, lines).unwrap();
-    let session = ClaudeCodeAdapter.load_session(&main_path).unwrap();
+    let session = load(&ClaudeCodeAdapter, &main_path).unwrap();
     fs::remove_dir_all(&dir).unwrap();
     session
 }
@@ -555,7 +630,7 @@ fn calls_fixture(name: &str) -> Session {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/calls/claude-code/projects/-Users-demo-code-calls-app")
         .join(name);
-    ClaudeCodeAdapter.load_session(&path).unwrap()
+    load(&ClaudeCodeAdapter, &path).unwrap()
 }
 
 fn at(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {

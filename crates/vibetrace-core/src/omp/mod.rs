@@ -15,7 +15,7 @@
 //!
 //! `<bucket>` is the session's `cwd`, dash-encoded the same way as Claude
 //! Code's project directory. `discover` only lists the top-level `.jsonl`
-//! files; `session_files` walks the subagent directory recursively, at any
+//! files; `read_session` walks the subagent directory recursively, at any
 //! depth, to list every file of the delegation tree oh-my-pi wrote: a
 //! subagent's id is its file's dotted stem (e.g. `AgentName.ChildId`), its
 //! parent is that id minus its last `.`-segment (see
@@ -33,7 +33,10 @@ pub use parse::{ParsedFile, build_agent, parse_lines};
 
 use crate::fs_util::{read_dir, relative_file_name, stem_of_relative_path};
 use crate::model::{ParseIssue, Session, SourceKind};
-use crate::source::{SessionFile, SourceAdapter, SourceError};
+use crate::source::{
+    DiscoveredSession, SessionFile, SessionRead, SourceAdapter, SourceError, WatchedPath,
+    discover_files, read_files,
+};
 
 use raw::RawSession;
 
@@ -49,8 +52,15 @@ impl SourceAdapter for OmpAdapter {
         home.join(".omp").join("agent").join("sessions")
     }
 
-    fn discover(&self, root: &Path) -> Result<Vec<PathBuf>, SourceError> {
-        let mut sessions = Vec::new();
+    fn watched_paths(&self, root: &Path) -> Vec<WatchedPath> {
+        vec![WatchedPath {
+            path: root.to_path_buf(),
+            recursive: true,
+        }]
+    }
+
+    fn discover(&self, root: &Path) -> Result<Vec<DiscoveredSession>, SourceError> {
+        let mut mains = Vec::new();
         for bucket in read_dir(root)? {
             if !bucket.is_dir() {
                 continue;
@@ -58,18 +68,20 @@ impl SourceAdapter for OmpAdapter {
             for file in read_dir(&bucket)? {
                 let is_jsonl = file.extension().is_some_and(|ext| ext == "jsonl");
                 if file.is_file() && is_jsonl {
-                    sessions.push(file);
+                    mains.push(file);
                 }
             }
         }
-        sessions.sort();
-        Ok(sessions)
+        mains.sort();
+        Ok(mains
+            .iter()
+            .map(|main| discover_files(main, files_of_session(main)))
+            .collect())
     }
 
-    fn session_files(&self, main: &Path) -> Result<Vec<PathBuf>, SourceError> {
-        let mut files = vec![main.to_path_buf()];
-        files.extend(subagent_files(main)?);
-        Ok(files)
+    fn read_session(&self, _root: &Path, reference: &str) -> Result<SessionRead, SourceError> {
+        let main = Path::new(reference);
+        read_files(main, files_of_session(main)?)
     }
 
     fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
@@ -95,7 +107,7 @@ impl SourceAdapter for OmpAdapter {
         let mut issues = parsed.issues;
         let (main_agent, mut spawns) = build_agent(&session_id, None, &parsed.lines);
 
-        // Subagents: every other file listed by `session_files`, at any
+        // Subagents: every other file `read_session` gave, at any
         // depth. Identity and parent linkage are resolved only once every
         // file is read, so an orphan check below can see every id that
         // actually got loaded.
@@ -190,6 +202,14 @@ fn is_type(value: &serde_json::Value, expected: &str) -> bool {
     value.get("type").and_then(serde_json::Value::as_str) == Some(expected)
 }
 
+/// Every file of the session whose main file is `main`: the main file
+/// first, then every subagent transcript. Only lists directories.
+fn files_of_session(main: &Path) -> Result<Vec<PathBuf>, SourceError> {
+    let mut files = vec![main.to_path_buf()];
+    files.extend(subagent_files(main)?);
+    Ok(files)
+}
+
 /// `<sessionDir>/<stem>.jsonl` → every `*.jsonl` found recursively under
 /// `<sessionDir>/<stem>/`, at any depth (nested subagents live in
 /// `<stem>/<ParentId>/<ParentId>.<ChildId>.jsonl`). Every other file
@@ -257,6 +277,7 @@ mod tests {
         let files = [SessionFile {
             relative_path: "sess-utf8.jsonl".to_string(),
             content,
+            ..SessionFile::default()
         }];
 
         let session = OmpAdapter.parse_session(&files).unwrap();
