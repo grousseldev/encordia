@@ -27,6 +27,8 @@ pub struct RawSession {
 
 #[derive(Debug, Deserialize)]
 pub struct RawMessage {
+    #[serde(default)]
+    pub id: String,
     /// The row's `type` column: `user`, `assistant`, `idle`...
     #[serde(rename = "type")]
     pub kind: String,
@@ -104,6 +106,67 @@ pub enum RawBlock {
         text: String,
         time: Option<RawTime>,
     },
+    Tool {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        state: RawToolState,
+        time: Option<RawTime>,
+    },
     #[serde(other)]
     Other,
+}
+
+/// The state of a tool block: `streaming` (its input is the text so far),
+/// `running`, `completed` or `error`.
+#[derive(Debug, Default, Deserialize)]
+pub struct RawToolState {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub input: serde_json::Value,
+    /// Content blocks, `{"type": "text", "text": …}` for the text ones.
+    #[serde(default)]
+    pub content: Vec<serde_json::Value>,
+    pub error: Option<RawError>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawError {
+    pub message: Option<String>,
+}
+
+/// The `data` of a `shell` message: a command the user ran in OpenCode.
+#[derive(Debug, Deserialize)]
+pub struct RawShell {
+    #[serde(default, rename = "shellID")]
+    pub shell_id: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub time: RawTime,
+    pub output: Option<RawShellOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RawShellOutput {
+    #[serde(default)]
+    pub output: String,
+}
+
+/// The `data` of a `compaction` message: the usage is that of the
+/// compaction request itself.
+#[derive(Debug, Deserialize)]
+pub struct RawCompaction {
+    #[serde(default)]
+    pub time: RawTime,
+    #[serde(default)]
+    pub status: String,
+    pub model: Option<RawModel>,
+    #[serde(default)]
+    pub summary: String,
+    pub cost: Option<f64>,
+    pub tokens: Option<RawTokens>,
 }
