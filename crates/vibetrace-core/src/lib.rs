@@ -1,10 +1,11 @@
 //! Core of vibetrace: turns the session files written by AI coding agents
-//! (Claude Code, oh-my-pi, ...) into one common data model.
+//! (Claude Code, oh-my-pi, OpenCode) into one common data model.
 //!
 //! - [`model`]: the normalized model (session → agents → tool calls).
 //! - [`source`]: the [`source::SourceAdapter`] trait every source implements.
 //! - [`claude_code`]: the Claude Code adapter.
 //! - [`omp`]: the oh-my-pi adapter.
+//! - [`opencode`]: the OpenCode adapter (a database, read only).
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
@@ -20,6 +21,7 @@ pub mod execution;
 mod fs_util;
 pub mod model;
 pub mod omp;
+pub mod opencode;
 pub mod pricing;
 pub mod repository;
 pub mod source;

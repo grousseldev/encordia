@@ -20,6 +20,10 @@ pub const SYNTHETIC_MODEL: &str = "<synthetic>";
 pub enum SourceKind {
     ClaudeCode,
     OhMyPi,
+    /// Serialized `opencode` (kebab-case would give `open-code`).
+    #[serde(rename = "opencode")]
+    #[ts(rename = "opencode")]
+    OpenCode,
 }
 
 /// Token counters. Cache reads and writes are billed differently, so they are

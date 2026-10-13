@@ -2005,6 +2005,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "insta",
+ "rusqlite",
  "serde",
  "serde-saphyr",
  "serde_json",

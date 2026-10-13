@@ -1,0 +1,113 @@
+-- Synthetic OpenCode v2 database: no real path, prompt, code or secret.
+--
+-- The two tables below are created as OpenCode v2 (2.0.x) creates them,
+-- without the foreign key of `session_v2` to OpenCode's `project` table
+-- (the tests never read it). Load this file into an empty SQLite database;
+-- no binary `.db` is committed.
+--
+-- What it holds (epoch milliseconds, T0 = 1790000000000):
+--   ses_root_priced    a root with two models, every kind of Prompt, a
+--                      recorded cost of 0, a streaming call, a message of an
+--                      unknown type and a record whose `data` is not JSON
+--   ses_child          a descendant of ses_root_priced
+--   ses_root_unpriced  a root with a call that has tokens and no `cost`
+--   ses_orphan         a session whose parent does not exist: a root
+
+CREATE TABLE `session_v2` (
+  `id` text PRIMARY KEY,
+  `project_id` text NOT NULL,
+  `workspace_id` text,
+  `parent_id` text,
+  `fork_session_id` text,
+  `fork_boundary` text,
+  `slug` text NOT NULL,
+  `directory` text NOT NULL,
+  `path` text,
+  `title` text,
+  `version` text NOT NULL,
+  `share_url` text,
+  `summary_additions` integer,
+  `summary_deletions` integer,
+  `summary_files` integer,
+  `summary_diffs` text,
+  `metadata` text,
+  `cost` real DEFAULT 0 NOT NULL,
+  `tokens_input` integer DEFAULT 0 NOT NULL,
+  `tokens_output` integer DEFAULT 0 NOT NULL,
+  `tokens_reasoning` integer DEFAULT 0 NOT NULL,
+  `tokens_cache_read` integer DEFAULT 0 NOT NULL,
+  `tokens_cache_write` integer DEFAULT 0 NOT NULL,
+  `revert` text,
+  `permission` text,
+  `agent` text,
+  `model` text,
+  `time_created` integer NOT NULL,
+  `time_updated` integer NOT NULL,
+  `time_idle` integer,
+  `time_viewed` integer,
+  `idle_outcome` text,
+  `time_compacting` integer,
+  `time_archived` integer,
+  `time_suspended` integer,
+  `resume_attempts` integer DEFAULT 0 NOT NULL
+);
+CREATE INDEX `session_v2_project_idx` ON `session_v2` (`project_id`);
+CREATE INDEX `session_v2_parent_idx` ON `session_v2` (`parent_id`);
+
+CREATE TABLE `session_message` (
+  `id` text PRIMARY KEY,
+  `session_id` text NOT NULL,
+  `type` text NOT NULL,
+  `seq` integer NOT NULL,
+  `time_created` integer NOT NULL,
+  `time_updated` integer NOT NULL,
+  `data` text NOT NULL,
+  CONSTRAINT `fk_session_message_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);
+
+INSERT INTO `session_v2` (`id`, `project_id`, `parent_id`, `slug`, `directory`, `title`, `version`, `cost`, `tokens_input`, `time_created`, `time_updated`)
+VALUES
+  ('ses_root_priced', 'prj_demo', NULL, 'quiet-river', '/Users/demo/code/opencode-app', 'Add a health endpoint', '2.0.28', 99.5, 777, 1790000000000, 1790000020000),
+  ('ses_child', 'prj_demo', 'ses_root_priced', 'brave-lake', '/Users/demo/code/opencode-app', 'Look at the routes', '2.0.28', 0, 0, 1790000006000, 1790000009000),
+  ('ses_root_unpriced', 'prj_demo', NULL, 'calm-field', '/Users/demo/code/opencode-app', NULL, '2.0.28', 0, 0, 1790000100000, 1790000105000),
+  ('ses_orphan', 'prj_demo', 'ses_gone', 'odd-hill', '/Users/demo/code/other-app', NULL, '2.0.28', 0, 0, 1790000200000, 1790000201000);
+
+INSERT INTO `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`)
+VALUES
+  ('msg_r01', 'ses_root_priced', 'user', 1, 1790000001000, 1790000001000,
+   '{"time":{"created":1790000001000},"text":"Add a health endpoint.","files":[],"agents":[]}'),
+  ('msg_r02', 'ses_root_priced', 'assistant', 2, 1790000002000, 1790000005000,
+   '{"time":{"created":1790000002000,"streamed":1790000004900,"completed":1790000005000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic","variant":"medium"},"content":[{"type":"reasoning","text":"Plan the endpoint first.","state":{"signature":"c2ln"},"time":{"created":1790000002100,"completed":1790000002900}},{"type":"reasoning","text":"","state":{"signature":"c2ln"},"time":{"created":1790000003000}},{"type":"text","text":"I will add it to the router."}],"snapshot":{"start":"aaaa","end":"bbbb","files":[]},"finish":"stop","rawFinish":"end_turn","cost":0.0123,"tokens":{"input":120,"output":80,"reasoning":40,"cache":{"read":4000,"write":300}}}'),
+  ('msg_r03', 'ses_root_priced', 'synthetic', 3, 1790000006000, 1790000006000,
+   '{"time":{"created":1790000006000},"text":"Remember to run the tests.","description":"A reminder"}'),
+  ('msg_r04', 'ses_root_priced', 'system', 4, 1790000007000, 1790000007000,
+   '{"time":{"created":1790000007000},"text":"The date is Monday.","description":"Date update"}'),
+  ('msg_r05', 'ses_root_priced', 'skill', 5, 1790000008000, 1790000008000,
+   '{"time":{"created":1790000008000},"skill":"sk_review","name":"review","text":"Review the diff before answering."}'),
+  ('msg_r06', 'ses_root_priced', 'assistant', 6, 1790000009000, 1790000012000,
+   '{"time":{"created":1790000009000,"completed":1790000012000},"agent":"build","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"Done."}],"finish":"stop","cost":0,"tokens":{"input":30,"output":10,"reasoning":0,"cache":{"read":4300,"write":0}}}'),
+  ('msg_r07', 'ses_root_priced', 'idle', 7, 1790000012100, 1790000012100,
+   '{"time":{"created":1790000012100},"outcome":"succeeded"}'),
+  ('msg_r08', 'ses_root_priced', 'model-switched', 8, 1790000013000, 1790000013000,
+   '{"time":{"created":1790000013000},"model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"previous":{"id":"claude-sonnet-5-5","providerID":"anthropic"}}'),
+  ('msg_r09', 'ses_root_priced', 'hologram', 9, 1790000014000, 1790000014000,
+   '{"time":{"created":1790000014000},"text":"A message type OpenCode may add later."}'),
+  ('msg_r10', 'ses_root_priced', 'assistant', 10, 1790000015000, 1790000015000,
+   'this data is not json'),
+  ('msg_r11', 'ses_root_priced', 'user', 11, 1790000016000, 1790000016000,
+   '{"time":{"created":1790000016000},"text":"Now stream something.","files":[],"agents":[]}'),
+  ('msg_r12', 'ses_root_priced', 'assistant', 12, 1790000017000, 1790000017500,
+   '{"time":{"created":1790000017000},"agent":"build","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"Streaming"}]}'),
+  ('msg_c01', 'ses_child', 'user', 1, 1790000006100, 1790000006100,
+   '{"time":{"created":1790000006100},"text":"List the routes.","files":[],"agents":[]}'),
+  ('msg_c02', 'ses_child', 'assistant', 2, 1790000006200, 1790000009000,
+   '{"time":{"created":1790000006200,"completed":1790000009000},"agent":"general","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"Two routes."}],"finish":"stop","cost":0.001,"tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}}}'),
+  ('msg_u01', 'ses_root_unpriced', 'user', 1, 1790000101000, 1790000101000,
+   '{"time":{"created":1790000101000},"text":"Explain the build.","files":[],"agents":[]}'),
+  ('msg_u02', 'ses_root_unpriced', 'assistant', 2, 1790000102000, 1790000103000,
+   '{"time":{"created":1790000102000,"completed":1790000103000},"agent":"build","model":{"id":"gpt-5-mini","providerID":"openai"},"content":[{"type":"text","text":"It is a cargo workspace."}],"finish":"stop","tokens":{"input":200,"output":50,"reasoning":25,"cache":{"read":0,"write":0}}}'),
+  ('msg_u03', 'ses_root_unpriced', 'assistant', 3, 1790000104000, 1790000105000,
+   '{"time":{"created":1790000104000,"completed":1790000105000},"agent":"build","model":{"id":"gpt-5-mini","providerID":"openai"},"content":[{"type":"text","text":"And a web app."}],"finish":"stop","cost":0.0004,"tokens":{"input":210,"output":20,"reasoning":0,"cache":{"read":150,"write":0}}}'),
+  ('msg_o01', 'ses_orphan', 'user', 1, 1790000200500, 1790000200500,
+   '{"time":{"created":1790000200500},"text":"Who is my parent?","files":[],"agents":[]}');

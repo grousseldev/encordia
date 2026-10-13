@@ -5,3 +5,5 @@ oh-my-pi session files are an `id`/`parentId` tree: abandoned `/tree` branches a
 ## Consequences
 
 A session's totals in vibetrace can be higher than what oh-my-pi reports for its current context. Sessions created by `/fork` or `/branch` copy earlier entries into a new file, so the same LLM calls show up in both sessions; de-duplicating across sessions is left to the multi-session index (milestone 1).
+
+Refined by [ADR 0023](0023-the-opencode-source.md): for OpenCode, whose forks copy rows with their original dates, the copies are not counted in the fork.
