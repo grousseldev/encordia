@@ -60,8 +60,13 @@ if [ -n "${CARGO_INSTALL_ROOT:-}" ]; then
   bin_dir="$CARGO_INSTALL_ROOT/bin"
 elif [ -n "${CARGO_HOME:-}" ]; then
   bin_dir="$CARGO_HOME/bin"
-else
+elif [ -n "${HOME:-}" ]; then
   bin_dir="$HOME/.cargo/bin"
+else
+  # No HOME to expand (cargo found the home directory elsewhere): name it as
+  # the user would.
+  # shellcheck disable=SC2088
+  bin_dir='~/.cargo/bin'
 fi
 
 echo "==> vibetrace installed in $bin_dir/vibetrace"
