@@ -5,10 +5,20 @@ agents and their subagents as a live graph, with tokens, duration and cost for
 each of them, grouped by project, and launch or resume sessions from a project
 in a terminal shown in the browser, with its live usage.
 
-> Status: early work in progress (milestone 6a). The CLI and a local web UI
-> (project list, sessions, agent graph, launching and resuming sessions in a
-> browser terminal, workflow templates and their step graph, running a
-> template's autonomous steps and following the run) are available.
+> Status: early work in progress. Every milestone of the [Roadmap](#roadmap)
+> is done except 4 (dashboard) and 7d (subagent statistics): the CLI and a
+> local web UI with the project list, sessions and their agent graph,
+> launching and resuming sessions in a browser terminal, workflow templates,
+> running them (autonomous and interactive steps, items in parallel, retry,
+> resume, cancel) with each step's diff, the repository status and the cost,
+> time and context figures.
+
+![A session's Agent graph and its Timeline](docs/images/session.png)
+
+Contents: [Install](#install) · [Quick start](#quick-start) ·
+[Try it](#try-it) · [Archive](#archive) · [Templates](#templates) ·
+[Workflows](#workflows) · [Serve](#serve) · [Roadmap](#roadmap) ·
+[Development](#development) · [Privacy](#privacy) · [License](#license)
 
 - **Zero config**: reads the session files your tools already write on disk.
 - **Local only**: your session data never leaves your machine; the only network access
@@ -60,9 +70,143 @@ in a terminal shown in the browser, with its live usage.
   per step, each step's marked deliverable handed to the next ones, with
   approval gates; see Workflows below (autonomous steps only for now).
 
+## Install
+
+Prerequisites:
+
+- Rust stable, 1.88 or later ([rustup](https://rustup.rs));
+- Node 22 and npm: the web front is built first, then embedded in the binary;
+- `git`: projects, the Repository status, Step diffs and parallel items;
+- `claude` (Claude Code) and/or `omp` (oh-my-pi) on the `PATH` to launch
+  sessions and run workflow steps. Reading the sessions they already wrote
+  needs neither. Launching is macOS and Linux only.
+
+From a checkout:
+
+```sh
+git clone https://github.com/grousseldev/vibetrace.git
+cd vibetrace
+scripts/install.sh
+```
+
+The script fails when `cargo`, `npm` or Node 22 is missing and only warns
+when `git`, `claude` or `omp` is. It builds the front, installs the binary and
+prints where it went: `$CARGO_INSTALL_ROOT/bin` when that variable is set,
+else `$CARGO_HOME/bin`, i.e. `~/.cargo/bin`, which must be on your `PATH`.
+It does not install `claude` or `omp`. The two commands it runs, to do it by
+hand from the root of the checkout:
+
+```sh
+(cd web && npm ci && npm run build)
+cargo install --path crates/vibetrace --locked
+```
+
+`cargo install` alone refuses the build until `web/dist` exists, so the front
+always comes first. Check it with `vibetrace --version`.
+
+**Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
+access token are kept.
+
+**Uninstall.**
+
+```sh
+cargo uninstall vibetrace          # add --root "$CARGO_INSTALL_ROOT" if you set it
+```
+
+That removes the binary only. What vibetrace wrote stays until you delete it
+by hand:
+
+| | macOS | Linux |
+| --- | --- | --- |
+| Data directory: the Archive `vibetrace.db`, the access token `token` | `~/Library/Application Support/vibetrace/` | `~/.local/share/vibetrace/` |
+| Cache directory: the LiteLLM price table | `~/Library/Caches/vibetrace/` | `~/.cache/vibetrace/` |
+| Item worktrees of parallel steps, `<data dir>/vibetrace/worktrees/` | `~/Library/Application Support/vibetrace/worktrees/` | `~/.local/share/vibetrace/worktrees/` |
+
+The worktrees are inside the data directory, so deleting it removes them; the
+branches `vibetrace/<workflow id>/<item id>` they used stay in your
+repositories until you delete them with git. The Archive keeps sessions that
+Claude Code or oh-my-pi have since deleted: deleting it loses them.
+
+## Quick start
+
+1. **Start the server.** Run `vibetrace serve`. It indexes your sessions, keeps
+   watching them, and prints the link to open, which carries the access token:
+
+   ```text
+   listening on http://127.0.0.1:4317/?token=<64 hex characters>
+   ```
+
+   Open that link once: the browser keeps the token in a cookie. Leave `serve`
+   running; Ctrl-C stops it. See [Serve](#serve).
+
+2. **Find your projects.** `/` lists the git repositories your sessions ran
+   in, most recently active first, with their sessions, last activity and
+   cost. Type a directory in "Add project" to declare one that has no session
+   yet. See [Serve](#serve).
+
+   ![The project list](docs/images/project-list.png)
+
+3. **Open a session.** A project's "Sessions" tab lists its sessions. A session
+   page shows its Agent graph (the screenshot at the top): each agent and
+   subagent with its model, active time, tokens and cost. Click an agent to
+   see its detail panel: model, tokens, cost, Context window gauge and its
+   Timeline of Prompts, Replies, Tool calls and compaction summaries. The
+   same session as text: `vibetrace inspect --source omp <session.jsonl>`
+   (see [Try it](#try-it)).
+
+4. **Start a session.** On a project's Overview tab, "New session" opens the
+   Source's own interface (Claude Code or oh-my-pi) in a terminal in the
+   browser, with the live agent graph and usage next to it. The same tab shows
+   the Repository status of the project's directories and its templates. See
+   "Launching and resuming sessions" in [Serve](#serve).
+
+   ![A project's Overview tab](docs/images/project-overview.png)
+
+5. **Run a template.** A template is a YAML file of your repository,
+   `.vibetrace/workflows/<name>.yaml`: the steps of a workflow, each its own
+   session. Validate it, from inside the repository, with
+   `vibetrace template check` (every error with its line; `--project <dir>`
+   from elsewhere), and see its planned steps on the template's page:
+
+   ![A template's planned step graph](docs/images/template.png)
+
+   "Run" (on that page or on the project's Overview tab) asks for a name, the
+   directory and the input some steps ask for, then opens the Workflow page.
+   Autonomous steps run on their own; a step with a gate waits for you to read
+   its deliverable and **Approve** it, or **Refuse** it with a comment that
+   resumes its session; an interactive step opens a terminal and ends when you
+   click **Step done**. Review a template like code: `permissions: all` lets
+   a step run any command unattended. See [Templates](#templates) and
+   [Workflows](#workflows).
+
+   ![A Workflow waiting on the gate of its last step](docs/images/workflow.png)
+
+6. **Follow the figures.** A project's "Stats" tab shows what its sessions cost
+   per day, week or month, the time of its workflows and its templates; a
+   template's "Workflows" tab follows its workflows run after run. See
+   [Serve](#serve).
+
+**Troubleshooting.**
+
+- *"Not authorized" or `401`:* open the link `serve` printed again (the token
+  is kept across restarts). If you lost it, it is the content of the `token`
+  file of the data directory (the table under Uninstall above), used as
+  `http://127.0.0.1:4317/?token=<token>`. `vibetrace token rotate` replaces it
+  if it leaked: restart `serve` and open the new link.
+- *`cannot listen on 127.0.0.1:4317`:* the port is taken; start with another,
+  `vibetrace serve --port 4400`.
+- *Launching a session or a step answers `422`:* `claude` or `omp` is not on
+  the `PATH` of the shell that started `serve`; fix it there and start `serve`
+  again.
+- *A placeholder page instead of the UI, or `cargo build --release` refused:*
+  `web/dist` is missing. Run `(cd web && npm ci && npm run build)`, then build
+  again, or run `scripts/install.sh`.
+
 ## Try it
 
-Requires a Rust toolchain ([rustup](https://rustup.rs)).
+Requires a Rust toolchain ([rustup](https://rustup.rs)). From a checkout,
+`cargo run --` is the `vibetrace` binary of [Install](#install): every
+`cargo run -- <command>` below is `vibetrace <command>` once installed.
 
 ```sh
 # List your oh-my-pi sessions (default source, ~/.omp/agent/sessions)
@@ -1849,7 +1993,7 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows and the repository, in six features, all in this version: 6a autonomous
+6. Running workflows and the repository, in seven features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
@@ -1857,7 +2001,8 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    own git worktree that vibetrace merges, and actions addressed to an item;
    6e the diff of each step and item, read from git, in a Diff tab; 6f the
    repository status of a project's directories on its page, read from git
-   and never written.
+   and never written; 6g cancelling a workflow for good: closed, nothing of
+   it can run again (done).
 7. Workflow cost, time and context statistics, in three features, all in this
    version: 7a the cost of each LLM call at the price of its date, the step
    cost by model and by token kind and the cache hit rate in a step's Usage
@@ -1876,6 +2021,9 @@ cargo test              # Rust tests (snapshot tests use insta); also
 cargo insta review      # accept snapshot changes (cargo install cargo-insta)
 cargo clippy --all-targets
 ```
+
+With a git whose messages are not in English, run `LC_ALL=C cargo test`
+instead: 3 tests assert git's English messages.
 
 Front loop: run the server, then Vite's dev server against it (it proxies
 `/api`, and the Terminal WebSocket with it, there, see
