@@ -13531,19 +13531,27 @@ async fn a_cancel_and_a_retry_of_the_same_failed_workflow_sent_at_once_never_lea
 
         let detail = setup.detail(id).await;
         let step = row(&detail, "only");
-        // Whichever came first, the Workflow is whole: cancelled with its
-        // step as it was and never running, or retried (it fails again) and
-        // not cancelled, the Cancel then refused while it ran or accepted
-        // once it was over.
+        // Whichever came first, the Workflow is whole: cancelled and never
+        // running, or retried (it fails again) and not cancelled, the Cancel
+        // then refused while it ran or accepted once it was over. A Cancel
+        // that comes after an accepted Retry meets a running Workflow: it
+        // stops it first, so the step is `stopped` (or `failed` again when
+        // the retried process had already exited); a Cancel that comes
+        // first leaves the step as it was, `failed`, and the Retry is refused.
         match detail["status"].as_str().unwrap() {
             "cancelled" => {
                 assert_eq!(cancel, StatusCode::NO_CONTENT, "{cancel_body}");
                 assert!(detail["cancelled_at"].is_string());
-                assert_eq!(step["status"], "failed", "{detail:#}");
-                assert!(
-                    retry == StatusCode::CONFLICT || retry == StatusCode::NO_CONTENT,
-                    "{retry}: {retry_body}"
-                );
+                if retry == StatusCode::CONFLICT {
+                    assert_eq!(step["status"], "failed", "{detail:#}");
+                } else {
+                    assert_eq!(retry, StatusCode::NO_CONTENT, "{retry_body}");
+                    match step["status"].as_str().unwrap() {
+                        "failed" => {}
+                        "stopped" => assert_eq!(detail["stop_reason"], "user", "{detail:#}"),
+                        other => panic!("{other}: {detail:#}"),
+                    }
+                }
             }
             other => {
                 assert_eq!(other, "failed", "{detail:#}");
