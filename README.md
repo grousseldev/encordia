@@ -92,7 +92,7 @@ scripts/install.sh
 The script fails when `cargo`, `npm` or Node 22 is missing and only warns
 when `git`, `claude` or `omp` is. It builds the front, installs the binary and
 prints where it went: `$CARGO_INSTALL_ROOT/bin` when that variable is set,
-else `$CARGO_HOME/bin`, i.e. `~/.cargo/bin`, which must be on your `PATH`.
+else `$CARGO_HOME/bin`, else `~/.cargo/bin`, which must be on your `PATH`.
 It does not install `claude` or `omp`. The two commands it runs, to do it by
 hand from the root of the checkout:
 
