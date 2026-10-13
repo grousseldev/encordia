@@ -612,7 +612,7 @@ mod tests {
 
         assert_eq!(source_indexed(&events, "omp").new, 2);
         assert_eq!(source_indexed(&events, "claude-code").new, 2);
-        assert_eq!(source_indexed(&events, "opencode").new, 3);
+        assert_eq!(source_indexed(&events, "opencode").new, 4);
         assert_eq!(events.last(), Some(&WriterEvent::FullIndexDone));
     }
 

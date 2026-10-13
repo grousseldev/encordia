@@ -8,6 +8,7 @@ import { fetchAgentTimeline, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
+import { sourceLabel } from '../lib/terminal'
 import { useSessionDetail } from '../lib/useSessionDetail'
 import { DetailPanel } from './DetailPanel'
 import { FlowGraph } from './FlowGraph'
@@ -111,7 +112,7 @@ export function SessionGraphView({
           agentStats={data.detail.agent_stats}
           agentContextWindows={data.detail.agent_context_windows}
           totalCost={data.detail.total_cost}
-          sourceName={source}
+          sourceName={sourceLabel(source)}
           selectedAgent={selectedAgent}
           timeline={{ isPending: timelineIsPending, isError: timelineIsError, result: timelineData }}
           onSelectAgent={onSelectAgent}

@@ -12,4 +12,4 @@ import type { SessionWorkflow } from "./SessionWorkflow";
  * `workflow` names the Workflow step the Terminal runs (spec #109),
  * `null` for any other Terminal.
  */
-export type TerminalRow = { id: string, project_id: number, source: "claude-code" | "omp", cwd: string, started_at: string, state: "running" | "exited", exit_code: number | null, current_session: string | null, previous_sessions: Array<string>, workflow: SessionWorkflow | null, };
+export type TerminalRow = { id: string, project_id: number, source: "claude-code" | "omp" | "opencode", cwd: string, started_at: string, state: "running" | "exited", exit_code: number | null, current_session: string | null, previous_sessions: Array<string>, workflow: SessionWorkflow | null, };

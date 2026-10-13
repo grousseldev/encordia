@@ -214,7 +214,15 @@ milestones and their status: `docs/roadmap.md`.
   gate resumes as a Launched session). A resume of an OpenCode session
   (`resume.source` `opencode`) and a launch with `source: "opencode"` answer
   `400` (milestone 9a observes OpenCode only; an unknown Source stays `404`
-  for a resume and `400` for a launch). Launching
+  for a resume and `400` for a launch). The web follows (ticket #254): the
+  ts-rs overrides of `TerminalRow.source` and `WorkflowSession.source` are
+  `"claude-code" | "omp" | "opencode"`; `sourceLabel` (`web/src/lib/terminal.ts`)
+  is the one display-name rule (`claude-code` "Claude Code", `omp` and
+  `oh-my-pi` "oh-my-pi", `opencode` "OpenCode"), used by the session table
+  (and so the project page), the session page and its detail panel and the
+  Terminal views; the launch form (`TERMINAL_SOURCES`) still offers Claude Code
+  and oh-my-pi only, and the session page shows no Resume for a Source a
+  Terminal cannot run (`isTerminalSource`). Launching
   is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries
   `workflow: {id, name, step_id, item_id} | null` (non-null for a Terminal

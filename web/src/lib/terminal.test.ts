@@ -5,9 +5,33 @@ import {
   parseControlMessage,
   reconnectDelay,
   resizeMessage,
+  sourceLabel,
+  TERMINAL_SOURCES,
   terminalSocketUrl,
   terminalStateLabel,
 } from './terminal'
+
+describe('sourceLabel', () => {
+  it('names each of the three Sources, whichever of its two names the API gives', () => {
+    expect(sourceLabel('claude-code')).toBe('Claude Code')
+    expect(sourceLabel('omp')).toBe('oh-my-pi')
+    expect(sourceLabel('oh-my-pi')).toBe('oh-my-pi')
+    expect(sourceLabel('opencode')).toBe('OpenCode')
+  })
+
+  it('shows a Source it does not know as it is', () => {
+    expect(sourceLabel('hologram')).toBe('hologram')
+  })
+})
+
+describe('TERMINAL_SOURCES', () => {
+  it('offers only the Sources a Terminal can run: OpenCode is observed, not launched', () => {
+    expect(TERMINAL_SOURCES).toEqual([
+      { value: 'claude-code', label: 'Claude Code' },
+      { value: 'omp', label: 'oh-my-pi' },
+    ])
+  })
+})
 
 describe('terminalStateLabel', () => {
   it('says running while the Source runs', () => {

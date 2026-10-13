@@ -7,8 +7,9 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 
 /** A Source a Terminal can run: the value of `TerminalRow.source` and of
- * the launch body's `source`. */
-export type TerminalSource = TerminalRow['source']
+ * the launch body's `source`. OpenCode is observed only (milestone 9a):
+ * `serve` refuses to launch or resume it. */
+export type TerminalSource = Exclude<TerminalRow['source'], 'opencode'>
 
 /** The Sources the launch form offers, in the order it lists them. */
 export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
@@ -16,9 +17,24 @@ export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
   { value: 'omp', label: 'oh-my-pi' },
 ]
 
-/** A Source's display name. */
-export function sourceLabel(source: TerminalSource): string {
-  return TERMINAL_SOURCES.find((entry) => entry.value === source)?.label ?? source
+/** The display name of every Source, under each name the API gives it (the
+ * session routes say `omp`, the session's own `source` says `oh-my-pi`). */
+const SOURCE_LABELS: Record<string, string> = {
+  'claude-code': 'Claude Code',
+  omp: 'oh-my-pi',
+  'oh-my-pi': 'oh-my-pi',
+  opencode: 'OpenCode',
+}
+
+/** A Source's display name, used wherever a Source is shown; a Source this
+ * build does not know is shown as it is. */
+export function sourceLabel(source: string): string {
+  return SOURCE_LABELS[source] ?? source
+}
+
+/** Whether a Terminal can run `source`: only those can launch or resume. */
+export function isTerminalSource(source: string): source is TerminalSource {
+  return TERMINAL_SOURCES.some((entry) => entry.value === source)
 }
 
 /** The launch form's model suggestions for `source`: the distinct main-agent
