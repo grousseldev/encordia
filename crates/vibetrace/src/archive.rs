@@ -17,7 +17,8 @@ use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts,
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{
-    DiscoveredSession, FileFingerprint, Fingerprint, SessionFile, SourceAdapter, SourceError,
+    DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
+    SourceError,
 };
 use vibetrace_core::stats::SessionCalls;
 use vibetrace_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
@@ -808,6 +809,7 @@ fn index_one_session(
             &file.relative_path,
             &file.content,
             file.fingerprint,
+            file.kind,
         )?;
     }
     rebuild_derived(&tx, adapter, source, &session_id)?;
@@ -841,9 +843,16 @@ fn skip(counts: &mut IndexCounts, reference: &str, reason: &dyn std::fmt::Displa
 }
 
 /// Replaces one file's archived raw lines and its `raw_files` row: the
-/// file present on disk always wins over what was archived before.
+/// file the Source gives always wins over what was archived before.
 ///
-/// An already-archived file first gets a safety check (ticket #35),
+/// A [`FileKind::Rewritten`] file (rows the Source updates in place, ADR
+/// 0022) is not touched when its fingerprint is the archived one, and is
+/// otherwise always rewritten whole: an earlier row can change without the
+/// content's length changing, which the append check below cannot see, and
+/// its fingerprint's size (a row count) is no byte length.
+///
+/// An already-archived [`FileKind::Appended`] file first gets a safety check
+/// (ticket #35),
 /// against `content` as already read from disk (no extra read here): it
 /// must be at least `raw_files.offset` bytes long, and, when at least
 /// one complete line is archived, the bytes right before `offset` must
@@ -860,25 +869,32 @@ fn write_raw_file(
     relative_path: &str,
     content: &[u8],
     fingerprint: Fingerprint,
+    kind: FileKind,
 ) -> Result<()> {
     if let Some(archived) = archived_file(tx, source, session_id, relative_path)? {
-        let last_line = last_complete_archived_line(
-            tx,
-            source,
-            session_id,
-            relative_path,
-            archived.complete_lines,
-        )?;
-        if can_append(content, archived.offset as usize, last_line.as_deref()) {
-            return append_raw_file(
+        if kind == FileKind::Rewritten {
+            if archived.fingerprint == fingerprint {
+                return Ok(());
+            }
+        } else {
+            let last_line = last_complete_archived_line(
                 tx,
                 source,
                 session_id,
                 relative_path,
-                content,
-                fingerprint,
-                &archived,
-            );
+                archived.complete_lines,
+            )?;
+            if can_append(content, archived.offset as usize, last_line.as_deref()) {
+                return append_raw_file(
+                    tx,
+                    source,
+                    session_id,
+                    relative_path,
+                    content,
+                    fingerprint,
+                    &archived,
+                );
+            }
         }
     }
 
@@ -886,10 +902,11 @@ fn write_raw_file(
 }
 
 /// What the Archive already holds for one file, as the append needs it:
-/// its `raw_files` size and offset, and how many of its archived lines
+/// its `raw_files` fingerprint and offset, and how many of its archived lines
 /// are complete.
 struct ArchivedFile {
-    size: i64,
+    /// What is stored with the file (`size` and `mtime_ns`).
+    fingerprint: Fingerprint,
     offset: i64,
     /// Every archived line, minus the last one when it was still partial
     /// (`size > offset`, [`split_lines`]'s own way of flagging a file
@@ -907,14 +924,20 @@ fn archived_file(
 ) -> Result<Option<ArchivedFile>> {
     let row = tx
         .query_row(
-            "SELECT size, offset FROM raw_files \
+            "SELECT size, mtime_ns, offset FROM raw_files \
              WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3",
             params![source, session_id, relative_path],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()
         .context("looking up the file's previous raw_files row")?;
-    let Some((size, offset)) = row else {
+    let Some((size, version, offset)) = row else {
         return Ok(None);
     };
     let total: i64 = tx
@@ -927,7 +950,7 @@ fn archived_file(
         .context("counting the file's archived lines")?;
     let complete_lines = if size > offset { total - 1 } else { total };
     Ok(Some(ArchivedFile {
-        size,
+        fingerprint: Fingerprint { size, version },
         offset,
         complete_lines,
     }))
@@ -975,7 +998,7 @@ fn can_append(content: &[u8], offset: usize, last_line: Option<&[u8]>) -> bool {
 }
 
 /// The append-only fast path (ticket #35): drops the stale partial last
-/// line (if the file had one, `archived.size > archived.offset`), splits
+/// line (if the file had one, `archived.fingerprint.size > archived.offset`), splits
 /// the bytes from `archived.offset` onward into fresh lines numbered
 /// right after the last complete one, and updates the file's
 /// `raw_files` row (size, modification time, and the new offset:
@@ -991,7 +1014,7 @@ fn append_raw_file(
     archived: &ArchivedFile,
 ) -> Result<()> {
     let complete_lines = archived.complete_lines;
-    if archived.size > archived.offset {
+    if archived.fingerprint.size > archived.offset {
         tx.execute(
             "DELETE FROM raw_lines \
              WHERE source = ?1 AND session_id = ?2 AND relative_path = ?3 AND line_number = ?4",
@@ -1137,6 +1160,8 @@ fn read_archived_files(
             // A fingerprint is what a Source's own read gives, stored in
             // `raw_files`; `parse_session` never reads it.
             fingerprint: Fingerprint::default(),
+            // Nor the kind: it only decides how a write follows a change.
+            kind: FileKind::default(),
         });
     }
     Ok(files)
@@ -4727,6 +4752,7 @@ mod tests {
                     relative_path: session.reference.clone(),
                     content: session.content.clone().into_bytes(),
                     fingerprint: session.fingerprint,
+                    kind: vibetrace_core::source::FileKind::Appended,
                 }],
                 issues: Vec::new(),
             })
@@ -4825,6 +4851,325 @@ mod tests {
         );
         assert_eq!(changes[0].to_string(), "memory ses_a: updated");
         assert_eq!(store.reads(), 2);
+    }
+
+    /// A Source whose Session store is rows: every file of a session is
+    /// **rewritten** (what a database Source gives the Archive, ADR 0022),
+    /// and a session has several files (its descendants). The agents of a
+    /// session are its files' first lines, main file first, so a derived
+    /// row shows which files the Archive held when it rebuilt them.
+    struct RowStore {
+        sessions: std::cell::RefCell<Vec<RowSession>>,
+    }
+
+    #[derive(Clone)]
+    struct RowSession {
+        reference: String,
+        files: Vec<RowFile>,
+    }
+
+    #[derive(Clone)]
+    struct RowFile {
+        relative_path: String,
+        content: String,
+        fingerprint: vibetrace_core::source::Fingerprint,
+    }
+
+    fn row_file(relative_path: &str, content: &str, size: i64, version: i64) -> RowFile {
+        RowFile {
+            relative_path: relative_path.to_string(),
+            content: content.to_string(),
+            fingerprint: vibetrace_core::source::Fingerprint { size, version },
+        }
+    }
+
+    impl RowStore {
+        fn holding(reference: &str, files: Vec<RowFile>) -> Self {
+            RowStore {
+                sessions: std::cell::RefCell::new(vec![RowSession {
+                    reference: reference.to_string(),
+                    files,
+                }]),
+            }
+        }
+
+        fn set_files(&self, files: Vec<RowFile>) {
+            self.sessions.borrow_mut()[0].files = files;
+        }
+    }
+
+    impl SourceAdapter for RowStore {
+        fn name(&self) -> &'static str {
+            "rows"
+        }
+
+        fn default_root(&self, home: &Path) -> PathBuf {
+            home.join("rows")
+        }
+
+        fn watched_paths(&self, _root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
+            Vec::new()
+        }
+
+        fn discover(
+            &self,
+            _root: &Path,
+        ) -> Result<Vec<vibetrace_core::source::DiscoveredSession>, SourceError> {
+            Ok(self
+                .sessions
+                .borrow()
+                .iter()
+                .map(|s| vibetrace_core::source::DiscoveredSession {
+                    reference: s.reference.clone(),
+                    files: Ok(s
+                        .files
+                        .iter()
+                        .map(|f| vibetrace_core::source::FileFingerprint {
+                            relative_path: f.relative_path.clone(),
+                            fingerprint: f.fingerprint,
+                        })
+                        .collect()),
+                })
+                .collect())
+        }
+
+        fn read_session(
+            &self,
+            _root: &Path,
+            reference: &str,
+        ) -> Result<vibetrace_core::source::SessionRead, SourceError> {
+            let sessions = self.sessions.borrow();
+            let session = sessions
+                .iter()
+                .find(|s| s.reference == reference)
+                .expect("a discovered session");
+            Ok(vibetrace_core::source::SessionRead {
+                reference: reference.to_string(),
+                files: session
+                    .files
+                    .iter()
+                    .map(|f| SessionFile {
+                        relative_path: f.relative_path.clone(),
+                        content: f.content.clone().into_bytes(),
+                        fingerprint: f.fingerprint,
+                        kind: vibetrace_core::source::FileKind::Rewritten,
+                    })
+                    .collect(),
+                issues: Vec::new(),
+            })
+        }
+
+        /// The session's id is the first line of its main file; there is
+        /// one agent per file, the others in the order of their paths.
+        fn parse_session(&self, files: &[SessionFile]) -> Result<Session, SourceError> {
+            let first_line = |file: &SessionFile| {
+                String::from_utf8_lossy(&file.content)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let mut others: Vec<&SessionFile> = files[1..].iter().collect();
+            others.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            let agents = std::iter::once(&files[0])
+                .chain(others)
+                .map(|file| vibetrace_core::Agent {
+                    id: first_line(file),
+                    parent_id: None,
+                    spawned_by_tool_call: None,
+                    agent_type: None,
+                    description: None,
+                    model: None,
+                    provider: None,
+                    started_at: None,
+                    ended_at: None,
+                    llm_calls: 0,
+                    usage: Usage::default(),
+                    recorded_cost: None,
+                    context: None,
+                    calls: Vec::new(),
+                    tool_calls: Vec::new(),
+                    timeline: Vec::new(),
+                })
+                .collect();
+            Ok(Session {
+                id: first_line(&files[0]),
+                source: vibetrace_core::SourceKind::OhMyPi,
+                cwd: Some("/work/rows".to_string()),
+                agents,
+                issues: Vec::new(),
+            })
+        }
+    }
+
+    /// What the Archive holds of one file of a session, as the raw layer
+    /// gives it back.
+    fn archived_content(conn: &Connection, session_id: &str, relative_path: &str) -> String {
+        let files = read_archived_files(conn, "rows", session_id).unwrap();
+        let file = files
+            .iter()
+            .find(|f| f.relative_path == relative_path)
+            .unwrap_or_else(|| panic!("{relative_path} is not archived"));
+        String::from_utf8(file.content.clone()).unwrap()
+    }
+
+    fn archived_agent_ids(conn: &Connection, session_id: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM agents WHERE source = 'rows' AND session_id = ?1 \
+                 ORDER BY position",
+            )
+            .unwrap();
+        stmt.query_map([session_id], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rewritten_file_whose_fingerprint_changed_is_rewritten_whole_even_at_the_same_length() {
+        // The fingerprint's size is a row count: it never takes part in the
+        // append path's byte arithmetic.
+        let store = RowStore::holding(
+            "ses_a",
+            vec![row_file("ses_a", "ses_a\nrow one\nrow two\n", 3, 10)],
+        );
+        let root = Path::new("/no/such/store");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &store, root).unwrap();
+
+        // An earlier row is updated in place: the last line, and the
+        // content's length, are the same.
+        store.set_files(vec![row_file("ses_a", "ses_a\nrow ONE\nrow two\n", 3, 11)]);
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+
+        assert_eq!(
+            counts,
+            IndexCounts {
+                updated: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(changes[0].to_string(), "rows ses_a: updated");
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_a"),
+            "ses_a\nrow ONE\nrow two\n"
+        );
+    }
+
+    #[test]
+    fn a_rewritten_file_that_shrinks_or_grows_is_rewritten_whole() {
+        let store = RowStore::holding(
+            "ses_a",
+            vec![row_file("ses_a", "ses_a\nrow one\nrow two\n", 3, 10)],
+        );
+        let root = Path::new("/no/such/store");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &store, root).unwrap();
+
+        store.set_files(vec![row_file(
+            "ses_a",
+            "ses_a\nrow ONE\nrow two\nrow 3\n",
+            4,
+            11,
+        )]);
+        index_source(&mut conn, &store, root).unwrap();
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_a"),
+            "ses_a\nrow ONE\nrow two\nrow 3\n"
+        );
+
+        store.set_files(vec![row_file("ses_a", "ses_a\nrow x\n", 2, 12)]);
+        index_source(&mut conn, &store, root).unwrap();
+        assert_eq!(archived_content(&conn, "ses_a", "ses_a"), "ses_a\nrow x\n");
+    }
+
+    #[test]
+    fn a_rewritten_file_whose_fingerprint_did_not_change_is_not_touched_when_a_sibling_changed() {
+        let store = RowStore::holding(
+            "ses_a",
+            vec![
+                row_file("ses_a", "ses_a\nroot row\n", 2, 10),
+                row_file("ses_b", "ses_b\nchild row\n", 2, 10),
+            ],
+        );
+        let root = Path::new("/no/such/store");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &store, root).unwrap();
+
+        // The child keeps its fingerprint but the store now answers other
+        // content for it: only a file the Archive touched would show it.
+        store.set_files(vec![
+            row_file("ses_a", "ses_a\nroot row\nnew row\n", 3, 11),
+            row_file("ses_b", "ses_b\nanother row\n", 2, 10),
+        ]);
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+
+        assert_eq!(
+            counts,
+            IndexCounts {
+                updated: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(changes[0].to_string(), "rows ses_a: updated");
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_a"),
+            "ses_a\nroot row\nnew row\n"
+        );
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_b"),
+            "ses_b\nchild row\n"
+        );
+    }
+
+    #[test]
+    fn a_new_file_of_a_session_is_added_and_the_derived_rows_cover_the_whole_session() {
+        let store = RowStore::holding(
+            "ses_a",
+            vec![
+                row_file("ses_a", "ses_a\nroot row\n", 2, 10),
+                row_file("ses_b", "ses_b\nchild row\n", 2, 10),
+            ],
+        );
+        let root = Path::new("/no/such/store");
+        let mut conn = in_memory_archive();
+        index_source(&mut conn, &store, root).unwrap();
+        assert_eq!(archived_agent_ids(&conn, "ses_a"), ["ses_a", "ses_b"]);
+
+        // A new descendant joins the session; the others keep their
+        // fingerprints (and the store answers other content for them).
+        store.set_files(vec![
+            row_file("ses_a", "ses_a\nroot row\nchanged\n", 2, 10),
+            row_file("ses_b", "ses_b\nchild row\n", 2, 10),
+            row_file("ses_c", "ses_c\ngrandchild row\n", 2, 11),
+        ]);
+        let (counts, changes) = index_source(&mut conn, &store, root).unwrap();
+
+        assert_eq!(
+            counts,
+            IndexCounts {
+                updated: 1,
+                ..IndexCounts::default()
+            }
+        );
+        assert_eq!(changes[0].to_string(), "rows ses_a: updated");
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_c"),
+            "ses_c\ngrandchild row\n"
+        );
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_a"),
+            "ses_a\nroot row\n"
+        );
+        assert_eq!(
+            archived_content(&conn, "ses_a", "ses_b"),
+            "ses_b\nchild row\n"
+        );
+        assert_eq!(
+            archived_agent_ids(&conn, "ses_a"),
+            ["ses_a", "ses_b", "ses_c"]
+        );
     }
 
     #[test]
@@ -8745,6 +9090,7 @@ mod tests {
                     &file.relative_path,
                     &file.content,
                     file.fingerprint,
+                    file.kind,
                 )
                 .unwrap();
             }

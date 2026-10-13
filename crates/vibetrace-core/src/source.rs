@@ -57,6 +57,21 @@ pub struct DiscoveredSession {
     pub files: Result<Vec<FileFingerprint>, SourceError>,
 }
 
+/// How a Session file changes in its Source, which decides how the Archive
+/// follows a changed fingerprint (ADR 0022).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileKind {
+    /// A transcript the Source only appends to (Claude Code, oh-my-pi): the
+    /// Archive appends the new bytes when its safety check allows it.
+    #[default]
+    Appended,
+    /// Rows the Source updates in place (a database, as OpenCode): an earlier
+    /// row can change without the content's length changing, so a changed
+    /// fingerprint always means the file is rewritten whole, and an
+    /// unchanged one is not touched.
+    Rewritten,
+}
+
 /// One file of a session (the main transcript, a subagent transcript, or a
 /// Claude Code `agent-<id>.meta.json`), held in memory. Raw bytes rather
 /// than a `String`: a file with invalid UTF-8 is still a session file, and
@@ -69,6 +84,7 @@ pub struct SessionFile {
     pub content: Vec<u8>,
     /// As of the read that gave `content`: what the Archive stores.
     pub fingerprint: Fingerprint,
+    pub kind: FileKind,
 }
 
 /// A path watching registers, and whether it is watched recursively.
@@ -212,6 +228,7 @@ pub fn read_files(main: &Path, listed: Vec<PathBuf>) -> Result<SessionRead, Sour
                     ..fingerprint
                 },
                 content,
+                kind: FileKind::Appended,
             })
         });
         match read {
