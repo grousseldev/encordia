@@ -33,7 +33,10 @@ pub struct WatchedLocation {
 }
 
 /// One Source being watched: its adapter, its root, and the paths
-/// [`SourceAdapter::watched_paths`] gave for that root that exist.
+/// [`SourceAdapter::watched_paths`] gave for that root, those that do not
+/// exist yet included (the rescan names them, so a store that appears after
+/// watching started is indexed; only the file-system watcher cannot be
+/// registered on them).
 pub struct WatchedSource {
     pub adapter: &'static (dyn SourceAdapter + Sync),
     pub root: PathBuf,
@@ -41,20 +44,20 @@ pub struct WatchedSource {
 }
 
 impl WatchedSource {
-    /// The paths `adapter` asks to watch for `root` that exist now, each
-    /// canonicalized; no watcher is involved. Empty `locations` when
-    /// there is nothing to watch.
+    /// Every path `adapter` asks to watch for `root`, each canonicalized
+    /// when it exists (as itself when it does not); no watcher is involved.
     pub fn resolve(
         adapter: &'static (dyn SourceAdapter + Sync),
         root: PathBuf,
     ) -> Result<WatchedSource> {
         let mut locations = Vec::new();
         for watched in adapter.watched_paths(&root) {
-            if !watched.path.exists() {
-                continue;
-            }
-            let canonical_path = fs::canonicalize(&watched.path)
-                .with_context(|| format!("cannot watch {}", watched.path.display()))?;
+            let canonical_path = if watched.path.exists() {
+                fs::canonicalize(&watched.path)
+                    .with_context(|| format!("cannot watch {}", watched.path.display()))?
+            } else {
+                watched.path.clone()
+            };
             locations.push(WatchedLocation {
                 path: watched.path,
                 canonical_path,
@@ -66,6 +69,13 @@ impl WatchedSource {
             root,
             locations,
         })
+    }
+
+    /// Whether there is anything to watch now: the root or one of the
+    /// watched paths exists. A Source that has none is not selected for
+    /// watching, as a Source that is not installed.
+    fn is_present(&self) -> bool {
+        self.root.exists() || self.locations.iter().any(|location| location.path.exists())
     }
 
     /// The watched paths, as the adapter gave them.
@@ -134,9 +144,11 @@ type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 
 /// How often every watched Source is re-indexed whatever the file-system
 /// watcher reported: FSEvents (macOS) reports no write made through a file
-/// held open until it is closed, and oh-my-pi keeps its session file open
-/// for the whole session. A pass over unchanged sessions only `stat`s
-/// their files.
+/// held open until it is closed, oh-my-pi keeps its session file open for
+/// the whole session, and OpenCode's background service keeps its database
+/// open, so for OpenCode this rescan does the real work. A pass over
+/// unchanged sessions only `stat`s their files (one fingerprint query for
+/// OpenCode) and reads none.
 const RESCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Watching in progress, alive for as long as watching should continue
@@ -157,20 +169,23 @@ impl Drop for Watching {
 /// adapter gives for its default root under `home` ([`SourceAdapter::watched_paths`])
 /// that exist, each canonicalized (macOS reports resolved paths for a
 /// symlinked root, e.g. `~/.claude`) and watched with the recursion the
-/// adapter says. Access events (a file opened or closed without writing,
-/// reported by inotify on Linux) are filtered out before a batch is sent,
-/// so re-indexing the roots never triggers a new batch every second
-/// forever. On top of the file-system events, a batch naming every
-/// watched path is sent every [`RESCAN_INTERVAL`].
+/// adapter says. A path that does not exist yet is not registered, but is
+/// still named by the rescan: OpenCode's `opencode.db-wal`, for one, only
+/// exists while its database is being written. Access events (a file
+/// opened or closed without writing, reported by inotify on Linux) are
+/// filtered out before a batch is sent, so re-indexing the roots never
+/// triggers a new batch every second forever. On top of the file-system
+/// events, a batch naming every watched path is sent every
+/// [`RESCAN_INTERVAL`].
 ///
 /// Debounced path batches are sent to `requests` as
 /// [`WriterRequest::Batch`] (the writer thread's one input channel, see
 /// `crate::writer`). Returns the [`Watching`] guard (it must stay alive
 /// for the whole watch: dropping it stops watching), and the
-/// [`WatchedSource`]s actually watched. A Source with no path to watch
-/// is silently skipped (nothing there); no selected Source having
-/// anything to watch at all is the error `index --watch` gives. Shared by
-/// `index --watch` and `serve`.
+/// [`WatchedSource`]s actually watched. A Source whose root and watched
+/// paths all do not exist is silently skipped (nothing there); no selected
+/// Source having anything there at all is the error `index --watch` gives.
+/// Shared by `index --watch` and `serve`.
 pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
     home: &Path,
@@ -203,10 +218,14 @@ pub fn start_watching(
     let mut watched = Vec::new();
     for &adapter in adapters {
         let source = WatchedSource::resolve(adapter, adapter.default_root(home))?;
-        if source.locations.is_empty() {
+        if !source.is_present() {
             continue;
         }
-        for location in &source.locations {
+        for location in source
+            .locations
+            .iter()
+            .filter(|location| location.path.exists())
+        {
             let mode = if location.recursive {
                 RecursiveMode::Recursive
             } else {
@@ -248,8 +267,10 @@ pub fn start_watching(
 mod tests {
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::opencode::OpenCodeAdapter;
 
     use super::*;
+    use crate::opencode_store::OpenCodeStore;
 
     fn fixture_root(sub: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
@@ -607,19 +628,211 @@ mod tests {
     }
 
     #[test]
-    fn a_source_whose_watched_paths_do_not_exist_is_not_watched() {
+    fn a_source_whose_store_does_not_exist_yet_is_still_watched_for_the_rescan() {
         let temp = tempfile::TempDir::new().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
-        // The root exists, the one file the adapter wants watched does not.
-        std::fs::create_dir_all(OneFileStore.default_root(&home)).unwrap();
-        let (requests, _batches) = std::sync::mpsc::channel();
+        // The root exists, the one file the adapter wants watched does not:
+        // nothing is registered with the file-system watcher for it, but the
+        // 2 s rescan names it, so a store that appears later is indexed.
+        let root = OneFileStore.default_root(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        let (requests, batches) = std::sync::mpsc::channel();
 
-        let err = match start_watching(&[&OneFileStore], &home, requests) {
-            Ok(_) => panic!("nothing to watch must be an error"),
-            Err(err) => err,
+        let (_watching, watched) = start_watching(&[&OneFileStore], &home, requests).unwrap();
+
+        let store = root.join("store.db");
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].paths(), std::slice::from_ref(&store));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            match batches.recv_timeout(wait) {
+                Ok(WriterRequest::Batch(paths)) if paths.contains(&store) => break,
+                Ok(_) => {}
+                Err(err) => panic!("the rescan never named {}: {err}", store.display()),
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_watching_names_its_database_and_its_wal_and_nothing_else_of_its_directory() {
+        let store = OpenCodeStore::fixture();
+
+        let source = WatchedSource::resolve(&OpenCodeAdapter, store.root().to_path_buf()).unwrap();
+
+        assert_eq!(
+            source.paths(),
+            [
+                store.root().join("opencode.db"),
+                store.root().join("opencode.db-wal")
+            ]
+        );
+        assert!(source.locations.iter().all(|location| !location.recursive));
+        assert!(source.matches(&store.root().join("opencode.db-wal")));
+        assert!(!source.matches(&store.root().join("log/2026-10-13.log")));
+        assert!(!source.matches(&store.root().join("snapshot/abc/HEAD")));
+    }
+
+    #[test]
+    fn the_rescan_reports_a_write_by_another_connection_to_a_wal_database() {
+        let store = OpenCodeStore::fixture();
+        let mut conn = archive::open(&store.root().join("archive.db")).unwrap();
+        let source = WatchedSource::resolve(&OpenCodeAdapter, store.root().to_path_buf()).unwrap();
+        let rescan = source.paths();
+        let first = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        assert_eq!(first.len(), 3);
+        // OpenCode's service keeps the database open and writes to it: the
+        // WAL grows, `opencode.db` itself does not change. A row it updates
+        // gets the time of the update, later than every other row's.
+        store
+            .writer()
+            .execute(
+                "UPDATE session_message SET data = replace(data, 'cargo workspace', 'cargo-workspace'), \
+                 time_updated = 1790000300000 WHERE id = 'msg_u02'",
+                [],
+            )
+            .unwrap();
+
+        let changes = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+
+        assert_eq!(
+            changes_as_strings(&changes),
+            ["opencode ses_root_unpriced: updated"]
+        );
+        let unchanged = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn a_store_that_appears_after_watching_started_is_indexed_by_the_next_rescan() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("opencode");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
+        let source = WatchedSource::resolve(&OpenCodeAdapter, root.clone()).unwrap();
+        let rescan = source.paths();
+        assert!(
+            handle_batch(&mut conn, std::slice::from_ref(&source), &rescan)
+                .unwrap()
+                .is_empty()
+        );
+
+        let store = OpenCodeStore::fixture();
+        std::fs::copy(store.db_path(), root.join("opencode.db")).unwrap();
+        let changes = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+
+        assert_eq!(changes.len(), 3);
+    }
+
+    #[test]
+    fn an_opencode_store_error_warns_and_the_other_sources_go_on() {
+        let mut setup = setup();
+        let broken = OpenCodeStore::not_a_database();
+        let opencode =
+            WatchedSource::resolve(&OpenCodeAdapter, broken.root().to_path_buf()).unwrap();
+        let omp = watched_root(&OmpAdapter, &setup.omp_root, &setup.omp_root);
+        let paths: Vec<PathBuf> = opencode
+            .paths()
+            .into_iter()
+            .chain([setup.omp_root.join("some-bucket/some-session.jsonl")])
+            .collect();
+
+        let changes = handle_batch(&mut setup.conn, &[opencode, omp], &paths).unwrap();
+
+        let mut expected: Vec<String> = OMP_SESSION_IDS
+            .iter()
+            .map(|id| format!("omp {id}: new"))
+            .collect();
+        expected.sort();
+        assert_eq!(changes_as_strings(&changes), expected);
+    }
+
+    /// OpenCode's adapter with its data directory given, so a test never
+    /// reads or watches the real one (`default_root` follows the
+    /// environment). One test uses it: the static is set once.
+    static OPENCODE_AT_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+    struct OpenCodeAt;
+
+    impl SourceAdapter for OpenCodeAt {
+        fn name(&self) -> &'static str {
+            OpenCodeAdapter.name()
+        }
+
+        fn default_root(&self, _home: &Path) -> PathBuf {
+            OPENCODE_AT_ROOT.get().unwrap().clone()
+        }
+
+        fn watched_paths(&self, root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
+            OpenCodeAdapter.watched_paths(root)
+        }
+
+        fn discover(
+            &self,
+            root: &Path,
+        ) -> Result<
+            Vec<vibetrace_core::source::DiscoveredSession>,
+            vibetrace_core::source::SourceError,
+        > {
+            OpenCodeAdapter.discover(root)
+        }
+
+        fn read_session(
+            &self,
+            root: &Path,
+            reference: &str,
+        ) -> Result<vibetrace_core::source::SessionRead, vibetrace_core::source::SourceError>
+        {
+            OpenCodeAdapter.read_session(root, reference)
+        }
+
+        fn parse_session(
+            &self,
+            files: &[vibetrace_core::source::SessionFile],
+        ) -> Result<vibetrace_core::model::Session, vibetrace_core::source::SourceError> {
+            OpenCodeAdapter.parse_session(files)
+        }
+    }
+
+    #[test]
+    fn the_real_watcher_reports_a_write_to_an_opencode_database_within_the_rescan_interval() {
+        let store = OpenCodeStore::fixture();
+        OPENCODE_AT_ROOT.set(store.root().to_path_buf()).unwrap();
+        let adapter: &'static OpenCodeAt = &OpenCodeAt;
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
+        let (requests, batches) = std::sync::mpsc::channel();
+        let (_watching, watched) = start_watching(&[adapter], temp.path(), requests).unwrap();
+        handle_batch(&mut conn, &watched, &watched[0].paths()).unwrap();
+        // Whatever the first index made the watcher report.
+        std::thread::sleep(Duration::from_secs(3));
+        while batches.try_recv().is_ok() {}
+
+        store
+            .writer()
+            .execute(
+                "UPDATE session_message SET data = replace(data, 'a web app', 'a web-app'), \
+                 time_updated = time_updated + 1 WHERE id = 'msg_u03'",
+                [],
+            )
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let paths = loop {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            match batches.recv_timeout(wait) {
+                Ok(WriterRequest::Batch(paths)) if paths.iter().any(|p| watched[0].matches(p)) => {
+                    break paths;
+                }
+                Ok(_) => {}
+                Err(err) => panic!("the write to the database was never reported: {err}"),
+            }
         };
-
-        assert!(err.to_string().contains("no selected Source"), "{err:#}");
+        let changes = handle_batch(&mut conn, &watched, &paths).unwrap();
+        assert_eq!(
+            changes_as_strings(&changes),
+            ["opencode ses_root_unpriced: updated"]
+        );
     }
 
     #[test]

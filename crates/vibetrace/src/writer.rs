@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result};
 use rusqlite::Connection;
-use vibetrace_core::source::SourceAdapter;
+use vibetrace_core::source::{SourceAdapter, SourceError};
 
 use crate::archive::{self, IndexCounts, SessionChange};
 use crate::watch::{self, WatchedSource};
@@ -145,10 +145,14 @@ pub enum WriterRequest {
 /// but no project yet ([`archive::backfill_projects`], before any Source
 /// is scanned), then runs the full index over `full_index`, in the given order.
 /// A root that does not exist gets the same warning on stderr and zero
-/// [`IndexCounts`] as `index` gives today, not an error. Every session
-/// written sends a [`WriterEvent::SessionChange`] first; once a Source's
-/// own index is done, a [`WriterEvent::SourceIndexed`] follows; once
-/// every Source is done, one [`WriterEvent::FullIndexDone`] is sent.
+/// [`IndexCounts`] as `index` gives today, not an error; so does a Session
+/// store that cannot be read ([`SourceError::Store`]: OpenCode's database
+/// busy, unreadable or without `session_v2`), whose Source is skipped. A
+/// store that does not exist (no `opencode.db`) is no session and no
+/// warning. Every session written sends a [`WriterEvent::SessionChange`]
+/// first; once a Source's own index is done, a [`WriterEvent::SourceIndexed`]
+/// follows; once every Source is done, one [`WriterEvent::FullIndexDone`]
+/// is sent.
 ///
 /// It then reads [`WriterRequest`]s off `request_rx` (`for request in
 /// request_rx`, so an already-closed channel — plain `index`'s case — is
@@ -174,28 +178,39 @@ pub fn spawn(
         archive::backfill_projects(&mut conn)
             .context("attaching archived sessions to their project")?;
         for source in &full_index {
-            let counts = if source.root.exists() {
-                let (counts, changes) =
-                    archive::index_source(&mut conn, source.adapter, &source.root).with_context(
-                        || {
+            let counts = match archive::index_source(&mut conn, source.adapter, &source.root) {
+                Ok((counts, changes)) => {
+                    for change in changes {
+                        let _ = events_tx.send(WriterEvent::SessionChange(change));
+                    }
+                    counts
+                }
+                Err(err) => match err.downcast_ref::<SourceError>() {
+                    // A Session store that cannot be read (a busy or
+                    // unreadable database, no `session_v2`): this Source
+                    // is skipped, the next scan retries it.
+                    Some(store @ SourceError::Store { .. }) => {
+                        eprintln!("warning: skipping {}: {store}", source.adapter.name());
+                        IndexCounts::default()
+                    }
+                    Some(SourceError::Io { .. }) if !source.root.exists() => {
+                        eprintln!(
+                            "warning: {} has no session directory at {}",
+                            source.adapter.name(),
+                            source.root.display()
+                        );
+                        IndexCounts::default()
+                    }
+                    _ => {
+                        return Err(err).with_context(|| {
                             format!(
                                 "indexing {} from {}",
                                 source.adapter.name(),
                                 source.root.display()
                             )
-                        },
-                    )?;
-                for change in changes {
-                    let _ = events_tx.send(WriterEvent::SessionChange(change));
-                }
-                counts
-            } else {
-                eprintln!(
-                    "warning: {} has no session directory at {}",
-                    source.adapter.name(),
-                    source.root.display()
-                );
-                IndexCounts::default()
+                        });
+                    }
+                },
             };
             let _ = events_tx.send(WriterEvent::SourceIndexed {
                 source: source.adapter.name(),
@@ -332,10 +347,12 @@ mod tests {
 
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::opencode::OpenCodeAdapter;
     use vibetrace_core::pricing::PriceHistory;
 
     use super::*;
     use crate::archive::SessionChangeKind;
+    use crate::opencode_store::OpenCodeStore;
 
     fn fixture_root(sub: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{sub}"))
@@ -557,6 +574,98 @@ mod tests {
             .filter(|event| matches!(event, WriterEvent::SessionChange(_)))
             .collect();
         assert_eq!(session_change_strings(&events), expected);
+    }
+
+    fn full_index_events(full_index: Vec<FullIndexSource>, db_path: &Path) -> Vec<WriterEvent> {
+        let conn = archive::open(db_path).unwrap();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        drop(batch_tx);
+        let (events_tx, events_rx) = mpsc::channel();
+        let handle = spawn(conn, full_index, Vec::new(), batch_rx, events_tx);
+        let events: Vec<WriterEvent> = events_rx.iter().collect();
+        let result = handle.join().unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        events
+    }
+
+    fn source_indexed(events: &[WriterEvent], name: &str) -> IndexCounts {
+        events
+            .iter()
+            .find_map(|event| match event {
+                WriterEvent::SourceIndexed { source, counts } if *source == name => Some(*counts),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no SourceIndexed for {name}: {events:?}"))
+    }
+
+    #[test]
+    fn the_full_index_indexes_an_opencode_store_with_the_other_sources() {
+        let setup = setup();
+        let store = OpenCodeStore::fixture();
+        let mut full_index = setup.full_index();
+        full_index.push(FullIndexSource {
+            adapter: &OpenCodeAdapter,
+            root: store.root().to_path_buf(),
+        });
+
+        let events = full_index_events(full_index, &setup.db_path);
+
+        assert_eq!(source_indexed(&events, "omp").new, 2);
+        assert_eq!(source_indexed(&events, "claude-code").new, 2);
+        assert_eq!(source_indexed(&events, "opencode").new, 3);
+        assert_eq!(events.last(), Some(&WriterEvent::FullIndexDone));
+    }
+
+    #[test]
+    fn an_opencode_store_that_cannot_be_read_is_skipped_and_the_other_sources_go_on() {
+        let setup = setup();
+        let broken = OpenCodeStore::not_a_database();
+        let mut full_index = vec![FullIndexSource {
+            adapter: &OpenCodeAdapter,
+            root: broken.root().to_path_buf(),
+        }];
+        full_index.extend(setup.full_index());
+
+        let events = full_index_events(full_index, &setup.db_path);
+
+        assert_eq!(source_indexed(&events, "opencode"), IndexCounts::default());
+        assert_eq!(source_indexed(&events, "omp").new, 2);
+        assert_eq!(source_indexed(&events, "claude-code").new, 2);
+        assert_eq!(events.last(), Some(&WriterEvent::FullIndexDone));
+    }
+
+    #[test]
+    fn a_database_without_the_v2_table_is_skipped_too() {
+        let setup = setup();
+        let v1_only = OpenCodeStore::from_sql("CREATE TABLE session (id text PRIMARY KEY);");
+
+        let events = full_index_events(
+            vec![FullIndexSource {
+                adapter: &OpenCodeAdapter,
+                root: v1_only.root().to_path_buf(),
+            }],
+            &setup.db_path,
+        );
+
+        assert_eq!(source_indexed(&events, "opencode"), IndexCounts::default());
+        assert_eq!(events.last(), Some(&WriterEvent::FullIndexDone));
+    }
+
+    #[test]
+    fn a_missing_opencode_data_directory_indexes_nothing_and_fails_nothing() {
+        let setup = setup();
+        let nowhere = setup.db_path.with_file_name("no-opencode-here");
+
+        let events = full_index_events(
+            vec![FullIndexSource {
+                adapter: &OpenCodeAdapter,
+                root: nowhere,
+            }],
+            &setup.db_path,
+        );
+
+        assert_eq!(source_indexed(&events, "opencode"), IndexCounts::default());
+        assert_eq!(events.last(), Some(&WriterEvent::FullIndexDone));
     }
 
     #[test]

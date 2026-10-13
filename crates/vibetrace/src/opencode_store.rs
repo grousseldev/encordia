@@ -1,0 +1,55 @@
+//! Test support: a temporary OpenCode data directory holding an
+//! `opencode.db` (WAL mode, as OpenCode's) loaded from the SQL fixture under
+//! `fixtures/opencode/`, plus a writer connection to change it between two
+//! passes the way OpenCode does. No binary database is committed.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+/// The sessions of `session-tree.sql`: three roots (`ses_root_priced`, which
+/// has the descendant `ses_child`, `ses_root_unpriced` and `ses_orphan`).
+pub const FIXTURE_SESSION_IDS: [&str; 3] = ["ses_root_priced", "ses_root_unpriced", "ses_orphan"];
+
+pub struct OpenCodeStore {
+    dir: TempDir,
+}
+
+impl OpenCodeStore {
+    pub fn from_sql(sql: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        let conn = Connection::open(dir.path().join("opencode.db")).unwrap();
+        conn.pragma_update(None, "journal_mode", "wal").unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        Self { dir }
+    }
+
+    pub fn fixture() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/opencode/session-tree.sql");
+        Self::from_sql(&std::fs::read_to_string(path).unwrap())
+    }
+
+    /// A data directory with an empty file where the database would be: not
+    /// an SQLite database at all.
+    pub fn not_a_database() -> Self {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("opencode.db"), "this is not a database").unwrap();
+        Self { dir }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.dir.path().join("opencode.db")
+    }
+
+    /// A writer, as OpenCode's service is to its own database.
+    pub fn writer(&self) -> Connection {
+        Connection::open(self.db_path()).unwrap()
+    }
+}
