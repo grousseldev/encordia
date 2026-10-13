@@ -139,10 +139,11 @@ Claude Code or oh-my-pi have since deleted: deleting it loses them.
    Open that link once: the browser keeps the token in a cookie. Leave `serve`
    running; Ctrl-C stops it. See [Serve](#serve).
 
-2. **Find your projects.** `/` lists the git repositories your sessions ran
-   in, most recently active first, with their sessions, last activity and
-   cost. Type a directory in "Add project" to declare one that has no session
-   yet. See [Serve](#serve).
+2. **Find your projects.** `/` lists your projects, most recently active
+   first, with their sessions, last activity and cost: the git repository
+   each session ran in, or its directory when it ran outside git. Type a
+   directory in "Add project" to declare one that has no session yet. See
+   [Serve](#serve).
 
    ![The project list](docs/images/project-list.png)
 
