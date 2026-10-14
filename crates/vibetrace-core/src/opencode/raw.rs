@@ -1,6 +1,10 @@
-//! The shapes of OpenCode's records, deserialized tolerantly: every field
-//! is optional or defaulted, an unknown record table or content block is
-//! `Unknown`/`Other`, never an error (session formats are not stable APIs).
+//! The shapes of OpenCode's records, deserialized tolerantly: an unknown
+//! record table or content block is `Unknown`/`Other`, never an error
+//! (session formats are not stable APIs), and every field is optional or
+//! defaulted except a session row's `id` and a message row's `type` and
+//! `data` (a primary key and `NOT NULL` columns in OpenCode's schema): a
+//! record without one of them is a `ParseIssue` of its line, and a first
+//! record that fails so makes its file `NotASession`.
 //!
 //! A record is one row as `store::record` wrote it. A message's `data` is
 //! OpenCode's own JSON text, kept verbatim, and is parsed apart (by the
