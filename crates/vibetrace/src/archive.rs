@@ -6241,6 +6241,7 @@ mod tests {
         started_at: Option<DateTime<Utc>>,
         ended_at: Option<DateTime<Utc>>,
         main_agent_model: Option<String>,
+        main_agent_provider: Option<String>,
         agent_count: u32,
         llm_calls: u32,
         usage: Usage,
@@ -6260,6 +6261,7 @@ mod tests {
             started_at: session.agents.iter().filter_map(|a| a.started_at).min(),
             ended_at: session.agents.iter().filter_map(|a| a.ended_at).max(),
             main_agent_model: session.main_agent().and_then(|a| a.model.clone()),
+            main_agent_provider: session.main_agent().and_then(|a| a.provider.clone()),
             agent_count: session.agents.len() as u32,
             llm_calls: session.agents.iter().map(|a| a.llm_calls).sum(),
             usage: session.total_usage(),
@@ -6328,6 +6330,10 @@ mod tests {
             assert_eq!(
                 row.main_agent_model, expected.main_agent_model,
                 "{path:?} main_agent_model"
+            );
+            assert_eq!(
+                row.main_agent_provider, expected.main_agent_provider,
+                "{path:?} main_agent_provider"
             );
             assert_eq!(
                 row.agent_count, expected.agent_count,
