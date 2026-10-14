@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio::sync::{broadcast, oneshot, watch as watch_channel};
 use tracing_subscriber::EnvFilter;
@@ -430,6 +430,39 @@ fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
     Ok(db_path)
 }
 
+/// Takes the exclusive lock that makes one `serve` the only user of an
+/// Archive: a non-blocking lock on `<db>.lock`, next to it. `serve` stops
+/// the Workflows it finds in progress at startup, which are another
+/// `serve`'s when that one is alive (issue #259), so it takes this lock
+/// before anything is written. The lock lives as long as the returned
+/// file and the OS releases it when the process ends, a crash included,
+/// so a leftover `.lock` file never blocks.
+fn lock_archive(db_path: &Path) -> Result<fs::File> {
+    let lock_path = archive_lock_path(db_path);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("creating {}", lock_path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            bail!("another serve is using the archive {}", db_path.display())
+        }
+        Err(fs::TryLockError::Error(err)) => {
+            Err(err).with_context(|| format!("locking {}", lock_path.display()))
+        }
+    }
+}
+
+/// The lock file of an Archive: `<db>.lock`, next to it.
+fn archive_lock_path(db_path: &Path) -> PathBuf {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
 /// `--source` resolved to the Sources to index and watch: all three,
 /// oh-my-pi, Claude Code then OpenCode, when omitted. Shared by `index`
 /// and `serve`.
@@ -576,6 +609,8 @@ async fn run_serve(
     max_parallel_items: u32,
 ) -> Result<()> {
     let db_path = resolve_db_path(db)?;
+    // Held until the process ends: no other `serve` may use this Archive.
+    let _archive_lock = lock_archive(&db_path)?;
     let worktree_root = dirs::data_dir()
         .context("no standard data directory on this system")?
         .join("vibetrace")
@@ -712,5 +747,29 @@ mod tests {
         );
         assert_eq!(user_dirs_from(home.clone(), None).data_home, None);
         assert_eq!(user_dirs_from(home, Some("".into())).data_home, None);
+    }
+
+    #[test]
+    fn one_serve_per_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("vibetrace.db");
+        let other = dir.path().join("other.db");
+
+        let first = lock_archive(&db).expect("a first lock succeeds");
+
+        let err = lock_archive(&db).expect_err("a second lock on the same Archive fails");
+        assert!(
+            err.to_string().contains(&db.display().to_string()),
+            "the message names the Archive: {err}"
+        );
+        assert!(
+            err.to_string().contains("another serve"),
+            "the message says why: {err}"
+        );
+
+        let _other = lock_archive(&other).expect("another Archive is not locked");
+
+        drop(first);
+        lock_archive(&db).expect("the lock is free once the first is dropped");
     }
 }
