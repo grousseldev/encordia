@@ -20,6 +20,10 @@
 --                      by a `subagent` tool call), which spawned
 --                      ses_agent_reader the same way, and ses_agent_loose, a
 --                      child that no tool call names
+--   ses_fork           a fork of ses_root_priced, created at T0 + 600 s:
+--                      its first three messages are copies made by the fork
+--                      (dated before it, as in the original), then its own
+--                      two messages
 
 CREATE TABLE `session_v2` (
   `id` text PRIMARY KEY,
@@ -81,6 +85,10 @@ VALUES
   ('ses_root_unpriced', 'prj_demo', NULL, 'calm-field', '/Users/demo/code/opencode-app', NULL, '2.0.28', 0, 0, 1790000100000, 1790000105000),
   ('ses_orphan', 'prj_demo', 'ses_gone', 'odd-hill', '/Users/demo/code/other-app', NULL, '2.0.28', 0, 0, 1790000200000, 1790000201000),
   ('ses_root_tools', 'prj_demo', NULL, 'tidy-forest', '/Users/demo/code/opencode-app', 'Check the build', '2.0.28', 0, 0, 1790000400000, 1790000410000);
+
+INSERT INTO `session_v2` (`id`, `project_id`, `parent_id`, `fork_session_id`, `fork_boundary`, `slug`, `directory`, `title`, `version`, `cost`, `tokens_input`, `time_created`, `time_updated`)
+VALUES
+  ('ses_fork', 'prj_demo', NULL, 'ses_root_priced', 'msg_r02', 'wild-meadow', '/Users/demo/code/opencode-app', 'Add a health endpoint (fork)', '2.0.28', 0, 0, 1790000600000, 1790000607000);
 
 INSERT INTO `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`)
 VALUES
@@ -166,3 +174,18 @@ VALUES
    '{"time":{"created":1790000510100},"text":"Check the lockfile.","files":[],"agents":[]}'),
   ('msg_l02', 'ses_agent_loose', 'assistant', 2, 1790000510200, 1790000515000,
    '{"time":{"created":1790000510200,"completed":1790000515000},"agent":"general","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"It is up to date."}],"finish":"stop","cost":0.0005,"tokens":{"input":20,"output":5,"reasoning":0,"cache":{"read":50,"write":0}}}');
+
+-- ses_fork: copies of ses_root_priced's first messages (dated before the
+-- fork), then the fork's own two messages.
+INSERT INTO `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`)
+VALUES
+  ('msg_f01', 'ses_fork', 'user', 1, 1790000001000, 1790000600000,
+   '{"time":{"created":1790000001000},"text":"Add a health endpoint.","files":[],"agents":[]}'),
+  ('msg_f02', 'ses_fork', 'assistant', 2, 1790000002000, 1790000600000,
+   '{"time":{"created":1790000002000,"completed":1790000005000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"reasoning","text":"Plan the endpoint first.","state":{"signature":"c2ln"},"time":{"created":1790000002100,"completed":1790000002900}},{"type":"text","text":"I will add it to the router."}],"finish":"stop","cost":0.0123,"tokens":{"input":120,"output":80,"reasoning":40,"cache":{"read":4000,"write":300}}}'),
+  ('msg_f03', 'ses_fork', 'shell', 3, 1790000005500, 1790000600000,
+   '{"time":{"created":1790000005500,"completed":1790000005600},"shellID":"sh_copied","command":"ls","status":"exited","exit":0,"output":{"output":"Cargo.toml\n","cursor":11,"size":11,"truncated":false}}'),
+  ('msg_f04', 'ses_fork', 'user', 4, 1790000601000, 1790000601000,
+   '{"time":{"created":1790000601000},"text":"Use a JSON body instead.","files":[],"agents":[]}'),
+  ('msg_f05', 'ses_fork', 'assistant', 5, 1790000602000, 1790000606000,
+   '{"time":{"created":1790000602000,"completed":1790000606000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"The endpoint now answers with JSON."}],"finish":"stop","cost":0.002,"tokens":{"input":50,"output":25,"reasoning":0,"cache":{"read":4300,"write":0}}}');

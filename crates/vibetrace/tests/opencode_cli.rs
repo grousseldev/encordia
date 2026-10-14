@@ -88,12 +88,12 @@ fn index_restricted_to_opencode_indexes_its_sessions_and_a_second_run_finds_them
     assert!(first.status.success(), "{}", stderr(&first));
     assert_eq!(
         stdout(&first).lines().next(),
-        Some("opencode: 4 new, 0 updated, 0 unchanged, 0 skipped")
+        Some("opencode: 6 new, 0 updated, 0 unchanged, 0 skipped")
     );
     assert!(second.status.success(), "{}", stderr(&second));
     assert_eq!(
         stdout(&second).lines().next(),
-        Some("opencode: 0 new, 0 updated, 4 unchanged, 0 skipped")
+        Some("opencode: 0 new, 0 updated, 6 unchanged, 0 skipped")
     );
     assert!(
         !stdout(&first).contains("omp:") && !stdout(&first).contains("claude-code:"),
@@ -113,7 +113,7 @@ fn index_without_source_indexes_the_three_sources() {
     let out = stdout(&output);
     assert_eq!(
         line_starting(&out, "opencode:"),
-        "opencode: 4 new, 0 updated, 0 unchanged, 0 skipped"
+        "opencode: 6 new, 0 updated, 0 unchanged, 0 skipped"
     );
     // The other two have no session directory on this machine: zero counts.
     assert_eq!(

@@ -25,7 +25,8 @@ pub struct RawSession {
     pub directory: Option<String>,
     /// The session that spawned this one, null for a root.
     pub parent_id: Option<String>,
-    /// Epoch milliseconds: orders the children of a session.
+    /// Epoch milliseconds: orders the children of a session, and a message
+    /// row dated before it is a copy made by a fork.
     pub time_created: Option<i64>,
 }
 

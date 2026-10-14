@@ -567,3 +567,49 @@ expression: sessions
           timestamp: "2026-09-21T14:21:50.200Z"
           text: It is up to date.
   issues: []
+- id: ses_fork
+  source: opencode
+  cwd: /Users/demo/code/opencode-app
+  agents:
+    - id: ses_fork
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:23:21Z"
+      ended_at: "2026-09-21T14:23:26Z"
+      llm_calls: 1
+      usage:
+        input: 50
+        output: 25
+        cache_read: 4300
+        cache_write: 0
+      recorded_cost: 0.002
+      context:
+        tokens: 4350
+        model: claude-sonnet-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:23:22Z"
+          ended_at: "2026-09-21T14:23:26Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 50
+            output: 25
+            cache_read: 4300
+            cache_write: 0
+          recorded_cost:
+            total: 0.002
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:23:21Z"
+          text: Use a JSON body instead.
+        - kind: reply
+          timestamp: "2026-09-21T14:23:22Z"
+          text: The endpoint now answers with JSON.
+  issues: []

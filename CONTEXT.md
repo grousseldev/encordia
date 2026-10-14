@@ -54,6 +54,10 @@ _Avoid_: max context
 The run of one main agent and its subagents, as a Source records it. Identified by its Source and the id the Source gives it; the same id under two Sources is two sessions.
 _Avoid_: conversation, transcript (that is one agent's file)
 
+**Forked copy**:
+A message an OpenCode fork copied from the session it was forked from, kept with its original date, so earlier than the fork's own creation. It stays in the fork's Session file but is neither an LLM call nor a Timeline entry, so a fork's cost and Timeline start at the fork and the original's history is not counted twice.
+_Avoid_: duplicate, inherited message
+
 **Session store**:
 Where a Source keeps its sessions: a directory of Session files (Claude Code, oh-my-pi) or a database (OpenCode).
 _Avoid_: storage, backend, database (for the concept)

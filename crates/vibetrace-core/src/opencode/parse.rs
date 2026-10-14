@@ -57,6 +57,9 @@ pub struct BuiltAgent {
 /// Builds one agent from the records of its session. Message rows are read
 /// in file order (`seq` order); a type this adapter does not know gives
 /// nothing, and a message whose `data` is not understood is a `ParseIssue`.
+/// A message row dated before the session's own creation is a copy made by a
+/// fork (ADR 0023): it stays in the records but gives no call and no
+/// Timeline entry.
 pub fn build_agent(
     id: &str,
     parent_id: Option<&str>,
@@ -85,10 +88,19 @@ pub fn build_agent(
     let mut calls = Vec::new();
     let mut spawns = HashMap::new();
 
+    let created = records.iter().find_map(|(_, record)| match record {
+        RawRecord::Session(session) => Some(session.time_created),
+        _ => None,
+    });
+    let created = created.flatten();
+
     for (line, record) in records {
         let RawRecord::Message(message) = record else {
             continue;
         };
+        if is_forked_copy(message, created) {
+            continue;
+        }
         match message.kind.as_str() {
             "user" | "synthetic" | "system" | "skill" => {
                 match serde_json::from_str::<RawPrompt>(&message.data) {
@@ -204,6 +216,16 @@ fn spawn_of(tool_call_id: &str, state: &RawToolState) -> Option<(String, Spawn)>
             description: input("description"),
         },
     ))
+}
+
+/// OpenCode's own rule for its statistics: a message row created before its
+/// session was is a copy a fork made of the original session's history. A
+/// row or a session with no date is never a copy.
+fn is_forked_copy(message: &RawMessage, session_created: Option<i64>) -> bool {
+    match (message.time_created, session_created) {
+        (Some(message), Some(session)) => message < session,
+        _ => false,
+    }
 }
 
 fn push_prompt(agent: &mut Agent, message: &RawMessage, prompt: RawPrompt) {

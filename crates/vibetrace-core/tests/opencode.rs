@@ -83,7 +83,9 @@ fn discover_lists_the_roots_and_never_a_descendant() {
 
     let sessions = store.discover();
 
-    // `ses_orphan`'s parent does not exist: it is a root, so no session is lost.
+    // `ses_orphan`'s parent does not exist: it is a root, so no session is
+    // lost. `ses_fork` is a fork: its own session, listed after the session
+    // it was forked from.
     assert_eq!(
         references(&sessions),
         [
@@ -91,7 +93,8 @@ fn discover_lists_the_roots_and_never_a_descendant() {
             "ses_root_unpriced",
             "ses_orphan",
             "ses_root_tools",
-            "ses_root_agents"
+            "ses_root_agents",
+            "ses_fork"
         ]
     );
 }
@@ -893,4 +896,121 @@ fn a_completed_compaction_without_tokens_is_no_llm_call() {
     assert!(session.issues.is_empty(), "{:?}", session.issues);
     assert_eq!(session.agents[0].llm_calls, 0);
     assert_eq!(session.agents[0].timeline.len(), 1);
+}
+
+fn fork_agent(store: &Store) -> vibetrace_core::model::Agent {
+    load(store, "ses_fork").agents.remove(0)
+}
+
+#[test]
+fn a_fork_is_its_own_session() {
+    let store = Store::fixture();
+
+    let session = load(&store, "ses_fork");
+
+    assert_eq!(session.id, "ses_fork");
+    assert_eq!(session.agents.len(), 1);
+    assert_eq!(session.agents[0].id, "ses_fork");
+    assert_eq!(session.agents[0].parent_id, None);
+    assert_eq!(
+        session.cwd.as_deref(),
+        Some("/Users/demo/code/opencode-app")
+    );
+}
+
+#[test]
+fn rows_copied_by_a_fork_are_not_llm_calls_and_add_no_cost() {
+    let store = Store::fixture();
+
+    let agent = fork_agent(&store);
+
+    // The fork copied an assistant row of 0.0123 USD and 4 500 tokens; only
+    // its own reply counts.
+    assert_eq!(agent.llm_calls, 1);
+    assert_eq!(agent.calls.len(), 1);
+    assert_eq!(ms(agent.calls[0].started_at), Some(1790000602000));
+    assert_eq!(
+        agent.usage,
+        Usage {
+            input: 50,
+            output: 25,
+            cache_read: 4300,
+            cache_write: 0
+        }
+    );
+    assert_eq!(agent.recorded_cost, Some(0.002));
+}
+
+#[test]
+fn the_timeline_of_a_fork_starts_at_the_fork() {
+    let store = Store::fixture();
+
+    let agent = fork_agent(&store);
+
+    let texts: Vec<(&str, &str)> = agent
+        .timeline
+        .iter()
+        .map(|entry| match entry {
+            TimelineEntry::Prompt { text, .. } => ("prompt", text.as_str()),
+            TimelineEntry::Reply { text, .. } => ("reply", text.as_str()),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    // The copied prompt, reply, thinking and `shell` command are left out.
+    assert_eq!(
+        texts,
+        [
+            ("prompt", "Use a JSON body instead."),
+            ("reply", "The endpoint now answers with JSON.")
+        ]
+    );
+    assert!(agent.tool_calls.is_empty());
+    assert_eq!(ms(agent.started_at), Some(1790000601000));
+}
+
+#[test]
+fn rows_copied_by_a_fork_stay_in_its_raw_lines() {
+    let store = Store::fixture();
+
+    let read = OpenCodeAdapter
+        .read_session(store.root(), "ses_fork")
+        .unwrap();
+
+    let content = String::from_utf8(read.files[0].content.clone()).unwrap();
+    for id in ["msg_f01", "msg_f02", "msg_f03", "msg_f04", "msg_f05"] {
+        assert!(content.contains(id), "{id} is missing from the raw lines");
+    }
+    assert_eq!(read.files[0].fingerprint.size, 5);
+}
+
+#[test]
+fn a_row_created_at_the_session_creation_is_not_a_copy() {
+    let session_row = r#"{"table":"session_v2","id":"ses_x","parent_id":null,"directory":"/Users/demo/x","time_created":1000,"time_updated":1000}"#;
+    let message = |id: &str, created: i64, text: &str| {
+        format!(
+            r#"{{"table":"session_message","id":"{id}","session_id":"ses_x","type":"user","seq":1,"time_created":{created},"time_updated":{created},"data":"{{\"time\":{{\"created\":{created}}},\"text\":\"{text}\"}}"}}"#
+        )
+    };
+    let content = format!(
+        "{session_row}\n{}\n{}\n",
+        message("m1", 999, "copied"),
+        message("m2", 1000, "own")
+    );
+    let file = SessionFile {
+        relative_path: "ses_x".to_string(),
+        content: content.into_bytes(),
+        ..SessionFile::default()
+    };
+
+    let session = OpenCodeAdapter.parse_session(&[file]).unwrap();
+
+    let texts: Vec<&str> = session.agents[0]
+        .timeline
+        .iter()
+        .map(|entry| match entry {
+            TimelineEntry::Prompt { text, .. } => text.as_str(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["own"]);
 }
