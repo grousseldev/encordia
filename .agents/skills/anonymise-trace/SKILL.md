@@ -86,9 +86,11 @@ and provider ids and the variant, tool names and statuses, and, for a
 `project_id` (a hash of the repository) becomes `prj_demo` and `directory`
 `/Users/demo/code/real-opencode-session`. Everything else (prompts, replies,
 reasoning and its signature, tool arguments and results, `title`, `slug`,
-file attachments, summaries, snapshots) is `"<redacted N chars>"`. A message
-whose `data` is not JSON stays a non-JSON redacted string, so the unreadable
-record stays unreadable.
+file attachments, summaries, snapshots) is `"<redacted N chars>"`; an empty
+string stays empty in every format (an empty reasoning block, which
+Anthropic models write, stays one, so the fixture has no Thinking entry
+the real session lacks). A message whose `data` is not JSON stays a
+non-JSON redacted string, so the unreadable record stays unreadable.
 
 The script fails with a clear message and writes nothing if the input does
 not look like a session of any format (wrong extension, a line that is

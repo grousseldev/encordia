@@ -1,5 +1,6 @@
 ---
 source: crates/vibetrace-core/tests/opencode.rs
+assertion_line: 1035
 expression: sessions
 ---
 - id: ses_eca9d340dffeYAQbLGdj5EybWf
@@ -79,9 +80,6 @@ expression: sessions
         - kind: prompt
           timestamp: "2026-10-13T13:11:21.019Z"
           text: "<redacted 81 chars>"
-        - kind: thinking
-          timestamp: "2026-10-13T13:11:21.877Z"
-          text: "<redacted 0 chars>"
         - kind: tool_call
           timestamp: "2026-10-13T13:11:22.547Z"
           id: toolu_01Hd83hT1PzpkZDEZSbUkUWh
@@ -228,9 +226,6 @@ expression: sessions
           result:
             content: "<redacted 55490 chars>"
             is_error: false
-        - kind: thinking
-          timestamp: "2026-10-13T13:11:25.609Z"
-          text: "<redacted 0 chars>"
         - kind: tool_call
           timestamp: "2026-10-13T13:11:25.940Z"
           id: toolu_019sSFjpf6YYMSpxEuBLA8nA
@@ -253,9 +248,6 @@ expression: sessions
           result:
             content: "<redacted 22061 chars>"
             is_error: false
-        - kind: thinking
-          timestamp: "2026-10-13T13:11:28.680Z"
-          text: "<redacted 0 chars>"
         - kind: tool_call
           timestamp: "2026-10-13T13:11:29.049Z"
           id: toolu_019AHLDXdRcyLcfDzQcE23tq
@@ -278,9 +270,6 @@ expression: sessions
           result:
             content: "<redacted 5962 chars>"
             is_error: false
-        - kind: thinking
-          timestamp: "2026-10-13T13:11:31.922Z"
-          text: "<redacted 0 chars>"
         - kind: reply
           timestamp: "2026-10-13T13:11:30.974Z"
           text: "<redacted 1468 chars>"
