@@ -1273,6 +1273,11 @@ impl Manager {
         command.args(args);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
+        // The child's real directory is `cwd`, but the `PWD` it would
+        // inherit is the one of the shell `serve` was started in, and
+        // OpenCode trusts `PWD` over its real directory: its sessions
+        // would land in `serve`'s directory, not the project's.
+        command.env("PWD", &cwd);
         // The browser's xterm.js (`@xterm/addon-image`) draws Sixel, and
         // iTerm2's inline images in PNG, JPEG or GIF only, never Kitty's
         // protocol. oh-my-pi would otherwise pick a protocol from the

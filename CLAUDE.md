@@ -234,7 +234,10 @@ milestones and their status: `docs/roadmap.md`.
   `previous_sessions`; a session begun there with `/new` is an observed session,
   not a Launched one), and its private `--standalone` server dies with the
   Terminal, so a close (`SIGHUP`, then `SIGKILL` after 3 s) stops the Source;
-  the user's shared OpenCode server is never used or signalled. A resume of
+  the user's shared OpenCode server is never used or signalled (manual check,
+  ticket #268: the PTY child gets `PWD=<its cwd>`, as OpenCode trusts the
+  inherited `PWD` over its real directory and would otherwise put its sessions
+  in `serve`'s directory; `mini` asks for no mouse reporting). A resume of
   an OpenCode session (`resume.source` `opencode`, ticket #266) runs
   `opencode mini --standalone --session <session id> [--model <provider/model>]`
   in the session's recorded directory (same rules as the other Sources: the
