@@ -90,7 +90,8 @@ fn discover_lists_the_roots_and_never_a_descendant() {
             "ses_root_priced",
             "ses_root_unpriced",
             "ses_orphan",
-            "ses_root_tools"
+            "ses_root_tools",
+            "ses_root_agents"
         ]
     );
 }
@@ -392,9 +393,112 @@ fn a_session_is_its_root_with_the_directory_of_the_root() {
         session.cwd.as_deref(),
         Some("/Users/demo/code/opencode-app")
     );
-    assert_eq!(session.agents.len(), 1, "descendants are not agents yet");
+    // Its one descendant, `ses_child`, is a Subagent of the root.
+    assert_eq!(session.agents.len(), 2);
     assert_eq!(session.agents[0].id, "ses_root_priced");
     assert_eq!(session.agents[0].parent_id, None);
+}
+
+#[test]
+fn the_descendants_of_a_session_are_its_subagents_nested_ones_under_their_own_parent() {
+    let store = Store::fixture();
+
+    let session = load(&store, "ses_root_agents");
+
+    // Root first, then each descendant depth first; the Agent id is the
+    // `ses_…` id, whole.
+    let graph: Vec<(&str, Option<&str>)> = session
+        .agents
+        .iter()
+        .map(|agent| (agent.id.as_str(), agent.parent_id.as_deref()))
+        .collect();
+    assert_eq!(
+        graph,
+        [
+            ("ses_root_agents", None),
+            ("ses_agent_explore", Some("ses_root_agents")),
+            ("ses_agent_reader", Some("ses_agent_explore")),
+            ("ses_agent_loose", Some("ses_root_agents")),
+        ]
+    );
+}
+
+#[test]
+fn a_subagent_is_linked_to_the_subagent_tool_call_that_spawned_it_with_its_type_and_description() {
+    let store = Store::fixture();
+
+    let session = load(&store, "ses_root_agents");
+
+    let agent = |id: &str| session.agents.iter().find(|a| a.id == id).unwrap();
+    let explore = agent("ses_agent_explore");
+    assert_eq!(
+        explore.spawned_by_tool_call.as_deref(),
+        Some("toolu_sub_explore")
+    );
+    assert_eq!(explore.agent_type.as_deref(), Some("explore"));
+    assert_eq!(explore.description.as_deref(), Some("Map the modules"));
+    // The nested one is spawned by a call of its own parent, not the root's.
+    let reader = agent("ses_agent_reader");
+    assert_eq!(
+        reader.spawned_by_tool_call.as_deref(),
+        Some("toolu_sub_reader")
+    );
+    assert_eq!(reader.agent_type.as_deref(), Some("general"));
+    assert_eq!(reader.description.as_deref(), Some("Read the manifest"));
+}
+
+#[test]
+fn a_subagent_no_tool_call_names_keeps_its_parent_and_has_no_call_type_or_description() {
+    let store = Store::fixture();
+
+    let session = load(&store, "ses_root_agents");
+
+    let loose = session
+        .agents
+        .iter()
+        .find(|agent| agent.id == "ses_agent_loose")
+        .unwrap();
+    assert_eq!(loose.parent_id.as_deref(), Some("ses_root_agents"));
+    assert_eq!(loose.spawned_by_tool_call, None);
+    assert_eq!(loose.agent_type, None);
+    assert_eq!(loose.description, None);
+    // The root is no subagent: nothing spawned it.
+    assert_eq!(session.agents[0].spawned_by_tool_call, None);
+}
+
+#[test]
+fn a_subagent_has_its_own_calls_usage_timeline_and_cost() {
+    let store = Store::fixture();
+
+    let session = load(&store, "ses_root_agents");
+
+    let reader = session
+        .agents
+        .iter()
+        .find(|agent| agent.id == "ses_agent_reader")
+        .unwrap();
+    assert_eq!(reader.llm_calls, 1);
+    assert_eq!(
+        reader.usage,
+        Usage {
+            input: 40,
+            output: 10,
+            cache_read: 100,
+            cache_write: 0
+        }
+    );
+    assert_eq!(reader.recorded_cost, Some(0.001));
+    assert_eq!(reader.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(reader.context.as_ref().map(|c| c.tokens), Some(140));
+    assert!(matches!(
+        reader.timeline.as_slice(),
+        [
+            TimelineEntry::Prompt { text, .. },
+            TimelineEntry::Reply { .. }
+        ] if text == "Read Cargo.toml."
+    ));
+    // The root's figures do not include its subagents'.
+    assert_eq!(session.agents[0].recorded_cost, Some(0.02));
 }
 
 #[test]

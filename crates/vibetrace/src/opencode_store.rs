@@ -8,14 +8,16 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-/// The sessions of `session-tree.sql`: four roots (`ses_root_priced`, which
-/// has the descendant `ses_child`, `ses_root_unpriced`, `ses_orphan` and
-/// `ses_root_tools`).
-pub const FIXTURE_SESSION_IDS: [&str; 4] = [
+/// The sessions of `session-tree.sql`: five roots (`ses_root_priced`, which
+/// has the descendant `ses_child`, `ses_root_unpriced`, `ses_orphan`,
+/// `ses_root_tools` and `ses_root_agents`, which has the nested subagents
+/// `ses_agent_explore`, `ses_agent_reader` and `ses_agent_loose`).
+pub const FIXTURE_SESSION_IDS: [&str; 5] = [
     "ses_root_priced",
     "ses_root_unpriced",
     "ses_orphan",
     "ses_root_tools",
+    "ses_root_agents",
 ];
 
 pub struct OpenCodeStore {

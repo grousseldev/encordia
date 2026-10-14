@@ -90,6 +90,47 @@ expression: sessions
         - kind: reply
           timestamp: "2026-09-21T14:13:37Z"
           text: Streaming
+    - id: ses_child
+      parent_id: ses_root_priced
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-haiku-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:13:26.100Z"
+      ended_at: "2026-09-21T14:13:29Z"
+      llm_calls: 1
+      usage:
+        input: 10
+        output: 5
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:13:26.200Z"
+          ended_at: "2026-09-21T14:13:29Z"
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 5
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:26.100Z"
+          text: List the routes.
+        - kind: reply
+          timestamp: "2026-09-21T14:13:26.200Z"
+          text: Two routes.
   issues:
     - file: ses_root_priced
       line: 11
@@ -328,4 +369,201 @@ expression: sessions
           name: write
           arguments: "{\"path\":\"notes.t"
           result: ~
+  issues: []
+- id: ses_root_agents
+  source: opencode
+  cwd: /Users/demo/code/agents-app
+  agents:
+    - id: ses_root_agents
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:21:40.500Z"
+      ended_at: "2026-09-21T14:22:10Z"
+      llm_calls: 1
+      usage:
+        input: 500
+        output: 60
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.02
+      context:
+        tokens: 500
+        model: claude-sonnet-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:21:41Z"
+          ended_at: "2026-09-21T14:22:10Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 500
+            output: 60
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.02
+            by_kind: ~
+      tool_calls:
+        - id: toolu_sub_explore
+          name: subagent
+          is_error: false
+          started_at: "2026-09-21T14:21:41.500Z"
+          ended_at: "2026-09-21T14:21:49Z"
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:21:40.500Z"
+          text: Map the repository.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:21:41.500Z"
+          id: toolu_sub_explore
+          name: subagent
+          arguments:
+            agent: explore
+            description: Map the modules
+            prompt: List every crate.
+          result:
+            content: Three crates.
+            is_error: false
+        - kind: reply
+          timestamp: "2026-09-21T14:21:41Z"
+          text: The repository has three crates.
+    - id: ses_agent_explore
+      parent_id: ses_root_agents
+      spawned_by_tool_call: toolu_sub_explore
+      agent_type: explore
+      description: Map the modules
+      model: claude-haiku-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:21:42.100Z"
+      ended_at: "2026-09-21T14:21:48Z"
+      llm_calls: 1
+      usage:
+        input: 80
+        output: 20
+        cache_read: 300
+        cache_write: 0
+      recorded_cost: 0.002
+      context:
+        tokens: 380
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:21:42.200Z"
+          ended_at: "2026-09-21T14:21:48Z"
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 80
+            output: 20
+            cache_read: 300
+            cache_write: 0
+          recorded_cost:
+            total: 0.002
+            by_kind: ~
+      tool_calls:
+        - id: toolu_sub_reader
+          name: subagent
+          is_error: false
+          started_at: "2026-09-21T14:21:43Z"
+          ended_at: "2026-09-21T14:21:46.500Z"
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:21:42.100Z"
+          text: List every crate.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:21:43Z"
+          id: toolu_sub_reader
+          name: subagent
+          arguments:
+            agent: general
+            description: Read the manifest
+          result:
+            content: A workspace.
+            is_error: false
+    - id: ses_agent_reader
+      parent_id: ses_agent_explore
+      spawned_by_tool_call: toolu_sub_reader
+      agent_type: general
+      description: Read the manifest
+      model: claude-haiku-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:21:44.100Z"
+      ended_at: "2026-09-21T14:21:46Z"
+      llm_calls: 1
+      usage:
+        input: 40
+        output: 10
+        cache_read: 100
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 140
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:21:44.200Z"
+          ended_at: "2026-09-21T14:21:46Z"
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 40
+            output: 10
+            cache_read: 100
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:21:44.100Z"
+          text: Read Cargo.toml.
+        - kind: reply
+          timestamp: "2026-09-21T14:21:44.200Z"
+          text: A workspace.
+    - id: ses_agent_loose
+      parent_id: ses_root_agents
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-haiku-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:21:50.100Z"
+      ended_at: "2026-09-21T14:21:55Z"
+      llm_calls: 1
+      usage:
+        input: 20
+        output: 5
+        cache_read: 50
+        cache_write: 0
+      recorded_cost: 0.0005
+      context:
+        tokens: 70
+        model: claude-haiku-5-5
+        provider: anthropic
+      calls:
+        - started_at: "2026-09-21T14:21:50.200Z"
+          ended_at: "2026-09-21T14:21:55Z"
+          model: claude-haiku-5-5
+          provider: anthropic
+          usage:
+            input: 20
+            output: 5
+            cache_read: 50
+            cache_write: 0
+          recorded_cost:
+            total: 0.0005
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:21:50.100Z"
+          text: Check the lockfile.
+        - kind: reply
+          timestamp: "2026-09-21T14:21:50.200Z"
+          text: It is up to date.
   issues: []

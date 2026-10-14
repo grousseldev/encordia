@@ -1,5 +1,7 @@
 //! From OpenCode's records to the common model.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 
 use super::raw::{
@@ -37,12 +39,19 @@ fn data_error(message: &RawMessage, err: &serde_json::Error) -> String {
     )
 }
 
-fn issue(file: &str, line: usize, message: String) -> ParseIssue {
+pub(super) fn issue(file: &str, line: usize, message: String) -> ParseIssue {
     ParseIssue {
         file: file.to_string(),
         line,
         message,
     }
+}
+
+/// One session's agent, with the sessions its `subagent` tool calls spawned
+/// (by session id).
+pub struct BuiltAgent {
+    pub agent: Agent,
+    pub spawns: HashMap<String, Spawn>,
 }
 
 /// Builds one agent from the records of its session. Message rows are read
@@ -54,7 +63,7 @@ pub fn build_agent(
     records: &[(usize, RawRecord)],
     file: &str,
     issues: &mut Vec<ParseIssue>,
-) -> Agent {
+) -> BuiltAgent {
     let mut agent = Agent {
         id: id.to_string(),
         parent_id: parent_id.map(str::to_string),
@@ -74,6 +83,7 @@ pub fn build_agent(
         timeline: Vec::new(),
     };
     let mut calls = Vec::new();
+    let mut spawns = HashMap::new();
 
     for (line, record) in records {
         let RawRecord::Message(message) = record else {
@@ -87,7 +97,9 @@ pub fn build_agent(
                 }
             }
             "assistant" => match serde_json::from_str::<RawAssistant>(&message.data) {
-                Ok(assistant) => push_assistant(&mut agent, &mut calls, message, assistant),
+                Ok(assistant) => {
+                    push_assistant(&mut agent, &mut calls, &mut spawns, message, assistant)
+                }
                 Err(err) => issues.push(issue(file, *line, data_error(message, &err))),
             },
             "shell" => match serde_json::from_str::<RawShell>(&message.data) {
@@ -103,7 +115,95 @@ pub fn build_agent(
     }
 
     agent.set_calls(calls);
-    agent
+    BuiltAgent { agent, spawns }
+}
+
+/// A descendant session's agent, before it is linked to its parent.
+pub struct Subagent {
+    pub agent: Agent,
+    pub spawns: HashMap<String, Spawn>,
+    /// The session's `time_created`, epoch ms.
+    pub created: i64,
+}
+
+/// The agents of a session in graph order, whatever the order the Session
+/// files came in: the root, then each agent's children depth first, oldest
+/// first (the id breaking ties). Each Subagent takes the spawning Tool call,
+/// type and description from the `subagent` call of its parent's Timeline
+/// that names it; one no call names keeps its parent and has none.
+pub fn arrange_agents(root: BuiltAgent, subagents: Vec<Subagent>) -> Vec<Agent> {
+    let mut by_parent: HashMap<String, Vec<Subagent>> = HashMap::new();
+    for subagent in subagents {
+        let parent = subagent.agent.parent_id.clone().unwrap_or_default();
+        by_parent.entry(parent).or_default().push(subagent);
+    }
+    let mut agents = Vec::new();
+    let spawns = root.spawns;
+    let root_id = root.agent.id.clone();
+    agents.push(root.agent);
+    descend(&root_id, &spawns, &mut by_parent, &mut agents);
+    // A subagent whose parent's file could not be read is not reached: it
+    // stays in the graph under the parent its row names.
+    let mut lost: Vec<Subagent> = by_parent.into_values().flatten().collect();
+    lost.sort_by(|a, b| (a.created, &a.agent.id).cmp(&(b.created, &b.agent.id)));
+    agents.extend(lost.into_iter().map(|subagent| subagent.agent));
+    agents
+}
+
+fn descend(
+    parent_id: &str,
+    parent_spawns: &HashMap<String, Spawn>,
+    by_parent: &mut HashMap<String, Vec<Subagent>>,
+    agents: &mut Vec<Agent>,
+) {
+    let mut children = by_parent.remove(parent_id).unwrap_or_default();
+    children.sort_by(|a, b| (a.created, &a.agent.id).cmp(&(b.created, &b.agent.id)));
+    for child in children {
+        let Subagent {
+            mut agent, spawns, ..
+        } = child;
+        if let Some(spawn) = parent_spawns.get(&agent.id) {
+            agent.spawned_by_tool_call = Some(spawn.tool_call_id.clone());
+            agent.agent_type = spawn.agent_type.clone();
+            agent.description = spawn.description.clone();
+        }
+        let id = agent.id.clone();
+        agents.push(agent);
+        descend(&id, &spawns, by_parent, agents);
+    }
+}
+
+/// The name of OpenCode's tool that spawns a subagent.
+const SUBAGENT_TOOL: &str = "subagent";
+
+/// What a `subagent` tool call tells about the session it spawned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spawn {
+    pub tool_call_id: String,
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+}
+
+/// The session a `subagent` tool call spawned (`state.metadata.sessionID`)
+/// with the type and description it was given (`state.input.agent` and
+/// `state.input.description`). A call that names no session gives nothing.
+fn spawn_of(tool_call_id: &str, state: &RawToolState) -> Option<(String, Spawn)> {
+    let session_id = state.metadata.get("sessionID")?.as_str()?;
+    let input = |key: &str| {
+        state
+            .input
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    Some((
+        session_id.to_string(),
+        Spawn {
+            tool_call_id: tool_call_id.to_string(),
+            agent_type: input("agent"),
+            description: input("description"),
+        },
+    ))
 }
 
 fn push_prompt(agent: &mut Agent, message: &RawMessage, prompt: RawPrompt) {
@@ -125,6 +225,7 @@ fn push_prompt(agent: &mut Agent, message: &RawMessage, prompt: RawPrompt) {
 fn push_assistant(
     agent: &mut Agent,
     calls: &mut Vec<LlmCallUsage>,
+    spawns: &mut HashMap<String, Spawn>,
     message: &RawMessage,
     assistant: RawAssistant,
 ) {
@@ -178,6 +279,11 @@ fn push_assistant(
                 let tool_started = time.created.and_then(millis).or(started_at);
                 let tool_ended = time.completed.and_then(millis);
                 touch(agent, tool_started, tool_ended);
+                if name == SUBAGENT_TOOL
+                    && let Some((child, spawn)) = spawn_of(&id, &state)
+                {
+                    spawns.entry(child).or_insert(spawn);
+                }
                 push_tool(agent, id, name, state, tool_started, tool_ended);
             }
             RawBlock::Other => {}

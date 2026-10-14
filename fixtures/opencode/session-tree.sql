@@ -9,13 +9,17 @@
 --   ses_root_priced    a root with two models, every kind of Prompt, a
 --                      recorded cost of 0, a streaming call, a message of an
 --                      unknown type and a record whose `data` is not JSON
---   ses_child          a descendant of ses_root_priced
+--   ses_child          a descendant of ses_root_priced that no tool call names
 --   ses_root_unpriced  a root with a call that has tokens and no `cost`
 --   ses_orphan         a session whose parent does not exist: a root
 --   ses_root_tools     a root with a completed tool, a tool error, a running
 --                      tool, a tool still streaming its input, a user shell
 --                      command (done, then running) and three compactions
 --                      (running, failed and completed with tokens)
+--   ses_root_agents    a root with a nested subagent: ses_agent_explore (spawned
+--                      by a `subagent` tool call), which spawned
+--                      ses_agent_reader the same way, and ses_agent_loose, a
+--                      child that no tool call names
 
 CREATE TABLE `session_v2` (
   `id` text PRIMARY KEY,
@@ -132,3 +136,33 @@ VALUES
    '{"time":{"created":1790000409000},"status":"completed","reason":"auto","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"summary":"The user asked to check the build; cargo is missing.","recent":"Check the build.","cost":0.003,"tokens":{"input":900,"output":150,"reasoning":10,"cache":{"read":0,"write":0}}}'),
   ('msg_t08', 'ses_root_tools', 'assistant', 8, 1790000410000, 1790000410000,
    '{"time":{"created":1790000410000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"tool","id":"toolu_grep1","name":"grep","state":{"status":"running","input":{"pattern":"TODO"},"metadata":{}},"time":{"created":1790000410100,"ran":1790000410200}},{"type":"tool","id":"toolu_write1","name":"write","state":{"status":"streaming","input":"{\"path\":\"notes.t"},"time":{"created":1790000410300}}]}');
+
+-- ses_root_agents: a root that spawned ses_agent_explore with a `subagent`
+-- tool call; ses_agent_explore spawned ses_agent_reader (a nested subagent)
+-- the same way; ses_agent_loose is a child of the root that no `subagent`
+-- tool call names (it keeps its parent and has no type or description).
+INSERT INTO `session_v2` (`id`, `project_id`, `parent_id`, `slug`, `directory`, `title`, `version`, `time_created`, `time_updated`)
+VALUES
+  ('ses_root_agents', 'prj_demo', NULL, 'busy-harbor', '/Users/demo/code/agents-app', 'Map the repository', '2.0.28', 1790000500000, 1790000530000),
+  ('ses_agent_explore', 'prj_demo', 'ses_root_agents', 'swift-owl', '/Users/demo/code/agents-app', 'Map the modules', '2.0.28', 1790000502000, 1790000508000),
+  ('ses_agent_reader', 'prj_demo', 'ses_agent_explore', 'keen-fox', '/Users/demo/code/agents-app', 'Read the manifest', '2.0.28', 1790000504000, 1790000506000),
+  ('ses_agent_loose', 'prj_demo', 'ses_root_agents', 'idle-heron', '/Users/demo/code/agents-app', NULL, '2.0.28', 1790000510000, 1790000515000);
+
+INSERT INTO `session_message` (`id`, `session_id`, `type`, `seq`, `time_created`, `time_updated`, `data`)
+VALUES
+  ('msg_a01', 'ses_root_agents', 'user', 1, 1790000500500, 1790000500500,
+   '{"time":{"created":1790000500500},"text":"Map the repository.","files":[],"agents":[]}'),
+  ('msg_a02', 'ses_root_agents', 'assistant', 2, 1790000501000, 1790000530000,
+   '{"time":{"created":1790000501000,"completed":1790000530000},"agent":"build","model":{"id":"claude-sonnet-5-5","providerID":"anthropic"},"content":[{"type":"tool","id":"toolu_sub_explore","name":"subagent","executed":false,"state":{"status":"completed","input":{"agent":"explore","description":"Map the modules","prompt":"List every crate."},"content":[{"type":"text","text":"Three crates."}],"metadata":{"sessionID":"ses_agent_explore"}},"time":{"created":1790000501500,"ran":1790000501600,"completed":1790000509000}},{"type":"text","text":"The repository has three crates."}],"finish":"stop","cost":0.02,"tokens":{"input":500,"output":60,"reasoning":0,"cache":{"read":0,"write":0}}}'),
+  ('msg_e01', 'ses_agent_explore', 'user', 1, 1790000502100, 1790000502100,
+   '{"time":{"created":1790000502100},"text":"List every crate.","files":[],"agents":[]}'),
+  ('msg_e02', 'ses_agent_explore', 'assistant', 2, 1790000502200, 1790000508000,
+   '{"time":{"created":1790000502200,"completed":1790000508000},"agent":"explore","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"tool","id":"toolu_sub_reader","name":"subagent","executed":false,"state":{"status":"completed","input":{"agent":"general","description":"Read the manifest"},"content":[{"type":"text","text":"A workspace."}],"metadata":{"sessionID":"ses_agent_reader"}},"time":{"created":1790000503000,"ran":1790000503100,"completed":1790000506500}}],"finish":"stop","cost":0.002,"tokens":{"input":80,"output":20,"reasoning":0,"cache":{"read":300,"write":0}}}'),
+  ('msg_g01', 'ses_agent_reader', 'user', 1, 1790000504100, 1790000504100,
+   '{"time":{"created":1790000504100},"text":"Read Cargo.toml.","files":[],"agents":[]}'),
+  ('msg_g02', 'ses_agent_reader', 'assistant', 2, 1790000504200, 1790000506000,
+   '{"time":{"created":1790000504200,"completed":1790000506000},"agent":"general","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"A workspace."}],"finish":"stop","cost":0.001,"tokens":{"input":40,"output":10,"reasoning":0,"cache":{"read":100,"write":0}}}'),
+  ('msg_l01', 'ses_agent_loose', 'user', 1, 1790000510100, 1790000510100,
+   '{"time":{"created":1790000510100},"text":"Check the lockfile.","files":[],"agents":[]}'),
+  ('msg_l02', 'ses_agent_loose', 'assistant', 2, 1790000510200, 1790000515000,
+   '{"time":{"created":1790000510200,"completed":1790000515000},"agent":"general","model":{"id":"claude-haiku-5-5","providerID":"anthropic"},"content":[{"type":"text","text":"It is up to date."}],"finish":"stop","cost":0.0005,"tokens":{"input":20,"output":5,"reasoning":0,"cache":{"read":50,"write":0}}}');
