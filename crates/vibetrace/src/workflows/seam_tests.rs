@@ -123,9 +123,10 @@ impl Watch {
         requests: &std::sync::mpsc::Sender<writer::WriterRequest>,
     ) -> (Watch, Vec<source_watch::WatchedSource>) {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dirs = vibetrace_core::source::UserDirs::at_home(home);
         if real {
             let (watching, watched) =
-                source_watch::start_watching(adapters, home, requests.clone()).unwrap();
+                source_watch::start_watching(adapters, &dirs, requests.clone()).unwrap();
             return (
                 Watch {
                     _watching: Some(watching),
@@ -137,7 +138,7 @@ impl Watch {
         let watched: Vec<source_watch::WatchedSource> = adapters
             .iter()
             .map(|adapter| {
-                source_watch::WatchedSource::resolve(*adapter, adapter.default_root(home)).unwrap()
+                source_watch::WatchedSource::resolve(*adapter, adapter.default_root(&dirs)).unwrap()
             })
             .collect();
         let roots: Vec<PathBuf> = watched

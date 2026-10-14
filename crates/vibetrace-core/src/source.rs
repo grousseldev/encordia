@@ -124,14 +124,34 @@ impl SessionRead {
     }
 }
 
+/// The user's directories a Source finds its default Session store from.
+/// The binary reads them from the environment, so an adapter never does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDirs {
+    /// The home directory.
+    pub home: PathBuf,
+    /// `$XDG_DATA_HOME`, when it is set and not empty.
+    pub data_home: Option<PathBuf>,
+}
+
+impl UserDirs {
+    /// `home`, with no `$XDG_DATA_HOME`.
+    pub fn at_home(home: &Path) -> UserDirs {
+        UserDirs {
+            home: home.to_path_buf(),
+            data_home: None,
+        }
+    }
+}
+
 /// A source of sessions. Kept deliberately small: one trait, no generics.
 pub trait SourceAdapter {
     /// Short name, used in the CLI and the UI (e.g. "claude-code").
     fn name(&self) -> &'static str;
 
-    /// Where this tool keeps its sessions by default, relative to the home
-    /// directory (e.g. `.claude/projects`): its Session store.
-    fn default_root(&self, home: &Path) -> PathBuf;
+    /// Where this tool keeps its sessions by default, found from the user's
+    /// directories (e.g. `<home>/.claude/projects`): its Session store.
+    fn default_root(&self, dirs: &UserDirs) -> PathBuf;
 
     /// The paths watching registers for `root`, and whether each is watched
     /// recursively. Watching skips one that does not exist.

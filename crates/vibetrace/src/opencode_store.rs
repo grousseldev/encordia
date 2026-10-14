@@ -1,7 +1,8 @@
-//! Test support: a temporary OpenCode data directory holding an
-//! `opencode.db` (WAL mode, as OpenCode's) loaded from the SQL fixture under
-//! `fixtures/opencode/`, plus a writer connection to change it between two
-//! passes the way OpenCode does. No binary database is committed.
+//! Test support: a temporary data home whose OpenCode data directory,
+//! `<data home>/opencode`, holds an `opencode.db` (WAL mode, as OpenCode's)
+//! loaded from the SQL fixture under `fixtures/opencode/`, plus a writer
+//! connection to change it between two passes the way OpenCode does. No
+//! binary database is committed.
 
 use std::path::{Path, PathBuf};
 
@@ -26,17 +27,28 @@ pub const FIXTURE_SESSION_IDS: [&str; 6] = [
 pub const REAL_FIXTURE_SESSION_ID: &str = "ses_eca9d340dffeYAQbLGdj5EybWf";
 
 pub struct OpenCodeStore {
+    /// The data home.
     dir: TempDir,
+    /// `<data home>/opencode`.
+    root: PathBuf,
 }
 
 impl OpenCodeStore {
     pub fn from_sql(sql: &str) -> Self {
-        let dir = TempDir::new().unwrap();
-        let conn = Connection::open(dir.path().join("opencode.db")).unwrap();
+        let store = Self::empty();
+        let conn = Connection::open(store.db_path()).unwrap();
         conn.pragma_update(None, "journal_mode", "wal").unwrap();
         conn.execute_batch(sql).unwrap();
         drop(conn);
-        Self { dir }
+        store
+    }
+
+    /// An OpenCode data directory with nothing in it yet.
+    fn empty() -> Self {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("opencode");
+        std::fs::create_dir(&root).unwrap();
+        Self { dir, root }
     }
 
     pub fn fixture() -> Self {
@@ -57,17 +69,23 @@ impl OpenCodeStore {
     /// A data directory with an empty file where the database would be: not
     /// an SQLite database at all.
     pub fn not_a_database() -> Self {
-        let dir = TempDir::new().unwrap();
-        std::fs::write(dir.path().join("opencode.db"), "this is not a database").unwrap();
-        Self { dir }
+        let store = Self::empty();
+        std::fs::write(store.db_path(), "this is not a database").unwrap();
+        store
     }
 
-    pub fn root(&self) -> &Path {
+    /// The `$XDG_DATA_HOME` this data directory is found from.
+    pub fn data_home(&self) -> &Path {
         self.dir.path()
     }
 
+    /// OpenCode's data directory: its Session store's root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn db_path(&self) -> PathBuf {
-        self.dir.path().join("opencode.db")
+        self.root().join("opencode.db")
     }
 
     /// A writer, as OpenCode's service is to its own database.

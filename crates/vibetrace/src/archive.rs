@@ -4713,8 +4713,8 @@ mod tests {
             "memory"
         }
 
-        fn default_root(&self, home: &Path) -> PathBuf {
-            home.join("memory")
+        fn default_root(&self, dirs: &vibetrace_core::source::UserDirs) -> PathBuf {
+            dirs.home.join("memory")
         }
 
         fn watched_paths(&self, _root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
@@ -4907,8 +4907,8 @@ mod tests {
             "rows"
         }
 
-        fn default_root(&self, home: &Path) -> PathBuf {
-            home.join("rows")
+        fn default_root(&self, dirs: &vibetrace_core::source::UserDirs) -> PathBuf {
+            dirs.home.join("rows")
         }
 
         fn watched_paths(&self, _root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {

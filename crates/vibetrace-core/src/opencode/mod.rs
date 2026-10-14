@@ -24,13 +24,12 @@ mod parse;
 mod raw;
 mod store;
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::model::{Session, SourceKind};
 use crate::source::{
     DiscoveredSession, FileFingerprint, FileKind, SessionFile, SessionRead, SourceAdapter,
-    SourceError, WatchedPath,
+    SourceError, UserDirs, WatchedPath,
 };
 
 use raw::RawRecord;
@@ -44,8 +43,13 @@ impl SourceAdapter for OpenCodeAdapter {
         "opencode"
     }
 
-    fn default_root(&self, home: &Path) -> PathBuf {
-        data_dir(std::env::var_os("XDG_DATA_HOME"), home)
+    /// `$XDG_DATA_HOME/opencode`, else `<home>/.local/share/opencode`, on
+    /// macOS too.
+    fn default_root(&self, dirs: &UserDirs) -> PathBuf {
+        dirs.data_home
+            .clone()
+            .unwrap_or_else(|| dirs.home.join(".local").join("share"))
+            .join("opencode")
     }
 
     /// The database and its write-ahead log, never the data directory:
@@ -175,15 +179,6 @@ impl SourceAdapter for OpenCodeAdapter {
     }
 }
 
-/// `$XDG_DATA_HOME/opencode` when that variable is set to something, else
-/// `<home>/.local/share/opencode`: OpenCode's data directory, on macOS too.
-fn data_dir(xdg_data_home: Option<OsString>, home: &Path) -> PathBuf {
-    match xdg_data_home.filter(|dir| !dir.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("opencode"),
-        None => home.join(".local").join("share").join("opencode"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,17 +188,15 @@ mod tests {
         let home = Path::new("/Users/demo");
 
         assert_eq!(
-            data_dir(Some("/data".into()), home),
+            OpenCodeAdapter.default_root(&UserDirs {
+                home: home.to_path_buf(),
+                data_home: Some(PathBuf::from("/data")),
+            }),
             Path::new("/data/opencode")
         );
         assert_eq!(
-            data_dir(None, home),
+            OpenCodeAdapter.default_root(&UserDirs::at_home(home)),
             Path::new("/Users/demo/.local/share/opencode")
-        );
-        assert_eq!(
-            data_dir(Some("".into()), home),
-            Path::new("/Users/demo/.local/share/opencode"),
-            "an empty variable is no variable"
         );
     }
 

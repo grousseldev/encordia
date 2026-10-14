@@ -34,7 +34,7 @@ use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{PriceHistory, PriceTable};
-use vibetrace_core::source::SourceError;
+use vibetrace_core::source::{SourceError, UserDirs};
 
 /// Which tool's sessions vibetrace can also run: `sessions` and `inspect`
 /// (frozen, issue #247), the Terminals and the Workflow steps. OpenCode is
@@ -244,10 +244,7 @@ fn main() -> Result<()> {
             let adapter = source.adapter();
             let root = match root {
                 Some(root) => root,
-                None => {
-                    let home = dirs::home_dir().context("cannot find the home directory")?;
-                    adapter.default_root(&home)
-                }
+                None => adapter.default_root(&user_dirs()?),
             };
             let sessions = adapter
                 .discover(&root)
@@ -334,8 +331,8 @@ fn main() -> Result<()> {
             let conn = archive::open(&db_path)?;
 
             let sources = selected_sources(source);
-            let home = dirs::home_dir().context("cannot find the home directory")?;
-            let full_index = full_index_sources(&sources, &home);
+            let dirs = user_dirs()?;
+            let full_index = full_index_sources(&sources, &dirs);
 
             // With `--watch`, start watching every selected Source's root
             // that exists *before* the full index below, so writes made
@@ -350,7 +347,7 @@ fn main() -> Result<()> {
             let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
             let (watched, watching, _watching) = if watch {
                 let (watching_guard, watched) =
-                    watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
+                    watch::start_watching(&adapters(&sources), &dirs, request_tx.clone())?;
                 let watching = watching_line(&watched);
                 (watched, Some(watching), Some(watching_guard))
             } else {
@@ -443,17 +440,35 @@ fn runnable_sources(indexed: &[IndexedSource]) -> Vec<Source> {
         .collect()
 }
 
-/// `sources`, each resolved to its adapter and default root under
-/// `home`: the writer thread's full-index list. Shared by `index` and
-/// `serve`.
-fn full_index_sources(sources: &[IndexedSource], home: &Path) -> Vec<writer::FullIndexSource> {
+/// `sources`, each resolved to its adapter and default root from the
+/// user's directories: the writer thread's full-index list. Shared by
+/// `index` and `serve`.
+fn full_index_sources(sources: &[IndexedSource], dirs: &UserDirs) -> Vec<writer::FullIndexSource> {
     sources
         .iter()
         .map(|&source| writer::FullIndexSource {
             adapter: source.adapter(),
-            root: source.adapter().default_root(home),
+            root: source.adapter().default_root(dirs),
         })
         .collect()
+}
+
+/// The user's directories, read from the environment, that the Sources'
+/// default Session stores are found from.
+fn user_dirs() -> Result<UserDirs> {
+    let home = dirs::home_dir().context("cannot find the home directory")?;
+    Ok(user_dirs_from(home, std::env::var_os("XDG_DATA_HOME")))
+}
+
+/// `$XDG_DATA_HOME` set to an empty value counts as not set, as the XDG
+/// specification says.
+fn user_dirs_from(home: PathBuf, xdg_data_home: Option<std::ffi::OsString>) -> UserDirs {
+    UserDirs {
+        home,
+        data_home: xdg_data_home
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
+    }
 }
 
 /// `sources`, each resolved to its adapter: what
@@ -562,15 +577,15 @@ async fn run_serve(
     let price_history = serve_price_history(&mut conn, prices, from_cache);
 
     let sources = selected_sources(source);
-    let home = dirs::home_dir().context("cannot find the home directory")?;
-    let full_index = full_index_sources(&sources, &home);
+    let dirs = user_dirs()?;
+    let full_index = full_index_sources(&sources, &dirs);
 
     // Watching starts before the full index below, like `index --watch`
     // (see its own comment): `_watching` stays bound here for the whole
     // run, dropped only when this function returns.
     let (request_tx, request_rx) = mpsc::channel::<writer::WriterRequest>();
     let (_watching, watched) =
-        watch::start_watching(&adapters(&sources), &home, request_tx.clone())?;
+        watch::start_watching(&adapters(&sources), &dirs, request_tx.clone())?;
     let watching = watching_line(&watched);
 
     let token = token::load_or_create(&token::default_path()?)?;
@@ -637,7 +652,7 @@ async fn run_serve(
     // steps (spec #109).
     let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
     let terminals = terminal::Terminals::start(
-        terminal::TerminalConfig::new(&home),
+        terminal::TerminalConfig::new(&dirs.home),
         request_tx.clone(),
         step_events_tx,
     );
@@ -668,4 +683,21 @@ async fn run_serve(
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_xdg_data_home_is_no_xdg_data_home() {
+        let home = PathBuf::from("/Users/demo");
+
+        assert_eq!(
+            user_dirs_from(home.clone(), Some("/data".into())).data_home,
+            Some(PathBuf::from("/data"))
+        );
+        assert_eq!(user_dirs_from(home.clone(), None).data_home, None);
+        assert_eq!(user_dirs_from(home, Some("".into())).data_home, None);
+    }
 }

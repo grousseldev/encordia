@@ -34,7 +34,7 @@ pub use parse::{ParsedFile, build_agent, parse_lines};
 use crate::fs_util::{read_dir, relative_file_name, stem_of_relative_path};
 use crate::model::{ParseIssue, Session, SourceKind};
 use crate::source::{
-    DiscoveredSession, SessionFile, SessionRead, SourceAdapter, SourceError, WatchedPath,
+    DiscoveredSession, SessionFile, SessionRead, SourceAdapter, SourceError, UserDirs, WatchedPath,
     discover_files, read_files,
 };
 
@@ -48,8 +48,8 @@ impl SourceAdapter for OmpAdapter {
         "omp"
     }
 
-    fn default_root(&self, home: &Path) -> PathBuf {
-        home.join(".omp").join("agent").join("sessions")
+    fn default_root(&self, dirs: &UserDirs) -> PathBuf {
+        dirs.home.join(".omp").join("agent").join("sessions")
     }
 
     fn watched_paths(&self, root: &Path) -> Vec<WatchedPath> {
