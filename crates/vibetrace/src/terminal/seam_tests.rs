@@ -120,7 +120,7 @@ impl Server {
                 // The engine's own channel: this seam reads `step_events` itself.
                 std::sync::mpsc::channel().1,
             ),
-            sources: std::sync::Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
+            sources: std::sync::Arc::new(crate::selected_sources(None)),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));
@@ -1512,4 +1512,76 @@ async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells
     );
     // The killed program's exit is nobody's news any more.
     server.expect_no_step_event();
+}
+
+/// OpenCode is a `Source` of the Terminals since milestone 9b, but the
+/// manager does not run it yet (nor ever as a step's Source, milestone 9c):
+/// every way in answers a launch error and starts nothing.
+#[tokio::test]
+async fn the_manager_refuses_to_run_opencode_and_starts_nothing() {
+    let program = fixture_script("args-and-cat.sh");
+    let server = Server::start(&program, &program).await;
+    let launch = |step: Option<StepLaunch>| LaunchRequest {
+        project_id: server.project_id,
+        source: Source::OpenCode,
+        cwd: PathBuf::from(&server.project_root),
+        model: None,
+        name: None,
+        step,
+    };
+    let resume = |step: Option<StepResume>| ResumeRequest {
+        project_id: server.project_id,
+        source: Source::OpenCode,
+        cwd: PathBuf::from(&server.project_root),
+        session_id: "ses_x".to_string(),
+        model: None,
+        name: None,
+        step,
+    };
+    let step_launch = StepLaunch {
+        link: link(),
+        step: step(StepSource::Omp, Permissions::Default),
+        prompt: "p".to_string(),
+    };
+    let step_resume = StepResume {
+        link: link(),
+        step: step(StepSource::Omp, Permissions::Default),
+    };
+
+    let errors = [
+        server
+            .terminals
+            .launch(launch(None))
+            .await
+            .expect_err("a launch of OpenCode is refused"),
+        server
+            .terminals
+            .launch(launch(Some(step_launch)))
+            .await
+            .expect_err("a step launch of OpenCode is refused"),
+        server
+            .terminals
+            .resume(resume(None))
+            .await
+            .expect_err("a resume of OpenCode is refused"),
+        server
+            .terminals
+            .resume(resume(Some(step_resume)))
+            .await
+            .expect_err("a step resume of OpenCode is refused"),
+    ];
+
+    for error in &errors {
+        assert!(
+            matches!(error, crate::terminal::LaunchError::Failed(_)),
+            "{error:?}"
+        );
+    }
+    let step_message = format!("{:?}", errors[1]);
+    assert!(
+        step_message.contains("OpenCode cannot run a workflow step yet"),
+        "{step_message}"
+    );
+    let (_, all) = server.get("/api/terminals").await;
+    assert_eq!(all, json!([]));
 }

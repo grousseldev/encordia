@@ -325,6 +325,7 @@ pub struct ResumeRequest {
 /// The Terminal a resume ended up with. `already_running` is set when the
 /// session is the current session of a running Terminal: nothing was
 /// started and `terminal_id` is that Terminal's.
+#[derive(Debug)]
 pub struct Resumed {
     pub terminal_id: String,
     pub already_running: bool,
@@ -361,6 +362,13 @@ pub enum LaunchError {
     DirectoryMissing(PathBuf),
     /// The PTY or the child process could not be created.
     Failed(anyhow::Error),
+}
+
+/// The error of a launch or resume the manager does not do for OpenCode
+/// yet: a step's Source is never OpenCode (milestone 9c), and the API
+/// refuses the other launches until the next tickets of milestone 9b.
+fn opencode_unsupported(what: &str) -> LaunchError {
+    LaunchError::Failed(anyhow::anyhow!("OpenCode cannot {what} yet"))
 }
 
 impl From<anyhow::Error> for LaunchError {
@@ -813,6 +821,9 @@ impl Terminal {
         match self.source {
             Source::ClaudeCode => Some(config.claude_state_dir.join(format!("{}.json", self.pid?))),
             Source::Omp => Some(config.omp_state_dir.join(self.tty.as_ref()?)),
+            // No file tells which session an OpenCode client is on (ADR
+            // 0025): nothing to poll.
+            Source::OpenCode => None,
         }
     }
 
@@ -1053,6 +1064,8 @@ impl Manager {
                 };
                 (args, None, Owner::Launched(labels))
             }
+            (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
+            (None, Source::OpenCode) => return Err(opencode_unsupported("be launched")),
         };
         self.spawn(NewTerminal {
             project_id: request.project_id,
@@ -1086,6 +1099,7 @@ impl Manager {
                 args::omp_interactive_resume_args(&request.session_id, &resume.step),
                 Owner::Step(resume.link),
             ),
+            (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
             (None, source) => {
                 let args = match source {
                     Source::ClaudeCode => claude_resume_args(
@@ -1094,6 +1108,7 @@ impl Manager {
                         request.name.as_deref(),
                     ),
                     Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
+                    Source::OpenCode => return Err(opencode_unsupported("be resumed")),
                 };
                 let labels = Labels {
                     model: request.model,
@@ -1150,6 +1165,7 @@ impl Manager {
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
+            Source::OpenCode => return Err(opencode_unsupported("run in a Terminal")),
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;
