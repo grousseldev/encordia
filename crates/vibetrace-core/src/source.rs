@@ -72,17 +72,22 @@ pub enum FileKind {
     Rewritten,
 }
 
-/// One file of a session (the main transcript, a subagent transcript, or a
-/// Claude Code `agent-<id>.meta.json`), held in memory. Raw bytes rather
-/// than a `String`: a file with invalid UTF-8 is still a session file, and
-/// parsing tolerates a bad line instead of failing outright.
+/// One file of a session (the main transcript, a subagent transcript, a
+/// Claude Code `agent-<id>.meta.json`, or one session's rows of a database
+/// Session store), held in memory. Raw bytes rather than a `String`: a file
+/// with invalid UTF-8 is still a session file, and parsing tolerates a bad
+/// line instead of failing outright.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionFile {
-    /// Relative to the main file's directory, `/`-separated; the main
-    /// file's own relative path is just its file name.
+    /// Unique within its session and stable across reads, `/`-separated:
+    /// for a file-backed Source, relative to the main file's directory (the
+    /// main file's own is just its file name); for OpenCode, the session's
+    /// `ses_…` id.
     pub relative_path: String,
     pub content: Vec<u8>,
     /// As of the read that gave `content`: what the Archive stores.
+    /// `parse_session` never reads it, nor `kind`: a file rebuilt from the
+    /// Archive's raw layer carries the defaults.
     pub fingerprint: Fingerprint,
     pub kind: FileKind,
 }
