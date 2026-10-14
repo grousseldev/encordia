@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Turn a real Claude Code or oh-my-pi session into an anonymized real fixture.
+"""Turn a real Claude Code, oh-my-pi or OpenCode session into an anonymized real fixture.
 
 Usage:
     anonymise.py <session.jsonl> --out <output-root>
+    anonymise.py <opencode.db> --session <root ses_... id> --out fixtures/opencode
 
-The format is auto-detected from the session file's own header, no flag
-needed:
+The format is auto-detected from the input itself, no mode flag: a SQLite
+database (its magic header) is OpenCode's, a transcript is read for its own
+header:
 
 - Claude Code: reads the main transcript given as argument plus its sibling
   ``<sessionId>/subagents/agent-*.jsonl`` and ``.meta.json`` files (Claude
@@ -18,6 +20,13 @@ needed:
   layout, see ``crates/vibetrace-core/src/omp/mod.rs``), and writes an
   anonymized copy under ``<output-root>/-Users-demo-code-real-omp-session/``,
   same relative paths. `<output-root>` is e.g. ``fixtures/omp/sessions``.
+- OpenCode: opens ``opencode.db`` read only (``mode=ro``), reads the root
+  session ``--session`` and every descendant by ``parent_id`` from the v2
+  tables ``session_v2`` and ``session_message`` (see
+  ``crates/vibetrace-core/src/opencode/``), and writes SQL text,
+  ``<output-root>/real-session.sql``, that the tests load into a temporary
+  database (no binary ``.db``). Run it on a copy of the database when it must
+  stay byte-for-byte untouched (SQLite may update the ``-shm`` sidecar).
 
 Anonymization is an allowlist, matched by **exact structural position**, not
 by key name alone: a string is kept verbatim only at one of the specific
@@ -46,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -510,21 +520,389 @@ def build_omp_outputs(session_path: Path) -> dict[str, str]:
     return outputs
 
 
+# --- OpenCode ----------------------------------------------------------------
+#
+# The Session store of OpenCode is a SQLite database, not a directory of
+# files: the input is its `opencode.db` plus the id of one root session, and
+# the output is SQL text (one file, no binary `.db`) that the tests load into
+# a temporary database. Only the two v2 tables vibetrace reads are written
+# (see `crates/vibetrace-core/src/opencode/`).
+
+ANONYMOUS_OPENCODE_FILE = "real-session.sql"
+ANONYMOUS_OPENCODE_DIRECTORY = "/Users/demo/code/real-opencode-session"
+ANONYMOUS_OPENCODE_PROJECT_ID = "prj_demo"
+
+SQLITE_MAGIC = b"SQLite format 3\x00"
+
+# `session_v2` columns whose string is kept verbatim: ids, the fork columns,
+# the OpenCode version, the agent type and the idle outcome. `project_id`
+# (a hash of the repository) and `directory` are rewritten, `model` is
+# handled by `redact_opencode_model`, every other string (slug, title, path,
+# JSON columns, ...) is redacted.
+OPENCODE_SESSION_KEEP = frozenset(
+    {"id", "parent_id", "fork_session_id", "fork_boundary", "version", "agent", "idle_outcome"}
+)
+
+# Kept verbatim directly under a message's `data`: structural or enum-like.
+# See `RawAssistant` / `RawShell` / `RawCompaction` in opencode/raw.rs.
+# `model`, `previous` and `content` are handled separately; `text`,
+# `command`, `summary`, `output`, `snapshot`, `files` and every other key are
+# content and are redacted.
+OPENCODE_DATA_KEEP = frozenset(
+    {"agent", "finish", "rawFinish", "outcome", "status", "shellID"}
+)
+
+# `model` / `previous` objects: the model and provider ids and the variant.
+OPENCODE_MODEL_KEEP = frozenset({"id", "providerID", "variant"})
+
+# `data.content[]` blocks tagged `tool`: its id (the provider's) and its
+# tool name. `state.input` is arbitrary tool arguments and is never on any
+# allowlist, except the `agent` of a `subagent` call (the Subagent's type).
+OPENCODE_TOOL_BLOCK_KEEP = frozenset({"type", "id", "name"})
+
+# `data.content[].state.metadata`: the link of a `subagent` call to the
+# session it spawned, and the call's status.
+OPENCODE_TOOL_METADATA_KEEP = frozenset({"sessionID", "status"})
+
+# Every other block (`text`, `reasoning`, ...): only the tag is structural.
+OPENCODE_OTHER_BLOCK_KEEP = frozenset({"type"})
+
+# The tables as OpenCode v2 creates them, minus the foreign key of
+# `session_v2` to OpenCode's `project` table (never read by vibetrace); the
+# same text as `fixtures/opencode/session-tree.sql`.
+OPENCODE_SCHEMA_SQL = """CREATE TABLE `session_v2` (
+  `id` text PRIMARY KEY,
+  `project_id` text NOT NULL,
+  `workspace_id` text,
+  `parent_id` text,
+  `fork_session_id` text,
+  `fork_boundary` text,
+  `slug` text NOT NULL,
+  `directory` text NOT NULL,
+  `path` text,
+  `title` text,
+  `version` text NOT NULL,
+  `share_url` text,
+  `summary_additions` integer,
+  `summary_deletions` integer,
+  `summary_files` integer,
+  `summary_diffs` text,
+  `metadata` text,
+  `cost` real DEFAULT 0 NOT NULL,
+  `tokens_input` integer DEFAULT 0 NOT NULL,
+  `tokens_output` integer DEFAULT 0 NOT NULL,
+  `tokens_reasoning` integer DEFAULT 0 NOT NULL,
+  `tokens_cache_read` integer DEFAULT 0 NOT NULL,
+  `tokens_cache_write` integer DEFAULT 0 NOT NULL,
+  `revert` text,
+  `permission` text,
+  `agent` text,
+  `model` text,
+  `time_created` integer NOT NULL,
+  `time_updated` integer NOT NULL,
+  `time_idle` integer,
+  `time_viewed` integer,
+  `idle_outcome` text,
+  `time_compacting` integer,
+  `time_archived` integer,
+  `time_suspended` integer,
+  `resume_attempts` integer DEFAULT 0 NOT NULL
+);
+CREATE INDEX `session_v2_project_idx` ON `session_v2` (`project_id`);
+CREATE INDEX `session_v2_parent_idx` ON `session_v2` (`parent_id`);
+
+CREATE TABLE `session_message` (
+  `id` text PRIMARY KEY,
+  `session_id` text NOT NULL,
+  `type` text NOT NULL,
+  `seq` integer NOT NULL,
+  `time_created` integer NOT NULL,
+  `time_updated` integer NOT NULL,
+  `data` text NOT NULL,
+  CONSTRAINT `fk_session_message_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);
+"""
+
+
+class NotAnOpenCodeSession(Exception):
+    pass
+
+
+def looks_like_opencode_db(path: Path) -> bool:
+    """A SQLite database, by its 16-byte magic header: what tells
+    `opencode.db` apart from a `.jsonl` transcript."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(SQLITE_MAGIC)) == SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def redact_opencode_model(value):
+    """`data.model`, `data.previous` (objects) and `session_v2.model` (the
+    same object as JSON text): only the ids and the variant are kept."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return deep_redact(value)
+        return compact_json(redact_opencode_model(parsed))
+    return keep_only(value, OPENCODE_MODEL_KEEP)
+
+
+def compact_json(value) -> str:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def redact_opencode_tool_state(state, tool_name):
+    if not isinstance(state, dict):
+        return deep_redact(state)
+    result = {}
+    for key, value in state.items():
+        if key == "status" and isinstance(value, str):
+            result[key] = value
+        elif key == "metadata" and isinstance(value, dict):
+            result[key] = keep_only(value, OPENCODE_TOOL_METADATA_KEEP)
+        elif key == "input" and tool_name == "subagent" and isinstance(value, dict):
+            result[key] = keep_only(value, frozenset({"agent"}))
+        elif key == "content" and isinstance(value, list):
+            # The result's blocks keep their tag (`text`), nothing else.
+            result[key] = [keep_only(block, OPENCODE_OTHER_BLOCK_KEEP) for block in value]
+        else:
+            result[key] = deep_redact(value)
+    return result
+
+
+def redact_opencode_block(block):
+    if not isinstance(block, dict):
+        return deep_redact(block)
+    if block.get("type") != "tool":
+        return keep_only(block, OPENCODE_OTHER_BLOCK_KEEP)
+    result = {}
+    for key, value in block.items():
+        if key in OPENCODE_TOOL_BLOCK_KEEP and isinstance(value, str):
+            result[key] = value
+        elif key == "state":
+            result[key] = redact_opencode_tool_state(value, block.get("name"))
+        else:
+            result[key] = deep_redact(value)
+    return result
+
+
+def redact_opencode_data(text: str) -> str:
+    """A message's `data` (OpenCode's own JSON text). A `data` that is not
+    JSON is kept as a redacted string, so the unreadable record stays
+    unreadable."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return deep_redact(text)
+    if not isinstance(data, dict):
+        return compact_json(deep_redact(data))
+    result = {}
+    for key, value in data.items():
+        if key in OPENCODE_DATA_KEEP and isinstance(value, str):
+            result[key] = value
+        elif key in ("model", "previous") and isinstance(value, dict):
+            result[key] = redact_opencode_model(value)
+        elif key == "content" and isinstance(value, list):
+            result[key] = [redact_opencode_block(block) for block in value]
+        else:
+            result[key] = deep_redact(value)
+    return compact_json(result)
+
+
+def redact_opencode_text_column(value: str) -> str:
+    """A free text column of `session_v2` (slug, title, path, JSON
+    columns, ...): JSON keeps its shape, anything else is one placeholder."""
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return deep_redact(value)
+    if isinstance(parsed, (dict, list)):
+        return compact_json(deep_redact(parsed))
+    return deep_redact(value)
+
+
+def redact_opencode_session_value(column: str, value):
+    if not isinstance(value, str):
+        return value
+    if column in OPENCODE_SESSION_KEEP:
+        return value
+    if column == "project_id":
+        return ANONYMOUS_OPENCODE_PROJECT_ID
+    if column == "directory":
+        return ANONYMOUS_OPENCODE_DIRECTORY
+    if column == "model":
+        return redact_opencode_model(value)
+    return redact_opencode_text_column(value)
+
+
+def sql_literal(value) -> str:
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    raise NotAnOpenCodeSession(f"unexpected {type(value).__name__} value in the database")
+
+
+def sql_insert(table: str, columns: list[str], rows: list[list]) -> str:
+    names = ", ".join(f"`{column}`" for column in columns)
+    values = ",\n".join(
+        "  (" + ", ".join(sql_literal(value) for value in row) + ")" for row in rows
+    )
+    return f"INSERT INTO `{table}` ({names})\nVALUES\n{values};\n"
+
+
+def opencode_root_ids(conn) -> list[str]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM session_v2 WHERE parent_id IS NULL ORDER BY time_created"
+        )
+    ]
+
+
+def build_opencode_output(db_path: Path, root_id: str | None) -> str:
+    """Reads one root session tree (the root and every descendant by
+    `parent_id`) from `db_path`, opened read only, and returns the
+    anonymized SQL text. Raises `NotAnOpenCodeSession` without writing."""
+    if not looks_like_opencode_db(db_path):
+        raise NotAnOpenCodeSession(f"{db_path} is not a SQLite database")
+    # `mode=ro`, never `immutable=1`: OpenCode's service keeps the newest rows
+    # in the WAL file, which an immutable open would not see. SQLite may still
+    # create or update the `-shm` sidecar, as for any reader of a WAL database.
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+    try:
+        conn.execute("PRAGMA query_only = 1")
+        try:
+            roots = opencode_root_ids(conn)
+        except sqlite3.DatabaseError as err:
+            raise NotAnOpenCodeSession(
+                f"{db_path} has no OpenCode v2 `session_v2` table ({err})"
+            ) from err
+        if root_id is None:
+            raise NotAnOpenCodeSession(
+                "pass the root session with --session; root sessions: "
+                + (", ".join(roots) if roots else "none")
+            )
+        if root_id not in roots:
+            raise NotAnOpenCodeSession(
+                f"{root_id} is not a root session (no such id, or it has a "
+                "parent_id: pass its root); root sessions: "
+                + (", ".join(roots) if roots else "none")
+            )
+
+        # The tree, root first, then each level in creation order.
+        tree = [root_id]
+        queue = [root_id]
+        while queue:
+            parent = queue.pop(0)
+            children = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM session_v2 WHERE parent_id = ? ORDER BY time_created, id",
+                    (parent,),
+                )
+            ]
+            tree.extend(children)
+            queue.extend(children)
+
+        marks = ",".join("?" for _ in tree)
+        cursor = conn.execute(
+            f"SELECT * FROM session_v2 WHERE id IN ({marks})", tree
+        )
+        session_columns = [column[0] for column in cursor.description]
+        by_id = {row[0]: row for row in cursor}
+        session_rows = [
+            [
+                redact_opencode_session_value(column, value)
+                for column, value in zip(session_columns, by_id[session_id])
+            ]
+            for session_id in tree
+        ]
+
+        cursor = conn.execute(
+            "SELECT id, session_id, type, seq, time_created, time_updated, data "
+            f"FROM session_message WHERE session_id IN ({marks}) ORDER BY session_id, seq",
+            tree,
+        )
+        message_columns = [column[0] for column in cursor.description]
+        by_session: dict[str, list[list]] = {session_id: [] for session_id in tree}
+        for id_, session_id, type_, seq, created, updated, data in cursor:
+            by_session[session_id].append(
+                [id_, session_id, type_, seq, created, updated, redact_opencode_data(data)]
+            )
+        message_rows = [row for session_id in tree for row in by_session[session_id]]
+    except sqlite3.DatabaseError as err:
+        raise NotAnOpenCodeSession(f"cannot read {db_path}: {err}") from err
+    finally:
+        conn.close()
+
+    header = (
+        "-- Real OpenCode session, anonymized by .agents/skills/anonymise-trace:\n"
+        "-- ids, structure, dates, tokens, costs, model ids, tool names and\n"
+        "-- statuses are the real ones; every other string is a length\n"
+        "-- placeholder and the directory is a demo path. Load this file into an\n"
+        "-- empty SQLite database; no binary `.db` is committed.\n\n"
+    )
+    return (
+        header
+        + OPENCODE_SCHEMA_SQL
+        + "\n"
+        + sql_insert("session_v2", session_columns, session_rows)
+        + "\n"
+        + sql_insert("session_message", message_columns, message_rows)
+    )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("session", type=Path, help="path to the main session .jsonl")
+    parser.add_argument(
+        "session",
+        type=Path,
+        help="path to the main session .jsonl, or to an OpenCode opencode.db",
+    )
     parser.add_argument(
         "--out",
         type=Path,
         required=True,
         help="output root for the detected format: a Claude Code "
-        "projects directory (e.g. fixtures/claude-code/projects) or an "
-        "oh-my-pi sessions directory (e.g. fixtures/omp/sessions)",
+        "projects directory (e.g. fixtures/claude-code/projects), an "
+        "oh-my-pi sessions directory (e.g. fixtures/omp/sessions) or the "
+        "OpenCode fixtures directory (fixtures/opencode)",
+    )
+    parser.add_argument(
+        "--session",
+        dest="root_session",
+        help="OpenCode only: the id (ses_...) of the root session to extract",
     )
     args = parser.parse_args(argv)
 
+    if looks_like_opencode_db(args.session):
+        try:
+            sql = build_opencode_output(args.session, args.root_session)
+        except (NotAnOpenCodeSession, OSError) as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 1
+        args.out.mkdir(parents=True, exist_ok=True)
+        dest = args.out / ANONYMOUS_OPENCODE_FILE
+        dest.write_text(sql, encoding="utf-8")
+        print(f"wrote 1 file(s) to {args.out}")
+        return 0
+
     if args.session.suffix != ".jsonl":
-        print(f"error: {args.session} is not a .jsonl file", file=sys.stderr)
+        print(
+            f"error: {args.session} is neither a .jsonl file nor an OpenCode database",
+            file=sys.stderr,
+        )
         return 1
 
     try:

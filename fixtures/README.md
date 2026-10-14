@@ -9,6 +9,14 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   of the per-call model (ADR 0017), three per Source: a model switch inside
   one agent, a compaction, a subagent woken up twice. They sit apart from
   the two roots above so the tests that index those keep their counts.
+- `opencode/` holds OpenCode's fixtures as **SQL text**, never a binary
+  `.db`: OpenCode keeps its sessions in a database, so a fixture is a file
+  that creates `session_v2` and `session_message` as OpenCode v2 does and
+  fills them, loaded by the tests into a temporary database (in WAL mode, as
+  OpenCode's). `session-tree.sql` is synthetic (a nested subagent, a fork, a
+  compaction, a tool error, an unknown message type, an unreadable record…);
+  `real-session.sql` is a real session, anonymized (one root, one subagent,
+  two models, real tokens and costs).
 - `templates/` is a synthetic repository for `template check`: templates
   under `.vibetrace/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.
@@ -30,8 +38,10 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 - Two kinds: **synthetic** fixtures, written by hand for one scenario, and
   **real** fixtures, anonymized from a session actually produced by an
   agent (see `CONTEXT.md`). Add a real one with the `anonymise-trace` skill
-  (`.agents/skills/anonymise-trace/SKILL.md`); never write a real session's
-  files here by hand.
+  (`.agents/skills/anonymise-trace/SKILL.md`: for OpenCode it reads one root
+  session tree from `opencode.db` read only and writes
+  `fixtures/opencode/real-session.sql`); never write a real session's files
+  or rows here by hand.
 
 When you add a real fixture, **anonymize it first** (paths, prompts, code,
 secrets): the `anonymise-trace` skill does this. Keep fixtures small: one
