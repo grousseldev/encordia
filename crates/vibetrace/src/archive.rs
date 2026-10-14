@@ -11,11 +11,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom, UnitState};
 use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
-use vibetrace_core::omp::OmpAdapter;
-use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{
     DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
@@ -1184,16 +1181,6 @@ fn rebuild_derived(
     write_derived(tx, source, session_id, &session)
 }
 
-/// The adapter of the Source named `source` in the Archive, `None` for a
-/// name this build does not know.
-fn adapter_named(source: &str) -> Option<&'static dyn SourceAdapter> {
-    let adapters: [&'static dyn SourceAdapter; 3] =
-        [&OmpAdapter, &ClaudeCodeAdapter, &OpenCodeAdapter];
-    adapters
-        .into_iter()
-        .find(|adapter| adapter.name() == source)
-}
-
 /// Rebuilds the derived rows of every archived session from its raw layer,
 /// in the caller's transaction: what a migration that adds derived data
 /// runs. A session this build cannot re-parse (a Source it does not know,
@@ -1210,7 +1197,7 @@ fn rebuild_all_derived(tx: &Transaction) -> Result<()> {
             .context("reading the archived sessions")?
     };
     for (source, session_id) in sessions {
-        let Some(adapter) = adapter_named(&source) else {
+        let Some(adapter) = crate::adapter_named(&source) else {
             eprintln!("warning: not rebuilding {source}/{session_id}: unknown source");
             continue;
         };
@@ -4114,6 +4101,7 @@ mod tests {
     use vibetrace_core::SourceAdapter;
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
+    use vibetrace_core::opencode::OpenCodeAdapter;
     use vibetrace_core::pricing::{CostKind, CostSum, PriceHistory, PriceTable, calls_cost};
     use vibetrace_core::{Session, Usage};
 

@@ -79,11 +79,12 @@ enum IndexedSource {
 }
 
 impl IndexedSource {
+    /// The adapter of a runnable Source is its [`Source::adapter`]: each
+    /// Source is mapped to its adapter once.
     fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
-        match self {
-            IndexedSource::Omp => &OmpAdapter,
-            IndexedSource::ClaudeCode => &ClaudeCodeAdapter,
-            IndexedSource::OpenCode => &OpenCodeAdapter,
+        match self.runnable() {
+            Some(source) => source.adapter(),
+            None => &OpenCodeAdapter,
         }
     }
 
@@ -96,6 +97,18 @@ impl IndexedSource {
             IndexedSource::OpenCode => None,
         }
     }
+}
+
+/// The adapter of the Source named `name` ([`SourceAdapter::name`]), among
+/// every Source the CLI indexes ([`IndexedSource`], OpenCode included),
+/// whatever `--source` restricted indexing to: what the Archive and the API
+/// resolve a stored or requested Source name with. `None` for a name this
+/// build does not know.
+fn adapter_named(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
+    IndexedSource::value_variants()
+        .iter()
+        .map(|source| source.adapter())
+        .find(|adapter| adapter.name() == name)
 }
 
 #[derive(Parser)]

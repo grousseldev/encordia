@@ -38,7 +38,6 @@ use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
 use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
-use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::stats::{self, CallsStats};
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
@@ -79,18 +78,6 @@ pub struct AppState {
     pub terminals: Terminals,
     pub workflows: Workflows,
     pub sources: Arc<Vec<crate::Source>>,
-}
-
-/// Resolves a `{source}` URL segment to its adapter, by
-/// [`SourceAdapter::name`], among every Source the CLI indexes
-/// ([`crate::IndexedSource`], OpenCode included: the routes only read).
-/// Always all of them, whatever `--source` restricted indexing and
-/// watching to (spec #39): the API serves the whole Archive.
-fn find_adapter(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
-    crate::IndexedSource::value_variants()
-        .iter()
-        .map(|source| source.adapter())
-        .find(|adapter| adapter.name() == name)
 }
 
 /// Resolves a Source name (as [`SourceAdapter::name`] gives it) to the
@@ -1618,7 +1605,7 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         Err(response) => return *response,
     };
     let ResumedSession { source, session_id } = body.resume;
-    let Some(adapter) = find_adapter(&source) else {
+    let Some(adapter) = crate::adapter_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
     // Known to the Archive, but no Terminal runs it (milestone 9b).
@@ -3798,7 +3785,7 @@ async fn read_archived_session(
     source: &str,
     session_id: String,
 ) -> Result<ArchivedSession, Box<Response>> {
-    let Some(adapter) = find_adapter(source) else {
+    let Some(adapter) = crate::adapter_named(source) else {
         return Err(Box::new(
             (StatusCode::NOT_FOUND, "unknown source").into_response(),
         ));
@@ -4041,6 +4028,7 @@ mod tests {
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
     use vibetrace_core::omp::OmpAdapter;
     use vibetrace_core::pricing::{ModelPrice, PriceTable};
+    use vibetrace_core::source::SourceAdapter;
 
     use super::*;
     use crate::archive::index_source;
