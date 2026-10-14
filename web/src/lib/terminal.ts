@@ -32,15 +32,9 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source
 }
 
-/** Whether a Terminal can run `source`: only those can launch. */
+/** Whether a Terminal can run `source`: only those can launch or resume. */
 export function isTerminalSource(source: string): source is TerminalSource {
   return TERMINAL_SOURCES.some((entry) => entry.value === source)
-}
-
-/** Whether the page of a session of `source` offers Resume. OpenCode's
- * comes with its own ticket of milestone 9b: `serve` still answers `400`. */
-export function canResumeSource(source: string): source is TerminalSource {
-  return isTerminalSource(source) && source !== 'opencode'
 }
 
 /** The launch form's model suggestions for `source`: the distinct main-agent

@@ -1587,8 +1587,7 @@ fn step_writing_session(
 /// Resume mode of `POST /api/terminals` `{"resume": {"source",
 /// "session_id"}, "model"?, "name"?}`: the archived session runs again in
 /// a new Terminal of its project, in the working directory it recorded.
-/// `400` for an invalid model or name, or a Source no Terminal runs
-/// (OpenCode's); `404` for an unknown Source or a
+/// `400` for an invalid model or name; `404` for an unknown Source or a
 /// session not archived under it; `409` with a message pointing to the
 /// Workflow when the session is that of a step that is `running` or
 /// waiting for the user (no second process writes a session a step is
@@ -1610,15 +1609,6 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
     let adapter = source.adapter();
-    // The Terminals know OpenCode, but the API refuses it until the next
-    // tickets of milestone 9b.
-    if source == crate::Source::OpenCode {
-        return (
-            StatusCode::BAD_REQUEST,
-            "sessions of this source cannot be resumed from vibetrace",
-        )
-            .into_response();
-    }
 
     let db_path = Arc::clone(&state.db_path);
     let lookup = {
@@ -6937,8 +6927,7 @@ mod tests {
         );
     }
 
-    // --- OpenCode: launched from vibetrace (milestone 9b); its resume is
-    // the next ticket's.
+    // --- OpenCode: launched and resumed from vibetrace (milestone 9b).
 
     #[tokio::test]
     async fn launching_an_opencode_session_answers_201_and_starts_a_terminal_on_it() {
@@ -7008,8 +6997,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resuming_an_opencode_session_answers_400_and_starts_no_terminal() {
-        let setup = launch_setup().await;
+    async fn resuming_an_opencode_session_answers_201_and_starts_a_terminal_on_its_id() {
+        let setup = resume_setup().await;
         let store = crate::opencode_store::OpenCodeStore::fixture();
         let mut conn = Connection::open(&setup.path).unwrap();
         index_source(
@@ -7018,20 +7007,53 @@ mod tests {
             store.root(),
         )
         .unwrap();
-
-        let (status, text) = json_request(
-            &setup.router,
-            "POST",
-            "/api/terminals",
-            serde_json::json!({
-                "resume": { "source": "opencode", "session_id": "ses_root_priced" },
-            }),
+        // The fixture's recorded directory is not a real one: move the
+        // session into the project, working directory and all.
+        conn.execute(
+            "UPDATE sessions SET cwd = ?1 WHERE source = 'opencode' AND session_id = 'ses_root_priced'",
+            rusqlite::params![setup.repo.to_str().unwrap()],
         )
-        .await;
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO session_projects (source, session_id, project_id, worktree)
+             VALUES ('opencode', 'ses_root_priced', ?1, NULL)",
+            rusqlite::params![setup.project_id],
+        )
+        .unwrap();
+        drop(conn);
 
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        let (status, text) = setup
+            .resume(
+                "opencode",
+                "ses_root_priced",
+                serde_json::json!({ "model": "anthropic/claude-sonnet-5-5", "name": "again" }),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, row) = request(&setup.router, &format!("/api/terminals/{id}")).await;
+        assert_eq!(row["source"], "opencode", "{row}");
+        assert_eq!(row["project_id"], setup.project_id);
+        assert_eq!(row["cwd"], setup.repo.to_str().unwrap());
+        assert_eq!(row["current_session"], "ses_root_priced");
+        assert_eq!(row["previous_sessions"], serde_json::json!([]));
+        assert_eq!(
+            setup.launched_name("opencode", "ses_root_priced").await,
+            "again"
+        );
+
+        // The Terminal runs it: resuming opens that Terminal, nothing starts.
+        let (status, again) = setup
+            .resume("opencode", "ses_root_priced", serde_json::json!({}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(json_body(&again)["terminal_id"], id.as_str());
         let (_, all) = request(&setup.router, "/api/terminals").await;
-        assert_eq!(all, serde_json::json!([]));
+        assert_eq!(ids(&all), [id.as_str()]);
     }
 
     #[tokio::test]

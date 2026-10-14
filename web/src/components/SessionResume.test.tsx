@@ -42,8 +42,26 @@ describe('SessionResume', () => {
     expect(markup).not.toContain('Open terminal')
   })
 
-  it('offers nothing for an OpenCode session: a Terminal cannot run that Source', () => {
+  it('offers Resume for an OpenCode session', () => {
     const markup = render({ source: 'opencode' })
+
+    expect(markup).toContain('Resume')
+    expect(markup).not.toContain('Open terminal')
+  })
+
+  it('replaces Resume with a link to the running Terminal of an OpenCode session', () => {
+    const markup = render({
+      source: 'opencode',
+      terminals: [terminalRow({ id: 'oc1', source: 'opencode', current_session: 's1' })],
+    })
+
+    expect(markup).toContain('Open terminal')
+    expect(markup).toContain('href="/terminals/oc1"')
+    expect(markup).not.toContain('Resume')
+  })
+
+  it('offers nothing for a Source the web does not know', () => {
+    const markup = render({ source: 'not-a-source' })
 
     expect(markup).not.toContain('Resume')
     expect(markup).not.toContain('Open terminal')

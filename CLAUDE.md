@@ -235,8 +235,14 @@ milestones and their status: `docs/roadmap.md`.
   not a Launched one), and its private `--standalone` server dies with the
   Terminal, so a close (`SIGHUP`, then `SIGKILL` after 3 s) stops the Source;
   the user's shared OpenCode server is never used or signalled. A resume of
-  an OpenCode session (`resume.source` `opencode`) still answers `400` until
-  ticket #266; an unknown Source stays `404` for a resume and `400` for a
+  an OpenCode session (`resume.source` `opencode`, ticket #266) runs
+  `opencode mini --standalone --session <session id> [--model <provider/model>]`
+  in the session's recorded directory (same rules as the other Sources: the
+  whitelist and missing directory `422`, the step session `409`, `200` with the
+  running Terminal's id when one already runs it, never `-c`, never a fork,
+  never "the most recent session of the directory") and records it as a
+  Launched session with the model as typed and the Session name; an unknown
+  Source stays `404` for a resume and `400` for a
   launch (its message names `claude-code`, `omp` and `opencode`). The web
   follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
   and `WorkflowSession.source` are `"claude-code" | "omp" | "opencode"`;
@@ -246,8 +252,8 @@ milestones and their status: `docs/roadmap.md`.
   session page and its detail panel and the Terminal views; the launch form
   (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi and OpenCode, in that
   order, `isTerminalSource` guarding against a Source name the web does not
-  know, and the session page shows no Resume for an OpenCode session yet
-  (`canResumeSource`, until #266). Launching
+  know, and the session page offers Resume (or "Open terminal" while a Terminal
+  runs it) for an OpenCode session as for the others. Launching
   is macOS/Linux only and runs `claude`/`omp`/`opencode` from `serve`'s
   `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries
