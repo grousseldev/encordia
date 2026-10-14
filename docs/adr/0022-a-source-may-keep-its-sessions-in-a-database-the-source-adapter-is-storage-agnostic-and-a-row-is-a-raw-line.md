@@ -27,3 +27,4 @@ Claude Code and oh-my-pi write one transcript file per agent, so `SourceAdapter`
 - `vibetrace-core` reads a Source's Session store, which is no longer always a directory: its I/O rule reads "no I/O besides reading a Source's Session store", and `rusqlite` enters `vibetrace-core` with the first database Source.
 - Adding a further Source no longer touches the Archive's change detection.
 - `read_session` takes the Source's root next to the reference: a file-backed Source's reference is an absolute path and ignores it, a database Source needs it to find its database.
+- A Session file the Source no longer gives (an OpenCode descendant deleted while its root stays) is not a change, as a deleted transcript file was not: it stays archived and its agent stays in the session (ADR 0003).
