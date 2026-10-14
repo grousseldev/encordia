@@ -90,15 +90,20 @@ impl CliSource {
     }
 }
 
-/// The adapter of the Source named `name` ([`SourceAdapter::name`]), among
-/// every [`Source`], whatever `--source` restricted indexing to: what the
-/// Archive and the API resolve a stored or requested Source name with.
-/// `None` for a name this build does not know.
-fn adapter_named(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
+/// The [`Source`] named `name` ([`SourceAdapter::name`]), among every
+/// [`Source`], whatever `--source` restricted indexing to: what the Archive
+/// and the API resolve a stored or requested Source name with. `None` for a
+/// name this build does not know.
+fn source_named(name: &str) -> Option<Source> {
     Source::value_variants()
         .iter()
-        .map(|source| source.adapter())
-        .find(|adapter| adapter.name() == name)
+        .find(|source| source.adapter().name() == name)
+        .copied()
+}
+
+/// The adapter of the Source named `name` ([`source_named`]).
+fn adapter_named(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
+    source_named(name).map(|source| source.adapter())
 }
 
 #[derive(Parser)]
