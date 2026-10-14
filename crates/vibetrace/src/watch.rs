@@ -41,6 +41,9 @@ pub struct WatchedSource {
     pub adapter: &'static (dyn SourceAdapter + Sync),
     pub root: PathBuf,
     pub locations: Vec<WatchedLocation>,
+    /// The reason of the last warning about this Source's Session store,
+    /// cleared by a read that succeeds ([`WatchedSource::should_warn`]).
+    last_warning: Option<String>,
 }
 
 impl WatchedSource {
@@ -68,6 +71,7 @@ impl WatchedSource {
             adapter,
             root,
             locations,
+            last_warning: None,
         })
     }
 
@@ -96,6 +100,24 @@ impl WatchedSource {
             path.starts_with(&location.path) || path.starts_with(&location.canonical_path)
         })
     }
+
+    /// Whether a scan of this Source that failed for `reason` must be
+    /// reported now: an error that lasts (a v1-only OpenCode database, a
+    /// file that is not a database) is reported once, not at every 2 s
+    /// rescan. A new reason, or the same one after a scan that succeeded
+    /// ([`WatchedSource::scan_succeeded`]), is reported again.
+    pub fn should_warn(&mut self, reason: &str) -> bool {
+        if self.last_warning.as_deref() == Some(reason) {
+            return false;
+        }
+        self.last_warning = Some(reason.to_string());
+        true
+    }
+
+    /// The Source's Session store was scanned without error.
+    fn scan_succeeded(&mut self) {
+        self.last_warning = None;
+    }
 }
 
 /// Handles one batch of changed file-system paths (ticket #36): every
@@ -108,13 +130,14 @@ impl WatchedSource {
 /// unchanged session is skipped exactly as `index` skips it (by the
 /// fingerprints of its files), with no mapping from a changed path to a
 /// session.
-/// A scan failure (e.g. the root was deleted) is a warning on stderr:
-/// that Source is skipped for this batch only, the others go on. Only a
-/// genuine Archive error (a failed SQL statement) ends the batch early,
-/// as `Err`.
+/// A scan failure (e.g. the root was deleted, an unreadable database) is
+/// a warning on stderr, given once while the same failure lasts
+/// ([`WatchedSource::should_warn`]): that Source is skipped for this batch
+/// only, the others go on. Only a genuine Archive error (a failed SQL
+/// statement) ends the batch early, as `Err`.
 pub fn handle_batch(
     conn: &mut Connection,
-    sources: &[WatchedSource],
+    sources: &mut [WatchedSource],
     paths: &[PathBuf],
 ) -> Result<Vec<SessionChange>> {
     let mut changes = Vec::new();
@@ -123,12 +146,17 @@ pub fn handle_batch(
             continue;
         }
         let discovered = match source.adapter.discover(&source.root) {
-            Ok(discovered) => discovered,
+            Ok(discovered) => {
+                source.scan_succeeded();
+                discovered
+            }
             Err(err) => {
-                eprintln!(
-                    "warning: skipping {} for this batch: {err}",
-                    source.adapter.name()
-                );
+                if source.should_warn(&err.to_string()) {
+                    eprintln!(
+                        "warning: skipping {} until it can be read: {err}",
+                        source.adapter.name()
+                    );
+                }
                 continue;
             }
         };
@@ -330,6 +358,7 @@ mod tests {
                 canonical_path: canonical_root.to_path_buf(),
                 recursive: true,
             }],
+            last_warning: None,
         }
     }
 
@@ -363,10 +392,10 @@ mod tests {
     #[test]
     fn a_path_under_one_sources_root_only_touches_only_that_source() {
         let mut setup = setup();
-        let sources = setup.watched_sources();
+        let mut sources = setup.watched_sources();
         let paths = [setup.omp_root.join("some-bucket/some-session.jsonl")];
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         let mut expected: Vec<String> = OMP_SESSION_IDS
             .iter()
@@ -379,7 +408,7 @@ mod tests {
     #[test]
     fn paths_under_both_roots_index_omp_then_claude_code_in_order() {
         let mut setup = setup();
-        let sources = setup.watched_sources();
+        let mut sources = setup.watched_sources();
         // Deliberately reversed: the batch's own path order must not
         // matter, only `sources`' order (omp, then claude-code).
         let paths = [
@@ -387,7 +416,7 @@ mod tests {
             setup.omp_root.join("some-bucket/some-session.jsonl"),
         ];
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         assert_eq!(changes.len(), 4, "{changes:?}");
         assert!(
@@ -412,13 +441,13 @@ mod tests {
             .parent()
             .unwrap()
             .join("resolved-omp-sessions-symlink-target");
-        let sources = [
+        let mut sources = [
             watched_root(&OmpAdapter, &setup.omp_root, &resolved),
             watched_root(&ClaudeCodeAdapter, &setup.claude_root, &setup.claude_root),
         ];
         let paths = [resolved.join("some-bucket/some-session.jsonl")];
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         assert!(changes.iter().all(|c| c.source == "omp"), "{changes:?}");
         assert_eq!(changes.len(), 2, "{changes:?}");
@@ -427,7 +456,7 @@ mod tests {
     #[test]
     fn a_path_under_no_root_or_a_similarly_named_sibling_is_ignored() {
         let mut setup = setup();
-        let sources = setup.watched_sources();
+        let mut sources = setup.watched_sources();
         let sibling = PathBuf::from(format!("{}-old", setup.omp_root.display()))
             .join("some-bucket/some-session.jsonl");
         let unrelated = setup
@@ -437,7 +466,7 @@ mod tests {
             .join("unrelated/some-file.txt");
         let paths = [sibling, unrelated];
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         assert!(changes.is_empty(), "{changes:?}");
     }
@@ -445,11 +474,11 @@ mod tests {
     #[test]
     fn the_same_batch_run_again_reports_no_change() {
         let mut setup = setup();
-        let sources = setup.watched_sources();
+        let mut sources = setup.watched_sources();
         let paths = [setup.omp_root.join("some-bucket/some-session.jsonl")];
-        handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         assert!(changes.is_empty(), "{changes:?}");
     }
@@ -457,14 +486,14 @@ mod tests {
     #[test]
     fn a_watched_root_deleted_before_the_batch_runs_warns_and_skips_that_source_only() {
         let mut setup = setup();
-        let sources = setup.watched_sources();
+        let mut sources = setup.watched_sources();
         std::fs::remove_dir_all(&setup.omp_root).unwrap();
         let paths = [
             setup.omp_root.join("some-bucket/some-session.jsonl"),
             setup.claude_root.join("some-bucket/some-session.jsonl"),
         ];
 
-        let changes = handle_batch(&mut setup.conn, &sources, &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut sources, &paths).unwrap();
 
         let mut expected: Vec<String> = CLAUDE_CODE_SESSION_IDS
             .iter()
@@ -681,9 +710,10 @@ mod tests {
     fn the_rescan_reports_a_write_by_another_connection_to_a_wal_database() {
         let store = OpenCodeStore::fixture();
         let mut conn = archive::open(&store.root().join("archive.db")).unwrap();
-        let source = WatchedSource::resolve(&OpenCodeAdapter, store.root().to_path_buf()).unwrap();
+        let mut source =
+            WatchedSource::resolve(&OpenCodeAdapter, store.root().to_path_buf()).unwrap();
         let rescan = source.paths();
-        let first = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        let first = handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
         assert_eq!(first.len(), 6);
         // OpenCode's service keeps the database open and writes to it: the
         // WAL grows, `opencode.db` itself does not change. A row it updates
@@ -697,13 +727,14 @@ mod tests {
             )
             .unwrap();
 
-        let changes = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        let changes = handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
 
         assert_eq!(
             changes_as_strings(&changes),
             ["opencode ses_root_unpriced: updated"]
         );
-        let unchanged = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        let unchanged =
+            handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
         assert!(unchanged.is_empty());
     }
 
@@ -713,17 +744,17 @@ mod tests {
         let root = temp.path().join("opencode");
         std::fs::create_dir_all(&root).unwrap();
         let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
-        let source = WatchedSource::resolve(&OpenCodeAdapter, root.clone()).unwrap();
+        let mut source = WatchedSource::resolve(&OpenCodeAdapter, root.clone()).unwrap();
         let rescan = source.paths();
         assert!(
-            handle_batch(&mut conn, std::slice::from_ref(&source), &rescan)
+            handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan)
                 .unwrap()
                 .is_empty()
         );
 
         let store = OpenCodeStore::fixture();
         std::fs::copy(store.db_path(), root.join("opencode.db")).unwrap();
-        let changes = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
+        let changes = handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
 
         assert_eq!(changes.len(), 6);
     }
@@ -741,7 +772,7 @@ mod tests {
             .chain([setup.omp_root.join("some-bucket/some-session.jsonl")])
             .collect();
 
-        let changes = handle_batch(&mut setup.conn, &[opencode, omp], &paths).unwrap();
+        let changes = handle_batch(&mut setup.conn, &mut [opencode, omp], &paths).unwrap();
 
         let mut expected: Vec<String> = OMP_SESSION_IDS
             .iter()
@@ -749,6 +780,34 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(changes_as_strings(&changes), expected);
+    }
+
+    #[test]
+    fn a_store_error_that_lasts_is_warned_once_and_again_after_a_scan_that_succeeded() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("opencode");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("opencode.db"), "this is not a database").unwrap();
+        let reason = OpenCodeAdapter.discover(&root).unwrap_err().to_string();
+        let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
+        let mut source = WatchedSource::resolve(&OpenCodeAdapter, root.clone()).unwrap();
+        let rescan = source.paths();
+
+        handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
+        assert!(
+            !source.should_warn(&reason),
+            "the batch warned already: the next rescans stay quiet"
+        );
+        assert!(source.should_warn("another reason"), "a new reason warns");
+
+        std::fs::remove_file(root.join("opencode.db")).unwrap();
+        let store = OpenCodeStore::fixture();
+        std::fs::copy(store.db_path(), root.join("opencode.db")).unwrap();
+        handle_batch(&mut conn, std::slice::from_mut(&mut source), &rescan).unwrap();
+        assert!(
+            source.should_warn(&reason),
+            "after a scan that succeeded, the same error warns again"
+        );
     }
 
     #[test]
@@ -761,8 +820,10 @@ mod tests {
         };
         let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
-        let (_watching, watched) = start_watching(&[&OpenCodeAdapter], &dirs, requests).unwrap();
-        handle_batch(&mut conn, &watched, &watched[0].paths()).unwrap();
+        let (_watching, mut watched) =
+            start_watching(&[&OpenCodeAdapter], &dirs, requests).unwrap();
+        let rescan = watched[0].paths();
+        handle_batch(&mut conn, &mut watched, &rescan).unwrap();
         // Whatever the first index made the watcher report.
         std::thread::sleep(Duration::from_secs(3));
         while batches.try_recv().is_ok() {}
@@ -787,7 +848,7 @@ mod tests {
                 Err(err) => panic!("the write to the database was never reported: {err}"),
             }
         };
-        let changes = handle_batch(&mut conn, &watched, &paths).unwrap();
+        let changes = handle_batch(&mut conn, &mut watched, &paths).unwrap();
         assert_eq!(
             changes_as_strings(&changes),
             ["opencode ses_root_unpriced: updated"]

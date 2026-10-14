@@ -170,7 +170,7 @@ pub enum WriterRequest {
 pub fn spawn(
     mut conn: Connection,
     full_index: Vec<FullIndexSource>,
-    watched: Vec<WatchedSource>,
+    mut watched: Vec<WatchedSource>,
     request_rx: Receiver<WriterRequest>,
     events_tx: Sender<WriterEvent>,
 ) -> JoinHandle<Result<()>> {
@@ -188,9 +188,18 @@ pub fn spawn(
                 Err(err) => match err.downcast_ref::<SourceError>() {
                     // A Session store that cannot be read (a busy or
                     // unreadable database, no `session_v2`): this Source
-                    // is skipped, the next scan retries it.
+                    // is skipped, the next scan retries it. Its watched
+                    // Source remembers the warning, so the rescans do not
+                    // repeat it while the same error lasts.
                     Some(store @ SourceError::Store { .. }) => {
-                        eprintln!("warning: skipping {}: {store}", source.adapter.name());
+                        let reason = store.to_string();
+                        let first = watched
+                            .iter_mut()
+                            .find(|watched| watched.adapter.name() == source.adapter.name())
+                            .is_none_or(|watched| watched.should_warn(&reason));
+                        if first {
+                            eprintln!("warning: skipping {}: {reason}", source.adapter.name());
+                        }
                         IndexCounts::default()
                     }
                     Some(SourceError::Io { .. }) if !source.root.exists() => {
@@ -222,7 +231,7 @@ pub fn spawn(
         for request in request_rx {
             match request {
                 WriterRequest::Batch(batch) => {
-                    for change in watch::handle_batch(&mut conn, &watched, &batch)? {
+                    for change in watch::handle_batch(&mut conn, &mut watched, &batch)? {
                         let _ = events_tx.send(WriterEvent::SessionChange(change));
                     }
                 }
@@ -326,11 +335,12 @@ pub fn spawn(
                         .filter(|source| source.adapter.name() == adapter.name())
                         .flat_map(WatchedSource::paths)
                         .collect();
-                    let indexed = watch::handle_batch(&mut conn, &watched, &roots).map(|changes| {
-                        for change in changes {
-                            let _ = events_tx.send(WriterEvent::SessionChange(change));
-                        }
-                    });
+                    let indexed =
+                        watch::handle_batch(&mut conn, &mut watched, &roots).map(|changes| {
+                            for change in changes {
+                                let _ = events_tx.send(WriterEvent::SessionChange(change));
+                            }
+                        });
                     let _ = reply.send(indexed);
                 }
             }

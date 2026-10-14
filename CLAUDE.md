@@ -81,8 +81,10 @@ milestones and their status: `docs/roadmap.md`.
   `$XDG_DATA_HOME/opencode/opencode.db` (else `~/.local/share/opencode`),
   opened read only and never written, with no `opencode` program needed: no
   database means nothing indexed and no warning, a store error (busy past 1 s,
-  unreadable, no `session_v2` table) is a warning on stderr, OpenCode is
-  skipped for that pass and retried at the next, never fatal. `--watch`
+  unreadable, no `session_v2` table) is a warning on stderr, given once while
+  the same error lasts (again after a pass that read the store, or for a new
+  error), OpenCode is skipped for that pass and retried at the next, never
+  fatal. `--watch`
   keeps indexing after the full index, printing each Session change until
   Ctrl-C (file-system events, plus a rescan of every watched path every
   2 s: FSEvents reports no write to a file held open, as oh-my-pi holds
