@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use rusqlite::Connection;
-use vibetrace_core::source::SourceAdapter;
+use vibetrace_core::source::{SourceAdapter, UserDirs};
 
 use crate::archive::{self, SessionChange};
 use crate::writer::WriterRequest;
@@ -166,7 +166,7 @@ impl Drop for Watching {
 }
 
 /// Starts watching every `adapters` Source: for each, the paths its
-/// adapter gives for its default root under `home` ([`SourceAdapter::watched_paths`])
+/// adapter gives for its default root found from `dirs` ([`SourceAdapter::watched_paths`])
 /// that exist, each canonicalized (macOS reports resolved paths for a
 /// symlinked root, e.g. `~/.claude`) and watched with the recursion the
 /// adapter says. A path that does not exist yet is not registered, but is
@@ -188,7 +188,7 @@ impl Drop for Watching {
 /// Shared by `index --watch` and `serve`.
 pub fn start_watching(
     adapters: &[&'static (dyn SourceAdapter + Sync)],
-    home: &Path,
+    dirs: &UserDirs,
     requests: Sender<WriterRequest>,
 ) -> Result<(Watching, Vec<WatchedSource>)> {
     let batches = requests.clone();
@@ -217,7 +217,7 @@ pub fn start_watching(
 
     let mut watched = Vec::new();
     for &adapter in adapters {
-        let source = WatchedSource::resolve(adapter, adapter.default_root(home))?;
+        let source = WatchedSource::resolve(adapter, adapter.default_root(dirs))?;
         if !source.is_present() {
             continue;
         }
@@ -478,7 +478,7 @@ mod tests {
     fn the_real_watcher_sends_a_batch_naming_a_file_written_under_a_watched_root() {
         let temp = tempfile::TempDir::new().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
-        let root = OmpAdapter.default_root(&home);
+        let root = OmpAdapter.default_root(&UserDirs::at_home(&home));
         // The bucket exists before watching starts: inotify (Linux) arms the
         // watch of a directory created later only after reporting it, so a
         // file written right after its `mkdir` is never reported. That is
@@ -488,7 +488,8 @@ mod tests {
         let bucket = root.join("some-bucket");
         std::fs::create_dir_all(&bucket).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
-        let (_watching, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
+        let (_watching, watched) =
+            start_watching(&[&OmpAdapter], &UserDirs::at_home(&home), requests).unwrap();
         assert_eq!(watched.len(), 1);
         assert_eq!(watched[0].root, root);
 
@@ -515,12 +516,13 @@ mod tests {
         // until the file is closed.
         let temp = tempfile::TempDir::new().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
-        let root = OmpAdapter.default_root(&home);
+        let root = OmpAdapter.default_root(&UserDirs::at_home(&home));
         let session = root.join("some-bucket").join("some-session.jsonl");
         std::fs::create_dir_all(session.parent().unwrap()).unwrap();
         let mut held = std::fs::File::create(&session).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
-        let (_watching, watched) = start_watching(&[&OmpAdapter], &home, requests).unwrap();
+        let (_watching, watched) =
+            start_watching(&[&OmpAdapter], &UserDirs::at_home(&home), requests).unwrap();
         // Whatever creating the file made the watcher report.
         std::thread::sleep(Duration::from_secs(3));
         while batches.try_recv().is_ok() {}
@@ -554,8 +556,8 @@ mod tests {
             "one-file"
         }
 
-        fn default_root(&self, home: &Path) -> PathBuf {
-            home.join("one-file-store")
+        fn default_root(&self, dirs: &UserDirs) -> PathBuf {
+            dirs.home.join("one-file-store")
         }
 
         fn watched_paths(&self, root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
@@ -600,13 +602,14 @@ mod tests {
     fn watching_registers_the_paths_the_adapter_gives_and_nothing_else_of_the_root() {
         let temp = tempfile::TempDir::new().unwrap();
         let home = std::fs::canonicalize(temp.path()).unwrap();
-        let root = OneFileStore.default_root(&home);
+        let root = OneFileStore.default_root(&UserDirs::at_home(&home));
         std::fs::create_dir_all(&root).unwrap();
         let store = root.join("store.db");
         std::fs::write(&store, "").unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
 
-        let (_watching, watched) = start_watching(&[&OneFileStore], &home, requests).unwrap();
+        let (_watching, watched) =
+            start_watching(&[&OneFileStore], &UserDirs::at_home(&home), requests).unwrap();
 
         assert_eq!(watched.len(), 1);
         assert_eq!(watched[0].root, root);
@@ -634,11 +637,12 @@ mod tests {
         // The root exists, the one file the adapter wants watched does not:
         // nothing is registered with the file-system watcher for it, but the
         // 2 s rescan names it, so a store that appears later is indexed.
-        let root = OneFileStore.default_root(&home);
+        let root = OneFileStore.default_root(&UserDirs::at_home(&home));
         std::fs::create_dir_all(&root).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
 
-        let (_watching, watched) = start_watching(&[&OneFileStore], &home, requests).unwrap();
+        let (_watching, watched) =
+            start_watching(&[&OneFileStore], &UserDirs::at_home(&home), requests).unwrap();
 
         let store = root.join("store.db");
         assert_eq!(watched.len(), 1);
@@ -747,62 +751,17 @@ mod tests {
         assert_eq!(changes_as_strings(&changes), expected);
     }
 
-    /// OpenCode's adapter with its data directory given, so a test never
-    /// reads or watches the real one (`default_root` follows the
-    /// environment). One test uses it: the static is set once.
-    static OPENCODE_AT_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-    struct OpenCodeAt;
-
-    impl SourceAdapter for OpenCodeAt {
-        fn name(&self) -> &'static str {
-            OpenCodeAdapter.name()
-        }
-
-        fn default_root(&self, _home: &Path) -> PathBuf {
-            OPENCODE_AT_ROOT.get().unwrap().clone()
-        }
-
-        fn watched_paths(&self, root: &Path) -> Vec<vibetrace_core::source::WatchedPath> {
-            OpenCodeAdapter.watched_paths(root)
-        }
-
-        fn discover(
-            &self,
-            root: &Path,
-        ) -> Result<
-            Vec<vibetrace_core::source::DiscoveredSession>,
-            vibetrace_core::source::SourceError,
-        > {
-            OpenCodeAdapter.discover(root)
-        }
-
-        fn read_session(
-            &self,
-            root: &Path,
-            reference: &str,
-        ) -> Result<vibetrace_core::source::SessionRead, vibetrace_core::source::SourceError>
-        {
-            OpenCodeAdapter.read_session(root, reference)
-        }
-
-        fn parse_session(
-            &self,
-            files: &[vibetrace_core::source::SessionFile],
-        ) -> Result<vibetrace_core::model::Session, vibetrace_core::source::SourceError> {
-            OpenCodeAdapter.parse_session(files)
-        }
-    }
-
     #[test]
     fn the_real_watcher_reports_a_write_to_an_opencode_database_within_the_rescan_interval() {
         let store = OpenCodeStore::fixture();
-        OPENCODE_AT_ROOT.set(store.root().to_path_buf()).unwrap();
-        let adapter: &'static OpenCodeAt = &OpenCodeAt;
         let temp = tempfile::TempDir::new().unwrap();
+        let dirs = UserDirs {
+            home: temp.path().to_path_buf(),
+            data_home: Some(store.data_home().to_path_buf()),
+        };
         let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
         let (requests, batches) = std::sync::mpsc::channel();
-        let (_watching, watched) = start_watching(&[adapter], temp.path(), requests).unwrap();
+        let (_watching, watched) = start_watching(&[&OpenCodeAdapter], &dirs, requests).unwrap();
         handle_batch(&mut conn, &watched, &watched[0].paths()).unwrap();
         // Whatever the first index made the watcher report.
         std::thread::sleep(Duration::from_secs(3));
@@ -840,7 +799,11 @@ mod tests {
         let temp = tempfile::TempDir::new().unwrap();
         let (requests, _batches) = std::sync::mpsc::channel();
 
-        let err = match start_watching(&[&OmpAdapter, &ClaudeCodeAdapter], temp.path(), requests) {
+        let err = match start_watching(
+            &[&OmpAdapter, &ClaudeCodeAdapter],
+            &UserDirs::at_home(temp.path()),
+            requests,
+        ) {
             Ok(_) => panic!("nothing to watch must be an error"),
             Err(err) => err,
         };
