@@ -31,7 +31,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -78,16 +77,6 @@ pub struct AppState {
     pub terminals: Terminals,
     pub workflows: Workflows,
     pub sources: Arc<Vec<crate::Source>>,
-}
-
-/// Resolves a Source name (as [`SourceAdapter::name`] gives it) to the
-/// [`crate::Source`] of that name: `None` for a name vibetrace does not
-/// know.
-fn find_source(name: &str) -> Option<crate::Source> {
-    crate::Source::value_variants()
-        .iter()
-        .find(|source| source.adapter().name() == name)
-        .copied()
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -1474,7 +1463,7 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         Ok(validated) => validated,
         Err(response) => return *response,
     };
-    let Some(source) = find_source(&body.source) else {
+    let Some(source) = crate::source_named(&body.source) else {
         return (
             StatusCode::BAD_REQUEST,
             "source must be \"claude-code\", \"omp\" or \"opencode\"",
@@ -1607,7 +1596,7 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         Err(response) => return *response,
     };
     let ResumedSession { source, session_id } = body.resume;
-    let Some(source) = find_source(&source) else {
+    let Some(source) = crate::source_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
     let adapter = source.adapter();
