@@ -32,11 +32,28 @@ pub fn parse_records(
     records
 }
 
-fn data_error(message: &RawMessage, err: &serde_json::Error) -> String {
-    format!(
-        "the data of the `{}` message is not understood: {err}",
-        message.kind
-    )
+/// The message's `data` read as `T`, or `None` with a `ParseIssue` at its
+/// line when it is not understood.
+fn decode<T: serde::de::DeserializeOwned>(
+    message: &RawMessage,
+    file: &str,
+    line: usize,
+    issues: &mut Vec<ParseIssue>,
+) -> Option<T> {
+    match serde_json::from_str(&message.data) {
+        Ok(data) => Some(data),
+        Err(err) => {
+            issues.push(issue(
+                file,
+                line,
+                format!(
+                    "the data of the `{}` message is not understood: {err}",
+                    message.kind
+                ),
+            ));
+            None
+        }
+    }
 }
 
 pub(super) fn issue(file: &str, line: usize, message: String) -> ParseIssue {
@@ -103,25 +120,25 @@ pub fn build_agent(
         }
         match message.kind.as_str() {
             "user" | "synthetic" | "system" | "skill" => {
-                match serde_json::from_str::<RawPrompt>(&message.data) {
-                    Ok(prompt) => push_prompt(&mut agent, message, prompt),
-                    Err(err) => issues.push(issue(file, *line, data_error(message, &err))),
+                if let Some(prompt) = decode::<RawPrompt>(message, file, *line, issues) {
+                    push_prompt(&mut agent, message, prompt);
                 }
             }
-            "assistant" => match serde_json::from_str::<RawAssistant>(&message.data) {
-                Ok(assistant) => {
-                    push_assistant(&mut agent, &mut calls, &mut spawns, message, assistant)
+            "assistant" => {
+                if let Some(assistant) = decode::<RawAssistant>(message, file, *line, issues) {
+                    push_assistant(&mut agent, &mut calls, &mut spawns, message, assistant);
                 }
-                Err(err) => issues.push(issue(file, *line, data_error(message, &err))),
-            },
-            "shell" => match serde_json::from_str::<RawShell>(&message.data) {
-                Ok(shell) => push_shell(&mut agent, message, shell),
-                Err(err) => issues.push(issue(file, *line, data_error(message, &err))),
-            },
-            "compaction" => match serde_json::from_str::<RawCompaction>(&message.data) {
-                Ok(compaction) => push_compaction(&mut agent, &mut calls, message, compaction),
-                Err(err) => issues.push(issue(file, *line, data_error(message, &err))),
-            },
+            }
+            "shell" => {
+                if let Some(shell) = decode::<RawShell>(message, file, *line, issues) {
+                    push_shell(&mut agent, message, shell);
+                }
+            }
+            "compaction" => {
+                if let Some(compaction) = decode::<RawCompaction>(message, file, *line, issues) {
+                    push_compaction(&mut agent, &mut calls, message, compaction);
+                }
+            }
             _ => {}
         }
     }
