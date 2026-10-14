@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 
-use crate::source::SourceError;
+use crate::source::{Fingerprint, SourceError};
 
 /// The database's file name, in the data directory.
 pub(super) const DB_FILE: &str = "opencode.db";
@@ -113,35 +113,46 @@ impl Snapshot {
         })
     }
 
-    /// Per session id: its number of message rows and the latest
-    /// `time_updated` of those rows, from one `GROUP BY` query.
-    pub fn message_counts(&self) -> Result<HashMap<String, (i64, i64)>, SourceError> {
-        self.query(|conn| {
+    /// Per session id, the fingerprint of its Session file
+    /// ([`fingerprint`]), from one `GROUP BY` query over `session_message`
+    /// and the `rows` already read from `session_v2`. Reads no message.
+    pub fn fingerprints(
+        &self,
+        rows: &[SessionRow],
+    ) -> Result<HashMap<String, Fingerprint>, SourceError> {
+        let messages: HashMap<String, (i64, i64)> = self.query(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT session_id, COUNT(*), MAX(time_updated) FROM session_message
                  GROUP BY session_id",
             )?;
             stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
                 .collect()
-        })
+        })?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let (count, latest) = messages.get(&row.id).copied().unwrap_or((0, 0));
+                (row.id.clone(), fingerprint(count, latest, row.time_updated))
+            })
+            .collect())
     }
 
     /// The session's rows as records, one JSON line each: its `session_v2`
-    /// row, then its `session_message` rows in `seq` order. With the number
-    /// of message rows and the latest `time_updated` among them and the
-    /// session's own row, which are the file's fingerprint.
+    /// row, then its `session_message` rows in `seq` order. With the
+    /// fingerprint of those rows ([`fingerprint`]).
     pub fn records(&self, session_id: &str) -> Result<SessionRecords, SourceError> {
         self.query(|conn| {
             let mut content = String::new();
-            let mut version = 0;
-            let mut size = 0;
+            let mut session_updated = 0;
+            let mut count = 0;
+            let mut latest = 0;
 
             let mut stmt = conn.prepare("SELECT * FROM session_v2 WHERE id = ?1")?;
             let names = column_names(&stmt);
             let mut rows = stmt.query([session_id])?;
             while let Some(row) = rows.next()? {
                 content.push_str(&record("session_v2", &names, row)?);
-                version = version.max(row.get::<_, i64>("time_updated")?);
+                session_updated = row.get::<_, i64>("time_updated")?;
             }
 
             let mut stmt =
@@ -150,14 +161,13 @@ impl Snapshot {
             let mut rows = stmt.query([session_id])?;
             while let Some(row) = rows.next()? {
                 content.push_str(&record("session_message", &names, row)?);
-                size += 1;
-                version = version.max(row.get::<_, i64>("time_updated")?);
+                count += 1;
+                latest = latest.max(row.get::<_, i64>("time_updated")?);
             }
 
             Ok(SessionRecords {
                 content,
-                size,
-                version,
+                fingerprint: fingerprint(count, latest, session_updated),
             })
         })
     }
@@ -180,9 +190,20 @@ impl Drop for Snapshot {
 /// One session's rows as the text of its Session file.
 pub(super) struct SessionRecords {
     pub content: String,
-    /// Number of `session_message` rows.
-    pub size: i64,
-    pub version: i64,
+    pub fingerprint: Fingerprint,
+}
+
+/// The one fingerprint rule of a session's Session file, shared by
+/// discovery and reading so the two always agree (else every rescan would
+/// re-read the session): its size is its number of `session_message` rows,
+/// its version the latest `time_updated` among those rows and its own
+/// `session_v2` row. `session_v2.time_updated` alone is not enough: OpenCode
+/// pins it on some internal updates.
+fn fingerprint(message_count: i64, latest_message: i64, session_updated: i64) -> Fingerprint {
+    Fingerprint {
+        size: message_count,
+        version: latest_message.max(session_updated),
+    }
 }
 
 fn store_error(path: &Path, reason: impl ToString) -> SourceError {

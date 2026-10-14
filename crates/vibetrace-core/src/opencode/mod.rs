@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{Session, SourceKind};
 use crate::source::{
-    DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SessionRead,
-    SourceAdapter, SourceError, WatchedPath,
+    DiscoveredSession, FileFingerprint, FileKind, SessionFile, SessionRead, SourceAdapter,
+    SourceError, WatchedPath,
 };
 
 use raw::RawRecord;
@@ -68,22 +68,16 @@ impl SourceAdapter for OpenCodeAdapter {
             return Ok(Vec::new());
         };
         let rows = snapshot.session_rows()?;
-        let counts = snapshot.message_counts()?;
+        let fingerprints = snapshot.fingerprints(&rows)?;
         Ok(session_trees(&rows)
             .into_iter()
             .map(|tree| DiscoveredSession {
                 reference: tree[0].id.clone(),
                 files: Ok(tree
                     .iter()
-                    .map(|row| {
-                        let (size, latest) = counts.get(&row.id).copied().unwrap_or((0, 0));
-                        FileFingerprint {
-                            relative_path: row.id.clone(),
-                            fingerprint: Fingerprint {
-                                size,
-                                version: latest.max(row.time_updated),
-                            },
-                        }
+                    .map(|row| FileFingerprint {
+                        relative_path: row.id.clone(),
+                        fingerprint: fingerprints[&row.id],
                     })
                     .collect()),
             })
@@ -108,10 +102,7 @@ impl SourceAdapter for OpenCodeAdapter {
             files.push(SessionFile {
                 relative_path: row.id.clone(),
                 content: records.content.into_bytes(),
-                fingerprint: Fingerprint {
-                    size: records.size,
-                    version: records.version,
-                },
+                fingerprint: records.fingerprint,
                 kind: FileKind::Rewritten,
             });
         }
