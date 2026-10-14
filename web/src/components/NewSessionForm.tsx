@@ -21,7 +21,7 @@ export interface NewSessionFormProps {
   root: string
   worktrees: Worktree[]
   /** Every archived session, the source of the model suggestions. */
-  sessions: Pick<SessionRow, 'source' | 'main_agent_model'>[]
+  sessions: Pick<SessionRow, 'source' | 'main_agent_model' | 'main_agent_provider'>[]
   /** The server's message for the last launch it refused, if any. */
   error: string | null
   /** A launch is on its way. */
@@ -31,6 +31,13 @@ export interface NewSessionFormProps {
 }
 
 const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
+
+/** The form a Source expects its model in, when it is not just an id:
+ * OpenCode takes `provider/model`. Nothing for the other Sources. */
+export function ModelHint({ source }: { source: TerminalSource }) {
+  if (source !== 'opencode') return null
+  return <span className="text-xs text-neutral-500">provider/model</span>
+}
 
 export function NewSessionForm({
   root,
@@ -87,6 +94,7 @@ export function NewSessionForm({
               <option key={suggestion} value={suggestion} />
             ))}
           </datalist>
+          <ModelHint source={source} />
         </label>
         <label className="flex flex-col gap-1 text-sm">
           Working directory

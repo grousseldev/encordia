@@ -125,4 +125,41 @@ describe('modelSuggestions', () => {
   it('has nothing for a Source with no session', () => {
     expect(modelSuggestions([], 'omp')).toEqual([])
   })
+
+  it('gives OpenCode its models as provider/model, most recent session first', () => {
+    const opencode = [
+      sessionRow({
+        source: 'opencode',
+        main_agent_model: 'claude-sonnet-5-5',
+        main_agent_provider: 'anthropic',
+      }),
+      sessionRow({ source: 'opencode', main_agent_model: 'gpt-5-mini', main_agent_provider: 'openai' }),
+      sessionRow({
+        source: 'opencode',
+        main_agent_model: 'claude-sonnet-5-5',
+        main_agent_provider: 'anthropic',
+      }),
+      sessionRow({ source: 'opencode', main_agent_model: 'gpt-5', main_agent_provider: null }),
+      sessionRow({ source: 'opencode', main_agent_model: null, main_agent_provider: 'openai' }),
+    ]
+
+    expect(modelSuggestions(opencode, 'opencode')).toEqual([
+      'anthropic/claude-sonnet-5-5',
+      'openai/gpt-5-mini',
+    ])
+  })
+
+  it('keeps the model id alone for the other Sources, whatever their provider', () => {
+    const withProvider = [
+      sessionRow({
+        source: 'claude-code',
+        main_agent_model: 'claude-opus-5-5',
+        main_agent_provider: 'anthropic',
+      }),
+      sessionRow({ source: 'omp', main_agent_model: 'gpt-5', main_agent_provider: 'openai' }),
+    ]
+
+    expect(modelSuggestions(withProvider, 'claude-code')).toEqual(['claude-opus-5-5'])
+    expect(modelSuggestions(withProvider, 'omp')).toEqual(['gpt-5'])
+  })
 })

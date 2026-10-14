@@ -39,14 +39,22 @@ export function isTerminalSource(source: string): source is TerminalSource {
 
 /** The launch form's model suggestions for `source`: the distinct main-agent
  * models of the Archive's sessions of that Source, in the order of `rows`
- * (the session list's, most recent first). */
+ * (the session list's, most recent first). OpenCode names a model
+ * `provider/model` and refuses a bare one, so its suggestions join the main
+ * agent's provider and model, and a row missing either gives none. */
 export function modelSuggestions(
-  rows: Pick<SessionRow, 'source' | 'main_agent_model'>[],
+  rows: Pick<SessionRow, 'source' | 'main_agent_model' | 'main_agent_provider'>[],
   source: TerminalSource,
 ): string[] {
   const models = rows
     .filter((row) => row.source === source)
-    .flatMap((row) => (row.main_agent_model === null ? [] : [row.main_agent_model]))
+    .flatMap((row) => {
+      if (row.main_agent_model === null) return []
+      if (source !== 'opencode') return [row.main_agent_model]
+      return row.main_agent_provider === null
+        ? []
+        : [`${row.main_agent_provider}/${row.main_agent_model}`]
+    })
   return [...new Set(models)]
 }
 

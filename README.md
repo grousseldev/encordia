@@ -1226,7 +1226,7 @@ and this content like the session files on disk (see Privacy below).
 
 **Launching and resuming sessions.** On a project page, "New session"
 opens a form: Source (Claude Code, oh-my-pi or OpenCode), model (free text, with
-suggestions from the models already seen in the Archive for that Source;
+suggestions from the models already seen in the Archive for that Source (OpenCode's as `provider/model`, the form `opencode mini` expects, hinted under the field);
 empty means the Source's own default), working directory (the project root
 or one of the project's worktrees known from its sessions and still on
 disk, never a free path) and an optional Session name. Submitting starts
@@ -1379,6 +1379,7 @@ answers `403`, a missing or wrong token `401`):
       "started_at": "2026-09-20T10:00:02Z",
       "ended_at": "2026-09-20T10:00:36Z",
       "main_agent_model": "claude-opus-5-5",
+      "main_agent_provider": "anthropic",
       "agent_count": 4,
       "llm_calls": 13,
       "usage": { "input": 89, "output": 310, "cache_read": 29500, "cache_write": 300 },

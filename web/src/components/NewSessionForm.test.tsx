@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { sessionRow } from '../test-data'
-import { NewSessionForm } from './NewSessionForm'
+import { ModelHint, NewSessionForm } from './NewSessionForm'
 
 const sessions = [
   sessionRow({ source: 'claude-code', main_agent_model: 'claude-opus-5-5' }),
@@ -65,5 +65,18 @@ describe('NewSessionForm', () => {
 
   it('shows no message when there is no error', () => {
     expect(render()).not.toContain('role="alert"')
+  })
+
+  it('hints provider/model under the Model field for OpenCode only', () => {
+    const hint = (source: 'claude-code' | 'omp' | 'opencode') =>
+      renderToStaticMarkup(<ModelHint source={source} />)
+
+    expect(hint('opencode')).toContain('provider/model')
+    expect(hint('claude-code')).toBe('')
+    expect(hint('omp')).toBe('')
+  })
+
+  it('shows no provider/model hint while the first Source is selected', () => {
+    expect(render()).not.toContain('provider/model')
   })
 })
