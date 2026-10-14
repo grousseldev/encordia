@@ -371,6 +371,8 @@ impl Setup {
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
             omp_program: omp_tui,
+            // No step runs OpenCode (milestone 9c).
+            opencode_program: "/nonexistent/opencode".to_string(),
             claude_state_dir: claude_state,
             omp_state_dir: omp_state,
             poll_interval: Duration::from_millis(50),

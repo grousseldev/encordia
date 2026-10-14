@@ -69,8 +69,9 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Repository status**: a project's page shows where the repository stands in
   its root and each worktree (branch, ahead and behind, uncommitted files),
   read from git, never written, see Serve below.
-- **Drive sessions**: launch a new session or resume one in the Source's own
-  interface, in a terminal of the web UI (macOS and Linux), see Serve below.
+- **Drive sessions**: launch a new session in the Source's own interface
+  (OpenCode through its minimal one), in a terminal of the web UI (macOS and
+  Linux), see Serve below. Resuming is offered for Claude Code and oh-my-pi.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
   versioned in the repository, validate it with `vibetrace template check`
   and see it as a graph, see Templates below.
@@ -85,12 +86,11 @@ Prerequisites:
 - Rust stable, 1.89 or later ([rustup](https://rustup.rs));
 - Node 22 and npm: the web front is built first, then embedded in the binary;
 - `git`: projects, the Repository status, Step diffs and parallel items;
-- `claude` (Claude Code) and/or `omp` (oh-my-pi) on the `PATH` to launch
-  sessions and run workflow steps. Reading the sessions they already wrote
-  needs neither, and reading OpenCode's sessions needs no `opencode` program
-  or running service either. Launching is macOS and Linux only, and stays
-  Claude Code and oh-my-pi: OpenCode is observed, not launched, and a
-  workflow step cannot use it.
+- `claude` (Claude Code), `omp` (oh-my-pi) and/or `opencode` (OpenCode) on the
+  `PATH` to launch sessions; workflow steps run Claude Code and oh-my-pi only.
+  Reading the sessions they already wrote needs none of them, and reading
+  OpenCode's sessions needs no `opencode` program or running service either.
+  Launching is macOS and Linux only.
 
 From a checkout:
 
@@ -167,10 +167,10 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
    (see [Try it](#try-it)).
 
 4. **Start a session.** On a project's Overview tab, "New session" opens the
-   Source's own interface (Claude Code or oh-my-pi) in a terminal in the
-   browser, with the live agent graph and usage next to it. The same tab shows
-   the Repository status of the project's directories and its templates. See
-   "Launching and resuming sessions" in [Serve](#serve).
+   Source's own interface (Claude Code, oh-my-pi or OpenCode) in a terminal
+   in the browser, with the live agent graph and usage next to it. The same
+   tab shows the Repository status of the project's directories and its
+   templates. See "Launching and resuming sessions" in [Serve](#serve).
 
    ![A project's Overview tab](docs/images/project-overview.png)
 
@@ -207,9 +207,9 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
   if it leaked: restart `serve` and open the new link.
 - *`cannot listen on 127.0.0.1:4317`:* the port is taken; start with another,
   `vibetrace serve --port 4400`.
-- *Launching a session or a step answers `422`:* `claude` or `omp` is not on
-  the `PATH` of the shell that started `serve`; fix it there and start `serve`
-  again.
+- *Launching a session or a step answers `422`:* `claude`, `omp` or `opencode`
+  is not on the `PATH` of the shell that started `serve`; fix it there and
+  start `serve` again.
 - *A placeholder page instead of the UI, or `cargo build --release` refused:*
   `web/dist` is missing. Run `(cd web && npm ci && npm run build)`, then build
   again, or run `scripts/install.sh`.
@@ -1224,7 +1224,7 @@ secrets an agent read, ran or received. `serve` binds `127.0.0.1` only
 and this content like the session files on disk (see Privacy below).
 
 **Launching and resuming sessions.** On a project page, "New session"
-opens a form: Source (Claude Code or oh-my-pi), model (free text, with
+opens a form: Source (Claude Code, oh-my-pi or OpenCode), model (free text, with
 suggestions from the models already seen in the Archive for that Source;
 empty means the Source's own default), working directory (the project root
 or one of the project's worktrees known from its sessions and still on
@@ -1244,7 +1244,7 @@ resumes it. The sessions of the steps
 that are pending, done, failed, stopped or waiting for their gate resume
 like any other.
 
-What runs is `claude` or `omp`, found in the `PATH` of the shell that
+What runs is `claude`, `omp` or `opencode`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
 `serve` runs is enough), as the direct child of a pseudo-terminal, with
 `serve`'s environment plus `TERM=xterm-256color` and
@@ -1259,6 +1259,22 @@ kept and shown by vibetrace). A model is 1 to 200 characters from letters,
 digits and `._-:/@[]`, not starting with `-`; a Session name is at most
 100 characters, without control characters. Launching needs a Unix
 pseudo-terminal: macOS and Linux only.
+
+OpenCode (ADR 0025) runs through its minimal interface:
+`opencode mini --standalone --session <id> [--model <provider/model>]`
+(`mini` is the interface of OpenCode that takes a model; the model is
+written `provider/model`, and one OpenCode does not know is reported by
+`mini` inside the Terminal). vibetrace creates the session id itself, in
+OpenCode's format, so the session is a launched session, with its model and
+Session name, from the moment the Terminal opens (it has no flag for a name,
+so, as for oh-my-pi, the name is only kept and shown by vibetrace).
+`--standalone` gives each Terminal its own OpenCode server: closing the
+Terminal, or stopping `serve`, stops OpenCode with it, a turn in progress
+included, and your own shared OpenCode server is never used nor touched. The
+Terminal follows only the session it was launched on: a session begun there
+with `/new`, or in another tab of `mini`, stays an ordinary observed session
+of the project. Resuming an OpenCode session from its page is not offered
+yet.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its

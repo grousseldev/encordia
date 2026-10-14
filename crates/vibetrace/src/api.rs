@@ -1463,9 +1463,10 @@ fn launch_error_response(err: terminal::LaunchError) -> Response {
 /// `cwd` that is neither the project's root nor one of its worktrees;
 /// `404` for an unknown project; `422` when the program is not on
 /// `serve`'s `PATH` or the directory is gone; `500` when the PTY or the
-/// process cannot be created; else `201` with the Terminal's id. A Claude
-/// Code launch's first session, the id it was given, is recorded as a
-/// Launched session by the Terminal itself ([`crate::terminal`]).
+/// process cannot be created; else `201` with the Terminal's id. The first
+/// session of a Claude Code or OpenCode launch, the id it was given, is
+/// recorded as a Launched session by the Terminal itself
+/// ([`crate::terminal`]).
 async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
     let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
         Ok(validated) => validated,
@@ -1478,15 +1479,6 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         )
             .into_response();
     };
-    // The Terminals know OpenCode, but the API refuses it until the next
-    // tickets of milestone 9b.
-    if source == crate::Source::OpenCode {
-        return (
-            StatusCode::BAD_REQUEST,
-            "OpenCode cannot be launched from vibetrace yet",
-        )
-            .into_response();
-    }
 
     let (project, sessions) =
         match read_project_outcome(&state, archive::ProjectKey::Id(body.project_id)).await {
@@ -6733,19 +6725,25 @@ mod tests {
     }
 
     /// A router whose Terminals run `omp_program` and `claude_program`
-    /// (names looked up in `PATH`, or paths) over a writer thread.
+    /// (names looked up in `PATH`, or paths) over a writer thread; OpenCode
+    /// runs `omp_program` too.
     fn terminal_router(path: &Path, claude_program: &str, omp_program: &str) -> Router {
+        terminal_router_with(
+            path,
+            TerminalConfig {
+                claude_program: claude_program.to_string(),
+                omp_program: omp_program.to_string(),
+                opencode_program: omp_program.to_string(),
+                ..terminal_config()
+            },
+        )
+    }
+
+    /// A router whose Terminals run what `config` says.
+    fn terminal_router_with(path: &Path, config: TerminalConfig) -> Router {
         let state = state_with_writer_at(path, None);
         router(AppState {
-            terminals: Terminals::start(
-                TerminalConfig {
-                    claude_program: claude_program.to_string(),
-                    omp_program: omp_program.to_string(),
-                    ..terminal_config()
-                },
-                state.writer.clone(),
-                std::sync::mpsc::channel().0,
-            ),
+            terminals: Terminals::start(config, state.writer.clone(), std::sync::mpsc::channel().0),
             ..state
         })
     }
@@ -6939,19 +6937,74 @@ mod tests {
         );
     }
 
-    // --- OpenCode is observed, not launched (milestone 9a): 9b adds that.
+    // --- OpenCode: launched from vibetrace (milestone 9b); its resume is
+    // the next ticket's.
 
     #[tokio::test]
-    async fn launching_an_opencode_session_answers_400_and_starts_no_terminal() {
+    async fn launching_an_opencode_session_answers_201_and_starts_a_terminal_on_it() {
         let setup = launch_setup().await;
 
         let (status, text) = setup
-            .launch(serde_json::json!({ "source": "opencode" }))
+            .launch(serde_json::json!({
+                "source": "opencode",
+                "model": "anthropic/claude-sonnet-5-5",
+                "name": "my session",
+            }))
             .await;
 
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all[0]["source"], "opencode");
+        assert!(
+            all[0]["current_session"]
+                .as_str()
+                .unwrap()
+                .starts_with("ses_")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_opencode_launch_with_a_bad_model_or_name_or_cwd_answers_400() {
+        let setup = launch_setup().await;
+
+        for extra in [
+            serde_json::json!({ "model": "--dangerous" }),
+            serde_json::json!({ "model": "anthropic/claude#high" }),
+            serde_json::json!({ "name": "two\nlines" }),
+            serde_json::json!({ "cwd": setup.repo.parent().unwrap().to_str().unwrap() }),
+        ] {
+            let mut with_source = extra.clone();
+            with_source["source"] = serde_json::json!("opencode");
+            let (status, text) = setup.launch(with_source).await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}: {text}");
+        }
         let (_, all) = request(&setup.router, "/api/terminals").await;
         assert_eq!(all, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn an_opencode_launch_without_the_program_answers_422_naming_it() {
+        let setup = launch_setup().await;
+        let router = terminal_router_with(
+            &setup.path,
+            TerminalConfig {
+                opencode_program: "vibetrace-no-such-opencode".to_string(),
+                ..terminal_config()
+            },
+        );
+
+        let (status, text) = json_request(
+            &router,
+            "POST",
+            "/api/terminals",
+            setup.body(serde_json::json!({ "source": "opencode" })),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("vibetrace-no-such-opencode"), "{text}");
+        assert!(text.contains("PATH"), "{text}");
     }
 
     #[tokio::test]

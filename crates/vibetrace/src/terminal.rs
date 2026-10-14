@@ -162,6 +162,72 @@ pub fn omp_launch_args(model: Option<&str>) -> Vec<String> {
     args
 }
 
+/// OpenCode's arguments for a new session: its minimal interface on a
+/// private server (`--standalone`, so closing the Terminal stops the
+/// Source and the user's shared server is never used), on the session id
+/// vibetrace chose (`--session` creates a session that does not exist),
+/// then `--model` (`provider/model`) when given. Each value is its own
+/// argument, and never `-c`: it would take the directory's latest session
+/// without checking it is free.
+pub fn opencode_launch_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "mini".to_string(),
+        "--standalone".to_string(),
+        "--session".to_string(),
+        session_id.to_string(),
+    ];
+    push_model_and_name(&mut args, model, None);
+    args
+}
+
+/// An OpenCode session id, in OpenCode's own format: `ses_`, 12 lowercase
+/// hex characters, then 14 base62 characters (30 in all). The hex part is
+/// the one's complement, kept to its low 48 bits, of `ms * 4096 + counter`
+/// (`ms` the creation time in Unix milliseconds, `counter` telling apart
+/// the ids of one millisecond), so ids decrease as time increases within
+/// one period of 2^36 ms; the base62 part is made of `random` bytes.
+pub fn opencode_session_id(ms: u64, counter: u64, random: [u8; 14]) -> String {
+    const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let time = !(ms.wrapping_mul(0x1000).wrapping_add(counter)) & 0xffff_ffff_ffff;
+    let mut id = format!("ses_{time:012x}");
+    id.extend(
+        random
+            .iter()
+            .map(|byte| BASE62[*byte as usize % 62] as char),
+    );
+    id
+}
+
+/// Creates OpenCode session ids: remembers the last millisecond and how
+/// many ids it gave in it, as OpenCode's own generator does (the counter
+/// starts at 1 and restarts with each new millisecond).
+#[derive(Debug, Default)]
+struct OpenCodeIds {
+    last_ms: u64,
+    counter: u64,
+}
+
+impl OpenCodeIds {
+    /// A new id, dated now.
+    fn next(&mut self) -> Result<String> {
+        let ms = Utc::now().timestamp_millis().max(0) as u64;
+        self.next_at(ms)
+    }
+
+    /// A new id, dated `ms` (Unix milliseconds).
+    fn next_at(&mut self, ms: u64) -> Result<String> {
+        if ms != self.last_ms {
+            self.last_ms = ms;
+            self.counter = 0;
+        }
+        self.counter += 1;
+        let bytes = random_16_bytes()?;
+        let mut random = [0u8; 14];
+        random.copy_from_slice(&bytes[..14]);
+        Ok(opencode_session_id(ms, self.counter, random))
+    }
+}
+
 /// Claude Code's arguments to resume a session: `--resume <id>` (the same
 /// session, never a fork), then `--model` and `--name` when given.
 pub fn claude_resume_args(
@@ -245,6 +311,7 @@ fn is_executable_file(path: &Path) -> bool {
 pub struct TerminalConfig {
     pub claude_program: String,
     pub omp_program: String,
+    pub opencode_program: String,
     /// Claude Code's `<pid>.json` state files.
     pub claude_state_dir: PathBuf,
     /// oh-my-pi's `<tty>` state files.
@@ -259,6 +326,7 @@ impl TerminalConfig {
         TerminalConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
+            opencode_program: "opencode".to_string(),
             claude_state_dir: home.join(".claude").join("sessions"),
             omp_state_dir: home.join(".omp").join("agent").join("terminal-sessions"),
             poll_interval: STATE_POLL_INTERVAL,
@@ -365,8 +433,8 @@ pub enum LaunchError {
 }
 
 /// The error of a launch or resume the manager does not do for OpenCode
-/// yet: a step's Source is never OpenCode (milestone 9c), and the API
-/// refuses the other launches until the next tickets of milestone 9b.
+/// yet: a step's Source is never OpenCode (milestone 9c), and its resume
+/// comes with its own ticket of milestone 9b.
 fn opencode_unsupported(what: &str) -> LaunchError {
     LaunchError::Failed(anyhow::anyhow!("OpenCode cannot {what} yet"))
 }
@@ -559,6 +627,7 @@ impl Terminals {
             changes: changes.clone(),
             terminals: HashMap::new(),
             launched: 0,
+            opencode_ids: OpenCodeIds::default(),
             writer,
             step_events,
         };
@@ -918,6 +987,8 @@ struct Manager {
     terminals: HashMap<String, Terminal>,
     /// How many Terminals were launched so far.
     launched: u64,
+    /// Creates the session ids of OpenCode launches.
+    opencode_ids: OpenCodeIds,
     /// The writer thread, which records the sessions the Terminals run.
     writer: Sender<WriterRequest>,
     /// Where the step Terminals' events go ([`StepEvent`]).
@@ -1065,7 +1136,15 @@ impl Manager {
                 (args, None, Owner::Launched(labels))
             }
             (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
-            (None, Source::OpenCode) => return Err(opencode_unsupported("be launched")),
+            (None, Source::OpenCode) => {
+                let session_id = self.opencode_ids.next()?;
+                let args = opencode_launch_args(&session_id, request.model.as_deref());
+                let labels = Labels {
+                    model: request.model,
+                    name: request.name,
+                };
+                (args, Some(session_id), Owner::Launched(labels))
+            }
         };
         self.spawn(NewTerminal {
             project_id: request.project_id,
@@ -1165,7 +1244,7 @@ impl Manager {
         let program_name = match source {
             Source::ClaudeCode => &self.config.claude_program,
             Source::Omp => &self.config.omp_program,
-            Source::OpenCode => return Err(opencode_unsupported("run in a Terminal")),
+            Source::OpenCode => &self.config.opencode_program,
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| LaunchError::ProgramNotFound(program_name.clone()))?;
@@ -1683,6 +1762,84 @@ mod tests {
             omp_resume_args("abc", Some("opus")),
             ["--resume=abc", "--model", "opus"]
         );
+    }
+
+    #[test]
+    fn an_opencode_launch_is_mini_on_a_private_server_on_the_session_id_and_never_continues() {
+        assert_eq!(
+            opencode_launch_args("ses_x", None),
+            ["mini", "--standalone", "--session", "ses_x"]
+        );
+        let with_model = opencode_launch_args("ses_x", Some("anthropic/claude-sonnet-5-5"));
+        assert_eq!(
+            with_model,
+            [
+                "mini",
+                "--standalone",
+                "--session",
+                "ses_x",
+                "--model",
+                "anthropic/claude-sonnet-5-5"
+            ]
+        );
+        assert!(
+            !with_model
+                .iter()
+                .any(|arg| arg == "-c" || arg == "--continue")
+        );
+    }
+
+    #[test]
+    fn an_opencode_session_id_is_the_prefix_twelve_hex_characters_and_fourteen_base62() {
+        let id = opencode_session_id(1_791_897_029_618, 1, [0xff; 14]);
+        assert_eq!(id.len(), 30);
+        assert!(id.starts_with("ses_"), "{id}");
+        assert!(
+            id[4..16]
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{id}"
+        );
+        assert!(id[16..].chars().all(|c| c.is_ascii_alphanumeric()), "{id}");
+    }
+
+    #[test]
+    fn a_known_millisecond_and_counter_give_the_hex_part_of_a_real_opencode_session() {
+        // `ses_eca9d340dffeYAQbLGdj5EybWf` (fixtures/opencode/real-session.sql)
+        // was created at this millisecond, as the first id of that
+        // millisecond.
+        let id = opencode_session_id(1_791_897_029_618, 1, [0; 14]);
+        assert_eq!(&id[..16], "ses_eca9d340dffe");
+    }
+
+    #[test]
+    fn the_later_of_two_dates_gives_the_smaller_hex_part() {
+        let earlier = opencode_session_id(1_791_897_029_618, 1, [0; 14]);
+        let later = opencode_session_id(1_791_897_029_619, 1, [0; 14]);
+        assert!(later[4..16] < earlier[4..16], "{earlier} {later}");
+    }
+
+    #[test]
+    fn within_one_millisecond_the_counter_keeps_ids_different_and_in_creation_order() {
+        let mut ids = OpenCodeIds::default();
+        let first = ids.next_at(1_791_897_029_618).unwrap();
+        let second = ids.next_at(1_791_897_029_618).unwrap();
+        let third = ids.next_at(1_791_897_029_618).unwrap();
+        assert!(first[4..16] > second[4..16], "{first} {second}");
+        assert!(second[4..16] > third[4..16], "{second} {third}");
+        // The first id of a millisecond has counter 1, as OpenCode's.
+        assert_eq!(&first[..16], "ses_eca9d340dffe");
+        // A new millisecond restarts the counter and still sorts later.
+        let next_ms = ids.next_at(1_791_897_029_619).unwrap();
+        assert!(next_ms[4..16] < third[4..16], "{third} {next_ms}");
+    }
+
+    #[test]
+    fn two_ids_of_the_same_instant_differ_in_their_random_part() {
+        let mut ids = OpenCodeIds::default();
+        let a = ids.next().unwrap();
+        let b = ids.next().unwrap();
+        assert_ne!(a[16..], b[16..]);
     }
 
     #[test]
