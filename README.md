@@ -325,8 +325,9 @@ does not exist is reported with zero counts, not an error (no
 `opencode.db` is no OpenCode session and no warning at all). A database
 OpenCode has locked past a second, that cannot be opened or that has no
 `session_v2` table (an OpenCode too old to have one) is a warning on
-stderr: OpenCode is skipped for that pass, tried again at the next, and
-`index` and `serve` go on with the other Sources. Re-running
+stderr, given once while the same error lasts: OpenCode is skipped for
+that pass, tried again at the next, and `index` and `serve` go on with the
+other Sources. Re-running
 `index` only re-reads sessions that changed since the last run, and a
 session's files stay archived even after the Source deletes them.
 `sessions` and `inspect` still read straight from disk, for Claude Code and
