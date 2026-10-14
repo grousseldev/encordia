@@ -53,6 +53,9 @@ pub fn read_current_session(
     match source {
         Source::ClaudeCode => parse_claude_state(&contents),
         Source::Omp => parse_omp_state(&contents),
+        // OpenCode keeps no file that tells which session a client is on
+        // (ADR 0025): `Terminal::state_file` never gives it one.
+        Source::OpenCode => None,
     }
 }
 

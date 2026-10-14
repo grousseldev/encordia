@@ -81,8 +81,8 @@ pub struct AppState {
 }
 
 /// Resolves a Source name (as [`SourceAdapter::name`] gives it) to the
-/// [`crate::Source`] the Terminals run: `None` for a name no Terminal can
-/// run, OpenCode's included.
+/// [`crate::Source`] of that name: `None` for a name vibetrace does not
+/// know.
 fn find_source(name: &str) -> Option<crate::Source> {
     crate::Source::value_variants()
         .iter()
@@ -1474,10 +1474,19 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
     let Some(source) = find_source(&body.source) else {
         return (
             StatusCode::BAD_REQUEST,
-            "source must be \"claude-code\" or \"omp\"",
+            "source must be \"claude-code\", \"omp\" or \"opencode\"",
         )
             .into_response();
     };
+    // The Terminals know OpenCode, but the API refuses it until the next
+    // tickets of milestone 9b.
+    if source == crate::Source::OpenCode {
+        return (
+            StatusCode::BAD_REQUEST,
+            "OpenCode cannot be launched from vibetrace yet",
+        )
+            .into_response();
+    }
 
     let (project, sessions) =
         match read_project_outcome(&state, archive::ProjectKey::Id(body.project_id)).await {
@@ -1605,17 +1614,19 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         Err(response) => return *response,
     };
     let ResumedSession { source, session_id } = body.resume;
-    let Some(adapter) = crate::adapter_named(&source) else {
+    let Some(source) = find_source(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
-    // Known to the Archive, but no Terminal runs it (milestone 9b).
-    let Some(source) = find_source(&source) else {
+    let adapter = source.adapter();
+    // The Terminals know OpenCode, but the API refuses it until the next
+    // tickets of milestone 9b.
+    if source == crate::Source::OpenCode {
         return (
             StatusCode::BAD_REQUEST,
             "sessions of this source cannot be resumed from vibetrace",
         )
             .into_response();
-    };
+    }
 
     let db_path = Arc::clone(&state.db_path);
     let lookup = {
@@ -4124,7 +4135,7 @@ mod tests {
             port: TEST_PORT,
             terminals,
             workflows,
-            sources: Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
+            sources: Arc::new(crate::selected_sources(None)),
         }
     }
 
@@ -5171,7 +5182,7 @@ mod tests {
             port: TEST_PORT,
             terminals,
             workflows,
-            sources: Arc::new(crate::runnable_sources(&crate::selected_sources(None))),
+            sources: Arc::new(crate::selected_sources(None)),
         }
     }
 
@@ -6983,6 +6994,22 @@ mod tests {
         .await;
 
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn launching_a_source_vibetrace_does_not_know_answers_400_naming_the_three_sources() {
+        let setup = launch_setup().await;
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "source": "not-a-source" }))
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        for name in ["claude-code", "omp", "opencode"] {
+            assert!(text.contains(name), "{name} missing from: {text}");
+        }
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all, serde_json::json!([]));
     }
 
     #[tokio::test]

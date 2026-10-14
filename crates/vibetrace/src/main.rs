@@ -36,76 +36,66 @@ use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{PriceHistory, PriceTable};
 use vibetrace_core::source::{SourceError, UserDirs};
 
-/// Which tool's sessions vibetrace can also run: `sessions` and `inspect`
-/// (frozen, issue #247), the Terminals and the Workflow steps. OpenCode is
-/// not one of them (milestone 9b and 9c): see [`IndexedSource`].
+/// Which tool's sessions vibetrace knows: the `--source` of `index` and
+/// `serve`, the Source of a Terminal and the one an adapter is looked up
+/// by (ADR 0024, milestone 9b). OpenCode is run in a Terminal (milestone
+/// 9b) but never as a Workflow step (milestone 9c: a step's Source is a
+/// `StepSource`); the frozen `sessions` and `inspect` take a [`CliSource`].
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
-    Omp,
-    ClaudeCode,
-}
-
-impl Source {
-    /// `'static` means "this reference is valid for the whole program":
-    /// `OmpAdapter` and `ClaudeCodeAdapter` are empty structs written as
-    /// constants, so `&OmpAdapter` points to a value that never goes away
-    /// and can be returned from this function without an owner to keep.
-    fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
-        match self {
-            Source::Omp => &OmpAdapter,
-            Source::ClaudeCode => &ClaudeCodeAdapter,
-        }
-    }
-
-    /// The other value, suggested when `--source` doesn't match the file.
-    fn other(self) -> &'static str {
-        match self {
-            Source::Omp => "claude-code",
-            Source::ClaudeCode => "omp",
-        }
-    }
-}
-
-/// Which tool's sessions `index` and `serve` read into the Archive: every
-/// [`Source`], and OpenCode, which vibetrace only observes for now (ADR
-/// 0024: the frozen `sessions` and `inspect` refuse it, a Terminal cannot
-/// run it).
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum IndexedSource {
     Omp,
     ClaudeCode,
     #[value(name = "opencode")]
     OpenCode,
 }
 
-impl IndexedSource {
-    /// The adapter of a runnable Source is its [`Source::adapter`]: each
-    /// Source is mapped to its adapter once.
+impl Source {
+    /// `'static` means "this reference is valid for the whole program":
+    /// the adapters are empty structs written as constants, so `&OmpAdapter`
+    /// points to a value that never goes away and can be returned from this
+    /// function without an owner to keep.
     fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
-        match self.runnable() {
-            Some(source) => source.adapter(),
-            None => &OpenCodeAdapter,
+        match self {
+            Source::Omp => &OmpAdapter,
+            Source::ClaudeCode => &ClaudeCodeAdapter,
+            Source::OpenCode => &OpenCodeAdapter,
+        }
+    }
+}
+
+/// Which tool's sessions the frozen `sessions` and `inspect` read (issue
+/// #247, ADR 0024): OpenCode is refused at the command line.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum CliSource {
+    Omp,
+    ClaudeCode,
+}
+
+impl CliSource {
+    /// The adapter of the [`Source`] of the same name: each Source is
+    /// mapped to its adapter once.
+    fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
+        match self {
+            CliSource::Omp => Source::Omp.adapter(),
+            CliSource::ClaudeCode => Source::ClaudeCode.adapter(),
         }
     }
 
-    /// The [`Source`] a Terminal or a Workflow step can run, `None` for a
-    /// Source that is only observed.
-    fn runnable(self) -> Option<Source> {
+    /// The other value, suggested when `--source` doesn't match the file.
+    fn other(self) -> &'static str {
         match self {
-            IndexedSource::Omp => Some(Source::Omp),
-            IndexedSource::ClaudeCode => Some(Source::ClaudeCode),
-            IndexedSource::OpenCode => None,
+            CliSource::Omp => "claude-code",
+            CliSource::ClaudeCode => "omp",
         }
     }
 }
 
 /// The adapter of the Source named `name` ([`SourceAdapter::name`]), among
-/// every Source the CLI indexes ([`IndexedSource`], OpenCode included),
-/// whatever `--source` restricted indexing to: what the Archive and the API
-/// resolve a stored or requested Source name with. `None` for a name this
-/// build does not know.
+/// every [`Source`], whatever `--source` restricted indexing to: what the
+/// Archive and the API resolve a stored or requested Source name with.
+/// `None` for a name this build does not know.
 fn adapter_named(name: &str) -> Option<&'static (dyn SourceAdapter + Sync)> {
-    IndexedSource::value_variants()
+    Source::value_variants()
         .iter()
         .map(|source| source.adapter())
         .find(|adapter| adapter.name() == name)
@@ -126,8 +116,8 @@ enum Command {
         #[arg(long)]
         root: Option<PathBuf>,
         /// Which tool's sessions to read.
-        #[arg(long, value_enum, default_value_t = Source::Omp)]
-        source: Source,
+        #[arg(long, value_enum, default_value_t = CliSource::Omp)]
+        source: CliSource,
     },
     /// Show the agent tree of one session, with tokens, duration and cost.
     Inspect {
@@ -143,8 +133,8 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// Which tool wrote this session.
-        #[arg(long, value_enum, default_value_t = Source::Omp)]
-        source: Source,
+        #[arg(long, value_enum, default_value_t = CliSource::Omp)]
+        source: CliSource,
     },
     /// Manage the local LiteLLM price table cache.
     Prices {
@@ -173,7 +163,7 @@ enum Command {
         /// Restrict indexing and watching to one Source (default: all
         /// three). The API always serves the whole Archive regardless.
         #[arg(long, value_enum)]
-        source: Option<IndexedSource>,
+        source: Option<Source>,
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
@@ -200,7 +190,7 @@ enum Command {
     Index {
         /// Restrict indexing to one Source (default: all three).
         #[arg(long, value_enum)]
-        source: Option<IndexedSource>,
+        source: Option<Source>,
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
@@ -466,30 +456,17 @@ fn archive_lock_path(db_path: &Path) -> PathBuf {
 /// `--source` resolved to the Sources to index and watch: all three,
 /// oh-my-pi, Claude Code then OpenCode, when omitted. Shared by `index`
 /// and `serve`.
-fn selected_sources(source: Option<IndexedSource>) -> Vec<IndexedSource> {
+fn selected_sources(source: Option<Source>) -> Vec<Source> {
     match source {
         Some(source) => vec![source],
-        None => vec![
-            IndexedSource::Omp,
-            IndexedSource::ClaudeCode,
-            IndexedSource::OpenCode,
-        ],
+        None => vec![Source::Omp, Source::ClaudeCode, Source::OpenCode],
     }
-}
-
-/// Among the Sources indexed, those the Workflow engine can run (a step on
-/// any other would find no session of its own in the Archive).
-fn runnable_sources(indexed: &[IndexedSource]) -> Vec<Source> {
-    indexed
-        .iter()
-        .filter_map(|source| source.runnable())
-        .collect()
 }
 
 /// `sources`, each resolved to its adapter and default root from the
 /// user's directories: the writer thread's full-index list. Shared by
 /// `index` and `serve`.
-fn full_index_sources(sources: &[IndexedSource], dirs: &UserDirs) -> Vec<writer::FullIndexSource> {
+fn full_index_sources(sources: &[Source], dirs: &UserDirs) -> Vec<writer::FullIndexSource> {
     sources
         .iter()
         .map(|&source| writer::FullIndexSource {
@@ -520,7 +497,7 @@ fn user_dirs_from(home: PathBuf, xdg_data_home: Option<std::ffi::OsString>) -> U
 /// `sources`, each resolved to its adapter: what
 /// [`watch::start_watching`] watches. Shared by `index --watch` and
 /// `serve`.
-fn adapters(sources: &[IndexedSource]) -> Vec<&'static (dyn SourceAdapter + Sync)> {
+fn adapters(sources: &[Source]) -> Vec<&'static (dyn SourceAdapter + Sync)> {
     sources.iter().map(|&source| source.adapter()).collect()
 }
 
@@ -603,7 +580,7 @@ fn serve_price_history(
 /// transaction was in flight (WAL).
 async fn run_serve(
     port: u16,
-    source: Option<IndexedSource>,
+    source: Option<Source>,
     db: Option<PathBuf>,
     prices_path: Option<PathBuf>,
     max_parallel_items: u32,
@@ -723,7 +700,7 @@ async fn run_serve(
             step_events_rx,
         ),
         terminals,
-        sources: Arc::new(runnable_sources(&sources)),
+        sources: Arc::new(sources),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 
