@@ -67,7 +67,7 @@ describe('NewSessionForm', () => {
     expect(render()).not.toContain('role="alert"')
   })
 
-  it('hints provider/model under the Model field for OpenCode only', () => {
+  it('hints provider/model next to the Model label for OpenCode only', () => {
     const hint = (source: 'claude-code' | 'omp' | 'opencode') =>
       renderToStaticMarkup(<ModelHint source={source} />)
 

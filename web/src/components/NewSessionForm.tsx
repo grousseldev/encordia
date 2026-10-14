@@ -79,7 +79,10 @@ export function NewSessionForm({
           </select>
         </label>
         <label className="flex flex-col gap-1 text-sm">
-          Model
+          <span className="flex items-baseline gap-2">
+            Model
+            <ModelHint source={source} />
+          </span>
           <input
             type="text"
             value={model}
@@ -94,7 +97,6 @@ export function NewSessionForm({
               <option key={suggestion} value={suggestion} />
             ))}
           </datalist>
-          <ModelHint source={source} />
         </label>
         <label className="flex flex-col gap-1 text-sm">
           Working directory
