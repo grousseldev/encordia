@@ -457,8 +457,9 @@ milestones and their status: `docs/roadmap.md`.
   models of the Source's sessions, most recent first: for OpenCode
   `provider/model` (a row with a model and no provider gives none, as
   `opencode mini` refuses a bare model), the model id alone for Claude Code
-  and oh-my-pi; the form hints `provider/model` under the Model field when
-  OpenCode is selected (`ModelHint`).
+  and oh-my-pi; the form hints `provider/model` next to the Model label when
+  OpenCode is selected (`ModelHint`, on the label's line so the fields stay
+  aligned).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
