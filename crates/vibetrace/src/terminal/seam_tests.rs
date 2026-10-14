@@ -413,6 +413,22 @@ async fn the_program_runs_in_the_launch_directory_with_a_terminal_type_and_image
 }
 
 #[tokio::test]
+async fn the_pwd_a_program_inherits_is_the_directory_it_runs_in() {
+    // OpenCode trusts `$PWD` over its real directory: the one `serve` was
+    // started in would put its sessions in the wrong project.
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("pwd-env-and-cat.awk"),
+    )
+    .await;
+    let id = server.launch("opencode", json!({})).await;
+    let mut ws = server.connect(&id).await;
+
+    read_until(&mut ws, &format!("PWD_ENV={}", server.project_root)).await;
+}
+
+#[tokio::test]
 async fn a_resize_from_a_view_changes_the_size_the_program_sees() {
     let server = Server::start(&fixture_script("size-on-enter.sh"), "/bin/cat").await;
     let id = server.launch("omp", json!({})).await;

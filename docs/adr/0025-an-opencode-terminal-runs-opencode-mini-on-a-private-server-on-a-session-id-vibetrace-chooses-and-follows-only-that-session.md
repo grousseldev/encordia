@@ -26,3 +26,5 @@ OpenCode becomes the third Source a Terminal can run (milestone 9b, spec #263). 
 - Resuming a session open elsewhere gives two writers on one session (accepted, as for the other Sources).
 - Each Terminal starts its own server, so it starts more slowly.
 - The frozen CLI keeps two Sources (`CliSource`), the Terminals have three.
+- OpenCode takes its working directory from the `PWD` it inherits, not from its real directory: the Terminal sets `PWD` to the directory it runs the program in (found at the manual check, where the sessions of a Terminal in a project landed in `serve`'s own directory).
+- The manual check showed that `mini --standalone` starts its private server as a child process (`opencode serve --stdio --port 0`, in its own process group) and ignores `SIGHUP`; the close still leaves nothing behind, a turn in progress included, because the Terminal's close takes the client down and the server exits with its standard input, so no change to the close was needed.

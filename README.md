@@ -1249,10 +1249,13 @@ like any other.
 What runs is `claude`, `omp` or `opencode`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
 `serve` runs is enough), as the direct child of a pseudo-terminal, with
-`serve`'s environment plus `TERM=xterm-256color` and
-`PI_FORCE_IMAGE_PROTOCOL=sixel` (oh-my-pi then draws images, a WebP
-screenshot for instance, in Sixel, which the browser's terminal shows,
-whatever terminal `serve` was started in). There is no shell in
+`serve`'s environment plus `TERM=xterm-256color`, `PWD=<its directory>`
+(OpenCode trusts the inherited `PWD` over its real directory, so a stale
+one, that of the shell `serve` was started in, would put its sessions in
+the wrong project) and `PI_FORCE_IMAGE_PROTOCOL=sixel` (oh-my-pi then
+draws images, a WebP screenshot for instance, in Sixel, which the
+browser's terminal shows, whatever terminal `serve` was started in). There
+is no shell in
 between: the model, name and session id are passed as separate arguments
 (Claude Code gets `--session-id <uuid>` for a new session, `--model`, and
 `--name` with the Session name; oh-my-pi gets `--model` or `--resume=<id>`,
