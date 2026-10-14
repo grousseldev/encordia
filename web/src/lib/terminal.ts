@@ -20,10 +20,8 @@ export const TERMINAL_SOURCES: { value: TerminalSource; label: string }[] = [
 /** The display name of every Source, under each name the API gives it (the
  * session routes say `omp`, the session's own `source` says `oh-my-pi`). */
 const SOURCE_LABELS: Record<string, string> = {
-  'claude-code': 'Claude Code',
-  omp: 'oh-my-pi',
+  ...Object.fromEntries(TERMINAL_SOURCES.map((entry) => [entry.value, entry.label])),
   'oh-my-pi': 'oh-my-pi',
-  opencode: 'OpenCode',
 }
 
 /** A Source's display name, used wherever a Source is shown; a Source this
