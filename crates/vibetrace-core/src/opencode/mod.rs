@@ -8,7 +8,10 @@
 //!
 //! A Session is a root `session_v2` row (no `parent_id`) and every
 //! descendant by `parent_id`; a descendant is never a Session of its own. A
-//! row whose parent does not exist is a root.
+//! row whose parent does not exist is a root. Each descendant is a Subagent:
+//! its agent hangs under the agent of its `parent_id`, and the parent's
+//! `subagent` tool call that names it by `state.metadata.sessionID` gives its
+//! spawning Tool call, type and description.
 //!
 //! Each session of the tree is one Session file, `relative_path` its
 //! `ses_…` id, made of one JSON record per row (see `store::record`): the
@@ -131,8 +134,7 @@ impl SourceAdapter for OpenCodeAdapter {
                 main.relative_path.as_str(),
             )));
         };
-        // The descendants' files are not agents yet.
-        let agent = parse::build_agent(
+        let root = parse::build_agent(
             &session.id,
             None,
             &records,
@@ -140,11 +142,43 @@ impl SourceAdapter for OpenCodeAdapter {
             &mut issues,
         );
 
+        // The other files are the root's descendants, in no order a caller
+        // can rely on (the Archive gives them by path): each is a Subagent
+        // of the agent of its `parent_id`, and `arrange_agents` puts the
+        // graph in its own order.
+        let mut subagents = Vec::new();
+        for file in &files[1..] {
+            let records = parse::parse_records(&file.content, &file.relative_path, &mut issues);
+            let Some((_, RawRecord::Session(row))) = records.first() else {
+                issues.push(parse::issue(
+                    &file.relative_path,
+                    1,
+                    "the file does not start with a session row: its session is left out"
+                        .to_string(),
+                ));
+                continue;
+            };
+            let parent_id = row.parent_id.as_deref().unwrap_or(&session.id);
+            let built = parse::build_agent(
+                &row.id,
+                Some(parent_id),
+                &records,
+                &file.relative_path,
+                &mut issues,
+            );
+            subagents.push(parse::Subagent {
+                agent: built.agent,
+                spawns: built.spawns,
+                created: row.time_created.unwrap_or_default(),
+            });
+        }
+        let agents = parse::arrange_agents(root, subagents);
+
         Ok(Session {
             id: session.id.clone(),
             source: SourceKind::OpenCode,
             cwd: session.directory.clone(),
-            agents: vec![agent],
+            agents,
             issues,
         })
     }

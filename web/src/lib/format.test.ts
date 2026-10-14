@@ -168,6 +168,10 @@ describe('formatAgentId', () => {
     expect(formatAgentId('DemoSubagent.NestedChild')).toBe('DemoSubagent.NestedChild')
   })
 
+  it('keeps an OpenCode ses_… id in full', () => {
+    expect(formatAgentId('ses_2a1f9c0d4e7bAbCdEfGhIjKlMn')).toBe('ses_2a1f9c0d4e7bAbCdEfGhIjKlMn')
+  })
+
   it('keeps an id of 8 characters or fewer in full', () => {
     expect(formatAgentId('a1b2c3d4')).toBe('a1b2c3d4')
     expect(formatAgentId('abc')).toBe('abc')

@@ -23,6 +23,10 @@ pub enum RawRecord {
 pub struct RawSession {
     pub id: String,
     pub directory: Option<String>,
+    /// The session that spawned this one, null for a root.
+    pub parent_id: Option<String>,
+    /// Epoch milliseconds: orders the children of a session.
+    pub time_created: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,6 +135,10 @@ pub struct RawToolState {
     #[serde(default)]
     pub content: Vec<serde_json::Value>,
     pub error: Option<RawError>,
+    /// OpenCode's own notes on the call: a `subagent` call's holds the
+    /// `sessionID` of the session it spawned.
+    #[serde(default)]
+    pub metadata: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]

@@ -4439,10 +4439,11 @@ mod tests {
         let (status, body) = request(&router, "/api/sessions/opencode/ses_root_priced").await;
 
         assert_eq!(status, StatusCode::OK, "{body}");
-        // Both calls recorded a cost (0.0123 and a known 0), OpenCode gives
-        // no split by token kind: the whole of it is `unsplit`.
+        // Both calls of the main agent recorded a cost (0.0123 and a known
+        // 0), its subagent `ses_child` 0.001; OpenCode gives no split by
+        // token kind: the main agent's whole is `unsplit`.
         assert_eq!(body["total_cost"]["kind"], "recorded");
-        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.0123).abs() < 1e-12);
+        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.0133).abs() < 1e-12);
         let stats = &body["agent_stats"]["ses_root_priced"];
         assert!((stats["cost_by_kind"]["unsplit"].as_f64().unwrap() - 0.0123).abs() < 1e-12);
         for kind in ["input", "output", "cache_read", "cache_write"] {
@@ -4465,9 +4466,10 @@ mod tests {
                 "provider": "anthropic",
             })
         );
+        // The main agent and its subagent each end on a haiku call.
         assert_eq!(
             body["agent_context_windows"],
-            serde_json::json!({ "ses_root_priced": 100000 })
+            serde_json::json!({ "ses_root_priced": 100000, "ses_child": 100000 })
         );
     }
 
@@ -4559,6 +4561,96 @@ mod tests {
             .map(|point| point["cost_by_kind"]["unsplit"].as_f64().unwrap())
             .sum();
         assert!(unsplit >= 0.0123, "{unsplit}");
+    }
+
+    #[tokio::test]
+    async fn an_opencode_sessions_subagents_are_the_nodes_of_its_agent_graph_and_add_up_in_its_cost()
+     {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+
+        let (status, body) = request(&router, "/api/sessions/opencode/ses_root_agents").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The nodes, their parents and the call that spawned each: the
+        // nested subagent hangs under its own parent, and the one no tool
+        // call names keeps its parent with no call, type or description.
+        let nodes: Vec<Value> = body["session"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|agent| {
+                serde_json::json!([
+                    agent["id"],
+                    agent["parent_id"],
+                    agent["spawned_by_tool_call"],
+                    agent["agent_type"],
+                    agent["description"],
+                ])
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                serde_json::json!(["ses_root_agents", null, null, null, null]),
+                serde_json::json!([
+                    "ses_agent_explore",
+                    "ses_root_agents",
+                    "toolu_sub_explore",
+                    "explore",
+                    "Map the modules"
+                ]),
+                serde_json::json!([
+                    "ses_agent_reader",
+                    "ses_agent_explore",
+                    "toolu_sub_reader",
+                    "general",
+                    "Read the manifest"
+                ]),
+                serde_json::json!(["ses_agent_loose", "ses_root_agents", null, null, null]),
+            ]
+        );
+        // Each agent has its own cost; they add up in the session's, which
+        // is recorded: 0.02 + 0.002 + 0.001 + 0.0005.
+        let costs = body["agent_costs"].as_object().unwrap();
+        assert_eq!(costs.len(), 4);
+        let usd = |id: &str| costs[id]["usd"].as_f64().unwrap();
+        assert!((usd("ses_agent_reader") - 0.001).abs() < 1e-12);
+        assert_eq!(body["total_cost"]["kind"], "recorded");
+        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.0235).abs() < 1e-12);
+        assert_eq!(
+            body["agent_stats"]["ses_agent_reader"]["by_model"][0]["llm_calls"],
+            1
+        );
+        // The tree is one session in the list: its subagents are no rows.
+        let (_, rows) = request(&router, "/api/sessions").await;
+        let rows = rows.as_array().unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| !row["session_id"].as_str().unwrap().starts_with("ses_agent"))
+        );
+        let row = rows
+            .iter()
+            .find(|row| row["session_id"] == "ses_root_agents")
+            .unwrap();
+        assert_eq!(row["cost"], body["total_cost"]);
+
+        // A subagent's own Timeline, through the agent route, with the
+        // arguments of the call that spawned its child.
+        let (status, agent) = request(
+            &router,
+            "/api/sessions/opencode/ses_root_agents/agents/ses_agent_explore",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{agent}");
+        assert_eq!(agent["agent_id"], "ses_agent_explore");
+        assert_eq!(agent["timeline"][1]["name"], "subagent");
+        assert_eq!(
+            agent["timeline"][1]["arguments"]["description"],
+            "Read the manifest"
+        );
     }
 
     /// The fixtures' sonnet model in three Price history versions. The
@@ -6813,6 +6905,7 @@ mod tests {
             ids,
             [
                 "ses_orphan",
+                "ses_root_agents",
                 "ses_root_priced",
                 "ses_root_tools",
                 "ses_root_unpriced"

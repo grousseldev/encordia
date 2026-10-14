@@ -125,7 +125,8 @@ export function formatDurationMs(ms: number | null | undefined): string {
 const HEX_ID = /^[0-9a-f-]+$/i
 
 /** Shortens hex/UUID agent ids to their first 8 characters; other ids (oh-my-pi
- * dotted ids) are shown in full (CONTEXT.md, "Agent id"; `render.rs`'s `short_id`). */
+ * dotted ids, OpenCode `ses_…` ids) are shown in full (CONTEXT.md, "Agent id";
+ * `render.rs`'s `short_id`). */
 export function formatAgentId(id: string): string {
   return id.length > 8 && HEX_ID.test(id) ? id.slice(0, 8) : id
 }
