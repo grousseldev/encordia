@@ -31,8 +31,9 @@ header:
 Anonymization is an allowlist, matched by **exact structural position**, not
 by key name alone: a string is kept verbatim only at one of the specific
 paths listed below (line type, `message.id`, a `tool_use` block's `name`,
-`toolUseResult.agentId`, ...). Everywhere else, *every* string is replaced by
-`"<redacted N chars>"` (N = its length), including inside tool inputs and
+`toolUseResult.agentId`, ...). Everywhere else, *every* non-empty string is
+replaced by `"<redacted N chars>"` (N = its length; an empty string stays
+empty: it hides nothing), including inside tool inputs and
 `toolUseResult`, even when it sits under a key like `name` or `id` that is
 allowlisted elsewhere: the same key name means something else depending on
 where it appears, so allowlisting by name alone would leak tool arguments
@@ -103,15 +104,18 @@ class NotAnOmpSession(Exception):
 
 
 def deep_redact(value):
-    """Replace every string anywhere in `value` by a length-only
-    placeholder. Numbers/booleans/null, object keys and array lengths are
-    untouched. Format-agnostic: knows nothing about field names."""
+    """Replace every non-empty string anywhere in `value` by a length-only
+    placeholder; an empty string stays empty (it hides nothing, and a
+    placeholder would turn it into content the real data never had, e.g. a
+    Thinking entry for an empty reasoning block). Numbers/booleans/null,
+    object keys and array lengths are untouched. Format-agnostic: knows
+    nothing about field names."""
     if isinstance(value, dict):
         return {k: deep_redact(v) for k, v in value.items()}
     if isinstance(value, list):
         return [deep_redact(v) for v in value]
     if isinstance(value, str):
-        return f"<redacted {len(value)} chars>"
+        return f"<redacted {len(value)} chars>" if value else ""
     return value
 
 
