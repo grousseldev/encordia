@@ -433,6 +433,7 @@ struct SessionRow {
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
     main_agent_model: Option<String>,
+    main_agent_provider: Option<String>,
     agent_count: u32,
     llm_calls: u32,
     usage: Usage,
@@ -458,6 +459,7 @@ impl From<SessionSummary> for SessionRow {
             started_at: summary.started_at,
             ended_at: summary.ended_at,
             main_agent_model: summary.main_agent_model,
+            main_agent_provider: summary.main_agent_provider,
             agent_count: summary.agent_count,
             llm_calls: summary.llm_calls,
             usage: summary.usage,
@@ -4476,6 +4478,42 @@ mod tests {
         assert_eq!(
             body["agent_context_windows"],
             serde_json::json!({ "ses_root_priced": 100000, "ses_child": 100000 })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_row_carries_the_provider_of_its_main_agent_next_to_its_model() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+
+        let (status, body) = request(&router, "/api/sessions").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body.as_array().unwrap();
+        let provider_of = |session_id: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row["session_id"] == session_id)
+                .unwrap_or_else(|| panic!("no row for {session_id}"));
+            (
+                row["main_agent_model"].clone(),
+                row["main_agent_provider"].clone(),
+            )
+        };
+        // OpenCode names a model by `provider/model`: the two halves are
+        // what the Model field's suggestions join back.
+        assert_eq!(
+            provider_of("ses_root_priced"),
+            (
+                serde_json::json!("claude-sonnet-5-5"),
+                serde_json::json!("anthropic")
+            )
+        );
+        assert_eq!(
+            provider_of("ses_root_unpriced").1,
+            serde_json::json!("openai")
         );
     }
 

@@ -40,6 +40,7 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     started_at: '2026-01-01T10:00:00Z',
     ended_at: '2026-01-01T10:05:00Z',
     main_agent_model: 'demo-model',
+    main_agent_provider: null,
     agent_count: 2,
     llm_calls: 4,
     usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 },

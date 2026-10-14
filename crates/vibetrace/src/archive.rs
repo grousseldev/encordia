@@ -2784,6 +2784,9 @@ mod reads {
         /// The main agent's model (the agent with no `parent_id`); `None` when
         /// the session has no agent, or its main agent has no model.
         pub main_agent_model: Option<String>,
+        /// The main agent's provider, next to its model; `None` when the
+        /// session has no agent, or its main agent names no provider.
+        pub main_agent_provider: Option<String>,
         pub agent_count: u32,
         /// Sum of every agent's `llm_calls`.
         pub llm_calls: u32,
@@ -3191,6 +3194,7 @@ mod reads {
     struct RawAgentRow {
         parent_id: Option<String>,
         model: Option<String>,
+        provider: Option<String>,
         started_at: Option<String>,
         ended_at: Option<String>,
         llm_calls: u32,
@@ -3208,7 +3212,7 @@ mod reads {
         let mut stmt = conn
             .prepare(
                 "SELECT id, parent_id, model, started_at, ended_at, llm_calls, \
-             usage_input, usage_output, usage_cache_read, usage_cache_write \
+             usage_input, usage_output, usage_cache_read, usage_cache_write, provider \
              FROM agents WHERE source = ?1 AND session_id = ?2 ORDER BY position",
             )
             .context("preparing the agents query")?;
@@ -3217,6 +3221,7 @@ mod reads {
             Ok(RawAgentRow {
                 parent_id: row.get(1)?,
                 model: row.get(2)?,
+                provider: row.get(10)?,
                 started_at: row.get(3)?,
                 ended_at: row.get(4)?,
                 llm_calls: row.get::<_, i64>(5)? as u32,
@@ -3491,10 +3496,9 @@ mod reads {
         parse_issue_count: u32,
         prices: &PriceHistory,
     ) -> Result<LoadedSession> {
-        let main_agent_model = agents
-            .iter()
-            .find(|a| a.parent_id.is_none())
-            .and_then(|a| a.model.clone());
+        let main_agent = agents.iter().find(|a| a.parent_id.is_none());
+        let main_agent_model = main_agent.and_then(|a| a.model.clone());
+        let main_agent_provider = main_agent.and_then(|a| a.provider.clone());
 
         let mut started_at: Option<DateTime<Utc>> = None;
         let mut ended_at: Option<DateTime<Utc>> = None;
@@ -3526,6 +3530,7 @@ mod reads {
                 started_at,
                 ended_at,
                 main_agent_model,
+                main_agent_provider,
                 agent_count: agents.len() as u32,
                 llm_calls,
                 usage,
@@ -6218,6 +6223,7 @@ mod tests {
                 started_at: None,
                 ended_at: None,
                 main_agent_model: None,
+                main_agent_provider: None,
                 agent_count: 0,
                 llm_calls: 0,
                 usage: Usage::default(),

@@ -446,6 +446,16 @@ milestones and their status: `docs/roadmap.md`.
   offers no Stop, Resume or Cancel; its step and item panels follow the
   rows' `can_retry` and `can_take_over` (`false`), so they offer no Retry or
   Take over.
+  Session rows carry `main_agent_provider` (`string | null`, milestone 9b,
+  spec #263, ticket #267) next to `main_agent_model`, for every Source: the
+  provider of the main agent, read from the archived `agents.provider`, no
+  Archive change. The launch form's model suggestions
+  (`modelSuggestions`, `web/src/lib/terminal.ts`) are the distinct main-agent
+  models of the Source's sessions, most recent first: for OpenCode
+  `provider/model` (a row with a model and no provider gives none, as
+  `opencode mini` refuses a bare model), the model id alone for Claude Code
+  and oh-my-pi; the form hints `provider/model` under the Model field when
+  OpenCode is selected (`ModelHint`).
   The SSE event `workflow-change` (`{workflow_id, project_id}`) announces
   every change of a Workflow. Session rows and the session detail carry
   `workflow: {id, name, step_id, item_id} | null` (an earlier session of a
