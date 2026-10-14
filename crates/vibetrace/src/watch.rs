@@ -680,7 +680,7 @@ mod tests {
         let source = WatchedSource::resolve(&OpenCodeAdapter, store.root().to_path_buf()).unwrap();
         let rescan = source.paths();
         let first = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
-        assert_eq!(first.len(), 5);
+        assert_eq!(first.len(), 6);
         // OpenCode's service keeps the database open and writes to it: the
         // WAL grows, `opencode.db` itself does not change. A row it updates
         // gets the time of the update, later than every other row's.
@@ -721,7 +721,7 @@ mod tests {
         std::fs::copy(store.db_path(), root.join("opencode.db")).unwrap();
         let changes = handle_batch(&mut conn, std::slice::from_ref(&source), &rescan).unwrap();
 
-        assert_eq!(changes.len(), 5);
+        assert_eq!(changes.len(), 6);
     }
 
     #[test]

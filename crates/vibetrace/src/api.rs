@@ -4509,6 +4509,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_opencode_fork_costs_only_what_it_did_after_the_fork() {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+
+        let (status, body) = request(&router, "/api/sessions/opencode/ses_fork").await;
+        let (_, rows) = request(&router, "/api/sessions").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The fork copied a call recorded at 0.0123; only its own reply,
+        // 0.002, is its cost, whole as `unsplit`.
+        assert_eq!(body["total_cost"]["kind"], "recorded");
+        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.002).abs() < 1e-12);
+        let stats = &body["agent_stats"]["ses_fork"];
+        assert!((stats["cost_by_kind"]["unsplit"].as_f64().unwrap() - 0.002).abs() < 1e-12);
+        assert_eq!(stats["by_model"][0]["llm_calls"], 1);
+        // Its Timeline starts at the fork: its own prompt and reply.
+        let (_, timeline) =
+            request(&router, "/api/sessions/opencode/ses_fork/agents/ses_fork").await;
+        let kinds: Vec<&str> = timeline["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["prompt", "reply"]);
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == "ses_fork")
+            .expect("a fork is listed as its own session");
+        assert_eq!(row["cost"], body["total_cost"]);
+        assert_eq!(row["source"], "opencode");
+    }
+
+    #[tokio::test]
     async fn the_opencode_sessions_of_a_directory_are_one_project_with_their_cost_and_stats() {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
@@ -4520,7 +4558,7 @@ mod tests {
         let (stats_status, stats) = request(&router, &format!("/api/projects/{id}/stats")).await;
 
         assert_eq!(status, StatusCode::OK, "{project}");
-        assert_eq!(project["project"]["session_count"], 3);
+        assert_eq!(project["project"]["session_count"], 4);
         let ids: std::collections::BTreeSet<&str> = project["sessions"]
             .as_array()
             .unwrap()
@@ -4529,7 +4567,13 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["ses_root_priced", "ses_root_tools", "ses_root_unpriced"].into()
+            [
+                "ses_fork",
+                "ses_root_priced",
+                "ses_root_tools",
+                "ses_root_unpriced"
+            ]
+            .into()
         );
         assert!(
             project["sessions"]
@@ -6904,6 +6948,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "ses_fork",
                 "ses_orphan",
                 "ses_root_agents",
                 "ses_root_priced",
