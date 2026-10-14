@@ -95,7 +95,14 @@ milestones and their status: `docs/roadmap.md`.
   session).
 - `cargo run -- serve [--port 4317] [--source omp|claude-code|opencode] [--db <path>] [--prices prices.json] [--max-parallel-items 3]`:
   full index then watch (like `index --watch`, all three sources by default),
-  while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C:
+  while serving the Archive on `http://127.0.0.1:<port>` until Ctrl-C. One
+  `serve` per Archive (issue #259): it takes a non-blocking exclusive lock on
+  `<db>.lock` next to the Archive before opening it, and a second `serve` on
+  the same resolved `--db` path (whatever its port) exits non-zero with
+  `another serve is using the archive <path>` before any write, so it never
+  stops the first one's Workflows at startup (the lock is released by the OS
+  when the process ends, a crash included, so a leftover `.lock` file never
+  blocks; `index`, `inspect` and `sessions` take none). Routes:
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,

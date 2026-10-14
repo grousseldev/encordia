@@ -82,7 +82,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 
 Prerequisites:
 
-- Rust stable, 1.88 or later ([rustup](https://rustup.rs));
+- Rust stable, 1.89 or later ([rustup](https://rustup.rs));
 - Node 22 and npm: the web front is built first, then embedded in the binary;
 - `git`: projects, the Repository status, Step diffs and parallel items;
 - `claude` (Claude Code) and/or `omp` (oh-my-pi) on the `PATH` to launch
