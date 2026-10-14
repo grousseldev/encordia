@@ -180,6 +180,13 @@ pub fn opencode_launch_args(session_id: &str, model: Option<&str>) -> Vec<String
     args
 }
 
+/// OpenCode's arguments to resume a session: the same command as a launch,
+/// on the session's own id (`--session` continues an existing session, never
+/// a fork), so `mini` shows its history again.
+pub fn opencode_resume_args(session_id: &str, model: Option<&str>) -> Vec<String> {
+    opencode_launch_args(session_id, model)
+}
+
 /// An OpenCode session id, in OpenCode's own format: `ses_`, 12 lowercase
 /// hex characters, then 14 base62 characters (30 in all). The hex part is
 /// the one's complement, kept to its low 48 bits, of `ms * 4096 + counter`
@@ -432,9 +439,8 @@ pub enum LaunchError {
     Failed(anyhow::Error),
 }
 
-/// The error of a launch or resume the manager does not do for OpenCode
-/// yet: a step's Source is never OpenCode (milestone 9c), and its resume
-/// comes with its own ticket of milestone 9b.
+/// The error of a step launch or resume the manager does not do for
+/// OpenCode yet: a step's Source is never OpenCode (milestone 9c).
 fn opencode_unsupported(what: &str) -> LaunchError {
     LaunchError::Failed(anyhow::anyhow!("OpenCode cannot {what} yet"))
 }
@@ -1187,7 +1193,9 @@ impl Manager {
                         request.name.as_deref(),
                     ),
                     Source::Omp => omp_resume_args(&request.session_id, request.model.as_deref()),
-                    Source::OpenCode => return Err(opencode_unsupported("be resumed")),
+                    Source::OpenCode => {
+                        opencode_resume_args(&request.session_id, request.model.as_deref())
+                    }
                 };
                 let labels = Labels {
                     model: request.model,
@@ -1787,6 +1795,29 @@ mod tests {
                 .iter()
                 .any(|arg| arg == "-c" || arg == "--continue")
         );
+    }
+
+    #[test]
+    fn an_opencode_resume_is_mini_on_the_sessions_own_id_and_never_continues() {
+        assert_eq!(
+            opencode_resume_args("ses_abc", None),
+            ["mini", "--standalone", "--session", "ses_abc"]
+        );
+        let with_model = opencode_resume_args("ses_abc", Some("openai/gpt-5-mini"));
+        assert_eq!(
+            with_model,
+            [
+                "mini",
+                "--standalone",
+                "--session",
+                "ses_abc",
+                "--model",
+                "openai/gpt-5-mini"
+            ]
+        );
+        for arg in ["-c", "--continue", "--fork"] {
+            assert!(!with_model.iter().any(|a| a == arg), "{arg}");
+        }
     }
 
     #[test]

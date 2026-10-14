@@ -901,6 +901,68 @@ async fn a_resume_runs_each_sources_resume_command_and_records_the_session() {
 }
 
 #[tokio::test]
+async fn an_opencode_resume_runs_mini_on_the_sessions_id_in_its_directory_and_records_it() {
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("args-dir-and-cat.sh"),
+    )
+    .await;
+    archive_session(&server, "opencode", "ses_resumed");
+
+    let (status, body) = server
+        .post(
+            "/api/terminals",
+            json!({
+                "resume": { "source": "opencode", "session_id": "ses_resumed" },
+                "model": "openai/gpt-5-mini",
+                "name": "back again",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["terminal_id"].as_str().unwrap().to_string();
+    let mut ws = server.connect(&id).await;
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+
+    // The same session, never `-c` or a fork; the name is vibetrace's own.
+    let expected = "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:ses_resumed\r\narg:--model\r\narg:openai/gpt-5-mini\r\ndir:";
+    assert!(output.contains(expected), "{output:?}");
+    let conn = Connection::open(&server.db_path).unwrap();
+    let row: (String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT session_id, requested_model, name FROM launched_sessions WHERE source = 'opencode'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "ses_resumed".to_string(),
+            Some("openai/gpt-5-mini".to_string()),
+            Some("back again".to_string())
+        )
+    );
+    // No state file: it keeps its session and never lists previous ones.
+    let terminal = server.terminal_row(&id).await;
+    assert_eq!(terminal["current_session"], "ses_resumed");
+    assert_eq!(terminal["previous_sessions"], json!([]));
+
+    // A second resume of the running session starts nothing.
+    let (status, again) = server
+        .post(
+            "/api/terminals",
+            json!({ "resume": { "source": "opencode", "session_id": "ses_resumed" } }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["terminal_id"], id.as_str());
+    let (_, all) = server.get("/api/terminals").await;
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+}
+
+#[tokio::test]
 async fn the_upgrade_needs_the_token_a_matching_origin_and_host() {
     let server = Server::start("/bin/cat", "/bin/cat").await;
     let id = server.launch("omp", json!({})).await;
@@ -1603,12 +1665,12 @@ async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells
     server.expect_no_step_event();
 }
 
-/// OpenCode is a `Source` of the Terminals since milestone 9b: a launch
-/// runs it, but the manager does not resume it yet (ticket #266) and never
-/// runs it as a step's Source (milestone 9c): those answer a launch error
-/// and start nothing.
+/// OpenCode is a `Source` of the Terminals since milestone 9b: it is
+/// launched and resumed, but never run as a step's Source (milestone 9c):
+/// a step launch and a step resume answer a launch error and start
+/// nothing.
 #[tokio::test]
-async fn the_manager_refuses_to_resume_opencode_or_run_it_as_a_step_and_starts_nothing() {
+async fn the_manager_refuses_to_run_opencode_as_a_step_and_starts_nothing() {
     let program = fixture_script("args-and-cat.sh");
     let server = Server::start(&program, &program).await;
     let launch = |step: Option<StepLaunch>| LaunchRequest {
@@ -1644,11 +1706,6 @@ async fn the_manager_refuses_to_resume_opencode_or_run_it_as_a_step_and_starts_n
             .launch(launch(Some(step_launch)))
             .await
             .expect_err("a step launch of OpenCode is refused"),
-        server
-            .terminals
-            .resume(resume(None))
-            .await
-            .expect_err("a resume of OpenCode is refused"),
         server
             .terminals
             .resume(resume(Some(step_resume)))

@@ -70,8 +70,9 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   its root and each worktree (branch, ahead and behind, uncommitted files),
   read from git, never written, see Serve below.
 - **Drive sessions**: launch a new session in the Source's own interface
-  (OpenCode through its minimal one), in a terminal of the web UI (macOS and
-  Linux), see Serve below. Resuming is offered for Claude Code and oh-my-pi.
+  (OpenCode through its minimal one, `opencode mini`, a model as
+  `provider/model`), in a terminal of the web UI (macOS and Linux), see Serve
+  below. Resuming is offered for Claude Code, oh-my-pi and OpenCode.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
   versioned in the repository, validate it with `vibetrace template check`
   and see it as a graph, see Templates below.
@@ -1231,7 +1232,8 @@ or one of the project's worktrees known from its sessions and still on
 disk, never a free path) and an optional Session name. Submitting starts
 the Source's own interactive interface in a **Terminal** and opens its
 control screen. "Resume" on a session page does the same for that
-session: `--resume` on the same session (never a fork), in the working
+session: `--resume` on the same session (Claude Code and oh-my-pi;
+OpenCode's `--session`, below), never a fork, in the working
 directory it recorded, with an optional model and Session name (an empty
 name keeps the name the session already had). It is offered for sessions
 that have a project; when the session is already the current session of a
@@ -1271,10 +1273,13 @@ so, as for oh-my-pi, the name is only kept and shown by vibetrace).
 `--standalone` gives each Terminal its own OpenCode server: closing the
 Terminal, or stopping `serve`, stops OpenCode with it, a turn in progress
 included, and your own shared OpenCode server is never used nor touched. The
-Terminal follows only the session it was launched on: a session begun there
-with `/new`, or in another tab of `mini`, stays an ordinary observed session
-of the project. Resuming an OpenCode session from its page is not offered
-yet.
+Terminal follows only the session it was launched or resumed on: a session
+begun there with `/new`, or in another tab of `mini`, stays an ordinary
+observed session of the project. Resuming an OpenCode session from its page
+runs the same command on the session's own id (`--session <session id>`,
+never `-c`, which would take the directory's latest session without checking
+it is free), in the directory the session recorded, and `mini` shows its
+history again; the model can be changed, the Session name is vibetrace's.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its
