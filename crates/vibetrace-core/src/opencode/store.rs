@@ -96,12 +96,40 @@ impl Snapshot {
     /// Every session row, oldest first (ties by id): the order roots and
     /// children are listed in.
     pub fn session_rows(&self) -> Result<Vec<SessionRow>, SourceError> {
+        self.session_rows_where("", [])
+    }
+
+    /// The rows of the session `root` and of every descendant by
+    /// `parent_id`, in the order of [`Snapshot::session_rows`], through the
+    /// parent index: reading one Session never reads the whole table.
+    /// [`session_trees`] over them gives `root`'s tree as over every row
+    /// (a descendant's parent is always among them; a parent cycle stops,
+    /// `UNION` keeping each row once).
+    pub fn tree_rows(&self, root: &str) -> Result<Vec<SessionRow>, SourceError> {
+        self.session_rows_where(
+            "WHERE id IN (
+                 WITH RECURSIVE tree(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT session_v2.id FROM session_v2 JOIN tree ON session_v2.parent_id = tree.id
+                 )
+                 SELECT id FROM tree
+             )",
+            [root],
+        )
+    }
+
+    fn session_rows_where<P: rusqlite::Params>(
+        &self,
+        filter: &str,
+        params: P,
+    ) -> Result<Vec<SessionRow>, SourceError> {
         self.query(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, parent_id, time_created, time_updated FROM session_v2
-                 ORDER BY time_created, id",
-            )?;
-            stmt.query_map([], |row| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT id, parent_id, time_created, time_updated FROM session_v2 {filter}
+                 ORDER BY time_created, id"
+            ))?;
+            stmt.query_map(params, |row| {
                 Ok(SessionRow {
                     id: row.get(0)?,
                     parent_id: row.get(1)?,

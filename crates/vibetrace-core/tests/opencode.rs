@@ -307,6 +307,37 @@ fn reading_a_session_gives_one_rewritten_file_per_session_root_first() {
 }
 
 #[test]
+fn every_discovered_session_reads_back_the_files_it_was_discovered_with() {
+    // A parent cycle no root reaches (each row is the other's parent), with
+    // a child under it, next to the fixture's roots, orphan and nesting.
+    let store = Store::fixture();
+    store
+        .writer()
+        .execute_batch(
+            "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, version, time_created, time_updated) VALUES
+             ('ses_loop_a', 'prj_demo', 'ses_loop_b', 'a', '/Users/demo/code/loop', '2.0.28', 1790000700000, 1790000700000),
+             ('ses_loop_b', 'prj_demo', 'ses_loop_a', 'b', '/Users/demo/code/loop', '2.0.28', 1790000701000, 1790000701000),
+             ('ses_loop_child', 'prj_demo', 'ses_loop_b', 'c', '/Users/demo/code/loop', '2.0.28', 1790000702000, 1790000702000)",
+        )
+        .unwrap();
+
+    let discovered = store.discover();
+
+    assert!(references(&discovered).contains(&"ses_loop_a"));
+    for session in &discovered {
+        let read = OpenCodeAdapter
+            .read_session(store.root(), &session.reference)
+            .unwrap();
+        let read: Vec<_> = read
+            .files
+            .iter()
+            .map(|file| (file.relative_path.clone(), file.fingerprint))
+            .collect();
+        assert_eq!(read, fingerprints(session), "{}", session.reference);
+    }
+}
+
+#[test]
 fn a_session_file_is_one_json_record_per_line_in_table_order() {
     let store = Store::fixture();
 
