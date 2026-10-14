@@ -95,7 +95,7 @@ impl SourceAdapter for OpenCodeAdapter {
                 source: std::io::Error::from(std::io::ErrorKind::NotFound),
             });
         };
-        let rows = snapshot.session_rows()?;
+        let rows = snapshot.tree_rows(reference)?;
         let trees = session_trees(&rows);
         let Some(tree) = trees.iter().find(|tree| tree[0].id == reference) else {
             return Err(snapshot.error(format!("no root session {reference}")));
