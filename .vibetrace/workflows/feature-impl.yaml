@@ -3,8 +3,8 @@ description: Implement a specified feature, from its spec issue to a PR (the las
 steps:
   - id: preflight
     source: omp
-    model: claude-sonnet-5-5
-    effort: high
+    model: claude-haiku-5-5
+    effort: medium
     interactive: false
     permissions: all
     prompt: |
@@ -43,8 +43,8 @@ steps:
   - id: branch
     needs: [tickets]
     source: omp
-    model: claude-sonnet-5-5
-    effort: high
+    model: claude-haiku-5-5
+    effort: medium
     interactive: false
     permissions: all
     prompt: |
@@ -83,7 +83,7 @@ steps:
     deliverables_from: [implement, branch]
     source: omp
     model: claude-opus-5-5
-    effort: high
+    effort: medium
     skills: [code-review]
     interactive: true
     prompt: |
@@ -102,7 +102,7 @@ steps:
     deliverables_from: [review, branch]
     source: omp
     model: claude-sonnet-5-5
-    effort: high
+    effort: medium
     interactive: true
     prompt: |
       Ask the maintainer before pushing. Before the push, linearize the
@@ -127,8 +127,8 @@ steps:
   - id: wrap-up
     needs: [pr]
     source: omp
-    model: claude-sonnet-5-5
-    effort: high
+    model: claude-haiku-5-5
+    effort: medium
     interactive: true
     prompt: |
       After the merge: if the feature completes a milestone item, propose the
