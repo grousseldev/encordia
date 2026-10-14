@@ -275,7 +275,7 @@ _Avoid_: tool output, tool response
 ### Fixtures
 
 **Real fixture**:
-A session actually produced by a coding agent, anonymized before being stored in `fixtures/`: same lines, structure, ids, timestamps and token usage as the original, with every free text and path replaced.
+A session actually produced by a coding agent, anonymized before being stored in `fixtures/`: same lines (for OpenCode, whose sessions are database rows, the same rows written as SQL text), structure, ids, timestamps and token usage as the original, with every free text and path replaced.
 _Avoid_: real session (for the stored copy), sample, recording
 
 **Synthetic fixture**:

@@ -22,6 +22,9 @@ pub const FIXTURE_SESSION_IDS: [&str; 6] = [
     "ses_fork",
 ];
 
+/// The one root session of `real-session.sql`, which has one subagent.
+pub const REAL_FIXTURE_SESSION_ID: &str = "ses_eca9d340dffeYAQbLGdj5EybWf";
+
 pub struct OpenCodeStore {
     dir: TempDir,
 }
@@ -39,6 +42,15 @@ impl OpenCodeStore {
     pub fn fixture() -> Self {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/opencode/session-tree.sql");
+        Self::from_sql(&std::fs::read_to_string(path).unwrap())
+    }
+
+    /// The anonymized real session of `real-session.sql`: one root with one
+    /// subagent, kept apart from the synthetic store so the tests that count
+    /// its sessions keep their counts.
+    pub fn real_fixture() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/opencode/real-session.sql");
         Self::from_sql(&std::fs::read_to_string(path).unwrap())
     }
 

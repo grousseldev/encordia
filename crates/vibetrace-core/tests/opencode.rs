@@ -1014,3 +1014,104 @@ fn a_row_created_at_the_session_creation_is_not_a_copy() {
         .collect();
     assert_eq!(texts, ["own"]);
 }
+
+// --- The real fixture (anonymised from a session of the maintainer's own
+// `opencode.db` by the `anonymise-trace` skill) ---
+
+fn real_store() -> Store {
+    Store::from_sql(&fixture_sql("real-session.sql"))
+}
+
+#[test]
+fn loads_the_real_fixture_database() {
+    let store = real_store();
+
+    let sessions: Vec<Session> = store
+        .discover()
+        .iter()
+        .map(|found| load(&store, &found.reference))
+        .collect();
+
+    insta::assert_yaml_snapshot!(sessions);
+}
+
+#[test]
+fn the_real_fixture_is_one_session_with_one_subagent_spawned_by_its_subagent_tool_call() {
+    let store = real_store();
+
+    let found = store.discover();
+    let session = load(&store, "ses_eca9d340dffeYAQbLGdj5EybWf");
+
+    // The child session is a Subagent, never a session of its own.
+    assert_eq!(references(&found), ["ses_eca9d340dffeYAQbLGdj5EybWf"]);
+    assert_eq!(session.agents.len(), 2);
+    let child = &session.agents[1];
+    assert_eq!(child.id, "ses_eca9c6154ffefqdgXyNN3ObI5i");
+    assert_eq!(
+        child.parent_id.as_deref(),
+        Some("ses_eca9d340dffeYAQbLGdj5EybWf")
+    );
+    assert_eq!(
+        child.spawned_by_tool_call.as_deref(),
+        Some("toolu_01Hd83hT1PzpkZDEZSbUkUWh")
+    );
+    assert_eq!(child.agent_type.as_deref(), Some("general"));
+}
+
+#[test]
+fn the_real_fixtures_calls_carry_the_tokens_and_costs_opencode_recorded() {
+    let store = real_store();
+
+    let session = load(&store, "ses_eca9d340dffeYAQbLGdj5EybWf");
+
+    // Sums of the real rows (`json_extract` over `session_message` in the
+    // original database), reasoning added to output; the root used two
+    // models, the subagent one.
+    let main = &session.agents[0];
+    let models: Vec<_> = main.calls.iter().map(|c| c.model.as_deref()).collect();
+    assert_eq!(
+        models,
+        [
+            Some("claude-sonnet-5-5"),
+            Some("claude-haiku-5-5"),
+            Some("claude-haiku-5-5")
+        ]
+    );
+    assert_eq!(
+        main.calls
+            .iter()
+            .map(|c| c.usage)
+            .fold(Usage::default(), sum),
+        Usage {
+            input: 10,
+            output: 1113,
+            cache_read: 56111,
+            cache_write: 69824
+        }
+    );
+    assert_eq!(main.recorded_cost, Some(0.040679335));
+    let child = &session.agents[1];
+    assert_eq!(
+        child
+            .calls
+            .iter()
+            .map(|c| c.usage)
+            .fold(Usage::default(), sum),
+        Usage {
+            input: 14,
+            output: 1480,
+            cache_read: 195921,
+            cache_write: 61552
+        }
+    );
+    assert_eq!(child.recorded_cost, Some(0.01039461));
+}
+
+fn sum(total: Usage, usage: Usage) -> Usage {
+    Usage {
+        input: total.input + usage.input,
+        output: total.output + usage.output,
+        cache_read: total.cache_read + usage.cache_read,
+        cache_write: total.cache_write + usage.cache_write,
+    }
+}

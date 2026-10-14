@@ -4269,9 +4269,11 @@ mod tests {
     /// `(adapter, Session store root, Session reference)` for each fixture
     /// session: the 4 file sessions the Archive's own `list_sessions` test
     /// uses, then the OpenCode fixture's roots, read from the store at
-    /// `opencode_root`.
+    /// `opencode_root`, then the real OpenCode fixture's root, read from the
+    /// store at `real_opencode_root`.
     fn fixture_cases(
         opencode_root: &Path,
+        real_opencode_root: &Path,
     ) -> Vec<(&'static (dyn SourceAdapter + Sync), PathBuf, String)> {
         let file_case = |adapter: &'static (dyn SourceAdapter + Sync), main: PathBuf| {
             (
@@ -4311,6 +4313,11 @@ mod tests {
                 session_id.to_string(),
             ));
         }
+        cases.push((
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            real_opencode_root.to_path_buf(),
+            crate::opencode_store::REAL_FIXTURE_SESSION_ID.to_string(),
+        ));
         cases
     }
 
@@ -4327,14 +4334,32 @@ mod tests {
         .unwrap();
     }
 
+    /// [`index_fixtures_with_opencode_at`], then the real OpenCode fixture's
+    /// store at `real_opencode_root`.
+    fn index_fixtures_with_both_opencode_stores_at(
+        path: &Path,
+        opencode_root: &Path,
+        real_opencode_root: &Path,
+    ) {
+        index_fixtures_with_opencode_at(path, opencode_root);
+        let mut conn = Connection::open(path).unwrap();
+        index_source(
+            &mut conn,
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            real_opencode_root,
+        )
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn session_detail_matches_inspect_json_and_has_one_agent_cost_per_agent() {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
-        index_fixtures_with_opencode_at(&path, store.root());
+        let real_store = crate::opencode_store::OpenCodeStore::real_fixture();
+        index_fixtures_with_both_opencode_stores_at(&path, store.root(), real_store.root());
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, root, reference) in fixture_cases(store.root()) {
+        for (adapter, root, reference) in fixture_cases(store.root(), real_store.root()) {
             let expected = load(adapter, &root, &reference).unwrap();
             let uri = format!("/api/sessions/{}/{}", adapter.name(), expected.id);
 
@@ -4470,6 +4495,60 @@ mod tests {
         assert_eq!(
             body["agent_context_windows"],
             serde_json::json!({ "ses_root_priced": 100000, "ses_child": 100000 })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_real_opencode_session_is_served_with_its_recorded_costs_stats_and_context_windows()
+    {
+        let (_temp, path) = temp_archive();
+        let store = crate::opencode_store::OpenCodeStore::real_fixture();
+        index_fixtures_with_opencode_at(&path, store.root());
+        let router = router(state_at(&path, Some(opencode_prices())));
+        let id = crate::opencode_store::REAL_FIXTURE_SESSION_ID;
+        let child = "ses_eca9c6154ffefqdgXyNN3ObI5i";
+
+        let (status, body) = request(&router, &format!("/api/sessions/opencode/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The sums of the real rows' `cost` (sqlite over the original
+        // database): 0.040679335 for the root, 0.01039461 for its subagent.
+        assert_eq!(body["total_cost"]["kind"], "recorded");
+        assert!((body["total_cost"]["usd"].as_f64().unwrap() - 0.051073945).abs() < 1e-12);
+        assert!(
+            (body["agent_costs"][id]["usd"].as_f64().unwrap() - 0.040679335).abs() < 1e-12,
+            "{body}"
+        );
+        assert!((body["agent_costs"][child]["usd"].as_f64().unwrap() - 0.01039461).abs() < 1e-12);
+        // The root used two models, in order of first use; OpenCode gives
+        // no split by token kind.
+        let stats = &body["agent_stats"][id];
+        let models: Vec<&str> = stats["by_model"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["model"].as_str().unwrap())
+            .collect();
+        assert_eq!(models, ["claude-sonnet-5-5", "claude-haiku-5-5"]);
+        assert!((stats["cost_by_kind"]["unsplit"].as_f64().unwrap() - 0.040679335).abs() < 1e-12);
+        assert_eq!(stats["cost_by_kind"]["input"], 0.0);
+        // Each agent ends on a haiku call: 2 + 56111 + 1070 tokens for the
+        // root, 2 + 59106 + 2446 for its subagent, against haiku's window.
+        assert_eq!(stats["peak_context"], 57183);
+        assert_eq!(body["agent_stats"][child]["peak_context"], 61554);
+        assert_eq!(
+            body["agent_context_windows"],
+            serde_json::json!({ id: 100000, child: 100000 })
+        );
+        // The Subagent hangs under its parent, linked to the call that
+        // spawned it.
+        let agents = body["session"]["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[1]["id"], child);
+        assert_eq!(agents[1]["parent_id"], id);
+        assert_eq!(
+            agents[1]["spawned_by_tool_call"],
+            "toolu_01Hd83hT1PzpkZDEZSbUkUWh"
         );
     }
 
@@ -4932,10 +5011,11 @@ mod tests {
     async fn agent_timeline_matches_a_full_parse_for_every_agent() {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
-        index_fixtures_with_opencode_at(&path, store.root());
+        let real_store = crate::opencode_store::OpenCodeStore::real_fixture();
+        index_fixtures_with_both_opencode_stores_at(&path, store.root(), real_store.root());
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, root, reference) in fixture_cases(store.root()) {
+        for (adapter, root, reference) in fixture_cases(store.root(), real_store.root()) {
             let expected = load(adapter, &root, &reference).unwrap();
 
             for agent in &expected.agents {
