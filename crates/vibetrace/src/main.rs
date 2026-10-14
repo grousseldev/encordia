@@ -444,7 +444,7 @@ fn lock_archive(db_path: &Path) -> Result<fs::File> {
         .truncate(false)
         .write(true)
         .open(&lock_path)
-        .with_context(|| format!("creating {}", lock_path.display()))?;
+        .with_context(|| format!("opening {}", lock_path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => {
