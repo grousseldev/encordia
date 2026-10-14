@@ -93,11 +93,11 @@ The git repository a session ran in, worktrees counted with their main repositor
 _Avoid_: repo, workspace, folder
 
 **Terminal**:
-The interactive terminal, shown in vibetrace's interface, in which vibetrace runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another).
+The interactive terminal, shown in vibetrace's interface, in which vibetrace runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode, only the session it was launched or resumed on is followed; a session begun there with `/new` or opened in another tab is not.
 _Avoid_: console, shell, PTY (that is the mechanism)
 
 **Launched session**:
-A session that ran in one of vibetrace's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal).
+A session that ran in one of vibetrace's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal is not one.
 _Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
 
 **Session name**:

@@ -31,8 +31,9 @@ Workflow's header figures and a step's context curve, drawn with Recharts. A
 Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
 good, nothing of it can run again. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
-shown with their subagents, Timeline, costs and Stats like the others), never
-launched or run as a workflow step (milestones 9b and 9c). Design
+shown with their subagents, Timeline, costs and Stats like the others), and
+(milestone 9b, ADR 0025, spec #263) launched in a Terminal as
+`opencode mini --standalone`, never run as a workflow step (milestone 9c). Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -220,19 +221,35 @@ milestones and their status: `docs/roadmap.md`.
   an item) that is `running` or waiting for the user: it is reopened from
   its Workflow only (a step or item `pending`, `done`, `failed`, `stopped`
   or waiting for its
-  gate resumes as a Launched session). A resume of an OpenCode session
-  (`resume.source` `opencode`) and a launch with `source: "opencode"` answer
-  `400` (milestone 9a observes OpenCode only; an unknown Source stays `404`
-  for a resume and `400` for a launch). The web follows (ticket #254): the
-  ts-rs overrides of `TerminalRow.source` and `WorkflowSession.source` are
-  `"claude-code" | "omp" | "opencode"`; `sourceLabel` (`web/src/lib/terminal.ts`)
-  is the one display-name rule (`claude-code` "Claude Code", `omp` and
-  `oh-my-pi` "oh-my-pi", `opencode` "OpenCode"), used by the session table
-  (and so the project page), the session page and its detail panel and the
-  Terminal views; the launch form (`TERMINAL_SOURCES`) still offers Claude Code
-  and oh-my-pi only, and the session page shows no Resume for a Source a
-  Terminal cannot run (`isTerminalSource`). Launching
-  is macOS/Linux only and runs `claude`/`omp` from `serve`'s `PATH`; `serve`
+  gate resumes as a Launched session). A launch with `source: "opencode"`
+  (milestone 9b, ADR 0025, spec #263, ticket #265) works as for the other
+  Sources: model and name validation `400`, the `cwd` whitelist, `422` for a
+  missing `opencode` program or directory, `201` with the Terminal's id; it
+  runs `opencode mini --standalone --session <id> [--model <provider/model>]`
+  (each value its own argument, never `-c`), `<id>` created by vibetrace in
+  OpenCode's format (`ses_`, 12 lowercase hex characters decreasing in time,
+  14 base62 characters), and records the Launched session at open with that
+  id, the model as typed and the Session name. Such a Terminal has no state
+  file: it follows only that session (its current session never changes, no
+  `previous_sessions`; a session begun there with `/new` is an observed session,
+  not a Launched one), and its private `--standalone` server dies with the
+  Terminal, so a close (`SIGHUP`, then `SIGKILL` after 3 s) stops the Source;
+  the user's shared OpenCode server is never used or signalled. A resume of
+  an OpenCode session (`resume.source` `opencode`) still answers `400` until
+  ticket #266; an unknown Source stays `404` for a resume and `400` for a
+  launch (its message names `claude-code`, `omp` and `opencode`). The web
+  follows (tickets #254 and #265): the ts-rs overrides of `TerminalRow.source`
+  and `WorkflowSession.source` are `"claude-code" | "omp" | "opencode"`;
+  `sourceLabel` (`web/src/lib/terminal.ts`) is the one display-name rule
+  (`claude-code` "Claude Code", `omp` and `oh-my-pi` "oh-my-pi", `opencode`
+  "OpenCode"), used by the session table (and so the project page), the
+  session page and its detail panel and the Terminal views; the launch form
+  (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi and OpenCode, in that
+  order, `isTerminalSource` guarding against a Source name the web does not
+  know, and the session page shows no Resume for an OpenCode session yet
+  (`canResumeSource`, until #266). Launching
+  is macOS/Linux only and runs `claude`/`omp`/`opencode` from `serve`'s
+  `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries
   `workflow: {id, name, step_id, item_id} | null` (non-null for a Terminal
   that runs a Workflow step or item: such a Terminal records no Launched

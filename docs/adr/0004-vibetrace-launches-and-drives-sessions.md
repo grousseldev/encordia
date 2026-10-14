@@ -14,3 +14,5 @@ vibetrace started as a read-only observer of the session files a Source writes. 
 - Process spawning, the PTY and the WebSocket live in the `vibetrace` binary. `vibetrace-core` keeps its rule: no I/O besides reading session files.
 - The SQLite store now holds user data next to the archive: declared and hidden projects, and the record of each launched session (Source, session id, requested model, launch time). Unlike the derived tables of ADR 0003, these rows cannot be rebuilt from raw lines, so a rebuild never touches them.
 - Launching is supported on macOS and Linux only.
+
+Supplemented by [ADR 0025](0025-an-opencode-terminal-runs-opencode-mini-on-a-private-server-on-a-session-id-vibetrace-chooses-and-follows-only-that-session.md): for OpenCode the interface launched is `opencode mini --standalone` (its main TUI takes no model), on a private server that dies with the Terminal.

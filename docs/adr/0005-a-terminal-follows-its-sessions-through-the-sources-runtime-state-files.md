@@ -10,3 +10,5 @@ A terminal can run several sessions in a row (the user clears the conversation a
 
 - These files are not session files and not a public API. They are read by the `vibetrace` binary, not by `vibetrace-core`, whose rule (no I/O besides reading session files) stays unchanged.
 - Parsing is tolerant: a missing, unreadable or unknown-format state file leaves the terminal without an attached session; it is never an error.
+
+Supplemented by [ADR 0025](0025-an-opencode-terminal-runs-opencode-mini-on-a-private-server-on-a-session-id-vibetrace-chooses-and-follows-only-that-session.md): OpenCode keeps no runtime state file, so its Terminal follows only the session it was launched or resumed on, whose id vibetrace chooses.

@@ -70,6 +70,16 @@ struct Server {
 
 impl Server {
     async fn start(omp_program: &str, claude_program: &str) -> Server {
+        Server::start_with_opencode(omp_program, claude_program, "/bin/cat").await
+    }
+
+    /// As [`Server::start`], whose Terminals run `opencode_program` for
+    /// OpenCode.
+    async fn start_with_opencode(
+        omp_program: &str,
+        claude_program: &str,
+        opencode_program: &str,
+    ) -> Server {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
@@ -95,6 +105,7 @@ impl Server {
             TerminalConfig {
                 claude_program: claude_program.to_string(),
                 omp_program: omp_program.to_string(),
+                opencode_program: opencode_program.to_string(),
                 claude_state_dir: claude_state_dir.clone(),
                 omp_state_dir: omp_state_dir.clone(),
                 poll_interval: Duration::from_millis(50),
@@ -717,6 +728,84 @@ async fn an_oh_my_pi_launch_records_no_launched_session() {
         })
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn an_opencode_launch_runs_mini_in_the_directory_and_records_its_session_at_open() {
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("args-dir-and-cat.sh"),
+    )
+    .await;
+    let id = server
+        .launch(
+            "opencode",
+            json!({ "model": "anthropic/claude-sonnet-5-5", "name": "fix the $(bug); rm -rf" }),
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+
+    let conn = Connection::open(&server.db_path).unwrap();
+    let (session_id, model, name): (String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT session_id, requested_model, name FROM launched_sessions WHERE source = 'opencode'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(model.as_deref(), Some("anthropic/claude-sonnet-5-5"));
+    assert_eq!(name.as_deref(), Some("fix the $(bug); rm -rf"));
+    assert!(
+        session_id.starts_with("ses_") && session_id.len() == 30,
+        "{session_id}"
+    );
+    // The Session name is vibetrace's own: `mini` has no flag for it.
+    let expected = format!(
+        "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:{session_id}\r\narg:--model\r\narg:anthropic/claude-sonnet-5-5\r\ndir:"
+    );
+    assert!(output.contains(&expected), "{output:?}");
+
+    // No state file: the Terminal's current session is the launch's and
+    // never changes, and it has no previous sessions.
+    let (_, row) = server.get(&format!("/api/terminals/{id}")).await;
+    assert_eq!(row["current_session"], session_id);
+    assert_eq!(row["previous_sessions"], json!([]));
+    assert_eq!(row["source"], "opencode");
+}
+
+#[tokio::test]
+async fn an_opencode_launch_without_a_model_passes_no_model() {
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("args-dir-and-cat.sh"),
+    )
+    .await;
+    let id = server.launch("opencode", json!({})).await;
+    let mut ws = server.connect(&id).await;
+
+    let output = read_until(&mut ws, "dir:").await;
+
+    assert!(!output.contains("--model"), "{output:?}");
+    assert!(!output.contains("arg:-c"), "{output:?}");
+}
+
+#[tokio::test]
+async fn an_opencode_terminal_that_ignores_sighup_is_killed_three_seconds_after_close() {
+    let server =
+        Server::start_with_opencode("/bin/cat", "/bin/cat", &fixture_script("ignore-hup.sh")).await;
+    let id = server.launch("opencode", json!({})).await;
+    let mut ws = server.connect(&id).await;
+    let pid = read_pid(&mut ws).await;
+
+    assert_eq!(server.close(&id).await, StatusCode::NO_CONTENT);
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(process_is_alive(pid), "SIGHUP alone does not end it");
+    assert!(wait_until_dead(pid, Duration::from_secs(4)).await);
 }
 
 /// Archives a session of the project in the project root, as indexing
@@ -1514,11 +1603,12 @@ async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells
     server.expect_no_step_event();
 }
 
-/// OpenCode is a `Source` of the Terminals since milestone 9b, but the
-/// manager does not run it yet (nor ever as a step's Source, milestone 9c):
-/// every way in answers a launch error and starts nothing.
+/// OpenCode is a `Source` of the Terminals since milestone 9b: a launch
+/// runs it, but the manager does not resume it yet (ticket #266) and never
+/// runs it as a step's Source (milestone 9c): those answer a launch error
+/// and start nothing.
 #[tokio::test]
-async fn the_manager_refuses_to_run_opencode_and_starts_nothing() {
+async fn the_manager_refuses_to_resume_opencode_or_run_it_as_a_step_and_starts_nothing() {
     let program = fixture_script("args-and-cat.sh");
     let server = Server::start(&program, &program).await;
     let launch = |step: Option<StepLaunch>| LaunchRequest {
@@ -1551,11 +1641,6 @@ async fn the_manager_refuses_to_run_opencode_and_starts_nothing() {
     let errors = [
         server
             .terminals
-            .launch(launch(None))
-            .await
-            .expect_err("a launch of OpenCode is refused"),
-        server
-            .terminals
             .launch(launch(Some(step_launch)))
             .await
             .expect_err("a step launch of OpenCode is refused"),
@@ -1577,7 +1662,7 @@ async fn the_manager_refuses_to_run_opencode_and_starts_nothing() {
             "{error:?}"
         );
     }
-    let step_message = format!("{:?}", errors[1]);
+    let step_message = format!("{:?}", errors[0]);
     assert!(
         step_message.contains("OpenCode cannot run a workflow step yet"),
         "{step_message}"

@@ -3,8 +3,8 @@
 // the session's existing one) that picks the session up again in a
 // Terminal. When one of the session's project's Terminals runs it, a link to
 // that Terminal replaces the button; a session with no project (so no
-// working directory) has neither, nor has a session of a Source a Terminal
-// cannot run (OpenCode: observed only). The request and the list of Terminals
+// working directory) has neither, nor has a session of a Source whose resume
+// `serve` does not offer yet (OpenCode). The request and the list of Terminals
 // belong to the page around it (`SessionPage`); the server's message for a
 // resume it refused is shown under the form.
 
@@ -12,7 +12,7 @@ import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { terminalPath } from '../lib/format'
-import { isTerminalSource, runningTerminalFor } from '../lib/terminal'
+import { canResumeSource, runningTerminalFor } from '../lib/terminal'
 
 /** What the user chose: the resume body minus the session, which the page
  * knows. */
@@ -54,7 +54,7 @@ export function SessionResume({
   const [model, setModel] = useState('')
   const [name, setName] = useState('')
 
-  if (!hasProject || !isTerminalSource(source)) return null
+  if (!hasProject || !canResumeSource(source)) return null
 
   const running = runningTerminalFor(terminals, source, sessionId)
   if (running !== undefined) {

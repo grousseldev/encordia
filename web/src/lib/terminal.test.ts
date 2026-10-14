@@ -25,10 +25,11 @@ describe('sourceLabel', () => {
 })
 
 describe('TERMINAL_SOURCES', () => {
-  it('offers only the Sources a Terminal can run: OpenCode is observed, not launched', () => {
+  it('offers Claude Code, oh-my-pi, then OpenCode', () => {
     expect(TERMINAL_SOURCES).toEqual([
       { value: 'claude-code', label: 'Claude Code' },
       { value: 'omp', label: 'oh-my-pi' },
+      { value: 'opencode', label: 'OpenCode' },
     ])
   })
 })
