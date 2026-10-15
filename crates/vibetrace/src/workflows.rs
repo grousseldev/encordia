@@ -107,8 +107,8 @@ use crate::git::{Git, Merge};
 use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
-    LaunchError, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch, StepLink,
-    StepResume, Terminals, find_program, new_opencode_session_id, new_session_id, signal_group,
+    LaunchError, OpenCodeIds, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch,
+    StepLink, StepResume, Terminals, find_program, new_session_id, signal_group,
 };
 use crate::writer::WriterRequest;
 
@@ -558,6 +558,7 @@ impl Workflows {
             queue: Vec::new(),
             queue_recorded: HashSet::new(),
             placing: false,
+            opencode_ids: OpenCodeIds::default(),
         };
         thread::spawn(move || manager.run(inbox));
         {
@@ -1112,6 +1113,8 @@ struct Manager {
     queue_recorded: HashSet<(i64, Unit)>,
     /// Whether [`Manager::fill_places`] is running.
     placing: bool,
+    /// Creates the session ids of OpenCode steps.
+    opencode_ids: OpenCodeIds,
 }
 
 impl Manager {
@@ -2114,7 +2117,7 @@ impl Manager {
     /// (a resume) or comes later with a [`Request::SessionKnown`], and the
     /// process. `Err` is the step's failure reason.
     fn spawn(
-        &self,
+        &mut self,
         workflow_id: i64,
         unit: &Unit,
         step: &Step,
@@ -2137,7 +2140,7 @@ impl Manager {
             }
             (StepSource::Omp, Run::New { prompt }) => (args::omp_step_args(step, prompt), None),
             (StepSource::OpenCode, Run::New { prompt }) => {
-                let id = new_opencode_session_id().map_err(|err| format!("{err:#}"))?;
+                let id = self.opencode_ids.next().map_err(|err| format!("{err:#}"))?;
                 stdin = Some(prompt.clone());
                 fallback_args = Some(args::opencode_fallback_args(&id, step));
                 (args::opencode_run_args(&id, step), Some(id))

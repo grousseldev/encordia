@@ -586,8 +586,8 @@ milestones and their status: `docs/roadmap.md`.
   argument (`args::opencode_run_args`), from `WorkflowConfig.opencode_program`
   (default `opencode`) looked up on `serve`'s `PATH` at each launch (missing:
   `program opencode not found on PATH`). `<id>` is created by vibetrace
-  before the launch, in OpenCode's format (`terminal::new_opencode_session_id`,
-  the one function the Terminals use too), so the step is linked to its
+  before the launch, in OpenCode's format (`terminal::OpenCodeIds`, the
+  Terminals' rule, of which the engine's manager owns its own instance), so the step is linked to its
   session from the first second: a first run, a Retry, a Resume that runs a
   killed step again and each item get a new session, a refused gate reuses
   the step's current one (`--session` continues it). The prompt (or the gate's
@@ -637,7 +637,7 @@ milestones and their status: `docs/roadmap.md`.
   (`args::opencode_interactive_step_args`: `--prompt=` and the prompt in one
   argument, so a prompt starting with `-` is never read as a flag; `mini` sends
   it and records it as written), `<id>` created by vibetrace
-  (`terminal::new_opencode_session_id`) and announced to the engine as the
+  (the Terminal manager's `terminal::OpenCodeIds`) and announced to the engine as the
   step's session when the Terminal opens. Takeover and Reopen terminal run
   `opencode mini --standalone --session <session id> --model
   <provider/model>#<effort>` on the unit's session, with no `--prompt`, never a
