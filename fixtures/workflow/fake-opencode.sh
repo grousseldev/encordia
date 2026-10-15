@@ -127,12 +127,9 @@ dirty_if_asked
 . "${0%/*}/opencode-db.sh"
 
 created=1790000000000
-db="$FAKE_ROOT/opencode.db"
 # A session that exists is continued (a refused Gate): its messages come
-# after the ones it has, shifted by five seconds a message. The query fails while
-# the tables do not exist yet, which is a first run.
-last_seq=$(sqlite3 "$db" "SELECT COALESCE(MAX(seq), 0) FROM session_message WHERE session_id = '$session_id'" 2>/dev/null)
-last_seq=${last_seq:-0}
+# after the ones it has, shifted by five seconds a message.
+last_seq=$(opencode_last_seq "$session_id")
 user_seq=$((last_seq + 1))
 reply_seq=$((last_seq + 2))
 shift_ms=$((last_seq * 5000))
@@ -141,21 +138,12 @@ reply_at=$((created + shift_ms + 2000))
 done_at=$((created + shift_ms + 5000))
 marker_value FAKE_COST
 reply_cost=${marker_val:-0}
-# The message data are built in variables (a brace in a quoted command
-# substitution is mangled by some shells' word expansion).
-user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\",\"files\":[],\"agents\":[]}"
 {
   echo 'BEGIN;'
-  printf "INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
-    "$session_id" "$$" "$(sql_text "$PWD")" "$created" "$done_at"
-  printf "UPDATE session_v2 SET time_updated = %s WHERE id = '%s';\n" "$done_at" "$session_id"
-  printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'user', %s, %s, %s, '%s');\n" \
-    "$session_id" "$user_seq" "$session_id" "$user_seq" "$user_at" "$user_at" "$(sql_text "$user_data")"
-  if ! has_marker FAKE_NO_REPLY; then
-    reply_data="{\"time\":{\"created\":$reply_at,\"completed\":$done_at},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$(json_escape "$(final_reply)")\"}],\"finish\":\"stop\",\"cost\":$reply_cost,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
-    printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'assistant', %s, %s, %s, '%s');\n" \
-      "$session_id" "$reply_seq" "$session_id" "$reply_seq" "$reply_at" "$done_at" "$(sql_text "$reply_data")"
-  fi
+  opencode_session_sql "$session_id" "$created" "$done_at"
+  opencode_user_sql "$session_id" "$user_seq" "$user_at" "$prompt"
+  has_marker FAKE_NO_REPLY ||
+    opencode_reply_sql "$session_id" "$reply_seq" "$reply_at" "$done_at" "$(final_reply)" "$reply_cost"
   echo 'COMMIT;'
 } | opencode_write_db || fail "cannot write the database"
 

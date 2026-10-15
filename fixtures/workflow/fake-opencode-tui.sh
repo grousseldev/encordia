@@ -62,38 +62,19 @@ created=1790000000000
 db="$FAKE_ROOT/opencode.db"
 switches=0
 
-# next_seq: the seq of the next message of the current session.
-next_seq() {
-  sqlite3 -cmd '.timeout 10000' "$db" \
-    "SELECT COALESCE(MAX(seq), 0) + 1 FROM session_message WHERE session_id = '$session_id';"
-}
-
-# new_session: a session row for $session_id, in the working directory.
-new_session() {
-  {
-    echo 'BEGIN;'
-    printf "INSERT INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
-      "$session_id" "$$" "$(sql_text "$PWD")" "$created" "$created"
-    echo 'COMMIT;'
-  } | opencode_write_db
-}
-
 # add_message <user|assistant> <text>: appends a message to the current
-# session, later than the one before.
+# session (its row created with the first one), later than the one before.
 add_message() {
-  seq=$(next_seq)
+  seq=$(($(opencode_last_seq "$session_id") + 1))
   at=$((created + seq * 1000))
-  text=$(json_escape "$2")
-  if [ "$1" = user ]; then
-    data="{\"time\":{\"created\":$at},\"text\":\"$text\",\"files\":[],\"agents\":[]}"
-  else
-    data="{\"time\":{\"created\":$at,\"completed\":$((at + 500))},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$text\"}],\"finish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
-  fi
   {
     echo 'BEGIN;'
-    printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', '%s', %s, %s, %s, '%s');\n" \
-      "$session_id" "$seq" "$session_id" "$1" "$seq" "$at" "$at" "$(sql_text "$data")"
-    printf "UPDATE session_v2 SET time_updated = %s WHERE id = '%s';\n" "$at" "$session_id"
+    opencode_session_sql "$session_id" "$created" "$at"
+    if [ "$1" = user ]; then
+      opencode_user_sql "$session_id" "$seq" "$at" "$2"
+    else
+      opencode_reply_sql "$session_id" "$seq" "$at" $((at + 500)) "$2" 0
+    fi
     echo 'COMMIT;'
   } | opencode_write_db
 }
@@ -111,7 +92,6 @@ add_reply() {
 switch_session() {
   switches=$((switches + 1))
   session_id=$(printf 'ses_%012x%014d' "$$" "$switches")
-  new_session
   add_user "(new session)"
   add_reply "$(wrap "new session $session_id")"
 }
@@ -119,7 +99,6 @@ switch_session() {
 if [ "$has_prompt" = yes ]; then
   commit_if_asked
   dirty_if_asked
-  new_session
   add_user "$prompt"
   has_marker FAKE_NO_REPLY || add_reply "$(reply_text)"
 else

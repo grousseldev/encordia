@@ -21,6 +21,45 @@ opencode_schema() {
     'CREATE UNIQUE INDEX IF NOT EXISTS `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);'
 }
 
+# opencode_last_seq <session id>: the seq of the session's last message; 0
+# when it has none, or while the database has no table yet.
+opencode_last_seq() {
+  oc_last=$(sqlite3 -cmd '.timeout 10000' "$FAKE_ROOT/opencode.db" \
+    "SELECT COALESCE(MAX(seq), 0) FROM session_message WHERE session_id = '$1';" 2>/dev/null)
+  echo "${oc_last:-0}"
+}
+
+# opencode_session_sql <session id> <created> <updated>: the SQL of the
+# session's row in the working directory (kept as it is when it exists),
+# last updated at <updated>.
+opencode_session_sql() {
+  printf "INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
+    "$1" "$$" "$(sql_text "$PWD")" "$2" "$3"
+  printf "UPDATE session_v2 SET time_updated = %s WHERE id = '%s';\n" "$3" "$1"
+}
+
+# opencode_message_sql <session id> <user|assistant> <seq> <created>
+# <updated> <data>: the SQL of one message.
+opencode_message_sql() {
+  printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', '%s', %s, %s, %s, '%s');\n" \
+    "$1" "$3" "$1" "$2" "$3" "$4" "$5" "$(sql_text "$6")"
+}
+
+# opencode_user_sql <session id> <seq> <at> <text>: the SQL of a user
+# message. (The message data are built in variables: a brace in a quoted
+# command substitution is mangled by some shells' word expansion.)
+opencode_user_sql() {
+  oc_data="{\"time\":{\"created\":$3},\"text\":\"$(json_escape "$4")\",\"files\":[],\"agents\":[]}"
+  opencode_message_sql "$1" user "$2" "$3" "$3" "$oc_data"
+}
+
+# opencode_reply_sql <session id> <seq> <at> <completed> <text> <cost>: the
+# SQL of a Reply of the main agent, recorded cost <cost>.
+opencode_reply_sql() {
+  oc_data="{\"time\":{\"created\":$3,\"completed\":$4},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$(json_escape "$5")\"}],\"finish\":\"stop\",\"cost\":$6,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+  opencode_message_sql "$1" assistant "$2" "$3" "$4" "$oc_data"
+}
+
 # opencode_write_db: applies the SQL statements read on stdin to the
 # database, after its schema. The fakes of steps that run at once write the
 # same database: one at a time (SQLite cannot create it, or switch it to
