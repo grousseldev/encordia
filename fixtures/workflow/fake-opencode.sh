@@ -14,6 +14,10 @@
 # and an assistant message whose text echoes the flags, the working
 # directory and the prompt (see reply_text).
 #
+# A session that already exists (a refused Gate runs the same command on the
+# step's session) is continued: the prompt becomes a new user message and the
+# reply a new assistant message, after the ones the session has.
+#
 # Markers in the first line of the prompt, or in the first line of the
 # prompt of its `## Item` section, pick another behaviour:
 #   FAKE_EXIT_3     exit with code 3 before printing anything
@@ -87,9 +91,6 @@ sql_text() {
 }
 
 created=1790000000000
-user_at=$((created + 1000))
-reply_at=$((created + 2000))
-done_at=$((created + 5000))
 db="$FAKE_ROOT/opencode.db"
 mkdir -p "$FAKE_ROOT"
 # The fakes of steps that run at once write the same database: one at a
@@ -102,6 +103,17 @@ until mkdir "$lock" 2>/dev/null; do
   sleep 0.05
 done
 trap 'rmdir "$lock"' EXIT
+# A session that exists is continued (a refused Gate): its messages come
+# after the ones it has, shifted by five seconds a message. The query fails while
+# the tables do not exist yet, which is a first run.
+last_seq=$(sqlite3 "$db" "SELECT COALESCE(MAX(seq), 0) FROM session_message WHERE session_id = '$session_id'" 2>/dev/null)
+last_seq=${last_seq:-0}
+user_seq=$((last_seq + 1))
+reply_seq=$((last_seq + 2))
+shift_ms=$((last_seq * 5000))
+user_at=$((created + shift_ms + 1000))
+reply_at=$((created + shift_ms + 2000))
+done_at=$((created + shift_ms + 5000))
 # The message data are built in variables (a brace in a quoted command
 # substitution is mangled by some shells' word expansion).
 user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\",\"files\":[],\"agents\":[]}"
@@ -113,14 +125,15 @@ user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\
     'CREATE TABLE IF NOT EXISTS `session_message` (`id` text PRIMARY KEY, `session_id` text NOT NULL, `type` text NOT NULL, `seq` integer NOT NULL, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `data` text NOT NULL);' \
     'CREATE UNIQUE INDEX IF NOT EXISTS `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);'
   echo 'BEGIN;'
-  printf "INSERT INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
+  printf "INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
     "$session_id" "$$" "$(sql_text "$PWD")" "$created" "$done_at"
-  printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_1', '%s', 'user', 1, %s, %s, '%s');\n" \
-    "$session_id" "$session_id" "$user_at" "$user_at" "$(sql_text "$user_data")"
+  printf "UPDATE session_v2 SET time_updated = %s WHERE id = '%s';\n" "$done_at" "$session_id"
+  printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'user', %s, %s, %s, '%s');\n" \
+    "$session_id" "$user_seq" "$session_id" "$user_seq" "$user_at" "$user_at" "$(sql_text "$user_data")"
   if ! has_marker FAKE_NO_REPLY; then
     reply_data="{\"time\":{\"created\":$reply_at,\"completed\":$done_at},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$(json_escape "$(final_reply)")\"}],\"finish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
-    printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_2', '%s', 'assistant', 2, %s, %s, '%s');\n" \
-      "$session_id" "$session_id" "$reply_at" "$done_at" "$(sql_text "$reply_data")"
+    printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'assistant', %s, %s, %s, '%s');\n" \
+      "$session_id" "$reply_seq" "$session_id" "$reply_seq" "$reply_at" "$done_at" "$(sql_text "$reply_data")"
   fi
   echo 'COMMIT;'
 } | sqlite3 "$db" >/dev/null || fail "cannot write $db"

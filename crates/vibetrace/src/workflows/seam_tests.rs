@@ -2104,6 +2104,82 @@ async fn a_refused_gate_resumes_the_same_session_with_the_comment_then_asks_agai
 }
 
 #[tokio::test]
+async fn a_refused_gate_on_an_opencode_step_continues_its_session_with_the_comment_on_stdin_then_asks_again()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with(
+                "draft",
+                "opencode",
+                "Write the draft.",
+                "gate: true\npermissions: all",
+            ),
+            step_with("after", "omp", "Polish it.", "needs: [draft]"),
+        ])
+        .await;
+    let first = setup.waiting(id, "draft").await;
+    let old = deliverable(&first, "draft");
+    let session = row(&first, "draft")["session"].clone();
+    let session_id = session["session_id"].as_str().unwrap().to_string();
+
+    // A comment that looks like a flag, with quotes and a line break, is
+    // still only a comment, and reaches stdin as written.
+    let comment = "-make the \"title\" shorter\nand it's short";
+    let (status, body) = setup.refuse(id, "draft", comment).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let second = setup
+        .wait_for(id, "the reworked deliverable", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&first, "draft")["deliverable"]
+        })
+        .await;
+
+    // The gate is asked again: the Workflow waits, nothing started.
+    assert_eq!(second["status"], "waiting", "{second:#}");
+    assert_eq!(row(&second, "after")["status"], "pending");
+    let step = row(&second, "draft");
+    assert_eq!(step["session"], session, "the same session is continued");
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(step["earlier_sessions"], json!([]));
+    // The same command as the first run: the session, the model with its
+    // effort and `--auto`, in the Workflow's directory; nothing added.
+    let new = deliverable(&second, "draft");
+    assert_ne!(new, old);
+    let flags = format!(
+        "args: run --standalone --session {session_id} --format json --model p/m-draft#low --auto\n"
+    );
+    assert!(new.starts_with(&flags), "{new}");
+    assert!(
+        new.contains(&format!("\ncwd:{}\n", setup.repo.display())),
+        "{new}"
+    );
+    assert!(
+        new.ends_with(&format!("\nprompt:\n{comment}\nend")),
+        "{new}"
+    );
+    // The Archive holds one session for the step, continued in place.
+    let (status, archived) = setup
+        .get(&format!("/api/sessions/opencode/{session_id}"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(archived["launched"], false);
+
+    let (status, body) = setup.approve(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(deliverable(&detail, "draft"), new);
+    // The next step got the approved version, not the refused one.
+    let after = deliverable(&detail, "after");
+    assert!(after.contains(&format!("### draft\n\n{new}")), "{after}");
+    assert!(!after.contains(&old), "{after}");
+}
+
+#[tokio::test]
 async fn a_gate_can_be_refused_several_times_before_it_is_approved() {
     let setup = Setup::faked().await;
     let id = setup
@@ -2167,7 +2243,7 @@ async fn a_refused_gate_whose_resume_fails_fails_the_step_and_leaves_its_depende
 
 #[tokio::test]
 async fn a_refused_gate_whose_resume_adds_no_marked_reply_fails_the_step_instead_of_asking_again() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         // No Reply at all, or a Reply that gives no deliverable.
         for comment in ["FAKE_NO_REPLY redo", "FAKE_UNMARKED redo"] {
             let setup = Setup::faked().await;
