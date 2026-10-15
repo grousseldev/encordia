@@ -2179,6 +2179,248 @@ async fn a_refused_gate_on_an_opencode_step_continues_its_session_with_the_comme
     assert!(!after.contains(&old), "{after}");
 }
 
+// --- The Effort fallback of an OpenCode step (ticket #276, ADR 0027).
+
+/// Why a unit that ran on OpenCode's default has a warning, for a step
+/// `unit` of effort `low` (what [`step_with`] writes) on model `p/m-<unit>`.
+fn fallback_warning(unit: &str) -> String {
+    format!("effort \"low\" is not a variant of p/m-{unit}: ran with OpenCode's default")
+}
+
+/// The `--model` value in the flags a fake OpenCode echoed in `reply`.
+fn echoed_model(reply: &str) -> &str {
+    let flags = reply.lines().next().expect("a first line");
+    flags
+        .split(" --model ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no model in {flags:?}"))
+        .split(' ')
+        .next()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_effort_opencode_does_not_know_runs_the_step_again_on_the_same_session_without_the_variant_and_warns()
+ {
+    let setup = Setup::faked().await;
+    let release = setup.release_path("build");
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "opencode",
+            &format!("Build it. FAKE_NO_VARIANT FAKE_SLEEP {}", hold(&release)),
+            "permissions: all",
+        )])
+        .await;
+    // The first run is refused after a second, the second one is held.
+    setup
+        .wait_for(id, "the step to run on its session", |detail| {
+            let step = row(detail, "build");
+            step["status"] == "running" && step["session"].is_object()
+        })
+        .await;
+    let session = session_id(&setup.detail(id).await, "build");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut events = setup.events().await;
+
+    // Only the fallback can announce anything now.
+    let change = next_workflow_change(&mut events).await;
+
+    assert_eq!(change["workflow_id"], id);
+    let running = setup.detail(id).await;
+    let step = row(&running, "build");
+    assert_eq!(step["status"], "running", "no status change: {running:#}");
+    assert_eq!(step["warning"], fallback_warning("build"));
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(session_id(&running, "build"), session);
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["warning"], fallback_warning("build"));
+    assert_eq!(step["earlier_sessions"], json!([]));
+    // The same session, the same command without the variant (`--auto`
+    // kept), the same prompt on stdin.
+    assert_eq!(session_id(&detail, "build"), session);
+    let text = deliverable(&detail, "build");
+    assert!(
+        text.starts_with(&format!(
+            "args: run --standalone --session {session} --format json --model p/m-build --auto\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        echoed_prompt(&text).starts_with("Build it. FAKE_NO_VARIANT"),
+        "{text}"
+    );
+    // One session, one reply: nothing of the refused run is in the Archive.
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &row(&raw, "build")["stats"];
+    assert_eq!(stats["by_model"][0]["llm_calls"], 1, "{stats:#}");
+}
+
+#[tokio::test]
+async fn a_run_that_needs_no_fallback_has_no_warning_and_a_refused_gate_that_falls_back_warns_then_a_clean_refusal_clears_it()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "draft",
+            "opencode",
+            "Write the draft.",
+            "gate: true",
+        )])
+        .await;
+    let first = setup.waiting(id, "draft").await;
+    let session = session_id(&first, "draft");
+    assert_eq!(row(&first, "draft")["warning"], Value::Null);
+    assert_eq!(echoed_model(&deliverable(&first, "draft")), "p/m-draft#low");
+
+    // A refusal whose run falls back: the same session, no variant.
+    let (status, body) = setup.refuse(id, "draft", "FAKE_NO_VARIANT redo").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let fell_back = setup
+        .wait_for(id, "the refused gate to wait again", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&first, "draft")["deliverable"]
+        })
+        .await;
+    let step = row(&fell_back, "draft");
+    assert_eq!(step["warning"], fallback_warning("draft"));
+    assert_eq!(session_id(&fell_back, "draft"), session);
+    assert_eq!(echoed_model(&deliverable(&fell_back, "draft")), "p/m-draft");
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(step["earlier_sessions"], json!([]));
+
+    // A refusal whose run keeps its variant: the warning of the last run
+    // is cleared with it.
+    let (status, body) = setup.refuse(id, "draft", "tighter please").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let clean = setup
+        .wait_for(id, "the second refusal to wait again", |detail| {
+            let step = row(detail, "draft");
+            step["status"] == "waiting"
+                && step["deliverable"] != row(&fell_back, "draft")["deliverable"]
+        })
+        .await;
+    assert_eq!(row(&clean, "draft")["warning"], Value::Null);
+    assert_eq!(echoed_model(&deliverable(&clean, "draft")), "p/m-draft#low");
+    assert_eq!(session_id(&clean, "draft"), session);
+}
+
+#[tokio::test]
+async fn a_retry_that_needs_no_fallback_clears_the_warning_of_the_failed_run() {
+    let setup = Setup::faked().await;
+    let (fail_marker, path) = setup.fail_until("effort");
+    // Refused with a variant, and failing, until the file exists.
+    let prompt = format!(
+        "Build it. {fail_marker} FAKE_VARIANT_UNTIL={}",
+        path.display()
+    );
+    let id = setup
+        .run(&[step_with("build", "opencode", &prompt, "")])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let step = row(&failed, "build");
+    assert_eq!(step["failure"], "exit code 3");
+    assert_eq!(step["warning"], fallback_warning("build"));
+    std::fs::write(&path, "").unwrap();
+
+    let (status, body) = setup.retry(id, "build").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["warning"], Value::Null);
+    assert_eq!(
+        echoed_model(&deliverable(&detail, "build")),
+        "p/m-build#low"
+    );
+}
+
+#[tokio::test]
+async fn a_message_in_other_words_fails_the_step_with_it_and_runs_nothing_again() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "opencode",
+            "Build it. FAKE_VARIANT_WORDS",
+            "",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    // A second run, without the variant, would have succeeded.
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["status"], "failed");
+    assert_eq!(step["failure"], "opencode: no such variant: low");
+    assert_eq!(step["warning"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_item_that_falls_back_carries_the_warning_not_its_step_nor_the_other_items() {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do t1 FAKE_NO_VARIANT"), ("t2", &[], "do t2")]);
+
+    let id = setup.run_items_only("opencode", &block, "").await;
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let t1 = item_row(&detail, "implement", "t1");
+    assert_eq!(t1["status"], "done");
+    assert_eq!(t1["warning"], fallback_warning("implement"));
+    assert_eq!(
+        echoed_model(t1["deliverable"].as_str().unwrap()),
+        "p/m-implement"
+    );
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["warning"], Value::Null);
+    assert_eq!(
+        echoed_model(t2["deliverable"].as_str().unwrap()),
+        "p/m-implement#low"
+    );
+    assert_eq!(row(&detail, "implement")["warning"], Value::Null);
+    assert_eq!(row(&detail, "tickets")["warning"], Value::Null);
+    // The session of t1 is the one its first run was given.
+    assert!(item_session_id(&detail, "implement", "t1").starts_with("ses_"));
+}
+
+#[tokio::test]
+async fn a_stop_during_the_second_run_leaves_no_process_and_nothing_changes_afterwards() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "opencode",
+            "Build it. FAKE_NO_VARIANT FAKE_HANG",
+            "",
+        )])
+        .await;
+    // Only the second run, which carries no variant, hangs.
+    let pids = setup.hanging(1).await;
+    assert!(pids.iter().all(|pid| is_alive(*pid)));
+
+    let (status, body) = setup.stop(id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    let step = row(&detail, "build");
+    assert_eq!(step["status"], "stopped");
+    assert_eq!(step["failure"], Value::Null);
+    assert_eq!(setup.hung_pids(), pids);
+}
+
 #[tokio::test]
 async fn a_gate_can_be_refused_several_times_before_it_is_approved() {
     let setup = Setup::faked().await;
@@ -8868,6 +9110,7 @@ async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_sta
             epoch: 1,
             unit,
             failure: Some("killed by signal 15".to_string()),
+            retry: None,
         })
         .unwrap();
     // The manager handles requests in order: this answer comes after both.

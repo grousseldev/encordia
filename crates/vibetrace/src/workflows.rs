@@ -396,11 +396,14 @@ enum Request {
     /// From a waiter thread: the process of a step or item ended; `failure`
     /// is why it did not end cleanly. Always after the
     /// [`Request::SessionKnown`] of the same process, when there is one.
+    /// `retry` is the run to start instead of a failure, for an OpenCode run
+    /// refused for its Model variant (ADR 0027).
     Exited {
         workflow_id: i64,
         epoch: u64,
         unit: Unit,
         failure: Option<String>,
+        retry: Option<Box<Retry>>,
     },
     /// From a helper thread: what reading the session of an exited step or
     /// item gave, its deliverable or why there is none.
@@ -1141,9 +1144,10 @@ impl Manager {
                     epoch,
                     unit,
                     failure,
+                    retry,
                 } => {
                     if self.is_epoch(workflow_id, epoch) {
-                        self.exited(workflow_id, &unit, failure);
+                        self.exited(workflow_id, &unit, failure, retry);
                     }
                 }
                 Request::Delivered {
@@ -2101,16 +2105,14 @@ impl Manager {
     }
 
     /// Starts the Source's process for `step` in `cwd`, a new session or
-    /// the resume of its session: its own process group, stdout drained
-    /// (oh-my-pi's first line read for its session id in a new session,
-    /// OpenCode's error lines kept for its failure reason), stderr
-    /// discarded. Claude Code and oh-my-pi get a closed stdin; OpenCode
-    /// gets the prompt (or the gate's comment) on a piped one, written from
-    /// a helper thread (ADR 0026). Returns the session id when vibetrace
-    /// chose it (a new Claude Code or OpenCode session), else it is already
-    /// known (a resume) or comes later with a [`Request::SessionKnown`],
-    /// and the process's pid (its process group's id).
-    /// `Err` is the step's failure reason.
+    /// the resume of its session ([`Manager::start_process`]). Claude Code
+    /// and oh-my-pi get a closed stdin; OpenCode gets the prompt (or the
+    /// gate's comment) on a piped one (ADR 0026), and a run that may fall
+    /// back on OpenCode's default for its model when its Effort is not a
+    /// Model variant (ADR 0027). Returns the session id when vibetrace chose
+    /// it (a new Claude Code or OpenCode session), else it is already known
+    /// (a resume) or comes later with a [`Request::SessionKnown`], and the
+    /// process. `Err` is the step's failure reason.
     fn spawn(
         &self,
         workflow_id: i64,
@@ -2126,7 +2128,8 @@ impl Manager {
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
-        let mut stdin_text = None;
+        let mut stdin = None;
+        let mut fallback_args = None;
         let (args, session_id) = match (step.source, run) {
             (StepSource::ClaudeCode, Run::New { prompt }) => {
                 let id = new_session_id().map_err(|err| format!("{err:#}"))?;
@@ -2135,7 +2138,8 @@ impl Manager {
             (StepSource::Omp, Run::New { prompt }) => (args::omp_step_args(step, prompt), None),
             (StepSource::OpenCode, Run::New { prompt }) => {
                 let id = new_opencode_session_id().map_err(|err| format!("{err:#}"))?;
-                stdin_text = Some(prompt.clone());
+                stdin = Some(prompt.clone());
+                fallback_args = Some(args::opencode_fallback_args(&id, step));
                 (args::opencode_run_args(&id, step), Some(id))
             }
             (
@@ -2159,17 +2163,67 @@ impl Manager {
                     comment,
                 },
             ) => {
-                stdin_text = Some(comment.clone());
+                stdin = Some(comment.clone());
+                fallback_args = Some(args::opencode_fallback_args(session_id, step));
                 (args::opencode_run_args(session_id, step), None)
             }
         };
-        // `PWD` is the directory the process runs in, as for a Terminal
-        // (ADR 0025): a Source that trusts the inherited `PWD` over its real
-        // directory (OpenCode) would otherwise work in `serve`'s.
+        let reading = match (step.source, run) {
+            (StepSource::Omp, Run::New { .. }) => Reading::SessionLine,
+            (StepSource::OpenCode, _) => Reading::ErrorLines,
+            _ => Reading::Nothing,
+        };
+        let mut launch = Launch {
+            program,
+            args,
+            stdin,
+            cwd: cwd.to_path_buf(),
+            reading,
+            fallback: None,
+        };
+        // The same run on the same session, with the same stdin, without
+        // the Model variant (ADR 0027): it carries no fallback itself, so a
+        // second refusal is a plain failure.
+        launch.fallback = fallback_args.map(|args| {
+            Box::new(Retry {
+                launch: Launch {
+                    args,
+                    ..launch.clone()
+                },
+                warning: args::variant_warning(step),
+            })
+        });
+        let process = self.start_process(workflow_id, unit, launch)?;
+        Ok((session_id, process))
+    }
+
+    /// Starts `launch`: its own process group, stdout drained (oh-my-pi's
+    /// first line read for its session id in a new session, OpenCode's
+    /// error lines kept for its failure reason), stderr discarded, and the
+    /// text for its stdin, if any, written from a helper thread. `PWD` is
+    /// the directory the process runs in, as for a Terminal (ADR 0025): a
+    /// Source that trusts the inherited `PWD` over its real directory
+    /// (OpenCode) would otherwise work in `serve`'s. When the process exits
+    /// with an OpenCode error that says its Model variant is unavailable,
+    /// its exit carries `launch.fallback`, the run to start instead.
+    fn start_process(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+        launch: Launch,
+    ) -> std::result::Result<Process, String> {
+        let Launch {
+            program,
+            args,
+            stdin: stdin_text,
+            cwd,
+            reading,
+            fallback,
+        } = launch;
         let mut child = Command::new(&program)
             .args(&args)
-            .current_dir(cwd)
-            .env("PWD", cwd)
+            .current_dir(&cwd)
+            .env("PWD", &cwd)
             .stdin(if stdin_text.is_some() {
                 Stdio::piped()
             } else {
@@ -2191,11 +2245,6 @@ impl Manager {
             });
         }
         let stdout = child.stdout.take().expect("stdout is piped");
-        let reading = match (step.source, run) {
-            (StepSource::Omp, Run::New { .. }) => Reading::SessionLine,
-            (StepSource::OpenCode, _) => Reading::ErrorLines,
-            _ => Reading::Nothing,
-        };
         let (settled, settled_rx) = mpsc::channel();
         let (error_messages, error_messages_rx) = mpsc::channel();
         let (reaped, reaped_rx) = mpsc::channel();
@@ -2224,6 +2273,7 @@ impl Manager {
                 let status = child.wait();
                 let _ = reaped.send(());
                 let mut failure = exit_failure(status);
+                let mut retry = None;
                 match (reading, failure.clone()) {
                     // Sent after the session id (if any) went to the
                     // manager: the exit below never overtakes it.
@@ -2234,10 +2284,11 @@ impl Manager {
                     // never waits for a pipe that a child may still hold.
                     (Reading::ErrorLines, Some(exit)) => {
                         let _ = settled_rx.recv_timeout(STDOUT_GRACE);
-                        failure = Some(opencode_failure(
-                            &exit,
-                            error_messages_rx.try_iter().last().as_deref(),
-                        ));
+                        let message = error_messages_rx.try_iter().last();
+                        if message.as_deref().is_some_and(args::is_variant_unavailable) {
+                            retry = fallback;
+                        }
+                        failure = Some(opencode_failure(&exit, message.as_deref()));
                     }
                     _ => {}
                 }
@@ -2246,16 +2297,14 @@ impl Manager {
                     epoch,
                     unit,
                     failure,
+                    retry,
                 });
             });
         }
-        Ok((
-            session_id,
-            Process {
-                pid,
-                reaped: reaped_rx,
-            },
-        ))
+        Ok(Process {
+            pid,
+            reaped: reaped_rx,
+        })
     }
 
     /// Remembers the process of a running step or item, to stop it.
@@ -2266,14 +2315,74 @@ impl Manager {
     }
 
     /// A process ended: a failure, or a clean exit whose session is read on
-    /// a helper thread, so no other Workflow waits for the index.
-    fn exited(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
+    /// a helper thread, so no other Workflow waits for the index. An
+    /// OpenCode run refused for its Model variant (`retry`) is no end: the
+    /// unit stays `running` on the run that replaces it.
+    fn exited(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+        failure: Option<String>,
+        retry: Option<Box<Retry>>,
+    ) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.processes.remove(unit);
         }
         if !self.is_running(workflow_id, unit) {
             return;
         }
+        if let Some(retry) = retry {
+            return self.run_without_variant(workflow_id, unit, *retry);
+        }
+        self.ended(workflow_id, unit, failure);
+    }
+
+    /// Runs the unit again at once, once, on the same session without its
+    /// Model variant (ADR 0027): no status change, no Status history row
+    /// and the Marked replies counted before the run stay as they are. The
+    /// new process replaces the refused one as the unit's tracked process,
+    /// in the same run epoch, so a Stop kills it. The Step warning is
+    /// written, in a write of its own, once it runs. A process that cannot
+    /// start `failed` the unit.
+    fn run_without_variant(&mut self, workflow_id: i64, unit: &Unit, retry: Retry) {
+        match self.start_process(workflow_id, unit, retry.launch) {
+            Ok(process) => {
+                self.track(workflow_id, unit, process);
+                self.set_warning(workflow_id, unit, &retry.warning);
+            }
+            Err(reason) => {
+                self.freeze_diff(workflow_id, unit);
+                self.fail(workflow_id, unit, &reason);
+            }
+        }
+    }
+
+    /// Records the Step warning of a step or item in a write of its own,
+    /// then announces it. A write that fails is a warning on stderr: the
+    /// unit runs on.
+    fn set_warning(&self, workflow_id: i64, unit: &Unit, warning: &str) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let recorded = ask_writer(&self.writer, |reply| WriterRequest::SetUnitWarning {
+            workflow_id,
+            step_id: unit.step_id.clone(),
+            item_id: unit.item_id.clone(),
+            warning: Some(warning.to_string()),
+            reply,
+        });
+        if let Err(err) = recorded {
+            eprintln!(
+                "warning: cannot record the warning of step {} of workflow {workflow_id}: {err:#}",
+                unit.step_id
+            );
+        }
+        self.announce(workflow_id, active.project_id);
+    }
+
+    /// The end of an exited process that is not given another run: its
+    /// failure, or a clean exit whose session is read on a helper thread.
+    fn ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
         self.freeze_diff(workflow_id, unit);
         if let Some(reason) = failure {
             return self.fail(workflow_id, unit, &reason);
@@ -3769,6 +3878,30 @@ impl Manager {
 struct Process {
     pid: u32,
     reaped: Receiver<()>,
+}
+
+/// What starting a step's process takes ([`Manager::start_process`]), kept
+/// whole: a refused OpenCode run is started again from it.
+#[derive(Clone)]
+struct Launch {
+    program: PathBuf,
+    args: Vec<String>,
+    /// The text written on the process's stdin before it closes; `None`
+    /// leaves it closed from the start.
+    stdin: Option<String>,
+    cwd: PathBuf,
+    reading: Reading,
+    /// The run that replaces this one when OpenCode refuses its Model
+    /// variant; `None` when there is no variant to drop.
+    fallback: Option<Box<Retry>>,
+}
+
+/// The run an autonomous OpenCode step falls back on when its Effort is not
+/// a Model variant of its model (ADR 0027), and the Step warning it records.
+#[derive(Clone)]
+struct Retry {
+    launch: Launch,
+    warning: String,
 }
 
 /// What a step's process does: start the step's session, or resume it after
