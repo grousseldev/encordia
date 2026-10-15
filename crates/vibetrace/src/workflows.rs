@@ -2110,6 +2110,7 @@ impl Manager {
         let program_name = match step.source {
             StepSource::ClaudeCode => &self.config.claude_program,
             StepSource::Omp => &self.config.omp_program,
+            StepSource::OpenCode => return Err(OPENCODE_NOT_YET.to_string()),
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
@@ -2133,6 +2134,7 @@ impl Manager {
                     comment,
                 },
             ) => (args::omp_resume_args(session_id, step, comment), None),
+            (StepSource::OpenCode, _) => return Err(OPENCODE_NOT_YET.to_string()),
         };
         // `PWD` is the directory the process runs in, as for a Terminal
         // (ADR 0025): a Source that trusts the inherited `PWD` over its real
@@ -4088,7 +4090,22 @@ fn source_of(source: StepSource) -> Source {
     match source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,
+        StepSource::OpenCode => Source::OpenCode,
     }
+}
+
+/// Why `serve` refuses a template with an OpenCode step until the engine
+/// runs one (milestone 9c, spec #270; removed with the autonomous OpenCode
+/// step). Also the failure reason of an OpenCode step that reaches the
+/// engine.
+pub const OPENCODE_NOT_YET: &str = "OpenCode cannot run a workflow step yet";
+
+/// [`OPENCODE_NOT_YET`] when any step runs on OpenCode, else `None`.
+pub fn opencode_refusal(steps: &[Step]) -> Option<String> {
+    steps
+        .iter()
+        .any(|step| step.source == StepSource::OpenCode)
+        .then(|| OPENCODE_NOT_YET.to_string())
 }
 
 /// The Archive's name of the Source a step runs on.

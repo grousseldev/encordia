@@ -953,6 +953,64 @@ async fn a_step_on_a_source_serve_does_not_index_answers_422_naming_it_and_its_s
 }
 
 #[tokio::test]
+async fn a_valid_opencode_template_answers_422_until_the_engine_runs_opencode_and_launches_nothing()
+{
+    let setup = Setup::new().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            step("spec", ""),
+            "  - id: build\n    source: opencode\n    model: anthropic/claude\n    effort: low\n    interactive: false\n    prompt: Build.\n    needs: [spec]\n".to_string(),
+        ]),
+    );
+    let (_, template) = setup
+        .get(&format!(
+            "/api/projects/{}/templates/flow",
+            setup.project_id
+        ))
+        .await;
+    assert_eq!(template["errors"], json!([]), "{template}");
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(
+        text.contains("OpenCode cannot run a workflow step yet"),
+        "{text}"
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn an_opencode_template_that_breaks_the_rules_has_the_same_errors_in_the_route_and_the_launch()
+ {
+    let setup = Setup::new().await;
+    setup.write_template(
+        "flow",
+        &template_of(&[
+            "  - id: build\n    source: opencode\n    model: plain\n    effort: low\n    interactive: false\n    prompt: Build.\n    permissions: edits\n".to_string(),
+        ]),
+    );
+    let (_, template) = setup
+        .get(&format!(
+            "/api/projects/{}/templates/flow",
+            setup.project_id
+        ))
+        .await;
+    let errors = template["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{template}");
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    for error in errors {
+        assert!(text.contains(error["message"].as_str().unwrap()), "{text}");
+    }
+    assert!(!text.contains("cannot run a workflow step yet"), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
 async fn a_project_root_that_no_longer_exists_answers_422() {
     let setup = Setup::new().await;
     setup.write_template("flow", TWO_STEPS);

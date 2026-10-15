@@ -142,6 +142,10 @@ _Avoid_: state, phase
 One stage of a template, run as its own session with its own Source, model, effort and skills. A step starts once every step it needs is done; steps that do not need each other run in parallel.
 _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 
+**Effort**:
+The reasoning level a template asks for a step (`low`, `medium`, `high`, `xhigh`, `max`), which vibetrace passes to the step's Source: `--effort` for Claude Code, `--thinking` for oh-my-pi, the Model variant for OpenCode.
+_Avoid_: thinking level, reasoning effort, variant (that is OpenCode's mechanism)
+
 **Deliverable**:
 The text a step hands to later steps: what the last marked reply of its session holds between its deliverable tags. By default the steps that need it receive it; a step can instead name the earlier steps whose deliverables it receives. The template tells the step what it must contain.
 _Avoid_: output, handoff, artifact, result, last reply, final message

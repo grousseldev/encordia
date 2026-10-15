@@ -20,6 +20,7 @@ import '@xyflow/react/dist/style.css'
 import type { AgentFlowNode, StepFlowNode } from '../lib/layout'
 import { StatusBadge } from './StatusBadge'
 import { StepNodeBadges } from './StepNodeBadges'
+import { StepNodeSummary } from './StepNodeSummary'
 
 function nodeClassName(selected: boolean | undefined): string {
   return `flex h-full flex-col justify-between rounded-md border bg-white px-3 py-2 text-xs shadow-sm ${
@@ -50,7 +51,6 @@ function AgentNodeView({ data, selected }: NodeProps<AgentFlowNode>) {
 }
 
 function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
-  const skills = data.skills.join(', ')
   return (
     <div className={nodeClassName(selected)}>
       <Handle type="target" position={Position.Left} style={{ visibility: 'hidden' }} />
@@ -60,15 +60,7 @@ function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
         </div>
         {data.status !== undefined && <StatusBadge status={data.status} />}
       </div>
-      <div className="truncate text-neutral-500">
-        {data.source} · {data.effort}
-      </div>
-      <div className="truncate text-neutral-500" title={data.model}>
-        {data.model}
-      </div>
-      <div className="truncate text-neutral-500" title={skills}>
-        {skills === '' ? 'no skill' : skills}
-      </div>
+      <StepNodeSummary data={data} />
       <StepNodeBadges data={data} />
       <Handle type="source" position={Position.Right} style={{ visibility: 'hidden' }} />
     </div>

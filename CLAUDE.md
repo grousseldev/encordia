@@ -1012,6 +1012,18 @@ milestones and their status: `docs/roadmap.md`.
   invalid, when `<file>` does not exist or when no template is found.
   A `gate: true` on an `interactive` step is an error on the `gate` line:
   ending an interactive step approves it (ADR 0009), so it has no gate.
+  `source: opencode` is a valid step Source (milestone 9c, spec #270, ticket
+  #273; `unknown source` lists `claude-code, omp, opencode`) with three rules
+  checked by `check` and `check_frozen`, so by `template check`, the template
+  routes and the launch's `422`: its `model` is `provider/model` (a non-empty
+  provider, a `/`, a non-empty model that may hold more `/`, no `#` anywhere,
+  else an error on the `model` line), an autonomous step takes `permissions:
+  default|all` (`edits` is an error on the `permissions` line naming both) and
+  an interactive one `default` only (one error, also for `edits`); `effort`
+  stays required. Until the engine runs OpenCode, a launch of a valid template
+  with an OpenCode step answers `422` `OpenCode cannot run a workflow step
+  yet` (`workflows::opencode_refusal`), nothing created. The web names the
+  Source with `sourceLabel` in the step panel and on the nodes of both graphs.
   `cargo test` checks every template of this repository's
   `.vibetrace/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
   `improvement.yaml`, `bugfix.yaml`).
