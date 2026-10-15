@@ -17,8 +17,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -207,16 +207,19 @@ pub fn opencode_session_id(ms: u64, counter: u64, random: [u8; 14]) -> String {
 
 /// Creates OpenCode session ids: remembers the last millisecond and how
 /// many ids it gave in it, as OpenCode's own generator does (the counter
-/// starts at 1 and restarts with each new millisecond).
+/// starts at 1 and restarts with each new millisecond). The Terminal
+/// manager and the Workflow engine each own one, on their own thread: the
+/// ids of the two never collide (14 random base62 characters).
 #[derive(Debug, Default)]
-struct OpenCodeIds {
+pub(crate) struct OpenCodeIds {
     last_ms: u64,
     counter: u64,
 }
 
 impl OpenCodeIds {
-    /// A new id, dated now.
-    fn next(&mut self) -> Result<String> {
+    /// A new id, dated now. vibetrace creates it before it starts OpenCode
+    /// on it (`--session` creates a session that does not exist).
+    pub(crate) fn next(&mut self) -> Result<String> {
         let ms = Utc::now().timestamp_millis().max(0) as u64;
         self.next_at(ms)
     }
@@ -233,25 +236,6 @@ impl OpenCodeIds {
         random.copy_from_slice(&bytes[..14]);
         Ok(opencode_session_id(ms, self.counter, random))
     }
-}
-
-/// The one generator of the process: the Terminals and the Workflow engine
-/// both create their OpenCode session ids from it, so the ids of the two
-/// keep OpenCode's order and never collide.
-static OPENCODE_IDS: Mutex<OpenCodeIds> = Mutex::new(OpenCodeIds {
-    last_ms: 0,
-    counter: 0,
-});
-
-/// A fresh OpenCode session id (see [`opencode_session_id`]), dated now.
-/// vibetrace creates it before it starts OpenCode on it (`--session`
-/// creates a session that does not exist): the Terminal manager for a
-/// launch, the Workflow engine for a step.
-pub fn new_opencode_session_id() -> Result<String> {
-    OPENCODE_IDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .next()
 }
 
 /// Claude Code's arguments to resume a session: `--resume <id>` (the same
@@ -646,6 +630,7 @@ impl Terminals {
             changes: changes.clone(),
             terminals: HashMap::new(),
             launched: 0,
+            opencode_ids: OpenCodeIds::default(),
             writer,
             step_events,
         };
@@ -1005,6 +990,8 @@ struct Manager {
     terminals: HashMap<String, Terminal>,
     /// How many Terminals were launched so far.
     launched: u64,
+    /// Creates the session ids of OpenCode launches and step Terminals.
+    opencode_ids: OpenCodeIds,
     /// The writer thread, which records the sessions the Terminals run.
     writer: Sender<WriterRequest>,
     /// Where the step Terminals' events go ([`StepEvent`]).
@@ -1154,13 +1141,13 @@ impl Manager {
             (Some(launch), Source::OpenCode) => {
                 // The session is vibetrace's from the Terminal's opening;
                 // `mini` keeps no state file, so it never changes.
-                let session_id = new_opencode_session_id()?;
+                let session_id = self.opencode_ids.next()?;
                 let args =
                     args::opencode_interactive_step_args(&session_id, &launch.step, &launch.prompt);
                 (args, Some(session_id), Owner::Step(launch.link))
             }
             (None, Source::OpenCode) => {
-                let session_id = new_opencode_session_id()?;
+                let session_id = self.opencode_ids.next()?;
                 let args = opencode_launch_args(&session_id, request.model.as_deref());
                 let labels = Labels {
                     model: request.model,
