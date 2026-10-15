@@ -815,11 +815,9 @@ its own private OpenCode server: your shared OpenCode server is never
 used or signalled, and Stop, Cancel and `serve`'s shutdown end the step's
 session, a turn in progress and its tool commands included (checked by hand
 with OpenCode 2.0.28: no `opencode` process of the step is left, even after
-a `SIGKILL` of the client). `permissions: all` adds `--auto` (OpenCode
-auto-approves what its configuration does not explicitly deny); `default`
-adds nothing. A failed OpenCode step shows OpenCode's own message,
-`opencode: <message>`, read from the last `{"type":"error"}` line of its
-output, or the exit status when there is none.
+a `SIGKILL` of the client). A failed OpenCode step shows OpenCode's own
+message, `opencode: <message>`, read from the last `{"type":"error"}` line
+of its output, or the exit status when there is none.
 
 **Effort on OpenCode.** OpenCode has no reasoning-effort flag but Model
 variants: the step's `effort` is passed as `#<effort>` after the model.
@@ -839,21 +837,16 @@ step's `permissions` decide what it may do. They come from the repository,
 not from vibetrace: `permissions: all` lets a step run any command
 unattended, so review templates like code.
 
-| `permissions` | Claude Code | oh-my-pi |
-|---|---|---|
-| `default` (absent) | no flag: the Source's own settings apply (in print mode, what they do not allow is denied) | no flag: its own default approval mode applies |
-| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` |
-| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` |
+| `permissions` | Claude Code | oh-my-pi | OpenCode |
+|---|---|---|---|
+| `default` (absent) | no flag: the Source's own settings apply (in print mode, what they do not allow is denied) | no flag: its own default approval mode applies | no flag |
+| `edits` | `--permission-mode acceptEdits` | `--approval-mode write` | no equivalent: the template is invalid |
+| `all` | `--permission-mode bypassPermissions` | `--approval-mode yolo` | `--auto` (everything OpenCode's configuration does not explicitly deny is approved) |
 
 On oh-my-pi, `--approval-mode write` does not approve a `bash` call of a
 non-interactive run (the tool answers that it needs approval and no
 interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
-
-On OpenCode only `default` and `all` exist: `all` is `--auto` (everything not
-explicitly denied by OpenCode's configuration is approved), `default` passes
-no flag, and `edits` has no equivalent, so a template that asks for it is
-invalid.
 
 **The prompt** of a step is, in this order: the step's `prompt`, in which
 every `{{input}}` is replaced by the step's input when it has one (nothing
@@ -1330,17 +1323,6 @@ runs the same command on the session's own id (`--session <session id>`,
 never `-c`, which would take the directory's latest session without checking
 it is free), in the directory the session recorded, and `mini` shows its
 history again; the model can be changed, the Session name is vibetrace's.
-
-An OpenCode step Terminal (an interactive step, a Takeover, a Reopen terminal;
-ADR 0026) runs the same command, `opencode mini --standalone --session <id>
---model <provider/model>#<effort>`, with the step's effort as the model's
-variant, in the step's directory. A new interactive step adds
-`--prompt=<prompt>`, sent and recorded as written, even when it starts with
-`-`; a Takeover or a Reopen terminal resume the step's own session with no
-prompt, never a fork. Like any `mini`, it approves tool calls by hand. The
-step follows only its own session: a session begun there with `/new` is an
-observed session, so "Step done" reads the Marked reply of the step's session
-and answers `409` when the Deliverable was given in another one.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its
