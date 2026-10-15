@@ -784,21 +784,55 @@ except the items of a parallel step, which each run in their own worktree
 (see Parallel steps).
 
 **What a step runs.** Each step is its own session (ADR 0006), started as
-a non-interactive process of its Source, in the Workflow's directory, with
-`serve`'s environment, in its own process group, without input. `claude`
-or `omp` is looked up in the `PATH` of `serve` at each launch. The prompt
-is always the last argument, after `--`, and every value is its own
-argument (no shell):
+a non-interactive process of its Source, in the Workflow's directory
+(`PWD` is set to it, for every Source: OpenCode files its session under
+the directory it inherits), with `serve`'s environment, in its own process
+group, without input (OpenCode's prompt is written on its input, below).
+`claude`, `omp` or `opencode` is looked up in the `PATH` of `serve` at each
+launch. For Claude Code and oh-my-pi the prompt is always the last
+argument, after `--`, and every value is its own argument (no shell):
 
 | Source | New step | Resume (refused gate) |
 |---|---|---|
 | `claude-code` | `claude -p --output-format stream-json --verbose --session-id <uuid> --model <model> --effort <effort> [permission flag] -- <prompt>` | `claude -p --output-format stream-json --verbose --resume <id> --model … --effort … [permission flag] -- <comment>` |
 | `omp` | `omp -p --mode json --model <model> --thinking <effort> [permission flag] -- <prompt>` | `omp -p --mode json --resume=<id> --model … --thinking … [permission flag] -- <comment>` |
+| `opencode` | `opencode run --standalone --session <new id> --format json --model <provider/model>#<effort> [--auto]`, prompt on stdin | the same command on the step's current session id, comment on stdin |
 
 `<effort>` is the template's level as written (`low` to `max`). oh-my-pi
 has no flag to choose a session id: it prints `{"type":"session","id":…}`
 as its first output line, and vibetrace reads the id there (a process that
 exits without printing it fails the step).
+
+**OpenCode steps** (ADR 0026 and 0027). `opencode run` records a prompt
+given as an argument between literal quotes (and twice after `--`), so the
+prompt, or a refused gate's comment, is written on the process's standard
+input instead, then the input is closed: the session reads it as written.
+vibetrace chooses the session id before the launch, in OpenCode's format,
+so the step is linked to its session from the first second; a first run, a
+Retry, a Resume that runs a killed step again and each item get a new id,
+a refused gate continues the current one. `--standalone` gives the step
+its own private OpenCode server: your shared OpenCode server is never
+used or signalled, and Stop, Cancel and `serve`'s shutdown end the step's
+session, a turn in progress and its tool commands included (checked by hand
+with OpenCode 2.0.28: no `opencode` process of the step is left, even after
+a `SIGKILL` of the client). `permissions: all` adds `--auto` (OpenCode
+auto-approves what its configuration does not explicitly deny); `default`
+adds nothing. A failed OpenCode step shows OpenCode's own message,
+`opencode: <message>`, read from the last `{"type":"error"}` line of its
+output, or the exit status when there is none.
+
+**Effort on OpenCode.** OpenCode has no reasoning-effort flag but Model
+variants: the step's `effort` is passed as `#<effort>` after the model.
+When OpenCode answers that the model has no such variant (`Variant
+unavailable for …`), vibetrace runs the step again at once, once, on the
+same session without a variant, and the step (or item) carries a **Step
+warning**, `effort "<effort>" is not a variant of <provider/model>: ran
+with OpenCode's default`, shown in its panel and as a "warning" badge on
+its node of the Workflow graph. Every new autonomous run tries
+`#<effort>` first and replaces or clears the warning; any other error
+message fails the step. An interactive step, a Takeover and a Reopen
+terminal run `opencode mini`, which replaces an unknown variant by itself:
+no warning there.
 
 **Permissions per Source.** With nobody to answer a permission prompt, the
 step's `permissions` decide what it may do. They come from the repository,
@@ -815,6 +849,11 @@ On oh-my-pi, `--approval-mode write` does not approve a `bash` call of a
 non-interactive run (the tool answers that it needs approval and no
 interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
+
+On OpenCode only `default` and `all` exist: `all` is `--auto` (everything not
+explicitly denied by OpenCode's configuration is approved), `default` passes
+no flag, and `edits` has no equivalent, so a template that asks for it is
+invalid.
 
 **The prompt** of a step is, in this order: the step's `prompt`, in which
 every `{{input}}` is replaced by the step's input when it has one (nothing
@@ -1381,6 +1420,20 @@ always the last argument after `--`, so a prompt that starts with `-` is
 never read as a flag; this was checked by hand on Claude Code 2.1.286 and
 oh-my-pi 18.4.8, whose interactive mode shows a prompt such as
 `--model=bogus Reply with …` as the first message and keeps the model.
+
+An interactive OpenCode step opens `opencode mini --standalone --session <id>
+--model <provider/model>#<effort> --prompt=<prompt>` (`--prompt=` and the
+prompt are one argument, so a prompt that starts with `-` is never read as a
+flag; `mini` sends it and records it as written; checked by hand on OpenCode
+2.0.28). `<id>` is chosen by vibetrace and is the step's session from the
+Terminal's opening. A Takeover and a Reopen terminal run the same command on
+the step's session without `--prompt`, never a fork. `mini` has no `--auto`:
+in these Terminals you approve OpenCode's tool calls by hand. The Terminal
+follows only the step's session (it has no state file, as the Terminal of
+the user's own OpenCode sessions): a session begun there with `/new` is an
+observed session, not the step's, and "Step done" answers `409` (no marked
+reply) when the deliverable was given in it. Closing the Terminal stops its
+private server with it.
 
 **Endpoints** (all need the token, see above; a foreign `Host` or `Origin`
 answers `403`, a missing or wrong token `401`):

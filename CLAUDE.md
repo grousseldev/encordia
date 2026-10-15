@@ -33,8 +33,9 @@ good, nothing of it can run again. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
-`opencode mini --standalone`, and (milestone 9c, ADR 0026, spec #270) run as
-the Source of an autonomous workflow step as `opencode run --standalone`. Design
+`opencode mini --standalone`, and (milestone 9c, ADRs 0026 and 0027, spec #270)
+run as the Source of a workflow step, autonomous as `opencode run --standalone`
+or interactive as `opencode mini --standalone`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -602,7 +603,13 @@ milestones and their status: `docs/roadmap.md`.
   exit `0` never reads it (the Deliverable is read as usual). The Deliverable,
   Takeover and session reads use the OpenCode adapter, and a `serve` that does
   not index OpenCode answers `422`, naming the steps, at launch, Retry and
-  Resume of a Workflow with an OpenCode step.
+  Resume of a Workflow with an OpenCode step. The private server `--standalone`
+  starts is a child of the client in its own process group, out of the reach
+  of the group's `SIGTERM`, and needs no signal of its own (manual check,
+  ticket #279, OpenCode 2.0.28): it exits with the client's stdin, so Stop,
+  Cancel and `serve`'s shutdown during a turn leave no `opencode` process of
+  the step, its tool commands included, and no new message, even after a
+  `SIGKILL` of the client alone.
   An Effort OpenCode does not know (milestone 9c, ADR 0027, spec #270,
   ticket #276): an autonomous OpenCode run given `#<effort>` that exits
   non-zero with a last error line whose message starts with `Variant
