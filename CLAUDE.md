@@ -603,6 +603,27 @@ milestones and their status: `docs/roadmap.md`.
   Takeover and session reads use the OpenCode adapter, and a `serve` that does
   not index OpenCode answers `422`, naming the steps, at launch, Retry and
   Resume of a Workflow with an OpenCode step.
+  An Effort OpenCode does not know (milestone 9c, ADR 0027, spec #270,
+  ticket #276): an autonomous OpenCode run given `#<effort>` that exits
+  non-zero with a last error line whose message starts with `Variant
+  unavailable for ` (`args::is_variant_unavailable`) is not a failure: the
+  engine runs the same unit again at once, once, with the same `--session
+  <id>`, the same stdin (the prompt, or the Gate's comment) and no
+  `#<effort>` (`args::opencode_fallback_args`), and records the Step warning
+  `effort "<effort>" is not a variant of <provider/model>: ran with
+  OpenCode's default` (`args::variant_warning`) on the unit in its own write
+  (`Manager::set_warning`), announced by `workflow-change`. The unit stays
+  `running`: no status change, no Status history row, the count of Marked
+  replies before the run unchanged. The second process replaces the first as
+  the unit's tracked process in the same run epoch (`Request::Exited.retry`,
+  `Manager::run_without_variant`), so Stop, Cancel and `serve`'s shutdown
+  kill it, and it carries no fallback itself: a second `Variant unavailable`
+  is a plain failure. Every autonomous launch tries `#<effort>` first (first
+  run, refused Gate, Retry, Resume, each item), nothing remembers that a
+  model lacks a variant, and a message in other words is a plain failure
+  (`opencode: <message>`), never a silent fallback. Interactive `mini`
+  replaces an unknown variant by itself and writes no warning. A repeated
+  step's warnings live on its items.
   A step with `for_each: <step>` (ADR 0010; it needs that step without
   listing it) runs once per item of the items block that step's deliverable
   must hold: exactly one fenced ```` ```items ```` block, a YAML list of
@@ -832,7 +853,7 @@ milestones and their status: `docs/roadmap.md`.
   kept; milestone 9c, ADR 0027, spec #270, ticket #272): `workflow_steps`
   and `workflow_items` gain `warning`, nullable text, the Step warning of
   the unit (what vibetrace reports on it without failing it; the mechanism
-  is generic, the first warning is set by ticket #276), `NULL` for every
+  is generic, the first warning is the Effort fallback below), `NULL` for every
   migrated row. User data: indexing never reads, rebuilds or deletes it.
   `archive::set_unit_warning` (`WriterRequest::SetUnitWarning`) writes or
   clears it in a write of its own (the fallback it records changes no

@@ -99,10 +99,6 @@ pub enum WriterRequest {
     },
     /// Record, or clear (`None`), the Step warning of a step or item
     /// ([`archive::set_unit_warning`]).
-    #[expect(
-        dead_code,
-        reason = "its first sender is the Effort fallback of ticket #276"
-    )]
     SetUnitWarning {
         workflow_id: i64,
         step_id: String,

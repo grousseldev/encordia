@@ -172,6 +172,21 @@ pub fn parse_session_line(line: &[u8]) -> Option<String> {
 /// argument between quotes (doubled after `--`), so the prompt is written on
 /// its stdin.
 pub fn opencode_run_args(session_id: &str, step: &Step) -> Vec<String> {
+    opencode_args(
+        session_id,
+        step,
+        format!("{}#{}", step.model, step.effort.as_str()),
+    )
+}
+
+/// [`opencode_run_args`] without the Model variant: the run that replaces
+/// one OpenCode refused with `Variant unavailable for …` (ADR 0027), on the
+/// same session, so the model runs with OpenCode's default configuration.
+pub fn opencode_fallback_args(session_id: &str, step: &Step) -> Vec<String> {
+    opencode_args(session_id, step, step.model.clone())
+}
+
+fn opencode_args(session_id: &str, step: &Step, model: String) -> Vec<String> {
     let mut args: Vec<String> = [
         "run",
         "--standalone",
@@ -183,11 +198,29 @@ pub fn opencode_run_args(session_id: &str, step: &Step) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    args.push(format!("{}#{}", step.model, step.effort.as_str()));
+    args.push(model);
     if step.permissions == Permissions::All {
         args.push("--auto".to_string());
     }
     args
+}
+
+/// Whether the message of an OpenCode error line says the run's Model
+/// variant does not exist for its model (`Variant unavailable for
+/// <provider/model>: <variant>`): the only message the engine runs the unit
+/// again for (ADR 0027), any other being a plain failure.
+pub fn is_variant_unavailable(message: &str) -> bool {
+    message.starts_with("Variant unavailable for ")
+}
+
+/// The Step warning of a unit that ran with OpenCode's default for its model
+/// because its Effort is not a Model variant of it.
+pub fn variant_warning(step: &Step) -> String {
+    format!(
+        "effort \"{}\" is not a variant of {}: ran with OpenCode's default",
+        step.effort.as_str(),
+        step.model
+    )
 }
 
 /// The message of an OpenCode error line, `{"type":"error", …, "error":
@@ -736,5 +769,57 @@ mod tests {
         ] {
             assert_eq!(opencode_error_message(line.as_bytes()), None, "{line}");
         }
+    }
+
+    #[test]
+    fn only_a_message_that_starts_with_variant_unavailable_for_asks_for_the_fallback() {
+        assert!(is_variant_unavailable("Variant unavailable for p/m: ultra"));
+        for message in [
+            "",
+            "Variant unavailable",
+            "variant unavailable for p/m: ultra",
+            "opencode: Variant unavailable for p/m: ultra",
+            "Unknown variant ultra for p/m",
+            " Variant unavailable for p/m: ultra",
+        ] {
+            assert!(!is_variant_unavailable(message), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn the_fallback_command_line_is_the_failed_runs_without_the_variant() {
+        for (effort, name) in EFFORTS {
+            for permissions in [Permissions::Default, Permissions::All] {
+                let step = step(StepSource::OpenCode, effort, permissions);
+                let failed = opencode_run_args("ses_abc", &step);
+
+                let fallback = opencode_fallback_args("ses_abc", &step);
+
+                let without: Vec<String> = failed
+                    .iter()
+                    .map(|arg| {
+                        arg.strip_suffix(&format!("#{name}"))
+                            .unwrap_or(arg)
+                            .to_string()
+                    })
+                    .collect();
+                assert_ne!(fallback, failed);
+                assert_eq!(fallback, without);
+                assert!(
+                    !fallback.iter().any(|arg| arg.contains('#')),
+                    "{fallback:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_step_warning_of_a_fallback_names_the_effort_and_the_model() {
+        let step = step(StepSource::OpenCode, Effort::Xhigh, Permissions::Default);
+
+        assert_eq!(
+            variant_warning(&step),
+            "effort \"xhigh\" is not a variant of some-model: ran with OpenCode's default"
+        );
     }
 }

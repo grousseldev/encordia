@@ -4,7 +4,7 @@
 # `opencode.db`).
 #
 # It checks its arguments (run --standalone --session <id> --format json
-# --model <provider/model>#<effort> [--auto], no `--`, no message), that the
+# --model <provider/model>[#<effort>] [--auto], no `--`, no message), that the
 # id has OpenCode's shape, and reads the prompt on its stdin, exactly as it
 # was written. It prints a line of OpenCode's JSON output, then writes a
 # synthetic session, its Marked reply included, into `opencode.db`, a
@@ -44,6 +44,16 @@
 #                   commit, or leave uncommitted, a file in the working
 #                   directory (commit_if_asked, dirty_if_asked)
 #   FAKE_LIST_FILES add the files git tracks to the reply (reply_text)
+#   FAKE_NO_VARIANT a run given a Model variant (`#<effort>`) is refused
+#                   before any session is written: exit 1 and the error
+#                   line `Variant unavailable for <provider/model>:
+#                   <variant>`; a run without one is not (ADR 0027)
+#   FAKE_VARIANT_UNTIL=<path>
+#                   like FAKE_NO_VARIANT until the file <path> exists
+#   FAKE_VARIANT_WORDS
+#                   a run given a Model variant is refused with another
+#                   message (`no such variant: <variant>`), in other words
+#                   than OpenCode's own, so the step must fail with it
 FAKE_NAME=fake-opencode
 . "${0%/*}/common.sh"
 
@@ -52,7 +62,7 @@ for arg in "$@"; do
   flags="$flags $arg"
 done
 case "$flags" in
-  " run --standalone --session ses_"*" --format json --model "*"#"*) ;;
+  " run --standalone --session ses_"*" --format json --model "*) ;;
   *) fail "unexpected arguments:$flags" ;;
 esac
 # After the model, only `--auto` may follow: no `--`, no message.
@@ -73,6 +83,32 @@ prompt=${prompt%x}
 set_lines
 
 has_marker FAKE_EXIT_3 && exit 3
+
+# A run given a Model variant (`#<effort>` after the model) may be refused
+# before any session is written, as OpenCode does: exit 1 with one error
+# line. A run without a variant (the fallback) never is.
+model=$(flag_value --model)
+case "$model" in
+  *"#"*)
+    base=${model%%#*}
+    variant=${model#*#}
+    refuse_variant=no
+    has_marker FAKE_NO_VARIANT && refuse_variant=yes
+    marker_value FAKE_VARIANT_UNTIL
+    [ -n "$marker_val" ] && [ ! -e "$marker_val" ] && refuse_variant=yes
+    if [ "$refuse_variant" = yes ]; then
+      has_marker FAKE_SLEEP && sleep 1
+      printf '{"type":"error","sessionID":"%s","error":{"type":"provider.no-route","message":"Variant unavailable for %s: %s"}}\n' \
+        "$session_id" "$base" "$variant"
+      exit 1
+    fi
+    if has_marker FAKE_VARIANT_WORDS; then
+      printf '{"type":"error","sessionID":"%s","error":{"type":"provider.no-route","message":"no such variant: %s"}}\n' \
+        "$session_id" "$variant"
+      exit 1
+    fi
+    ;;
+esac
 
 marker_value FAKE_ERROR_LINE
 if [ -n "$marker_val" ]; then
