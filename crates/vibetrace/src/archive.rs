@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -87,6 +87,7 @@ const MIGRATIONS: [&str; 13] = [
     MIGRATION_V11_SQL,
     MIGRATION_V12_SQL,
     MIGRATION_V13_SQL,
+    MIGRATION_V14_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -546,6 +547,15 @@ CREATE INDEX workflow_unit_states_by_workflow ON workflow_unit_states (workflow_
 /// every other. User data: indexing never reads, rebuilds or deletes it.
 const MIGRATION_V13_SQL: &str = "
 ALTER TABLE workflows ADD COLUMN cancelled_at TEXT;
+";
+
+/// The v13 -> v14 step (spec #270, ticket #272, ADR 0027): `workflow_steps`
+/// and `workflow_items` gain `warning`, the Step warning of the unit (text,
+/// NULL for a unit that has none and for every migrated row). User data:
+/// indexing never reads, rebuilds or deletes it.
+const MIGRATION_V14_SQL: &str = "
+ALTER TABLE workflow_steps ADD COLUMN warning TEXT;
+ALTER TABLE workflow_items ADD COLUMN warning TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1802,6 +1812,13 @@ pub struct StepUpdate {
     /// same transaction ([`record_unit_state`]); `None` for a change that
     /// only closes the open interval (`done`, `failed`, `pending`).
     pub state: Option<UnitState>,
+    /// The change starts a new autonomous run of the unit's Source (a start,
+    /// a refused gate, a Retry): the unit's Step warning, which described
+    /// the previous run, is cleared in the same transaction. The unit is the
+    /// item when `item` is set (a repeated step's own row never has one),
+    /// else the step. A change that opens an interactive launch, or only
+    /// records what a run learned (its session), keeps it.
+    pub clears_warning: bool,
 }
 
 /// What an item of a repeated step learned when it moved to `status`, as
@@ -1949,7 +1966,8 @@ pub fn update_workflow_step(
                  diff_base = COALESCE(?11, diff_base),
                  diff = CASE WHEN ?14 THEN ?12 ELSE COALESCE(?12, diff) END,
                  diff_unavailable = CASE WHEN ?14 THEN ?13
-                                         ELSE COALESCE(?13, diff_unavailable) END
+                                         ELSE COALESCE(?13, diff_unavailable) END,
+                 warning = CASE WHEN ?15 THEN NULL ELSE warning END
              WHERE workflow_id = ?1 AND step_id = ?2",
             params![
                 update.workflow_id,
@@ -1965,7 +1983,8 @@ pub fn update_workflow_step(
                 update.diff.base,
                 update.diff.diff,
                 update.diff.unavailable,
-                update.diff.clear
+                update.diff.clear,
+                update.clears_warning && update.item.is_none()
             ],
         )
         .context("recording the workflow step")?;
@@ -2059,7 +2078,8 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                  diff_base = COALESCE(?15, diff_base),
                  diff = CASE WHEN ?18 THEN ?16 ELSE COALESCE(?16, diff) END,
                  diff_unavailable = CASE WHEN ?18 THEN ?17
-                                         ELSE COALESCE(?17, diff_unavailable) END
+                                         ELSE COALESCE(?17, diff_unavailable) END,
+                 warning = CASE WHEN ?19 THEN NULL ELSE warning END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
                 update.workflow_id,
@@ -2080,6 +2100,7 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.diff.diff,
                 item.diff.unavailable,
                 item.diff.clear,
+                update.clears_warning,
             ],
         )
         .context("recording the workflow item")?;
@@ -2144,6 +2165,38 @@ fn record_unit_state(
             params![workflow_id, step_id, item_id, wanted, now],
         )
         .context("opening an interval of a unit")?;
+    }
+    Ok(())
+}
+
+/// Writes the Step warning of a step (`item_id` `None`) or of an item of a
+/// repeated step (spec #270, ticket #272, ADR 0027), `None` clearing it, in
+/// a write of its own: the change it records is no status change (the
+/// fallback of an Effort OpenCode does not know runs the same unit again
+/// while it stays `running`). An error when the Workflow has no such step
+/// or item. Written by the writer thread only; user data, like
+/// [`create_workflow`].
+pub fn set_unit_warning(
+    conn: &mut Connection,
+    workflow_id: i64,
+    step_id: &str,
+    item_id: Option<&str>,
+    warning: Option<&str>,
+) -> Result<()> {
+    let changed = match item_id {
+        None => conn.execute(
+            "UPDATE workflow_steps SET warning = ?3 WHERE workflow_id = ?1 AND step_id = ?2",
+            params![workflow_id, step_id, warning],
+        ),
+        Some(item_id) => conn.execute(
+            "UPDATE workflow_items SET warning = ?4
+             WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
+            params![workflow_id, step_id, item_id, warning],
+        ),
+    }
+    .context("recording the warning of a workflow step")?;
+    if changed == 0 {
+        anyhow::bail!("workflow {workflow_id} has no step {step_id} or item to warn");
     }
     Ok(())
 }
@@ -2657,7 +2710,8 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  diff = CASE WHEN ?9 THEN ?11 WHEN ?8 THEN NULL ELSE diff END,
                  diff_unavailable = CASE WHEN ?9 THEN ?12
                                          WHEN ?8 AND diff_base IS NOT NULL THEN NULL
-                                         ELSE diff_unavailable END
+                                         ELSE diff_unavailable END,
+                 warning = CASE WHEN ?6 THEN NULL ELSE warning END
              WHERE workflow_id = ?1 AND step_id = ?2 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -2685,7 +2739,8 @@ fn resume_unit(tx: &Transaction, workflow_id: i64, unit: &ResumedUnit, now: &str
                  diff = CASE WHEN ?10 THEN ?12 WHEN ?9 THEN NULL ELSE diff END,
                  diff_unavailable = CASE WHEN ?10 THEN ?13
                                          WHEN ?9 AND diff_base IS NOT NULL THEN NULL
-                                         ELSE diff_unavailable END
+                                         ELSE diff_unavailable END,
+                 warning = CASE WHEN ?6 THEN NULL ELSE warning END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?8 AND status = 'stopped'",
             params![
                 workflow_id,
@@ -3617,6 +3672,10 @@ mod reads {
         /// The git tree recorded when the step first started: its Diff base;
         /// `None` until it starts and for a step from before schema v10.
         pub diff_base: Option<String>,
+        /// The Step warning (ticket #272): what vibetrace reports on the step
+        /// without failing it; `None` for a step with none, a repeated
+        /// step (its items carry theirs) and a step from before schema v14.
+        pub warning: Option<String>,
         /// The step's current session (`workflow_sessions`, not replaced).
         pub session_id: Option<String>,
         pub status: StepStatus,
@@ -3665,6 +3724,8 @@ mod reads {
         pub earlier_sessions: Vec<StoredEarlierSession>,
         /// As [`StoredWorkflowStep::diff_base`].
         pub diff_base: Option<String>,
+        /// As [`StoredWorkflowStep::warning`].
+        pub warning: Option<String>,
     }
 
     /// A session a step or item ran before its current one: a row of
@@ -3861,7 +3922,7 @@ mod reads {
                            AND wse.item_id IS NULL AND wse.replaced_at IS NULL),
                         ws.status, ws.deliverable, ws.failure,
                         ws.started_at, ws.ended_at, ws.taken_over_at, ws.stopped_from,
-                        ws.input, ws.diff_base
+                        ws.input, ws.diff_base, ws.warning
                  FROM workflow_steps ws WHERE ws.workflow_id = ?1 ORDER BY ws.rowid",
             )
             .context("preparing the workflow steps read")?;
@@ -3880,6 +3941,7 @@ mod reads {
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<String>>(12)?,
                 ))
             })
             .context("reading the workflow steps")?
@@ -3900,6 +3962,7 @@ mod reads {
             stopped_from,
             input,
             diff_base,
+            warning,
         ) in rows
         {
             steps.push(StoredWorkflowStep {
@@ -3917,6 +3980,7 @@ mod reads {
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 input,
                 diff_base,
+                warning,
                 earlier_sessions: Vec::new(),
                 items: Vec::new(),
             });
@@ -3944,7 +4008,8 @@ mod reads {
                            AND wse.item_id = wi.item_id AND wse.replaced_at IS NULL),
                         wi.status, wi.deliverable, wi.failure,
                         wi.started_at, wi.ended_at, wi.taken_over_at, wi.stopped_from,
-                        wi.worktree, wi.branch, wi.merge_result, wi.merge_commit, wi.diff_base
+                        wi.worktree, wi.branch, wi.merge_result, wi.merge_commit, wi.diff_base,
+                        wi.warning
                  FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
                  ORDER BY wi.position",
             )
@@ -3968,6 +4033,7 @@ mod reads {
                     row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<String>>(14)?,
                     row.get::<_, Option<String>>(15)?,
+                    row.get::<_, Option<String>>(16)?,
                 ))
             })
             .context("reading the workflow items")?
@@ -3992,6 +4058,7 @@ mod reads {
             merge_result,
             merge_commit,
             diff_base,
+            warning,
         ) in rows
         {
             let merge = super::ItemMerge::parse(merge_result.as_deref(), merge_commit)
@@ -4024,6 +4091,7 @@ mod reads {
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 merge,
                 diff_base,
+                warning,
                 worktree: worktree
                     .zip(branch)
                     .map(|(path, branch)| super::ItemWorktree { path, branch }),
@@ -8215,6 +8283,7 @@ mod tests {
             diff: DiffUpdate::default(),
             freeze: Vec::new(),
             state: None,
+            clears_warning: false,
         }
     }
 
@@ -8910,6 +8979,8 @@ mod tests {
                  DROP TABLE IF EXISTS workflow_unit_states;
                  ALTER TABLE tool_calls DROP COLUMN ended_at;
                  ALTER TABLE workflows DROP COLUMN cancelled_at;
+                 ALTER TABLE workflow_steps DROP COLUMN warning;
+                 ALTER TABLE workflow_items DROP COLUMN warning;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -9393,5 +9464,164 @@ mod tests {
             Some("2026-09-21T10:30:00Z".parse::<DateTime<Utc>>().unwrap())
         );
         assert_eq!(stopped.cancelled_at, None);
+    }
+
+    // --- Schema v14 (spec #270, ticket #272): `workflow_steps` and
+    // `workflow_items` gain the nullable `warning`.
+
+    #[test]
+    fn opening_the_previous_archive_adds_a_null_warning_to_steps_and_items_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..13] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status, deliverable)
+                 VALUES (1, 'plan', 'omp', 'done', 'the plan');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'build', 'omp', 'running');
+                 INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (1, 'build', 't1', 0, '[]', 'Do the first.', 'running');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 13).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        let [plan, build] = &stored.steps[..] else {
+            panic!("two steps");
+        };
+        assert_eq!(plan.status, StepStatus::Done);
+        assert_eq!(plan.deliverable.as_deref(), Some("the plan"));
+        assert_eq!(plan.warning, None);
+        assert_eq!(build.status, StepStatus::Running);
+        assert_eq!(build.warning, None);
+        let [item] = &build.items[..] else {
+            panic!("one item");
+        };
+        assert_eq!(item.prompt, "Do the first.");
+        assert_eq!(item.warning, None);
+    }
+
+    #[test]
+    fn a_written_warning_is_read_back_on_a_step_and_an_item_and_only_a_new_autonomous_run_clears_it()
+     {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let warning_of_step = |conn: &Connection, step: usize| {
+            read_workflow(conn, id).unwrap().unwrap().steps[step]
+                .warning
+                .clone()
+        };
+        let warning_of_item = |conn: &Connection| {
+            read_workflow(conn, id).unwrap().unwrap().steps[1].items[0]
+                .warning
+                .clone()
+        };
+
+        // A step: written, kept by a change that starts no autonomous run
+        // (its gate wait), cleared by the one that does (a refused gate).
+        update_workflow_step(
+            &mut conn,
+            &step_update(id, "tickets", StepStatus::Running, Some("s1")),
+            at("2026-09-20T09:01:00Z"),
+        )
+        .unwrap();
+        set_unit_warning(&mut conn, id, "tickets", None, Some("effort ignored")).unwrap();
+        assert_eq!(warning_of_step(&conn, 0).as_deref(), Some("effort ignored"));
+        update_workflow_step(
+            &mut conn,
+            &step_update(id, "tickets", StepStatus::Waiting, None),
+            at("2026-09-20T09:02:00Z"),
+        )
+        .unwrap();
+        assert_eq!(warning_of_step(&conn, 0).as_deref(), Some("effort ignored"));
+        let mut refused = step_update(id, "tickets", StepStatus::Running, None);
+        refused.clears_warning = true;
+        update_workflow_step(&mut conn, &refused, at("2026-09-20T09:03:00Z")).unwrap();
+        assert_eq!(warning_of_step(&conn, 0), None);
+
+        // An item carries its own, and its step's row stays without one.
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:04:00Z")).unwrap();
+        let mut started = step_update(id, "implement", StepStatus::Running, None);
+        started.item = Some(item_update("t1", StepStatus::Running, Some("i1")));
+        update_workflow_step(&mut conn, &started, at("2026-09-20T09:05:00Z")).unwrap();
+        set_unit_warning(&mut conn, id, "implement", Some("t1"), Some("item warning")).unwrap();
+        assert_eq!(warning_of_item(&conn).as_deref(), Some("item warning"));
+        assert_eq!(warning_of_step(&conn, 1), None);
+        let mut waits = step_update(id, "implement", StepStatus::Waiting, None);
+        waits.item = Some(item_update("t1", StepStatus::Waiting, None));
+        update_workflow_step(&mut conn, &waits, at("2026-09-20T09:06:00Z")).unwrap();
+        assert_eq!(warning_of_item(&conn).as_deref(), Some("item warning"));
+        let mut retried = step_update(id, "implement", StepStatus::Running, None);
+        retried.item = Some(item_update("t1", StepStatus::Running, Some("i2")));
+        retried.clears_warning = true;
+        update_workflow_step(&mut conn, &retried, at("2026-09-20T09:07:00Z")).unwrap();
+        assert_eq!(warning_of_item(&conn), None);
+
+        // Writing `None` clears, and a unit that does not exist is an error.
+        set_unit_warning(&mut conn, id, "implement", Some("t1"), Some("again")).unwrap();
+        set_unit_warning(&mut conn, id, "implement", Some("t1"), None).unwrap();
+        assert_eq!(warning_of_item(&conn), None);
+        assert!(set_unit_warning(&mut conn, id, "implement", Some("t9"), Some("x")).is_err());
+        assert!(set_unit_warning(&mut conn, id, "unknown", None, Some("x")).is_err());
+    }
+
+    #[test]
+    fn a_resume_that_runs_a_unit_again_clears_its_warning_and_one_back_to_a_wait_keeps_it() {
+        let mut conn = in_memory_archive();
+        let id = stopped_for_resume(&mut conn);
+        set_unit_warning(&mut conn, id, "spec", None, Some("ran with the default")).unwrap();
+        set_unit_warning(&mut conn, id, "tickets", None, Some("ran with the default")).unwrap();
+
+        resume_workflow(
+            &mut conn,
+            &ResumeUpdate {
+                workflow_id: id,
+                units: vec![
+                    resumed("spec", StepStatus::Running, true, Some("fresh")),
+                    resumed("tickets", StepStatus::Waiting, false, None),
+                ],
+                repeated: Vec::new(),
+                workflow_ends: false,
+            },
+            "2026-09-20T09:10:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.steps[0].warning, None);
+        assert_eq!(
+            stored.steps[1].warning.as_deref(),
+            Some("ran with the default")
+        );
     }
 }

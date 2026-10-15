@@ -206,6 +206,10 @@ _Avoid_: restart, unpause, continue
 The user closing a workflow for good. A workflow that is running or waiting is stopped first. No step of it can run again, and Resume, Retry and Takeover are refused. Its cost and time still count. It cannot be undone.
 _Avoid_: abort, abandon, close, archive, discard, kill, delete. It is not a stop, which can be resumed.
 
+**Step warning**:
+What vibetrace reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
+_Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 alerts)
+
 ### Workflow statistics
 
 **Step cost**:

@@ -2485,6 +2485,7 @@ fn seed_workflow(
                     StepStatus::Stopped => Some(UnitState::Stopped),
                     _ => None,
                 },
+                clears_warning: false,
             },
             now,
         )
@@ -2764,6 +2765,7 @@ impl Setup {
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             },
             now,
         )
@@ -7429,6 +7431,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             },
             now,
         )
@@ -8094,6 +8097,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             },
             now,
         )
@@ -8520,6 +8524,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             },
             now,
         )
@@ -8997,6 +9002,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             },
             now,
         )
@@ -11783,6 +11789,7 @@ fn seed_running_step_in_repo(
             },
             freeze: Vec::new(),
             state: None,
+            clears_warning: false,
         },
         now,
     )

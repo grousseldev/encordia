@@ -78,6 +78,8 @@ interface Unit {
   title: string
   status: StepStatus
   takenOverAt: string | null
+  /** The Step warning (spec #270); `null` when there is none. */
+  warning: string | null
   startedAt: string | null
   endedAt: string | null
   session: WorkflowSession | null
@@ -109,6 +111,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       title: row.step.id,
       status: row.status,
       takenOverAt: row.taken_over_at,
+      warning: row.warning,
       startedAt: row.started_at,
       endedAt: row.ended_at,
       session: acting?.session ?? null,
@@ -128,6 +131,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     title: `${row.step.id} · ${item.id}`,
     status: item.status,
     takenOverAt: item.taken_over_at,
+    warning: item.warning,
     startedAt: item.started_at,
     endedAt: item.ended_at,
     session: item.session,
@@ -218,6 +222,7 @@ function Overview({
         </Field>
         <Field label="Started">{formatDate(unit.startedAt)}</Field>
         <Field label="Ended">{formatDate(unit.endedAt)}</Field>
+        {unit.warning !== null && <Field label="Warning">{unit.warning}</Field>}
         <Field label="Session">
           {unit.session === null ? (
             <span className="text-neutral-500">No session yet</span>

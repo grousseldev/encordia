@@ -1711,6 +1711,7 @@ impl Manager {
                     Change {
                         session_id,
                         worktree,
+                        new_run: true,
                         ..Change::default()
                     },
                 );
@@ -2394,7 +2395,15 @@ impl Manager {
             Ok((_, process)) => {
                 self.track(workflow_id, &unit, process);
                 self.clear_diff(workflow_id, &unit);
-                self.set_status(workflow_id, &unit, StepStatus::Running, Change::default());
+                self.set_status(
+                    workflow_id,
+                    &unit,
+                    StepStatus::Running,
+                    Change {
+                        new_run: true,
+                        ..Change::default()
+                    },
+                );
             }
             Err(reason) => self.fail(workflow_id, &unit, &reason),
         }
@@ -3559,6 +3568,7 @@ impl Manager {
             diff: if on_item { DiffUpdate::default() } else { diff },
             freeze: frozen,
             state,
+            clears_warning: change.new_run,
         };
         let recorded = ask_writer(&self.writer, |reply| WriterRequest::UpdateWorkflowStep {
             update: Box::new(update),
@@ -3723,6 +3733,11 @@ struct Change {
     worktree: Option<ItemWorktree>,
     /// How the item of a parallel step that is now `done` was merged.
     merge: Option<ItemMerge>,
+    /// The change starts a new autonomous run of the unit's Source (its
+    /// start, a Retry, a refused gate): the Step warning of the previous run
+    /// is cleared in the same write. Not set by the change that only records
+    /// the session a running unit announced.
+    new_run: bool,
 }
 
 impl Change {

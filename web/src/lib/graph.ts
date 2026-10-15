@@ -52,7 +52,9 @@ export interface GraphModel<N extends { id: string } = GraphNode> {
  * #109): both absent on the planned template's graph. An item node of a
  * repeated step (spec #123) has `label` ("<step> · <item>"), `stepId` and
  * `itemId`, and no `forEach`: it is the step's run, not its plan; `merge`
- * says how its item was merged (spec #138), `null` until then. */
+ * says how its item was merged (spec #138), `null` until then; `warning` is
+ * the Step warning of its step or item (spec #270), `null` when it has none,
+ * absent on the planned template's graph. */
 export interface StepGraphNode {
   id: string
   source: Step['source']
@@ -66,6 +68,7 @@ export interface StepGraphNode {
   status?: StepStatus
   takenOver?: boolean
   merge?: WorkflowItemMerge | null
+  warning?: string | null
   label?: string
   stepId?: string
   itemId?: string
@@ -136,7 +139,9 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
     const row = rows[index]
     const items = itemsOf.get(node.id)
     if (items === undefined) {
-      return [{ ...node, status: row.status, takenOver: row.taken_over_at !== null }]
+      return [
+        { ...node, status: row.status, takenOver: row.taken_over_at !== null, warning: row.warning },
+      ]
     }
     return items.map((item) => ({
       ...node,
@@ -148,6 +153,7 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
       status: item.status,
       takenOver: item.taken_over_at !== null,
       merge: item.merge,
+      warning: item.warning,
     }))
   })
 

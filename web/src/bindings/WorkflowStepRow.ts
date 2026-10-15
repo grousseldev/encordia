@@ -30,8 +30,12 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * step at launch, frozen with the Workflow (`null` for a step that
  * declares no `input`): the one the step's own `Step.input` question asked
  * for. Items do not repeat it.
+ *
+ * `warning` is the step's Step warning (ticket #272), what vibetrace
+ * reports on it without failing it, `null` when it has none; a repeated
+ * step's is always `null`, its items carry theirs.
  */
-export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, 
+export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, 
 /**
  * The Step cost and its breakdowns (spec #214): every session of the
  * step, current and earlier, with all their agents; for a repeated
