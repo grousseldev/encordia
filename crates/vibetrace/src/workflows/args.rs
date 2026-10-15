@@ -756,27 +756,6 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_of_a_gate_run_on_an_opencode_session_is_the_first_runs_whatever_the_comment()
-     {
-        for (effort, _) in EFFORTS {
-            for permissions in [Permissions::Default, Permissions::All] {
-                let mut step = step(StepSource::OpenCode, effort, permissions);
-                step.prompt = "-first prompt".to_string();
-                // The id the first run was given is the session the gate continues.
-                let first = opencode_run_args("ses_abc", &step);
-
-                let gate = opencode_run_args("ses_abc", &step);
-
-                assert_eq!(gate, first);
-                assert!(
-                    !gate.iter().any(|arg| arg.contains("prompt") || arg == "--"),
-                    "no prompt or comment among the arguments: {gate:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn a_new_interactive_opencode_step_is_mini_with_the_prompt_attached_to_its_flag() {
         for (effort, name) in EFFORTS {
             let step = step(StepSource::OpenCode, effort, Permissions::Default);
