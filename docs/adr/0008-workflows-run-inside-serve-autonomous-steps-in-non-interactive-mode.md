@@ -11,3 +11,5 @@ vibetrace runs a workflow inside `serve`, which already owns the terminals, the 
 
 - A template can grant a step `permissions: all` (Claude Code's `bypassPermissions`, oh-my-pi's `yolo`): the right to run commands without asking comes from the repository, not from vibetrace, so a team must review its templates like code. Without the field, vibetrace passes no permission flag and the Source's own settings apply.
 - Stopping `serve` kills the processes of running steps, as it kills terminals; their workflows become stopped.
+
+Supplemented by [ADR 0026](0026-an-opencode-step-runs-opencode-run-on-a-private-server-on-a-session-id-vibetrace-chooses-with-its-prompt-on-stdin.md): an OpenCode step runs `opencode run --standalone --session <id> --format json` on a session id vibetrace chooses, with its prompt on stdin, and its failure reason comes from OpenCode's JSON error line.
