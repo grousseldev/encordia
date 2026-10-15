@@ -14590,3 +14590,328 @@ async fn takeover_of_a_failed_autonomous_opencode_step_resumes_its_session_by_ha
     assert_eq!(row(&detail, "draft")["deliverable"], "the finished draft");
     assert!(deliverable(&detail, "last").contains("### draft\n\nthe finished draft"));
 }
+
+// --- OpenCode steps repeated over items, parallel ones included (ticket
+// #278, spec #270): nothing Source-specific, the seams of the other Sources
+// on the fake `opencode`.
+
+impl Setup {
+    /// `tickets` (replying with `block`), then `implement`, once per item
+    /// (`parallel` or one at a time, `repeated_extra` lines after its
+    /// prompt), then `review`: every step on OpenCode.
+    async fn run_opencode_items(&self, block: &str, parallel: bool, repeated_extra: &str) -> i64 {
+        let marker = self.reply_marker("items", block);
+        let parallel = if parallel { "parallel: true\n" } else { "" };
+        self.run(&[
+            step_with("tickets", "opencode", &format!("do tickets {marker}"), ""),
+            step_with(
+                "implement",
+                "opencode",
+                "do implement",
+                &format!("for_each: tickets\n{parallel}{repeated_extra}"),
+            ),
+            step_with("review", "opencode", "do review", "needs: [implement]"),
+        ])
+        .await
+    }
+
+    /// The archived OpenCode session `session`, once it is there.
+    async fn opencode_session(&self, session: &str) -> Value {
+        self.session_archived("opencode", session).await;
+        self.get(&format!("/api/sessions/opencode/{session}"))
+            .await
+            .1
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_opencode_step_runs_a_session_per_item_and_a_failed_item_leaves_its_dependants_pending_until_its_retry()
+ {
+    let setup = Setup::faked().await;
+    let (marker, release) = setup.fail_until("t2");
+    // Run order: t1, t2, t3, t4. t3 needs t2, which fails; t4 is independent
+    // and last, with no marker (review would echo it).
+    let block = items_block(&[
+        ("t1", &[], "do t1"),
+        ("t2", &[], &format!("do t2 FAKE_ERROR_LINE=boom {marker}")),
+        ("t3", &["t2"], "do t3"),
+        ("t4", &[], "do t4"),
+    ]);
+    let id = setup.run_opencode_items(&block, false, "").await;
+
+    let failed = setup.finished(id).await;
+
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    assert_eq!(
+        item_statuses(&failed, "implement"),
+        ["done", "failed", "pending", "done"]
+    );
+    let t2 = item_row(&failed, "implement", "t2");
+    assert_eq!(t2["failure"], "opencode: fake error: boom");
+    assert_eq!(t2["can_retry"], true);
+    assert_eq!(row(&failed, "review")["status"], "pending");
+    // One OpenCode session per item that started, each run on the id
+    // vibetrace chose for it, the model with the effort as its variant, and
+    // the session carrying its Workflow badge.
+    let mut sessions = Vec::new();
+    for item in ["t1", "t2", "t4"] {
+        let session = item_session_id(&failed, "implement", item);
+        assert_eq!(
+            item_row(&failed, "implement", item)["session"]["source"],
+            "opencode"
+        );
+        assert!(
+            session.starts_with("ses_") && session.len() == 30,
+            "{session}"
+        );
+        let archived = setup.opencode_session(&session).await;
+        assert_eq!(
+            archived["workflow"]["step_id"], "implement",
+            "{item}: {archived:#}"
+        );
+        assert_eq!(archived["workflow"]["item_id"], item, "{archived:#}");
+        sessions.push(session);
+    }
+    sessions.sort();
+    sessions.dedup();
+    assert_eq!(sessions.len(), 3, "a session per item");
+    for item in ["t1", "t4"] {
+        let session = item_session_id(&failed, "implement", item);
+        let text = item_row(&failed, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "args: run --standalone --session {session} --format json --model p/m-implement#low\ncwd:{}\n",
+                setup.repo.display()
+            )),
+            "{item}: {text}"
+        );
+        assert!(text.contains(&format!("## Item {item}")), "{text}");
+    }
+    let dependant = item_row(&failed, "implement", "t3");
+    assert_eq!(dependant["session"], Value::Null);
+    assert_eq!(dependant["started_at"], Value::Null);
+    let done_before = item_row(&failed, "implement", "t1").clone();
+    let first = item_session_id(&failed, "implement", "t2");
+    std::fs::write(&release, "").unwrap();
+
+    let (status, body) = setup.retry_item(id, "implement", "t2").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done", "done"]
+    );
+    assert_eq!(item_row(&detail, "implement", "t1"), &done_before);
+    let retried = item_row(&detail, "implement", "t2");
+    let second = item_session_id(&detail, "implement", "t2");
+    assert_ne!(second, first);
+    assert_eq!(retried["session"]["source"], "opencode");
+    assert_eq!(
+        earlier_of(retried),
+        [(
+            first,
+            "retry".to_string(),
+            Some("opencode: fake error: boom".to_string())
+        )]
+    );
+    // The step's deliverable is each item's, in run order, under its id.
+    let review = deliverable(&detail, "review");
+    let headings: Vec<usize> = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|item| {
+            review
+                .find(&format!("#### {item}\n"))
+                .unwrap_or_else(|| panic!("no heading for {item}: {review}"))
+        })
+        .collect();
+    assert!(
+        headings.windows(2).all(|pair| pair[0] < pair[1]),
+        "{review}"
+    );
+}
+
+#[tokio::test]
+async fn two_parallel_opencode_items_run_at_once_each_session_recorded_in_its_worktree_with_its_own_diff_merged_as_for_the_other_sources()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let wait = hold(&release);
+    // t3 comes last with no marker (review would echo it) and needs both:
+    // its base holds what t1 and t2 committed.
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+        ("t3", &["t1", "t2"], "do t3 FAKE_LIST_FILES"),
+    ]);
+    let id = setup.run_opencode_items(&block, true, "").await;
+
+    let running = setup
+        .wait_for(id, "t1 and t2 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+    let worktree = |item: &str| setup.worktrees.join(id.to_string()).join(item);
+    for item in ["t1", "t2"] {
+        let row = item_row(&running, "implement", item);
+        assert_eq!(row["worktree"], worktree(item).to_str().unwrap(), "{row:#}");
+        assert_eq!(row["branch"], format!("vibetrace/{id}/{item}"), "{row:#}");
+    }
+    assert_eq!(
+        item_row(&running, "implement", "t3")["status"],
+        "pending",
+        "{running:#}"
+    );
+    // Live: each item's diff is its own worktree's.
+    std::fs::write(worktree("t1").join("typing.txt"), "now\n").unwrap();
+    let live = setup.item_diff_of(id, "implement", "t1").await;
+    assert_eq!(live["state"], "live", "{live:#}");
+    assert_eq!(diff_paths(&live), ["typing.txt"], "{live:#}");
+    assert_eq!(
+        diff_paths(&setup.item_diff_of(id, "implement", "t2").await),
+        Vec::<String>::new()
+    );
+    std::fs::remove_file(worktree("t1").join("typing.txt")).unwrap();
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done"]
+    );
+    // Each session ran in its worktree (the process's `PWD`) and was
+    // recorded there, not in the Workflow's directory.
+    let mut starts = setup.pwd_of_starts("opencode");
+    starts.retain(|pwd| pwd.starts_with(setup.worktrees.to_str().unwrap()));
+    assert_eq!(
+        starts,
+        [
+            worktree("t1").to_str().unwrap(),
+            worktree("t2").to_str().unwrap(),
+            worktree("t3").to_str().unwrap(),
+        ]
+    );
+    for item in ["t1", "t2", "t3"] {
+        let session = item_session_id(&detail, "implement", item);
+        let archived = setup.opencode_session(&session).await;
+        assert_eq!(
+            archived["session"]["cwd"],
+            worktree(item).to_str().unwrap(),
+            "{item}: {archived:#}"
+        );
+        let text = item_row(&detail, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains(&format!("\ncwd:{}\n", worktree(item).display())),
+            "{text}"
+        );
+        assert!(text.contains(&format!("`vibetrace/{id}/{item}`")), "{text}");
+    }
+    // Merged as for the other Sources: a merge commit for each item with
+    // commits, `nothing` for the one with none, then worktrees and branches
+    // removed.
+    for item in ["t1", "t2"] {
+        let row = item_row(&detail, "implement", item);
+        assert_eq!(row["merge"]["state"], "merged", "{item}: {row:#}");
+    }
+    assert_eq!(
+        item_row(&detail, "implement", "t3")["merge"]["state"],
+        "nothing"
+    );
+    eventually("the worktrees to go", || setup.worktree_paths().len() == 1).await;
+    assert!(setup.vibetrace_branches().is_empty());
+    assert!(setup.repo.join("a.txt").exists() && setup.repo.join("b.txt").exists());
+    let t3 = item_row(&detail, "implement", "t3")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert!(t3.contains("a.txt") && t3.contains("b.txt"), "{t3}");
+    // Each item's diff is its own commit, readable after the merge.
+    for (item, file) in [("t1", "a.txt"), ("t2", "b.txt")] {
+        let diff = setup.item_diff_of(id, "implement", item).await;
+        assert_eq!(diff["state"], "frozen", "{item}: {diff:#}");
+        assert_eq!(diff_paths(&diff), [file], "{item}: {diff:#}");
+    }
+}
+
+#[tokio::test]
+async fn the_figures_of_a_workflow_with_opencode_steps_include_them_cost_unsplit_time_and_status_history()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COST=0.25"),
+        ("t2", &[], "do t2 FAKE_COST=0.5"),
+    ]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run(&[
+            step_with(
+                "tickets",
+                "opencode",
+                &format!("do tickets {marker} FAKE_COST=0.125"),
+                "gate: true",
+            ),
+            step_with("implement", "opencode", "do implement", "for_each: tickets"),
+        ])
+        .await;
+    setup.waiting(id, "tickets").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (status, body) = setup.approve(id, "tickets").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    assert_eq!(setup.finished(id).await["status"], "done");
+    // The figures are in the raw row, which `Setup::detail` strips.
+    let (_, detail) = setup.get(&format!("/api/workflows/{id}")).await;
+
+    // The recorded cost OpenCode gives has no split: it is "Unsplit".
+    let t1 = &item_row(&detail, "implement", "t1")["stats"];
+    assert_eq!(t1["cost"]["kind"], "recorded", "{t1:#}");
+    assert_eq!(t1["cost"]["usd"], 0.25, "{t1:#}");
+    assert_eq!(t1["cost_by_kind"]["unsplit"], 0.25, "{t1:#}");
+    assert_eq!(t1["cost_by_kind"]["input"], 0.0, "{t1:#}");
+    assert_eq!(t1["by_model"][0]["model"], "fake-model", "{t1:#}");
+    assert_eq!(t1["by_model"][0]["provider"], "fake", "{t1:#}");
+    assert_eq!(t1["cache_hit_rate"], 0.0, "{t1:#}");
+    assert_eq!(t1["rework_cost"]["usd"], 0.0, "{t1:#}");
+    assert_eq!(t1["failures"], 0);
+    // The repeated step and the Workflow add them up.
+    let implement = &row(&detail, "implement")["stats"];
+    assert_eq!(implement["cost"]["usd"], 0.75, "{implement:#}");
+    assert_eq!(implement["cost_by_kind"]["unsplit"], 0.75, "{implement:#}");
+    let stats = &detail["stats"];
+    assert_eq!(stats["cost"]["kind"], "recorded", "{stats:#}");
+    assert_eq!(stats["cost"]["usd"], 0.875, "{stats:#}");
+    assert_eq!(stats["rework_cost"]["usd"], 0.0, "{stats:#}");
+    // The causes of the Waiting time add up to what no activity covers (to
+    // the millisecond each is cut to), and the gate of the first step is
+    // among them.
+    let waiting = &stats["waiting"];
+    let causes: i64 = ["gate", "user", "queue", "stopped", "other", "not_recorded"]
+        .iter()
+        .map(|cause| waiting[format!("{cause}_ms")].as_i64().unwrap())
+        .sum();
+    let uncovered = stats["elapsed_ms"].as_i64().unwrap() - stats["active_ms"].as_i64().unwrap();
+    assert!((uncovered - causes).abs() <= 6, "{stats:#}");
+    assert!(waiting["gate_ms"].as_i64().unwrap() >= 150, "{stats:#}");
+    // The session's own Active time is the one of its LLM call: the fake's
+    // session dates are fixed, so the Workflow's window never covers them.
+    let session = item_session_id(&detail, "implement", "t1");
+    let archived = setup.opencode_session(&session).await;
+    let agent = archived["session"]["agents"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        archived["agent_stats"][agent]["active_ms"], 3000,
+        "{archived:#}"
+    );
+    // The Status history of OpenCode steps and items is the engine's, as
+    // for any Source.
+    assert_eq!(setup.states(id, "tickets"), ["running", "gate"]);
+    assert_eq!(setup.states(id, "implement/t1"), ["running"]);
+    assert_eq!(setup.states(id, "implement/t2"), ["running"]);
+}
