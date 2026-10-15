@@ -622,7 +622,7 @@ milestones and their status: `docs/roadmap.md`.
   (`Manager::set_warning`), announced by `workflow-change`. The unit stays
   `running`: no status change, no Status history row, the count of Marked
   replies before the run unchanged. The second process replaces the first as
-  the unit's tracked process in the same run epoch (`Request::Exited.retry`,
+  the unit's tracked process in the same run epoch (`Request::Exited.fallback`,
   `Manager::run_without_variant`), so Stop, Cancel and `serve`'s shutdown
   kill it, and it carries no fallback itself: a second `Variant unavailable`
   is a plain failure. Every autonomous launch tries `#<effort>` first (first

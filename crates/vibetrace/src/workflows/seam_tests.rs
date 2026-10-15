@@ -9146,7 +9146,7 @@ async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_sta
             epoch: 1,
             unit,
             failure: Some("killed by signal 15".to_string()),
-            retry: None,
+            fallback: None,
         })
         .unwrap();
     // The manager handles requests in order: this answer comes after both.
