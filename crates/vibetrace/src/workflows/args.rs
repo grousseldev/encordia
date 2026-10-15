@@ -236,6 +236,38 @@ pub fn opencode_error_message(line: &[u8]) -> Option<String> {
     (!message.trim().is_empty()).then(|| message.to_string())
 }
 
+/// OpenCode's arguments for a new interactive step Terminal: its minimal
+/// interface on a private server (`--standalone`: closing the Terminal
+/// stops the Source), on the session id vibetrace chose, the step's
+/// `provider/model` with its effort as the Model variant, and the prompt
+/// attached to its flag (`--prompt=<prompt>`, one argument, so a prompt that
+/// starts with `-` is never read as a flag; `mini` sends it and records it
+/// as written). Never `--auto`: `mini` has none, the user approves tool
+/// calls by hand (an interactive OpenCode step takes `permissions: default`
+/// only).
+pub fn opencode_interactive_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
+    let mut args = opencode_interactive_resume_args(session_id, step);
+    args.push(format!("--prompt={prompt}"));
+    args
+}
+
+/// OpenCode's arguments to resume the session of an interactive step in a
+/// new Terminal (Takeover, Reopen terminal): the same command on the
+/// session's own id (`--session` continues it, never a fork), no prompt.
+pub fn opencode_interactive_resume_args(session_id: &str, step: &Step) -> Vec<String> {
+    let mut args: Vec<String> = ["mini", "--standalone", "--session", session_id]
+        .map(String::from)
+        .to_vec();
+    args.extend(["--model".to_string(), opencode_model(step)]);
+    args
+}
+
+/// The step's model with its effort as the Model variant:
+/// `provider/model#<effort>`.
+fn opencode_model(step: &Step) -> String {
+    format!("{}#{}", step.model, step.effort.as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use vibetrace_core::workflow::{Effort, Permissions, Step, StepSource};
@@ -742,6 +774,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_new_interactive_opencode_step_is_mini_with_the_prompt_attached_to_its_flag() {
+        for (effort, name) in EFFORTS {
+            let step = step(StepSource::OpenCode, effort, Permissions::Default);
+
+            let args = opencode_interactive_step_args("ses_abc", &step, "Talk it over.");
+
+            assert_eq!(
+                args,
+                [
+                    "mini".to_string(),
+                    "--standalone".to_string(),
+                    "--session".to_string(),
+                    "ses_abc".to_string(),
+                    "--model".to_string(),
+                    format!("some-model#{name}"),
+                    "--prompt=Talk it over.".to_string(),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_dash_stays_inside_the_one_prompt_argument() {
+        let step = step(StepSource::OpenCode, Effort::Low, Permissions::Default);
+
+        let args = opencode_interactive_step_args("ses_abc", &step, "--model=bogus\nsecond line");
+
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("--prompt=--model=bogus\nsecond line")
+        );
+        assert_eq!(args.len(), 7, "{args:?}");
+        assert!(!args.iter().any(|arg| arg == "--"), "{args:?}");
+    }
+
+    #[test]
+    fn resuming_an_interactive_opencode_step_is_mini_on_its_session_with_no_prompt_and_no_auto() {
+        for permissions in [Permissions::Default, Permissions::All] {
+            let step = step(StepSource::OpenCode, Effort::High, permissions);
+
+            let args = opencode_interactive_resume_args("ses_abc", &step);
+
+            assert_eq!(
+                args,
+                [
+                    "mini".to_string(),
+                    "--standalone".to_string(),
+                    "--session".to_string(),
+                    "ses_abc".to_string(),
+                    "--model".to_string(),
+                    "some-model#high".to_string(),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_interactive_opencode_step_is_never_auto_approved() {
+        let step = step(StepSource::OpenCode, Effort::High, Permissions::All);
+
+        let args = opencode_interactive_step_args("ses_abc", &step, "p");
+
+        assert!(!args.iter().any(|arg| arg == "--auto"), "{args:?}");
     }
 
     #[test]

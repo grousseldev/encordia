@@ -624,6 +624,28 @@ milestones and their status: `docs/roadmap.md`.
   (`opencode: <message>`), never a silent fallback. Interactive `mini`
   replaces an unknown variant by itself and writes no warning. A repeated
   step's warnings live on its items.
+  An interactive OpenCode step (milestone 9c, ADR 0026, spec #270, ticket #277)
+  opens its step Terminal as `opencode mini --standalone --session <id> --model
+  <provider/model>#<effort> --prompt=<prompt>` in the unit's directory
+  (`args::opencode_interactive_step_args`: `--prompt=` and the prompt in one
+  argument, so a prompt starting with `-` is never read as a flag; `mini` sends
+  it and records it as written), `<id>` created by vibetrace
+  (`terminal::new_opencode_session_id`) and announced to the engine as the
+  step's session when the Terminal opens. Takeover and Reopen terminal run
+  `opencode mini --standalone --session <session id> --model
+  <provider/model>#<effort>` on the unit's session, with no `--prompt`, never a
+  fork (`args::opencode_interactive_resume_args`). None of them passes `--auto`
+  (`mini` has none: the user approves tool calls by hand, which is why an
+  interactive OpenCode step takes `permissions: default` only) and the
+  program is `TerminalConfig.opencode_program`, as the user's Terminals. Such a
+  Terminal has no state file, as a 9b one: its session never changes, and a
+  session begun there with `/new` is an observed session, not the step's, so
+  "Step done" reads the Marked reply of the step's session and answers its
+  usual `409` (no Marked reply) when the Deliverable was given in the other
+  one. A resume of the step's session through `POST /api/terminals` answers
+  `409` naming the Workflow while its step runs or waits for the user, and the
+  session carries its Workflow badge, as for the other Sources. The error
+  `OpenCode cannot run a workflow step yet` no longer exists.
   A step with `for_each: <step>` (ADR 0010; it needs that step without
   listing it) runs once per item of the items block that step's deliverable
   must hold: exactly one fenced ```` ```items ```` block, a YAML list of

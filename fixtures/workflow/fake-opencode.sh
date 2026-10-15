@@ -121,24 +121,11 @@ hang_if_asked
 commit_if_asked
 dirty_if_asked
 
-# sql_text <text>: <text> as the inside of an SQL string.
-sql_text() {
-  printf '%s' "$1" | sed "s/'/''/g"
-}
+# The session is written through opencode-db.sh.
+. "${0%/*}/opencode-db.sh"
 
 created=1790000000000
 db="$FAKE_ROOT/opencode.db"
-mkdir -p "$FAKE_ROOT"
-# The fakes of steps that run at once write the same database: one at a
-# time (SQLite cannot create it, or switch it to WAL, under two writers).
-lock="$FAKE_ROOT/.write-lock"
-polls=0
-until mkdir "$lock" 2>/dev/null; do
-  polls=$((polls + 1))
-  [ "$polls" -lt 1200 ] || fail "cannot lock $lock"
-  sleep 0.05
-done
-trap 'rmdir "$lock"' EXIT
 # A session that exists is continued (a refused Gate): its messages come
 # after the ones it has, shifted by five seconds a message. The query fails while
 # the tables do not exist yet, which is a first run.
@@ -154,12 +141,6 @@ done_at=$((created + shift_ms + 5000))
 # substitution is mangled by some shells' word expansion).
 user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\",\"files\":[],\"agents\":[]}"
 {
-  printf '%s\n' \
-    'PRAGMA busy_timeout = 10000;' \
-    'PRAGMA journal_mode = WAL;' \
-    'CREATE TABLE IF NOT EXISTS `session_v2` (`id` text PRIMARY KEY, `project_id` text NOT NULL, `workspace_id` text, `parent_id` text, `fork_session_id` text, `fork_boundary` text, `slug` text NOT NULL, `directory` text NOT NULL, `path` text, `title` text, `version` text NOT NULL, `share_url` text, `summary_additions` integer, `summary_deletions` integer, `summary_files` integer, `summary_diffs` text, `metadata` text, `cost` real DEFAULT 0 NOT NULL, `tokens_input` integer DEFAULT 0 NOT NULL, `tokens_output` integer DEFAULT 0 NOT NULL, `tokens_reasoning` integer DEFAULT 0 NOT NULL, `tokens_cache_read` integer DEFAULT 0 NOT NULL, `tokens_cache_write` integer DEFAULT 0 NOT NULL, `revert` text, `permission` text, `agent` text, `model` text, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `time_idle` integer, `time_viewed` integer, `idle_outcome` text, `time_compacting` integer, `time_archived` integer, `time_suspended` integer, `resume_attempts` integer DEFAULT 0 NOT NULL);' \
-    'CREATE TABLE IF NOT EXISTS `session_message` (`id` text PRIMARY KEY, `session_id` text NOT NULL, `type` text NOT NULL, `seq` integer NOT NULL, `time_created` integer NOT NULL, `time_updated` integer NOT NULL, `data` text NOT NULL);' \
-    'CREATE UNIQUE INDEX IF NOT EXISTS `session_message_session_seq_idx` ON `session_message` (`session_id`,`seq`);'
   echo 'BEGIN;'
   printf "INSERT OR IGNORE INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated) VALUES ('%s', 'prj_fake', 'fake-%s', '%s', '2.0.28', %s, %s);\n" \
     "$session_id" "$$" "$(sql_text "$PWD")" "$created" "$done_at"
@@ -172,9 +153,7 @@ user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\
       "$session_id" "$reply_seq" "$session_id" "$reply_seq" "$reply_at" "$done_at" "$(sql_text "$reply_data")"
   fi
   echo 'COMMIT;'
-} | sqlite3 "$db" >/dev/null || fail "cannot write $db"
-trap - EXIT
-rmdir "$lock"
+} | opencode_write_db || fail "cannot write the database"
 
 echo '{"type":"step_finish"}'
 fails_late && exit 3

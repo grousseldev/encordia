@@ -458,12 +458,6 @@ pub enum LaunchError {
     Failed(anyhow::Error),
 }
 
-/// The error of a step launch or resume the manager does not do for
-/// OpenCode yet: a step's Source is never OpenCode (milestone 9c).
-fn opencode_unsupported(what: &str) -> LaunchError {
-    LaunchError::Failed(anyhow::anyhow!("OpenCode cannot {what} yet"))
-}
-
 impl From<anyhow::Error> for LaunchError {
     fn from(err: anyhow::Error) -> Self {
         LaunchError::Failed(err)
@@ -1157,7 +1151,14 @@ impl Manager {
                 };
                 (args, None, Owner::Launched(labels))
             }
-            (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
+            (Some(launch), Source::OpenCode) => {
+                // The session is vibetrace's from the Terminal's opening;
+                // `mini` keeps no state file, so it never changes.
+                let session_id = new_opencode_session_id()?;
+                let args =
+                    args::opencode_interactive_step_args(&session_id, &launch.step, &launch.prompt);
+                (args, Some(session_id), Owner::Step(launch.link))
+            }
             (None, Source::OpenCode) => {
                 let session_id = new_opencode_session_id()?;
                 let args = opencode_launch_args(&session_id, request.model.as_deref());
@@ -1200,7 +1201,10 @@ impl Manager {
                 args::omp_interactive_resume_args(&request.session_id, &resume.step),
                 Owner::Step(resume.link),
             ),
-            (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
+            (Some(resume), Source::OpenCode) => (
+                args::opencode_interactive_resume_args(&request.session_id, &resume.step),
+                Owner::Step(resume.link),
+            ),
             (None, source) => {
                 let args = match source {
                     Source::ClaudeCode => claude_resume_args(
