@@ -33,7 +33,8 @@ good, nothing of it can run again. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
-`opencode mini --standalone`, never run as a workflow step (milestone 9c). Design
+`opencode mini --standalone`, and (milestone 9c, ADR 0026, spec #270) run as
+the Source of an autonomous workflow step as `opencode run --standalone`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`.
 
@@ -577,6 +578,31 @@ milestones and their status: `docs/roadmap.md`.
   `running` | `waiting`); a Workflow left in progress by a previous `serve`
   (a `waiting` step included) is marked stopped (reason `serve`,
   `stopped_from` too) at startup.
+  An autonomous OpenCode step (milestone 9c, ADR 0026, spec #270, ticket
+  #274) runs `opencode run --standalone --session <id> --format json --model
+  <provider/model>#<effort>` plus `--auto` for `permissions: all` (nothing for
+  `default`), each value its own argument, no shell, no `--`, no message
+  argument (`args::opencode_run_args`), from `WorkflowConfig.opencode_program`
+  (default `opencode`) looked up on `serve`'s `PATH` at each launch (missing:
+  `program opencode not found on PATH`). `<id>` is created by vibetrace
+  before the launch, in OpenCode's format (`terminal::new_opencode_session_id`,
+  the one function the Terminals use too), so the step is linked to its
+  session from the first second: a first run, a Retry, a Resume that runs a
+  killed step again and each item get a new session, a refused gate reuses
+  the step's current one (`--session` continues it). The prompt (or the gate's
+  comment) is written on a piped stdin from a helper thread, which then
+  closes it (a write failing because the process already exited is not a
+  failure); Claude Code and oh-my-pi keep a closed stdin. Every step process,
+  whatever its Source, gets `PWD=<its working directory>`. The stdout thread
+  keeps the last line that reads as `{"type":"error", …, "error": {"type": …,
+  "message": …}}` (`args::opencode_error_message`, tolerant: a line that is
+  not JSON, of another type, without a string message or longer than 64 KiB
+  is ignored): a non-zero exit fails the step with `opencode: <message>` on
+  one line, else with the exit-status reason as for the other Sources, and an
+  exit `0` never reads it (the Deliverable is read as usual). The Deliverable,
+  Takeover and session reads use the OpenCode adapter, and a `serve` that does
+  not index OpenCode answers `422`, naming the steps, at launch, Retry and
+  Resume of a Workflow with an OpenCode step.
   A step with `for_each: <step>` (ADR 0010; it needs that step without
   listing it) runs once per item of the items block that step's deliverable
   must hold: exactly one fenced ```` ```items ```` block, a YAML list of
@@ -1043,9 +1069,7 @@ milestones and their status: `docs/roadmap.md`.
   else an error on the `model` line), an autonomous step takes `permissions:
   default|all` (`edits` is an error on the `permissions` line naming both) and
   an interactive one `default` only (one error, also for `edits`); `effort`
-  stays required. Until the engine runs OpenCode, a launch of a valid template
-  with an OpenCode step answers `422` `OpenCode cannot run a workflow step
-  yet` (`workflows::opencode_refusal`), nothing created. The web names the
+  stays required. The web names the
   Source with `sourceLabel` in the step panel and on the nodes of both graphs.
   `cargo test` checks every template of this repository's
   `.vibetrace/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,

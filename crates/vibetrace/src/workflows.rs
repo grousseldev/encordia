@@ -79,7 +79,7 @@
 pub(crate) mod args;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, ExitStatus, Stdio};
@@ -108,7 +108,7 @@ use crate::project;
 use crate::template::SKILLS_DIRS;
 use crate::terminal::{
     LaunchError, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch, StepLink,
-    StepResume, Terminals, find_program, new_session_id, signal_group,
+    StepResume, Terminals, find_program, new_opencode_session_id, new_session_id, signal_group,
 };
 use crate::writer::WriterRequest;
 
@@ -126,10 +126,11 @@ pub const DEFAULT_MAX_PARALLEL_ITEMS: usize = 3;
 /// How often the Archive is read again while a session is awaited.
 const INDEX_POLL: Duration = Duration::from_millis(50);
 
-/// How long, once an oh-my-pi process exited, its waiter thread waits for
-/// the report on the first output line: a grandchild that keeps the pipe
-/// open must not hold the step up.
-const FIRST_LINE_GRACE: Duration = Duration::from_secs(2);
+/// How long, once a process whose output is read (oh-my-pi's first line,
+/// OpenCode's error line) exited, its waiter thread waits for the report
+/// that the output was read: a grandchild that keeps the pipe open must not
+/// hold the step up.
+const STDOUT_GRACE: Duration = Duration::from_secs(2);
 
 /// How long a step's process group gets, by default, to end on `SIGTERM`
 /// before it gets `SIGKILL`, as [`crate::terminal`] closes a Terminal.
@@ -138,6 +139,10 @@ const KILL_GRACE: Duration = Duration::from_secs(3);
 /// Longest first output line of oh-my-pi that is looked at for its session
 /// id, in bytes.
 const MAX_FIRST_LINE: u64 = 64 * 1024;
+
+/// Longest output line of OpenCode that is looked at for its error message,
+/// in bytes: a longer one is skipped.
+const MAX_ERROR_LINE: u64 = 64 * 1024;
 
 /// What the [`Workflows`] run, injectable so tests use fake programs and
 /// short delays: the program each Source runs, by name (looked up in
@@ -151,6 +156,7 @@ const MAX_FIRST_LINE: u64 = 64 * 1024;
 pub struct WorkflowConfig {
     pub claude_program: String,
     pub omp_program: String,
+    pub opencode_program: String,
     pub index_delay: Duration,
     pub kill_grace: Duration,
     pub git: Git,
@@ -169,6 +175,7 @@ impl WorkflowConfig {
         WorkflowConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
+            opencode_program: "opencode".to_string(),
             index_delay: INDEX_DELAY,
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
@@ -187,6 +194,7 @@ impl WorkflowConfig {
         WorkflowConfig {
             claude_program: "/nonexistent/claude".to_string(),
             omp_program: "/nonexistent/omp".to_string(),
+            opencode_program: "/nonexistent/opencode".to_string(),
             index_delay: Duration::from_millis(200),
             kill_grace: Duration::from_millis(200),
             git: Git::new(None),
@@ -2093,10 +2101,13 @@ impl Manager {
     }
 
     /// Starts the Source's process for `step` in `cwd`, a new session or
-    /// the resume of its session: its own process group, stdin closed,
-    /// stdout drained (oh-my-pi's first line read for its session id in a
-    /// new session), stderr discarded. Returns the session id when
-    /// vibetrace chose it (a new Claude Code session), else it is already
+    /// the resume of its session: its own process group, stdout drained
+    /// (oh-my-pi's first line read for its session id in a new session,
+    /// OpenCode's error lines kept for its failure reason), stderr
+    /// discarded. Claude Code and oh-my-pi get a closed stdin; OpenCode
+    /// gets the prompt (or the gate's comment) on a piped one, written from
+    /// a helper thread (ADR 0026). Returns the session id when vibetrace
+    /// chose it (a new Claude Code or OpenCode session), else it is already
     /// known (a resume) or comes later with a [`Request::SessionKnown`],
     /// and the process's pid (its process group's id).
     /// `Err` is the step's failure reason.
@@ -2111,16 +2122,22 @@ impl Manager {
         let program_name = match step.source {
             StepSource::ClaudeCode => &self.config.claude_program,
             StepSource::Omp => &self.config.omp_program,
-            StepSource::OpenCode => return Err(OPENCODE_NOT_YET.to_string()),
+            StepSource::OpenCode => &self.config.opencode_program,
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
+        let mut stdin_text = None;
         let (args, session_id) = match (step.source, run) {
             (StepSource::ClaudeCode, Run::New { prompt }) => {
                 let id = new_session_id().map_err(|err| format!("{err:#}"))?;
                 (args::claude_step_args(&id, step, prompt), Some(id))
             }
             (StepSource::Omp, Run::New { prompt }) => (args::omp_step_args(step, prompt), None),
+            (StepSource::OpenCode, Run::New { prompt }) => {
+                let id = new_opencode_session_id().map_err(|err| format!("{err:#}"))?;
+                stdin_text = Some(prompt.clone());
+                (args::opencode_run_args(&id, step), Some(id))
+            }
             (
                 StepSource::ClaudeCode,
                 Run::Resume {
@@ -2135,7 +2152,16 @@ impl Manager {
                     comment,
                 },
             ) => (args::omp_resume_args(session_id, step, comment), None),
-            (StepSource::OpenCode, _) => return Err(OPENCODE_NOT_YET.to_string()),
+            (
+                StepSource::OpenCode,
+                Run::Resume {
+                    session_id,
+                    comment,
+                },
+            ) => {
+                stdin_text = Some(comment.clone());
+                (args::opencode_run_args(session_id, step), None)
+            }
         };
         // `PWD` is the directory the process runs in, as for a Terminal
         // (ADR 0025): a Source that trusts the inherited `PWD` over its real
@@ -2144,16 +2170,34 @@ impl Manager {
             .args(&args)
             .current_dir(cwd)
             .env("PWD", cwd)
-            .stdin(Stdio::null())
+            .stdin(if stdin_text.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
         let pid = child.id();
+        if let Some(text) = stdin_text {
+            // A large prompt must not block the manager thread, and a write
+            // that fails because the process already exited is no failure:
+            // its exit decides. The pipe closes when the thread is done.
+            let mut pipe = child.stdin.take().expect("stdin is piped");
+            thread::spawn(move || {
+                let _ = pipe.write_all(text.as_bytes());
+            });
+        }
         let stdout = child.stdout.take().expect("stdout is piped");
-        let wants_session = matches!((step.source, run), (StepSource::Omp, Run::New { .. }));
-        let (first_line_read, first_line) = mpsc::channel();
+        let reading = match (step.source, run) {
+            (StepSource::Omp, Run::New { .. }) => Reading::SessionLine,
+            (StepSource::OpenCode, _) => Reading::ErrorLines,
+            _ => Reading::Nothing,
+        };
+        let (settled, settled_rx) = mpsc::channel();
+        let (error_messages, error_messages_rx) = mpsc::channel();
         let (reaped, reaped_rx) = mpsc::channel();
         let epoch = self
             .active
@@ -2166,10 +2210,10 @@ impl Manager {
             thread::spawn(move || {
                 drain_stdout(
                     stdout,
-                    wants_session,
+                    reading,
                     (workflow_id, epoch, &unit),
                     &requests,
-                    &first_line_read,
+                    (&settled, &error_messages),
                 );
             });
         }
@@ -2179,16 +2223,29 @@ impl Manager {
             thread::spawn(move || {
                 let status = child.wait();
                 let _ = reaped.send(());
-                if wants_session {
+                let mut failure = exit_failure(status);
+                match (reading, failure.clone()) {
                     // Sent after the session id (if any) went to the
                     // manager: the exit below never overtakes it.
-                    let _ = first_line.recv_timeout(FIRST_LINE_GRACE);
+                    (Reading::SessionLine, _) => {
+                        let _ = settled_rx.recv_timeout(STDOUT_GRACE);
+                    }
+                    // Only a failure reads the error line, so a clean exit
+                    // never waits for a pipe that a child may still hold.
+                    (Reading::ErrorLines, Some(exit)) => {
+                        let _ = settled_rx.recv_timeout(STDOUT_GRACE);
+                        failure = Some(opencode_failure(
+                            &exit,
+                            error_messages_rx.try_iter().last().as_deref(),
+                        ));
+                    }
+                    _ => {}
                 }
                 let _ = requests.send(Request::Exited {
                     workflow_id,
                     epoch,
                     unit,
-                    failure: exit_failure(status),
+                    failure,
                 });
             });
         }
@@ -4005,35 +4062,105 @@ fn end_processes(processes: Vec<Process>, grace: Duration) {
     }
 }
 
-/// Reads a process's output to its end and discards it. When the Source
-/// names its session on the first line (oh-my-pi), that line is looked at
-/// first: a session id is reported to the manager, then `first_line_read`
-/// is told the line was handled either way.
+/// What a step's stdout thread looks for in the output it drains.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing: the output is discarded.
+    Nothing,
+    /// oh-my-pi's first line names its session.
+    SessionLine,
+    /// OpenCode's error lines give the failure reason (ADR 0026).
+    ErrorLines,
+}
+
+/// Reads a process's output to its end and discards it, after having looked
+/// at what `reading` asks. A session id on the first line (oh-my-pi) is
+/// reported to the manager, then `settled` is told the line was handled
+/// either way; the message of each OpenCode error line goes to
+/// `error_messages`, and `settled` is told once the output ended.
 fn drain_stdout(
     stdout: ChildStdout,
-    wants_session: bool,
+    reading: Reading,
     (workflow_id, epoch, unit): (i64, u64, &Unit),
     requests: &Sender<Request>,
-    first_line_read: &Sender<()>,
+    (settled, error_messages): (&Sender<()>, &Sender<String>),
 ) {
     let mut reader = BufReader::new(stdout);
-    if wants_session {
-        let mut line = Vec::new();
-        let _ = reader
-            .by_ref()
-            .take(MAX_FIRST_LINE)
-            .read_until(b'\n', &mut line);
-        if let Some(session_id) = args::parse_session_line(&line) {
-            let _ = requests.send(Request::SessionKnown {
-                workflow_id,
-                epoch,
-                unit: unit.clone(),
-                session_id,
-            });
+    match reading {
+        Reading::Nothing => {}
+        Reading::SessionLine => {
+            let mut line = Vec::new();
+            let _ = reader
+                .by_ref()
+                .take(MAX_FIRST_LINE)
+                .read_until(b'\n', &mut line);
+            if let Some(session_id) = args::parse_session_line(&line) {
+                let _ = requests.send(Request::SessionKnown {
+                    workflow_id,
+                    epoch,
+                    unit: unit.clone(),
+                    session_id,
+                });
+            }
+            let _ = settled.send(());
         }
-        let _ = first_line_read.send(());
+        Reading::ErrorLines => {
+            send_error_messages(&mut reader, error_messages);
+            let _ = settled.send(());
+        }
     }
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
+}
+
+/// Reads OpenCode's output line by line to its end and sends the message of
+/// each error line ([`args::opencode_error_message`]); a line longer than
+/// [`MAX_ERROR_LINE`] is skipped whole.
+fn send_error_messages(reader: &mut impl BufRead, messages: &Sender<String>) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = match reader
+            .by_ref()
+            .take(MAX_ERROR_LINE)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(read) => read,
+        };
+        if !line.ends_with(b"\n") && read as u64 == MAX_ERROR_LINE {
+            skip_rest_of_line(reader);
+        } else if let Some(message) = args::opencode_error_message(&line) {
+            let _ = messages.send(message);
+        }
+    }
+}
+
+/// Reads and drops the rest of the current line, up to and including its
+/// line break.
+fn skip_rest_of_line(reader: &mut impl BufRead) {
+    let mut rest = Vec::new();
+    loop {
+        rest.clear();
+        match reader
+            .by_ref()
+            .take(MAX_ERROR_LINE)
+            .read_until(b'\n', &mut rest)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) if rest.ends_with(b"\n") => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// Why an OpenCode process that exited non-zero failed its step: the
+/// message of its last error line, `opencode: <message>` on one line, else
+/// `exit_reason`, the reason from its exit status.
+fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> String {
+    match error_message {
+        Some(message) => one_line(&format!("opencode: {message}")),
+        None => exit_reason.to_string(),
+    }
 }
 
 /// The deliverable of the session `session_id` of `adapter`'s Source, once
@@ -4109,20 +4236,6 @@ fn source_of(source: StepSource) -> Source {
     }
 }
 
-/// Why `serve` refuses a template with an OpenCode step until the engine
-/// runs one (milestone 9c, spec #270; removed with the autonomous OpenCode
-/// step). Also the failure reason of an OpenCode step that reaches the
-/// engine.
-pub const OPENCODE_NOT_YET: &str = "OpenCode cannot run a workflow step yet";
-
-/// [`OPENCODE_NOT_YET`] when any step runs on OpenCode, else `None`.
-pub fn opencode_refusal(steps: &[Step]) -> Option<String> {
-    steps
-        .iter()
-        .any(|step| step.source == StepSource::OpenCode)
-        .then(|| OPENCODE_NOT_YET.to_string())
-}
-
 /// The Archive's name of the Source a step runs on.
 pub fn source_name(source: StepSource) -> &'static str {
     source_of(source).adapter().name()
@@ -4134,7 +4247,11 @@ pub fn source_name(source: StepSource) -> &'static str {
 /// Source is indexed.
 pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
     let mut parts = Vec::new();
-    for source in [StepSource::Omp, StepSource::ClaudeCode] {
+    for source in [
+        StepSource::Omp,
+        StepSource::ClaudeCode,
+        StepSource::OpenCode,
+    ] {
         if indexed.contains(&source_of(source)) {
             continue;
         }
@@ -4318,6 +4435,41 @@ mod tests {
         assert_eq!(exit_failure(ok), None);
         assert_eq!(exit_failure(code_3), Some("exit code 3".to_string()));
         assert_eq!(exit_failure(killed), Some("killed by signal 9".to_string()));
+    }
+
+    fn error_line(message: &str) -> String {
+        format!(r#"{{"type":"error","sessionID":"ses_a","error":{{"message":"{message}"}}}}"#)
+    }
+
+    #[test]
+    fn every_error_line_of_opencodes_output_is_kept_in_order_and_junk_and_overlong_lines_are_skipped()
+     {
+        let overlong = error_line(&"x".repeat(MAX_ERROR_LINE as usize));
+        // The last line has no line break at the end of the output.
+        let output = format!(
+            "{}\nnot json\n{overlong}\n{}\n{}",
+            error_line("first"),
+            error_line("second"),
+            error_line("unterminated"),
+        );
+        let (messages, received) = mpsc::channel();
+
+        send_error_messages(&mut output.as_bytes(), &messages);
+        drop(messages);
+
+        assert_eq!(
+            received.iter().collect::<Vec<_>>(),
+            ["first", "second", "unterminated"]
+        );
+    }
+
+    #[test]
+    fn an_opencode_failure_is_its_error_message_on_one_line_else_its_exit_reason() {
+        assert_eq!(
+            opencode_failure("exit code 1", Some("model not found\n  try another")),
+            "opencode: model not found try another"
+        );
+        assert_eq!(opencode_failure("exit code 1", None), "exit code 1");
     }
 
     fn repo_with_skills(dirs: &[(&str, &str)]) -> tempfile::TempDir {

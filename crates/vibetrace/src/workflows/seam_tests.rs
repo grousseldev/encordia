@@ -222,39 +222,50 @@ impl Setup {
         Setup::with_fakes(false, false).await
     }
 
-    /// Both Sources are fake programs.
+    /// All three Sources are fake programs.
     async fn faked() -> Setup {
         Setup::with_fakes(true, true).await
     }
 
     /// Claude Code and oh-my-pi are fake programs when `claude` / `omp`
-    /// is set, and missing otherwise.
+    /// is set, and missing otherwise; OpenCode is a fake program as soon as
+    /// either is.
     async fn with_fakes(claude: bool, omp: bool) -> Setup {
-        Setup::start(claude, omp, Source::value_variants(), |_, _| {}).await
+        Setup::start(
+            (claude, omp, claude || omp),
+            Source::value_variants(),
+            |_, _| {},
+        )
+        .await
     }
 
-    /// Both Sources are fake programs, but `serve` indexes and watches
+    /// Claude Code and oh-my-pi are fake programs, `opencode` exists nowhere.
+    async fn without_opencode() -> Setup {
+        Setup::start((true, true, false), Source::value_variants(), |_, _| {}).await
+    }
+
+    /// All three Sources are fake programs, but `serve` indexes and watches
     /// only `indexed` (its `--source`).
     async fn indexing(indexed: &[Source]) -> Setup {
-        Setup::start(true, true, indexed, |_, _| {}).await
+        Setup::start((true, true, true), indexed, |_, _| {}).await
     }
 
-    /// Both Sources are fake programs and `seed` writes to the Archive, the
-    /// declared project's id at hand, before the engine starts: what a
+    /// All three Sources are fake programs and `seed` writes to the Archive,
+    /// the declared project's id at hand, before the engine starts: what a
     /// previous `serve` left behind.
     async fn faked_after(seed: impl FnOnce(&mut rusqlite::Connection, i64)) -> Setup {
-        Setup::start(true, true, Source::value_variants(), seed).await
+        Setup::start((true, true, true), Source::value_variants(), seed).await
     }
 
+    /// `fakes` says which of Claude Code, oh-my-pi and OpenCode are fake
+    /// programs (the others exist nowhere).
     async fn start(
-        claude: bool,
-        omp: bool,
+        fakes: (bool, bool, bool),
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
     ) -> Setup {
         Setup::start_with(
-            claude,
-            omp,
+            fakes,
             indexed,
             seed,
             Duration::from_millis(300),
@@ -264,13 +275,12 @@ impl Setup {
         .await
     }
 
-    /// Both Sources are fake programs and the Sources are watched by the
-    /// real file-system watcher ([`source_watch::start_watching`]), as
+    /// All three Sources are fake programs and the Sources are watched by
+    /// the real file-system watcher ([`source_watch::start_watching`]), as
     /// `serve` does: what a test of the watch itself needs.
     async fn faked_watched() -> Setup {
         Setup::start_with(
-            true,
-            true,
+            (true, true, true),
             Source::value_variants(),
             |_, _| {},
             Duration::from_millis(300),
@@ -285,8 +295,7 @@ impl Setup {
     /// gives it a grace it never reaches and ends the process itself.
     async fn start_graced(kill_grace: Duration) -> Setup {
         Setup::start_with(
-            true,
-            true,
+            (true, true, true),
             Source::value_variants(),
             |_, _| {},
             kill_grace,
@@ -296,13 +305,12 @@ impl Setup {
         .await
     }
 
-    /// Both Sources are fake programs and at most `max_parallel_items`
+    /// All three Sources are fake programs and at most `max_parallel_items`
     /// items of parallel steps are active at once (`serve
     /// --max-parallel-items`).
     async fn faked_limited(max_parallel_items: usize) -> Setup {
         Setup::start_with(
-            true,
-            true,
+            (true, true, true),
             Source::value_variants(),
             |_, _| {},
             Duration::from_millis(300),
@@ -313,8 +321,7 @@ impl Setup {
     }
 
     async fn start_with(
-        claude: bool,
-        omp: bool,
+        (claude, omp, opencode): (bool, bool, bool),
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
         kill_grace: Duration,
@@ -372,10 +379,22 @@ impl Setup {
             "fake-omp-tui.sh",
             (&omp_root, &omp_state),
         );
+        let opencode_root = home.join(".local").join("share").join("opencode");
+        let opencode_program = if opencode {
+            write_fake(
+                &bin,
+                "opencode",
+                "fake-opencode.sh",
+                (&opencode_root, &opencode_root, &pids),
+            )
+        } else {
+            MISSING_PROGRAM.to_string()
+        };
         let worktrees = temp_root.join("worktrees");
         let config = WorkflowConfig {
             claude_program,
             omp_program,
+            opencode_program,
             index_delay: Duration::from_millis(500),
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
@@ -385,7 +404,8 @@ impl Setup {
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
             omp_program: omp_tui,
-            // No step runs OpenCode (milestone 9c).
+            // The step Terminals of OpenCode come with milestone 9c's
+            // interactive step.
             opencode_program: "/nonexistent/opencode".to_string(),
             claude_state_dir: claude_state,
             omp_state_dir: omp_state,
@@ -953,31 +973,23 @@ async fn a_step_on_a_source_serve_does_not_index_answers_422_naming_it_and_its_s
 }
 
 #[tokio::test]
-async fn a_valid_opencode_template_answers_422_until_the_engine_runs_opencode_and_launches_nothing()
-{
-    let setup = Setup::new().await;
+async fn an_opencode_step_on_a_serve_that_does_not_index_opencode_answers_422_naming_its_steps_and_launches_nothing()
+ {
+    let setup = Setup::indexing(&[Source::Omp, Source::ClaudeCode]).await;
     setup.write_template(
         "flow",
         &template_of(&[
             step("spec", ""),
-            "  - id: build\n    source: opencode\n    model: anthropic/claude\n    effort: low\n    interactive: false\n    prompt: Build.\n    needs: [spec]\n".to_string(),
+            step_with("build", "opencode", "Build.", "needs: [spec]"),
+            step_with("review", "opencode", "Review.", "needs: [build]"),
         ]),
     );
-    let (_, template) = setup
-        .get(&format!(
-            "/api/projects/{}/templates/flow",
-            setup.project_id
-        ))
-        .await;
-    assert_eq!(template["errors"], json!([]), "{template}");
 
     let (status, text) = setup.launch(json!({})).await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-    assert!(
-        text.contains("OpenCode cannot run a workflow step yet"),
-        "{text}"
-    );
+    assert!(text.contains("opencode (steps build, review)"), "{text}");
+    assert!(!text.contains("spec"), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
 }
 
@@ -1006,7 +1018,6 @@ async fn an_opencode_template_that_breaks_the_rules_has_the_same_errors_in_the_r
     for error in errors {
         assert!(text.contains(error["message"].as_str().unwrap()), "{text}");
     }
-    assert!(!text.contains("cannot run a workflow step yet"), "{text}");
     assert_eq!(setup.workflows().await, json!([]));
 }
 
@@ -1155,8 +1166,14 @@ async fn a_refused_launch_sends_no_event() {
 /// model `m-<id>`, effort `low`, with `extra` lines after its prompt.
 fn step_with(id: &str, source: &str, prompt: &str, extra: &str) -> String {
     let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+    // OpenCode names its model as `provider/model`.
+    let model = if source == "opencode" {
+        format!("p/m-{id}")
+    } else {
+        format!("m-{id}")
+    };
     format!(
-        "  - id: {id}\n    source: {source}\n    model: m-{id}\n    effort: low\n    interactive: false\n    prompt: {prompt}\n{extra}"
+        "  - id: {id}\n    source: {source}\n    model: {model}\n    effort: low\n    interactive: false\n    prompt: {prompt}\n{extra}"
     )
 }
 
@@ -1259,8 +1276,12 @@ impl Setup {
 }
 
 #[tokio::test]
-async fn a_step_process_of_either_source_starts_with_pwd_the_workflows_directory() {
-    for (source, program) in [("claude-code", "claude"), ("omp", "omp")] {
+async fn a_step_process_of_each_source_starts_with_pwd_the_workflows_directory() {
+    for (source, program) in [
+        ("claude-code", "claude"),
+        ("omp", "omp"),
+        ("opencode", "opencode"),
+    ] {
         let setup = Setup::faked().await;
         let id = setup.run(&[step_with("only", source, "do only", "")]).await;
 
@@ -1302,8 +1323,146 @@ async fn an_item_of_a_parallel_step_starts_with_pwd_its_worktree() {
 }
 
 #[tokio::test]
+async fn an_autonomous_opencode_step_runs_to_done_on_the_session_vibetrace_chose_with_its_prompt_on_stdin()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let id = setup
+        .run(&[
+            step_with("build", "opencode", "Build it.", "permissions: all"),
+            // The same prompt on a Source that takes it as an argument: what
+            // the prompt is, as vibetrace builds it.
+            step_with("twin", "omp", "Build it.", "permissions: all"),
+            step_with("review", "omp", "Review it.", "needs: [build]"),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let build = row(&detail, "build");
+    assert_eq!(build["status"], "done");
+    assert_eq!(build["failure"], Value::Null);
+    let session = session_id(&detail, "build");
+    assert_eq!(build["session"]["source"], "opencode");
+    assert!(
+        session.starts_with("ses_") && session.len() == 30,
+        "OpenCode's id format: {session}"
+    );
+    // `--auto` for `permissions: all`, the model with the effort as its
+    // variant, the Workflow's directory, no `--` and no message argument.
+    let text = deliverable(&detail, "build");
+    let repo = setup.repo.to_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "args: run --standalone --session {session} --format json --model p/m-build#low --auto\ncwd:{repo}\n"
+        )),
+        "{text}"
+    );
+    // The prompt reached stdin exactly as vibetrace built it.
+    assert_eq!(
+        echoed_prompt(&text),
+        echoed_prompt(&deliverable(&detail, "twin"))
+    );
+    assert!(echoed_prompt(&text).starts_with("Build it."), "{text}");
+    assert!(
+        deliverable(&detail, "review").contains(&format!("### build\n\n{text}")),
+        "the Deliverable is handed on"
+    );
+    // Its session, cost figures and Step diff are those of any step.
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &row(&raw, "build")["stats"];
+    assert_eq!(stats["by_model"][0]["model"], "fake-model", "{stats:#}");
+    assert_eq!(stats["by_model"][0]["llm_calls"], 1, "{stats:#}");
+    assert_eq!(setup.diff_of(id, "build").await["state"], "frozen");
+}
+
+#[tokio::test]
+async fn a_prompt_that_starts_with_a_dash_or_holds_quotes_reaches_opencode_on_stdin_as_written() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[step_with(
+            "build",
+            "opencode",
+            "\"--model=x it's \\\"quoted\\\"\"",
+            "",
+        )])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let text = deliverable(&detail, "build");
+    assert!(
+        echoed_prompt(&text).starts_with("--model=x it's \"quoted\""),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_opencode_step_that_exits_non_zero_fails_with_the_message_of_its_last_error_line_else_with_its_exit_code()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[
+            step_with(
+                "with-message",
+                "opencode",
+                "FAKE_ERROR_LINE=boom FAKE_EXIT_LATE x",
+                "",
+            ),
+            step_with("without-message", "opencode", "FAKE_EXIT_LATE x", ""),
+            step_with("exit-zero", "opencode", "FAKE_ERROR_LINE=ignored x", ""),
+            step_with("after", "omp", "after", "needs: [with-message]"),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    assert_eq!(
+        row(&detail, "with-message")["failure"],
+        "opencode: fake error: boom"
+    );
+    assert_eq!(row(&detail, "without-message")["failure"], "exit code 3");
+    // An error line followed by a clean exit is not a failure: the existing
+    // path reads the deliverable.
+    assert_eq!(row(&detail, "exit-zero")["status"], "done");
+    assert_eq!(row(&detail, "after")["status"], "pending");
+}
+
+#[tokio::test]
+async fn an_opencode_step_whose_program_is_missing_fails_and_the_other_sources_still_run() {
+    let setup = Setup::without_opencode().await;
+    let id = setup
+        .run(&[
+            step_with("build", "opencode", "Build.", ""),
+            step_with("independent", "omp", "do independent", ""),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let build = row(&detail, "build");
+    assert_eq!(build["status"], "failed");
+    let failure = build["failure"].as_str().unwrap();
+    assert!(
+        failure.contains(MISSING_PROGRAM) && failure.contains("not found on PATH"),
+        "{failure}"
+    );
+    assert_eq!(build["session"], Value::Null);
+    assert_eq!(row(&detail, "independent")["status"], "done");
+}
+
+#[tokio::test]
 async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_source() {
-    for (first, second) in [("omp", "claude-code"), ("claude-code", "omp")] {
+    for (first, second) in [
+        ("omp", "claude-code"),
+        ("claude-code", "omp"),
+        ("opencode", "omp"),
+        ("omp", "opencode"),
+    ] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[
@@ -1345,13 +1504,15 @@ async fn a_chain_of_two_steps_hands_the_first_deliverable_to_the_second_on_each_
         // effort, in the Workflow's directory.
         let spec = deliverable(&detail, "first");
         let repo = setup.repo.to_str().unwrap();
-        let flags = if first == "omp" {
-            "args: -p --mode json --model m-first --thinking low\n".to_string()
-        } else {
-            format!(
-                "args: -p --output-format stream-json --verbose --session-id {} --model m-first --effort low\n",
-                one["session"]["session_id"].as_str().unwrap()
-            )
+        let first_session = one["session"]["session_id"].as_str().unwrap();
+        let flags = match first {
+            "omp" => "args: -p --mode json --model m-first --thinking low\n".to_string(),
+            "opencode" => format!(
+                "args: run --standalone --session {first_session} --format json --model p/m-first#low\n"
+            ),
+            _ => format!(
+                "args: -p --output-format stream-json --verbose --session-id {first_session} --model m-first --effort low\n"
+            ),
         };
         assert!(spec.starts_with(&flags), "{spec}");
         assert!(spec.contains(&format!("\ncwd:{repo}\n")), "{spec}");
@@ -1397,7 +1558,7 @@ async fn a_later_step_gets_the_skill_resolved_at_launch_even_once_it_is_deleted(
 
 #[tokio::test]
 async fn a_steps_session_carries_its_workflow_in_the_session_lists_and_detail() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         setup.write_template(
             "flow",
@@ -6881,7 +7042,7 @@ fn earlier_of(row: &Value) -> Vec<(String, String, Option<String>)> {
 #[tokio::test]
 async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_one_and_revives_the_workflow()
  {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let (marker, release) = setup.fail_until("draft");
         // `draft` writes its session then exits non-zero until released; its
@@ -6893,7 +7054,12 @@ async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_
                     "draft",
                     source,
                     &format!("{marker} FAKE_SLEEP Write."),
-                    "permissions: edits",
+                    // OpenCode has no `edits` permissions.
+                    if source == "opencode" {
+                        ""
+                    } else {
+                        "permissions: edits"
+                    },
                 ),
                 step_with("last", "omp", "Finish.", "needs: [draft]"),
             ])
@@ -6967,11 +7133,15 @@ async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_
         );
         assert!(text.contains("Write."), "{source}: {text}");
         assert!(!text.contains("--resume"), "{source}: {text}");
-        if source == "claude-code" {
-            assert!(
-                text.contains(&format!("--session-id {second}")),
-                "{source}: {text}"
-            );
+        // The new session is the one vibetrace chose, for the Sources that
+        // take an id.
+        let session_flag = match source {
+            "claude-code" => Some(format!("--session-id {second}")),
+            "opencode" => Some(format!("--session {second}")),
+            _ => None,
+        };
+        if let Some(flag) = session_flag {
+            assert!(text.contains(&flag), "{source}: {text}");
         }
         assert!(
             deliverable(&detail, "last").contains("### draft"),
@@ -7439,18 +7609,20 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
         id
     };
     let mut ids = Vec::new();
-    let setup = Setup::start(true, true, &[Source::Omp], |conn, project_id| {
+    let setup = Setup::start((true, true, true), &[Source::Omp], |conn, project_id| {
         ids.push(seed(conn, project_id, "omp"));
         ids.push(seed(conn, project_id, "claude-code"));
+        ids.push(seed(conn, project_id, "opencode"));
     })
     .await;
-    let [pending_source, retried_source] = ids[..] else {
-        panic!("two Workflows were seeded");
+    let [pending_source, retried_source, opencode_source] = ids[..] else {
+        panic!("three Workflows were seeded");
     };
 
     for (id, named) in [
         (pending_source, "claude-code (steps last)"),
         (retried_source, "claude-code (steps draft, last)"),
+        (opencode_source, "opencode (steps draft)"),
     ] {
         let before = setup.detail(id).await;
 
@@ -7555,7 +7727,7 @@ impl Setup {
 #[tokio::test]
 async fn resume_of_a_step_the_stop_killed_runs_it_again_in_a_new_session_and_keeps_the_killed_one_as_an_earlier_session()
  {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let (marker, release) = setup.wait_until("work");
         let id = setup
@@ -7564,7 +7736,12 @@ async fn resume_of_a_step_the_stop_killed_runs_it_again_in_a_new_session_and_kee
                     "work",
                     source,
                     &format!("{marker} Do it."),
-                    "permissions: edits",
+                    // OpenCode has no `edits` permissions.
+                    if source == "opencode" {
+                        ""
+                    } else {
+                        "permissions: edits"
+                    },
                 ),
                 step_with("after", "omp", "Finish.", "needs: [work]"),
             ])
@@ -7617,11 +7794,13 @@ async fn resume_of_a_step_the_stop_killed_runs_it_again_in_a_new_session_and_kee
         let text = deliverable(&done, "work");
         assert!(text.contains("Do it."), "{source}: {text}");
         assert!(!text.contains("--resume"), "{source}: {text}");
-        if source == "claude-code" {
-            assert!(
-                text.contains(&format!("--session-id {second}")),
-                "{source}: {text}"
-            );
+        let session_flag = match source {
+            "claude-code" => Some(format!("--session-id {second}")),
+            "opencode" => Some(format!("--session {second}")),
+            _ => None,
+        };
+        if let Some(flag) = session_flag {
+            assert!(text.contains(&flag), "{source}: {text}");
         }
         assert_eq!(
             earlier_of(row(&done, "work")),
@@ -8533,18 +8712,20 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
         id
     };
     let mut ids = Vec::new();
-    let setup = Setup::start(true, true, &[Source::Omp], |conn, project_id| {
+    let setup = Setup::start((true, true, true), &[Source::Omp], |conn, project_id| {
         ids.push(seed(conn, project_id, "omp"));
         ids.push(seed(conn, project_id, "claude-code"));
+        ids.push(seed(conn, project_id, "opencode"));
     })
     .await;
-    let [pending_source, resumed_source] = ids[..] else {
-        panic!("two Workflows were seeded");
+    let [pending_source, resumed_source, opencode_source] = ids[..] else {
+        panic!("three Workflows were seeded");
     };
 
     for (id, named) in [
         (pending_source, "claude-code (steps last)"),
         (resumed_source, "claude-code (steps draft, last)"),
+        (opencode_source, "opencode (steps draft)"),
     ] {
         let before = setup.detail(id).await;
 

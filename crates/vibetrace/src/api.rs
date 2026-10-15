@@ -2892,9 +2892,6 @@ async fn launch_workflow(
                 .into_response();
         }
     };
-    if let Some(message) = workflows::opencode_refusal(&steps) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
-    }
     if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
         return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
     }

@@ -161,6 +161,48 @@ pub fn parse_session_line(line: &[u8]) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
+/// OpenCode's arguments to run a step on `session_id`, a new session or the
+/// one of a refused gate alike (`--session` creates a session at that id and
+/// continues an existing one): `run` on its own private server
+/// (`--standalone`: stopping the process stops the session), JSON output,
+/// the step's `provider/model` with its effort as the Model variant
+/// (`#<effort>`, ADR 0026), and `--auto` for `permissions: all` (`default`
+/// passes nothing; `edits` is refused by the template's validation). There
+/// is no `--` and no message argument: OpenCode records a prompt given as an
+/// argument between quotes (doubled after `--`), so the prompt is written on
+/// its stdin.
+pub fn opencode_run_args(session_id: &str, step: &Step) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "run",
+        "--standalone",
+        "--session",
+        session_id,
+        "--format",
+        "json",
+        "--model",
+    ]
+    .map(String::from)
+    .to_vec();
+    args.push(format!("{}#{}", step.model, step.effort.as_str()));
+    if step.permissions == Permissions::All {
+        args.push("--auto".to_string());
+    }
+    args
+}
+
+/// The message of an OpenCode error line, `{"type":"error", …, "error":
+/// {"type": …, "message": …}}` (printed on stdout before a non-zero exit);
+/// `None` for any other line, one without a text `error.message`, or a
+/// blank message.
+pub fn opencode_error_message(line: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    if value.get("type")?.as_str()? != "error" {
+        return None;
+    }
+    let message = value.get("error")?.get("message")?.as_str()?;
+    (!message.trim().is_empty()).then(|| message.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use vibetrace_core::workflow::{Effort, Permissions, Step, StepSource};
@@ -593,6 +635,85 @@ mod tests {
                 "{:?}",
                 String::from_utf8_lossy(line)
             );
+        }
+    }
+
+    #[test]
+    fn an_opencode_step_runs_standalone_on_its_session_with_json_output_and_its_model_and_effort_as_the_variant()
+     {
+        for (effort, name) in EFFORTS {
+            let step = step(StepSource::OpenCode, effort, Permissions::Default);
+
+            let args = opencode_run_args("ses_abc", &step);
+
+            assert_eq!(
+                args,
+                [
+                    "run".to_string(),
+                    "--standalone".to_string(),
+                    "--session".to_string(),
+                    "ses_abc".to_string(),
+                    "--format".to_string(),
+                    "json".to_string(),
+                    "--model".to_string(),
+                    format!("some-model#{name}"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_opencode_step_is_auto_approved_only_when_the_template_grants_all() {
+        for (permissions, auto) in [(Permissions::Default, false), (Permissions::All, true)] {
+            let step = step(StepSource::OpenCode, Effort::High, permissions);
+
+            let args = opencode_run_args("ses_abc", &step);
+
+            assert_eq!(args.iter().any(|arg| arg == "--auto"), auto, "{args:?}");
+            if auto {
+                assert_eq!(args.last().map(String::as_str), Some("--auto"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_opencode_command_line_has_no_separator_and_no_prompt_the_prompt_is_on_stdin() {
+        let mut step = step(StepSource::OpenCode, Effort::Low, Permissions::All);
+        step.prompt = "-starts with a dash".to_string();
+
+        let args = opencode_run_args("ses_abc", &step);
+
+        assert!(!args.iter().any(|arg| arg == "--"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg.contains("dash")),
+            "no message argument: {args:?}"
+        );
+    }
+
+    #[test]
+    fn an_error_line_gives_its_message_whatever_else_it_carries() {
+        let line = br#"{"type":"error","sessionID":"ses_a","error":{"type":"provider.no-route","message":"Variant unavailable for p/m: high","data":{"x":1}},"extra":[1,2]}"#;
+
+        assert_eq!(
+            opencode_error_message(line).as_deref(),
+            Some("Variant unavailable for p/m: high")
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_an_error_with_a_text_message_gives_no_message() {
+        for line in [
+            "",
+            "not json",
+            r#"{"type":"text","error":{"message":"not an error line"}}"#,
+            r#"{"type":"error"}"#,
+            r#"{"type":"error","error":{"type":"x"}}"#,
+            r#"{"type":"error","error":{"message":7}}"#,
+            r#"{"type":"error","error":{"message":"   "}}"#,
+            r#"{"type":"error","error":"plain"}"#,
+            r#"["error"]"#,
+        ] {
+            assert_eq!(opencode_error_message(line.as_bytes()), None, "{line}");
         }
     }
 }
