@@ -380,15 +380,20 @@ impl Setup {
             (&omp_root, &omp_state),
         );
         let opencode_root = home.join(".local").join("share").join("opencode");
-        let opencode_program = if opencode {
-            write_fake(
-                &bin,
-                "opencode",
-                "fake-opencode.sh",
-                (&opencode_root, &opencode_root, &pids),
+        // The Workflow engine runs the `run` fake, a step Terminal the
+        // `mini` one.
+        let (opencode_program, opencode_tui) = if opencode {
+            let dirs = (
+                opencode_root.as_path(),
+                opencode_root.as_path(),
+                pids.as_path(),
+            );
+            (
+                write_fake(&bin, "opencode", "fake-opencode.sh", dirs),
+                write_fake(&bin, "opencode-tui", "fake-opencode-tui.sh", dirs),
             )
         } else {
-            MISSING_PROGRAM.to_string()
+            (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
         };
         let worktrees = temp_root.join("worktrees");
         let config = WorkflowConfig {
@@ -404,9 +409,7 @@ impl Setup {
         let terminal_config = TerminalConfig {
             claude_program: claude_tui,
             omp_program: omp_tui,
-            // The step Terminals of OpenCode come with milestone 9c's
-            // interactive step.
-            opencode_program: "/nonexistent/opencode".to_string(),
+            opencode_program: opencode_tui,
             claude_state_dir: claude_state,
             omp_state_dir: omp_state,
             poll_interval: Duration::from_millis(50),
@@ -3405,7 +3408,7 @@ impl Setup {
 
 #[tokio::test]
 async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the_workflow_waits() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[
@@ -3453,10 +3456,16 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         let reply = replies.last().unwrap();
         assert!(reply.contains("prompt:\nTalk it over."), "{reply}");
         assert!(reply.contains("Write the spec."), "{reply}");
-        let flags = if source == "omp" {
-            "args: --model m-talk --thinking low\ncwd:".to_string()
-        } else {
-            format!("args: --session-id {session} --model m-talk --effort low\ncwd:")
+        let flags = match source {
+            "omp" => "args: --model m-talk --thinking low\ncwd:".to_string(),
+            // `mini` on its private server, the session vibetrace chose,
+            // the model with its effort as the variant; the prompt came
+            // in its `--prompt=` argument, never `--auto`.
+            "opencode" => format!(
+                "args: mini --standalone --session {session} --model p/m-talk#low\ncwd:{}",
+                setup.repo.display()
+            ),
+            _ => format!("args: --session-id {session} --model m-talk --effort low\ncwd:"),
         };
         assert!(
             reply.starts_with(&format!("<deliverable>\n{flags}")),
@@ -3504,7 +3513,7 @@ async fn an_independent_autonomous_branch_keeps_running_while_an_interactive_ste
 
 #[tokio::test]
 async fn when_the_source_exits_the_step_stays_waiting_with_an_exited_terminal_until_it_is_closed() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[tui_step("talk", source, "Talk it over.", "")])
@@ -3703,8 +3712,35 @@ impl Setup {
         .await
     }
 
-    /// Waits until a session file under the fakes' home holds `text`: the
-    /// Source wrote it, whether or not the watch indexed it yet.
+    /// Whether a message of the fake OpenCode's database holds `text`.
+    fn opencode_db_holds(&self, text: &str) -> bool {
+        let path = self
+            .db_path
+            .parent()
+            .unwrap()
+            .join("home")
+            .join(".local")
+            .join("share")
+            .join("opencode")
+            .join("opencode.db");
+        let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) else {
+            return false;
+        };
+        let _ = conn.busy_timeout(Duration::from_secs(5));
+        conn.query_row(
+            "SELECT count(*) FROM session_message WHERE instr(data, ?1) > 0",
+            [text],
+            |row| row.get::<_, i64>(0),
+        )
+        .is_ok_and(|count| count > 0)
+    }
+
+    /// Waits until a session file under the fakes' home, or a message of
+    /// the fake OpenCode's database, holds `text`: the Source wrote it,
+    /// whether or not the watch indexed it yet.
     async fn session_file_holds(&self, text: &str) {
         fn holds(dir: &Path, text: &str) -> bool {
             std::fs::read_dir(dir).is_ok_and(|entries| {
@@ -3721,7 +3757,7 @@ impl Setup {
         }
         let home = self.db_path.parent().unwrap().join("home");
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !holds(&home, text) {
+        while !holds(&home, text) && !self.opencode_db_holds(text) {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for {text:?} in a session file"
@@ -3742,7 +3778,7 @@ impl Setup {
 
 #[tokio::test]
 async fn step_done_hands_the_last_marked_reply_on_closes_the_terminal_and_the_workflow_goes_on() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[
@@ -3792,7 +3828,7 @@ async fn step_done_hands_the_last_marked_reply_on_closes_the_terminal_and_the_wo
 #[tokio::test]
 async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiting_then_ends_with_a_later_marked_reply()
  {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[tui_step("talk", source, "FAKE_NO_REPLY talk", "")])
@@ -3830,7 +3866,7 @@ async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiti
 
 #[tokio::test]
 async fn step_done_hands_on_the_last_marked_reply_even_when_unmarked_replies_follow_it() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[
@@ -3866,7 +3902,7 @@ async fn step_done_hands_on_the_last_marked_reply_even_when_unmarked_replies_fol
 #[tokio::test]
 async fn step_done_on_a_session_that_never_marked_a_reply_answers_409_telling_how_and_ends_once_it_did()
  {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         // Its first Reply is there, but gives no deliverable.
         let id = setup
@@ -4015,7 +4051,7 @@ async fn a_stop_while_step_done_reads_the_session_wins_and_the_step_done_answers
 
 #[tokio::test]
 async fn step_done_works_after_the_source_exited_and_ends_the_workflow() {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[tui_step("talk", source, "Talk it over.", "")])
@@ -4611,7 +4647,7 @@ impl Setup {
 #[tokio::test]
 async fn resuming_the_session_of_a_running_step_or_of_a_step_waiting_for_the_user_answers_409_naming_the_workflow()
  {
-    for source in ["omp", "claude-code"] {
+    for source in ["omp", "claude-code", "opencode"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[
@@ -14371,4 +14407,186 @@ async fn a_serve_restart_leaves_a_cancelled_workflow_as_it_is() {
         assert_eq!(setup.listed_status(id).await, "cancelled");
     }
     assert!(setup.detail(failed).await["ended_at"].is_string());
+}
+
+// --- Interactive OpenCode steps, Takeover and Reopen terminal (milestone 9c,
+// ticket #277): the step Terminal runs `opencode mini` on the session
+// vibetrace chose and follows only that session.
+
+#[tokio::test]
+async fn an_interactive_opencode_step_gets_its_prompt_in_one_argument_even_when_it_starts_with_a_dash()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step(
+            "talk",
+            "opencode",
+            "\"--model=x it's \\\"quoted\\\"\"",
+            "",
+        )])
+        .await;
+
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+
+    // The fake refuses any argument it does not know: the prompt came
+    // attached to `--prompt=` and was recorded as written.
+    let replies = setup
+        .replies("opencode", &session_id(&detail, "talk"), 1)
+        .await;
+    let reply = replies.last().unwrap();
+    assert!(
+        echoed_prompt(reply).starts_with("--model=x it's \"quoted\""),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_begun_with_new_in_an_opencode_step_terminal_is_observed_not_the_steps_and_step_done_reads_only_the_steps()
+ {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "opencode", "FAKE_NO_REPLY talk", "")])
+        .await;
+    let detail = setup.waiting_with_terminal(id, "talk").await;
+    let terminal_id = terminal_id(&detail, "talk");
+    let session = session_id(&detail, "talk");
+    setup.session_file_holds("FAKE_NO_REPLY talk").await;
+
+    // The user starts a new session and has the agent give the Deliverable
+    // there.
+    setup.type_line(&terminal_id, "session");
+    setup.session_file_holds("new session ses_").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let other = loop {
+        let (_, all) = setup.get("/api/sessions").await;
+        let other = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source"] == "opencode" && row["session_id"] != session.as_str());
+        if let Some(other) = other {
+            break other.clone();
+        }
+        assert!(Instant::now() < deadline, "the new session is not indexed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let (status, body) = setup.done(id, "talk").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains(ASK_FOR_DELIVERABLE), "{body}");
+    let still = setup.detail(id).await;
+    assert_eq!(row(&still, "talk")["status"], "waiting");
+    assert_eq!(session_id(&still, "talk"), session);
+    let terminal = setup.terminal(&terminal_id).await;
+    assert_eq!(terminal["current_session"], session.as_str());
+    assert_eq!(terminal["previous_sessions"], json!([]));
+    // The new session is an observed one: no Workflow badge, not Launched.
+    assert_eq!(other["workflow"], Value::Null, "{other}");
+    assert_eq!(other["launched"], false, "{other}");
+    let (_, all) = setup.get("/api/sessions").await;
+    let step_session = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["session_id"] == session.as_str())
+        .unwrap();
+    assert_eq!(
+        step_session["workflow"],
+        json!({ "id": id, "name": still["name"], "step_id": "talk", "item_id": null })
+    );
+}
+
+#[tokio::test]
+async fn reopen_terminal_resumes_the_session_of_an_opencode_step_with_no_prompt_and_no_auto() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step("talk", "opencode", "Talk it over.", "")])
+        .await;
+    let first = setup.exit_source(id, "talk", "opencode").await;
+    let session = session_id(&setup.detail(id).await, "talk");
+
+    let (status, body) = setup.reopen(id, "talk").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    assert_ne!(reopened, first);
+    let detail = setup.running_in(id, "talk", &reopened).await;
+    assert_eq!(row(&detail, "talk")["waiting_for"], "user");
+    assert_eq!(session_id(&detail, "talk"), session);
+    // The exited Terminal the step left behind is closed.
+    let (status, _) = setup.get(&format!("/api/terminals/{first}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // The fake refuses a resume with a prompt, `--auto`, a fork or `-c`.
+    setup.type_line(&reopened, "args");
+    let replies = setup.replies("opencode", &session, 2).await;
+    assert_eq!(
+        replies.last().unwrap(),
+        &format!("args: mini --standalone --session {session} --model p/m-talk#low")
+    );
+
+    // Reopen again while it runs: the same Terminal, nothing started.
+    let (status, body) = setup.reopen(id, "talk").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["terminal_id"], reopened.as_str());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.hung_pids().len(), 2);
+    assert_eq!(setup.terminal_count().await, 1);
+}
+
+#[tokio::test]
+async fn takeover_of_a_failed_autonomous_opencode_step_resumes_its_session_by_hand_and_step_done_ends_it()
+ {
+    let setup = Setup::faked().await;
+    // `permissions: all` gives the autonomous run `--auto`: the Takeover
+    // must not (`mini` has none).
+    let id = setup
+        .run(&[
+            step_with(
+                "draft",
+                "opencode",
+                "FAKE_EXIT_LATE Write.",
+                "permissions: all",
+            ),
+            step_with("last", "omp", "Finish.", "needs: [draft]"),
+        ])
+        .await;
+    let failed = setup.finished(id).await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let draft = row(&failed, "draft");
+    assert_eq!(draft["failure"], "exit code 3");
+    assert_eq!(draft["can_take_over"], true);
+    let session = session_id(&failed, "draft");
+    setup.session_archived("opencode", &session).await;
+
+    let (status, body) = setup.takeover(id, "draft").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let terminal = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+    let detail = setup.running_in(id, "draft", &terminal).await;
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    let draft = row(&detail, "draft");
+    assert_eq!(draft["waiting_for"], "user");
+    assert_eq!(draft["failure"], "exit code 3");
+    assert!(draft["taken_over_at"].is_string());
+    assert_eq!(session_id(&detail, "draft"), session);
+    // The same session, never a fork, with no prompt and no `--auto`.
+    setup.type_line(&terminal, "args");
+    let replies = setup.replies("opencode", &session, 2).await;
+    assert_eq!(
+        replies.last().unwrap(),
+        &format!("args: mini --standalone --session {session} --model p/m-draft#low")
+    );
+    let (status, _) = setup.takeover(id, "draft").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // The user finishes by hand: Step done ends the step and starts `last`.
+    setup.type_line(&terminal, "reply_marked the finished draft");
+    setup.session_file_holds("the finished draft").await;
+    let (status, body) = setup.done(id, "draft").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(row(&detail, "draft")["deliverable"], "the finished draft");
+    assert!(deliverable(&detail, "last").contains("### draft\n\nthe finished draft"));
 }

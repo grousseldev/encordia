@@ -88,7 +88,7 @@ Prerequisites:
 - Node 22 and npm: the web front is built first, then embedded in the binary;
 - `git`: projects, the Repository status, Step diffs and parallel items;
 - `claude` (Claude Code), `omp` (oh-my-pi) and/or `opencode` (OpenCode) on the
-  `PATH` to launch sessions; workflow steps run Claude Code and oh-my-pi only.
+  `PATH` to launch sessions and run workflow steps. A step on OpenCode needs `opencode` on `serve`'s `PATH`.
   Reading the sessions they already wrote needs none of them, and reading
   OpenCode's sessions needs no `opencode` program or running service either.
   Launching is macOS and Linux only.
@@ -444,9 +444,9 @@ On a step with `source: opencode` the `model` is written `provider/model`
 (the provider is what precedes the first `/`; no `#`, the variant comes from
 `effort`), and `permissions` is `default` or `all`: `edits` is an error, as OpenCode has
 nothing equivalent, and an interactive OpenCode step takes `default` only. An
-OpenCode step Terminal approves tool calls by hand. Until the engine runs
-OpenCode steps (milestone 9c), launching such a template is refused with
-`OpenCode cannot run a workflow step yet`.
+interactive OpenCode step opens `opencode mini` in a step Terminal; it, and a
+Takeover or a Reopen terminal of an OpenCode step, approve tool calls by hand
+(`mini` has no `--auto`).
 
 `deliverables_from` lists the steps whose **Deliverables** the step's prompt
 receives: absent means the steps in its own `needs`, `[]` means none, and
@@ -1291,6 +1291,17 @@ runs the same command on the session's own id (`--session <session id>`,
 never `-c`, which would take the directory's latest session without checking
 it is free), in the directory the session recorded, and `mini` shows its
 history again; the model can be changed, the Session name is vibetrace's.
+
+An OpenCode step Terminal (an interactive step, a Takeover, a Reopen terminal;
+ADR 0026) runs the same command, `opencode mini --standalone --session <id>
+--model <provider/model>#<effort>`, with the step's effort as the model's
+variant, in the step's directory. A new interactive step adds
+`--prompt=<prompt>`, sent and recorded as written, even when it starts with
+`-`; a Takeover or a Reopen terminal resume the step's own session with no
+prompt, never a fork. Like any `mini`, it approves tool calls by hand. The
+step follows only its own session: a session begun there with `/new` is an
+observed session, so "Step done" reads the Marked reply of the step's session
+and answers `409` when the Deliverable was given in another one.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its

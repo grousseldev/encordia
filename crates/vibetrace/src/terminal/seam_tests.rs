@@ -1681,65 +1681,86 @@ async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells
     server.expect_no_step_event();
 }
 
-/// OpenCode is a `Source` of the Terminals since milestone 9b: it is
-/// launched and resumed, but never run as a step's Source (milestone 9c):
-/// a step launch and a step resume answer a launch error and start
-/// nothing.
+/// OpenCode runs a step's Terminal since milestone 9c: `mini` on a private
+/// server, the session vibetrace chose, the step's model with its effort as
+/// the variant and the prompt in one `--prompt=` argument, in the unit's
+/// directory. No state file: the Terminal's session never changes, and
+/// nothing is recorded as a Launched session.
 #[tokio::test]
-async fn the_manager_refuses_to_run_opencode_as_a_step_and_starts_nothing() {
-    let program = fixture_script("args-and-cat.sh");
-    let server = Server::start(&program, &program).await;
-    let launch = |step: Option<StepLaunch>| LaunchRequest {
-        project_id: server.project_id,
-        source: Source::OpenCode,
-        cwd: PathBuf::from(&server.project_root),
-        model: None,
-        name: None,
-        step,
-    };
-    let resume = |step: Option<StepResume>| ResumeRequest {
-        project_id: server.project_id,
-        source: Source::OpenCode,
-        cwd: PathBuf::from(&server.project_root),
-        session_id: "ses_x".to_string(),
-        model: None,
-        name: None,
-        step,
-    };
-    let step_launch = StepLaunch {
-        link: link(),
-        step: step(StepSource::Omp, Permissions::Default),
-        prompt: "p".to_string(),
-    };
-    let step_resume = StepResume {
-        link: link(),
-        step: step(StepSource::Omp, Permissions::Default),
-    };
+async fn a_new_opencode_step_terminal_runs_mini_on_its_session_with_the_prompt_in_one_argument() {
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("args-dir-and-cat.sh"),
+    )
+    .await;
+    let id = server
+        .launch_step(
+            Source::OpenCode,
+            step(StepSource::OpenCode, Permissions::Default),
+            "--model=other $(rm -rf) 'quoted'",
+        )
+        .await;
+    let mut ws = server.connect(&id).await;
 
-    let errors = [
-        server
-            .terminals
-            .launch(launch(Some(step_launch)))
-            .await
-            .expect_err("a step launch of OpenCode is refused"),
-        server
-            .terminals
-            .resume(resume(Some(step_resume)))
-            .await
-            .expect_err("a step resume of OpenCode is refused"),
-    ];
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+    let row = server.terminal_row(&id).await;
+    let session_id = row["current_session"]
+        .as_str()
+        .expect("the session id vibetrace chose is known from the start")
+        .to_string();
 
-    for error in &errors {
-        assert!(
-            matches!(error, crate::terminal::LaunchError::Failed(_)),
-            "{error:?}"
-        );
-    }
-    let step_message = format!("{:?}", errors[0]);
     assert!(
-        step_message.contains("OpenCode cannot run a workflow step yet"),
-        "{step_message}"
+        session_id.starts_with("ses_") && session_id.len() == 30,
+        "{session_id}"
     );
-    let (_, all) = server.get("/api/terminals").await;
-    assert_eq!(all, json!([]));
+    let expected = format!(
+        "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:{session_id}\r\narg:--model\r\narg:some-model#low\r\narg:--prompt=--model=other $(rm -rf) 'quoted'\r\ndir:"
+    );
+    assert!(output.contains(&expected), "{output:?}");
+    assert_eq!(row["source"], "opencode");
+    assert_eq!(row["previous_sessions"], json!([]));
+    assert_eq!(row["workflow"]["step_id"], "implement");
+    assert!(server.launched_rows().is_empty());
+    assert_eq!(
+        server.next_step_event(),
+        session_changed(&id, &session_id),
+        "the session the Terminal starts with"
+    );
+    server.expect_no_step_event();
+}
+
+/// A Takeover or a Reopen terminal resumes the step's own session: no
+/// prompt, never `--auto`, never a fork, the Terminal's session the one
+/// asked for.
+#[tokio::test]
+async fn resuming_an_opencode_step_terminal_continues_its_session_with_no_prompt() {
+    let server = Server::start_with_opencode(
+        "/bin/cat",
+        "/bin/cat",
+        &fixture_script("args-dir-and-cat.sh"),
+    )
+    .await;
+
+    let id = server
+        .resume_step(
+            Source::OpenCode,
+            "ses_abc",
+            step(StepSource::OpenCode, Permissions::Default),
+        )
+        .await;
+
+    let mut ws = server.connect(&id).await;
+    let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
+    assert_eq!(
+        output,
+        format!(
+            "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:ses_abc\r\narg:--model\r\narg:some-model#low\r\ndir:{}\r\n",
+            server.project_root
+        )
+    );
+    let row = server.terminal_row(&id).await;
+    assert_eq!(row["current_session"], "ses_abc");
+    assert_eq!(row["workflow"]["step_id"], "implement");
+    assert!(server.launched_rows().is_empty());
 }
