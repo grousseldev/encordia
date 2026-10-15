@@ -396,14 +396,14 @@ enum Request {
     /// From a waiter thread: the process of a step or item ended; `failure`
     /// is why it did not end cleanly. Always after the
     /// [`Request::SessionKnown`] of the same process, when there is one.
-    /// `retry` is the run to start instead of a failure, for an OpenCode run
-    /// refused for its Model variant (ADR 0027).
+    /// `fallback` is the run to start instead of a failure, for an OpenCode
+    /// run refused for its Model variant (ADR 0027).
     Exited {
         workflow_id: i64,
         epoch: u64,
         unit: Unit,
         failure: Option<String>,
-        retry: Option<Box<Retry>>,
+        fallback: Option<Box<Launch>>,
     },
     /// From a helper thread: what reading the session of an exited step or
     /// item gave, its deliverable or why there is none.
@@ -1147,10 +1147,10 @@ impl Manager {
                     epoch,
                     unit,
                     failure,
-                    retry,
+                    fallback,
                 } => {
                     if self.is_epoch(workflow_id, epoch) {
-                        self.exited(workflow_id, &unit, failure, retry);
+                        self.exited(workflow_id, &unit, failure, fallback);
                     }
                 }
                 Request::Delivered {
@@ -2176,26 +2176,14 @@ impl Manager {
             (StepSource::OpenCode, _) => Reading::ErrorLines,
             _ => Reading::Nothing,
         };
-        let mut launch = Launch {
+        let launch = Launch {
             program,
             args,
             stdin,
             cwd: cwd.to_path_buf(),
             reading,
-            fallback: None,
+            fallback_args,
         };
-        // The same run on the same session, with the same stdin, without
-        // the Model variant (ADR 0027): it carries no fallback itself, so a
-        // second refusal is a plain failure.
-        launch.fallback = fallback_args.map(|args| {
-            Box::new(Retry {
-                launch: Launch {
-                    args,
-                    ..launch.clone()
-                },
-                warning: args::variant_warning(step),
-            })
-        });
         let process = self.start_process(workflow_id, unit, launch)?;
         Ok((session_id, process))
     }
@@ -2208,7 +2196,9 @@ impl Manager {
     /// Source that trusts the inherited `PWD` over its real directory
     /// (OpenCode) would otherwise work in `serve`'s. When the process exits
     /// with an OpenCode error that says its Model variant is unavailable,
-    /// its exit carries `launch.fallback`, the run to start instead.
+    /// its exit carries the same launch with `launch.fallback_args`, the
+    /// run to start instead; that run has no fallback of its own, so a
+    /// second refusal is a plain failure.
     fn start_process(
         &self,
         workflow_id: i64,
@@ -2221,8 +2211,18 @@ impl Manager {
             stdin: stdin_text,
             cwd,
             reading,
-            fallback,
+            fallback_args,
         } = launch;
+        let fallback = fallback_args.map(|args| {
+            Box::new(Launch {
+                program: program.clone(),
+                args,
+                stdin: stdin_text.clone(),
+                cwd: cwd.clone(),
+                reading,
+                fallback_args: None,
+            })
+        });
         let mut child = Command::new(&program)
             .args(&args)
             .current_dir(&cwd)
@@ -2276,7 +2276,7 @@ impl Manager {
                 let status = child.wait();
                 let _ = reaped.send(());
                 let mut failure = exit_failure(status);
-                let mut retry = None;
+                let mut variant_fallback = None;
                 match (reading, failure.clone()) {
                     // Sent after the session id (if any) went to the
                     // manager: the exit below never overtakes it.
@@ -2289,7 +2289,7 @@ impl Manager {
                         let _ = settled_rx.recv_timeout(STDOUT_GRACE);
                         let message = error_messages_rx.try_iter().last();
                         if message.as_deref().is_some_and(args::is_variant_unavailable) {
-                            retry = fallback;
+                            variant_fallback = fallback;
                         }
                         failure = Some(opencode_failure(&exit, message.as_deref()));
                     }
@@ -2300,7 +2300,7 @@ impl Manager {
                     epoch,
                     unit,
                     failure,
-                    retry,
+                    fallback: variant_fallback,
                 });
             });
         }
@@ -2319,14 +2319,14 @@ impl Manager {
 
     /// A process ended: a failure, or a clean exit whose session is read on
     /// a helper thread, so no other Workflow waits for the index. An
-    /// OpenCode run refused for its Model variant (`retry`) is no end: the
-    /// unit stays `running` on the run that replaces it.
+    /// OpenCode run refused for its Model variant (`fallback`) is no end:
+    /// the unit stays `running` on the run that replaces it.
     fn exited(
         &mut self,
         workflow_id: i64,
         unit: &Unit,
         failure: Option<String>,
-        retry: Option<Box<Retry>>,
+        fallback: Option<Box<Launch>>,
     ) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.processes.remove(unit);
@@ -2334,8 +2334,8 @@ impl Manager {
         if !self.is_running(workflow_id, unit) {
             return;
         }
-        if let Some(retry) = retry {
-            return self.run_without_variant(workflow_id, unit, *retry);
+        if let Some(fallback) = fallback {
+            return self.run_without_variant(workflow_id, unit, *fallback);
         }
         self.ended(workflow_id, unit, failure);
     }
@@ -2344,14 +2344,22 @@ impl Manager {
     /// Model variant (ADR 0027): no status change, no Status history row
     /// and the Marked replies counted before the run stay as they are. The
     /// new process replaces the refused one as the unit's tracked process,
-    /// in the same run epoch, so a Stop kills it. The Step warning is
-    /// written, in a write of its own, once it runs. A process that cannot
-    /// start `failed` the unit.
-    fn run_without_variant(&mut self, workflow_id: i64, unit: &Unit, retry: Retry) {
-        match self.start_process(workflow_id, unit, retry.launch) {
+    /// in the same run epoch, so a Stop kills it. The Step warning
+    /// ([`args::variant_warning`]) is written, in a write of its own, once
+    /// it runs. A process that cannot start `failed` the unit.
+    fn run_without_variant(&mut self, workflow_id: i64, unit: &Unit, fallback: Launch) {
+        let Some(warning) = self
+            .active
+            .get(&workflow_id)
+            .and_then(|active| active.step(unit))
+            .map(args::variant_warning)
+        else {
+            return;
+        };
+        match self.start_process(workflow_id, unit, fallback) {
             Ok(process) => {
                 self.track(workflow_id, unit, process);
-                self.set_warning(workflow_id, unit, &retry.warning);
+                self.set_warning(workflow_id, unit, &warning);
             }
             Err(reason) => {
                 self.freeze_diff(workflow_id, unit);
@@ -3883,9 +3891,7 @@ struct Process {
     reaped: Receiver<()>,
 }
 
-/// What starting a step's process takes ([`Manager::start_process`]), kept
-/// whole: a refused OpenCode run is started again from it.
-#[derive(Clone)]
+/// What starting a step's process takes ([`Manager::start_process`]).
 struct Launch {
     program: PathBuf,
     args: Vec<String>,
@@ -3894,17 +3900,10 @@ struct Launch {
     stdin: Option<String>,
     cwd: PathBuf,
     reading: Reading,
-    /// The run that replaces this one when OpenCode refuses its Model
-    /// variant; `None` when there is no variant to drop.
-    fallback: Option<Box<Retry>>,
-}
-
-/// The run an autonomous OpenCode step falls back on when its Effort is not
-/// a Model variant of its model (ADR 0027), and the Step warning it records.
-#[derive(Clone)]
-struct Retry {
-    launch: Launch,
-    warning: String,
+    /// The arguments of the run that replaces this one when OpenCode
+    /// refuses its Model variant (the same without `#<effort>`, ADR 0027);
+    /// `None` when there is no variant to drop.
+    fallback_args: Option<Vec<String>>,
 }
 
 /// What a step's process does: start the step's session, or resume it after
