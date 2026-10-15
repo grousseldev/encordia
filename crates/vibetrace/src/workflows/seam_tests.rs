@@ -79,6 +79,12 @@ fn fixture(name: &str) -> PathBuf {
 /// write its session files), `state` as the directory of the Source's
 /// runtime state files (only the interactive fakes write one) and `pids`
 /// as the directory where a hanging fake records its pid.
+///
+/// The wrapper is a Perl script, not a shell script: a shell resets an
+/// inherited `PWD` that is not its real directory before running anything,
+/// so only a program that is not a shell sees the `PWD` the engine gave the
+/// process. It appends that value, one line per start, to
+/// `<dir>/<program>.pwd` (see [`Setup::pwd_of_starts`]).
 fn write_fake(
     dir: &Path,
     program: &str,
@@ -87,11 +93,19 @@ fn write_fake(
 ) -> String {
     let path = dir.join(program);
     let script = format!(
-        "#!/bin/sh\nFAKE_ROOT='{}' FAKE_STATE='{}' FAKE_PIDS='{}' exec /bin/sh '{}' \"$@\"\n",
+        "#!/usr/bin/perl\n\
+         open(my $log, '>>', '{log}') or die $!;\n\
+         print {{$log}} defined $ENV{{PWD}} ? \"$ENV{{PWD}}\\n\" : \"\\n\";\n\
+         close($log);\n\
+         $ENV{{FAKE_ROOT}} = '{}';\n\
+         $ENV{{FAKE_STATE}} = '{}';\n\
+         $ENV{{FAKE_PIDS}} = '{}';\n\
+         exec('/bin/sh', '{}', @ARGV) or die $!;\n",
         root.display(),
         state.display(),
         pids.display(),
-        fixture(fixture_name).display()
+        fixture(fixture_name).display(),
+        log = dir.join(format!("{program}.pwd")).display(),
     );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1164,6 +1178,69 @@ impl Setup {
         self.write_template("flow", &template_of(steps));
         self.launch_ok(json!({})).await
     }
+}
+
+impl Setup {
+    /// The `PWD` each start of the fake `program` (`claude` or `omp`) got
+    /// in its environment, sorted (see [`write_fake`]).
+    fn pwd_of_starts(&self, program: &str) -> Vec<String> {
+        let log = self
+            .repo
+            .parent()
+            .unwrap()
+            .join("bin")
+            .join(format!("{program}.pwd"));
+        let mut starts: Vec<String> = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        starts.sort();
+        starts
+    }
+}
+
+#[tokio::test]
+async fn a_step_process_of_either_source_starts_with_pwd_the_workflows_directory() {
+    for (source, program) in [("claude-code", "claude"), ("omp", "omp")] {
+        let setup = Setup::faked().await;
+        let id = setup.run(&[step_with("only", source, "do only", "")]).await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        assert_eq!(
+            setup.pwd_of_starts(program),
+            [setup.repo.to_str().unwrap()],
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_item_of_a_parallel_step_starts_with_pwd_its_worktree() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1"), ("t2", &[], "do t2")]);
+    let id = setup.run_parallel_items(&block, "").await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    // `tickets` runs in the Workflow's directory, each item in its own
+    // worktree; `review` (Claude Code) in the Workflow's directory again.
+    let worktree = |item: &str| setup.worktrees.join(id.to_string()).join(item);
+    let mut expected = vec![
+        setup.repo.to_str().unwrap().to_string(),
+        worktree("t1").to_str().unwrap().to_string(),
+        worktree("t2").to_str().unwrap().to_string(),
+    ];
+    expected.sort();
+    assert_eq!(setup.pwd_of_starts("omp"), expected);
+    assert_eq!(
+        setup.pwd_of_starts("claude"),
+        [setup.repo.to_str().unwrap()]
+    );
 }
 
 #[tokio::test]

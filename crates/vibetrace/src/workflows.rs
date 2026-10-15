@@ -2134,9 +2134,13 @@ impl Manager {
                 },
             ) => (args::omp_resume_args(session_id, step, comment), None),
         };
+        // `PWD` is the directory the process runs in, as for a Terminal
+        // (ADR 0025): a Source that trusts the inherited `PWD` over its real
+        // directory (OpenCode) would otherwise work in `serve`'s.
         let mut child = Command::new(&program)
             .args(&args)
             .current_dir(cwd)
+            .env("PWD", cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
