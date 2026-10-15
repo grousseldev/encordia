@@ -35,9 +35,9 @@ bad-steps (templates/.vibetrace/workflows/bad-steps.yaml)
   line 2: "description" must be a string, found the number 12
   line 4: step #1 must be a mapping, found the string "just a string"
   line 11: step #3 must be a mapping, found a list
-  line 13: step "broken": unknown source "nope", expected one of claude-code, omp
+  line 13: step "broken": unknown source "nope", expected one of claude-code, omp, opencode
 bad-values (templates/.vibetrace/workflows/bad-values.yaml)
-  line 4: step "a": unknown source "gemini", expected one of claude-code, omp
+  line 4: step "a": unknown source "gemini", expected one of claude-code, omp, opencode
   line 6: step "a": unknown effort "ultra", expected one of low, medium, high, xhigh, max
   line 7: step "a": "interactive" must be true or false, found the string "maybe"
   line 11: step "b": "model" must not be empty

@@ -440,6 +440,14 @@ Steps that do not need each other are parallel: parallelism follows from
 Two optional fields matter when the template is run (see Workflows below).
 `permissions` is `default` (the default), `edits` or `all`: how freely the
 step's session may act with nobody to answer its permission prompts.
+On a step with `source: opencode` the `model` is written `provider/model`
+(the provider is what precedes the first `/`; no `#`, the variant comes from
+`effort`), and `permissions` is `default` or `all`: `edits` is an error, as OpenCode has
+nothing equivalent, and an interactive OpenCode step takes `default` only. An
+OpenCode step Terminal approves tool calls by hand. Until the engine runs
+OpenCode steps (milestone 9c), launching such a template is refused with
+`OpenCode cannot run a workflow step yet`.
+
 `deliverables_from` lists the steps whose **Deliverables** the step's prompt
 receives: absent means the steps in its own `needs`, `[]` means none, and
 every entry must be a step this one depends on, directly or through other

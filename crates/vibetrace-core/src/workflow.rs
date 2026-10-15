@@ -67,11 +67,14 @@ pub struct Step {
 pub enum StepSource {
     ClaudeCode,
     Omp,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
-const SOURCES: [(&str, StepSource); 2] = [
+const SOURCES: [(&str, StepSource); 3] = [
     ("claude-code", StepSource::ClaudeCode),
     ("omp", StepSource::Omp),
+    ("opencode", StepSource::OpenCode),
 ];
 
 /// The effort levels both Sources accept.
@@ -598,6 +601,12 @@ impl Checker {
             .filter(|id| self.check_id(id, entries, &scope));
         let source = self.choice(entries, "source", &SOURCES, None, &scope);
         let model = self.required_text(entries, "model", &scope);
+        let model = match (source, model) {
+            (Some(StepSource::OpenCode), Some(model)) => self
+                .opencode_model(entries, &model, &scope)
+                .then_some(model),
+            (_, model) => model,
+        };
         let effort = self.choice(entries, "effort", &EFFORTS, None, &scope);
         let interactive = self.boolean(entries, "interactive", None, &scope);
         let prompt = self.required_text(entries, "prompt", &scope);
@@ -632,6 +641,12 @@ impl Checker {
             Some(Permissions::Default),
             &scope,
         );
+        let permissions = match (source, interactive, permissions) {
+            (Some(StepSource::OpenCode), Some(interactive), Some(permissions)) => self
+                .opencode_permissions(entries, interactive, permissions, &scope)
+                .then_some(permissions),
+            (_, _, permissions) => permissions,
+        };
         // `Some(None)`: absent, the direct `needs` (resolved below).
         let deliverables_from = match find(entries, "deliverables_from") {
             Some(_) => self.list(entries, "deliverables_from", &scope).map(Some),
@@ -738,6 +753,61 @@ impl Checker {
             id,
             step,
         }
+    }
+
+    /// An OpenCode step's `model` is `provider/model` with no `#` (the
+    /// variant comes from `effort`; ADR 0026). Reports it when not.
+    fn opencode_model(&mut self, entries: &[Entry], model: &str, scope: &Scope) -> bool {
+        let line = find(entries, "model").and_then(|e| line_of(&e.value.referenced));
+        if model.contains('#') {
+            self.error(
+                line,
+                format!(
+                    "{}: \"model\" must not contain \"#\" for an OpenCode step (the variant comes from \"effort\"), found {model:?}",
+                    scope.label
+                ),
+            );
+            return false;
+        }
+        let valid = model
+            .split_once('/')
+            .is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty());
+        if !valid {
+            self.error(
+                line,
+                format!(
+                    "{}: \"model\" must be \"provider/model\" for an OpenCode step, found {model:?}",
+                    scope.label
+                ),
+            );
+        }
+        valid
+    }
+
+    /// OpenCode has no `edits` permissions, and an interactive OpenCode
+    /// step takes `default` only (ADR 0026). Reports it when not.
+    fn opencode_permissions(
+        &mut self,
+        entries: &[Entry],
+        interactive: bool,
+        permissions: Permissions,
+        scope: &Scope,
+    ) -> bool {
+        let line = find(entries, "permissions").and_then(|e| line_of(&e.value.referenced));
+        let message = match (interactive, permissions) {
+            (_, Permissions::Default) => return true,
+            (true, _) => format!(
+                "{}: an interactive OpenCode step only takes permissions \"default\"",
+                scope.label
+            ),
+            (false, Permissions::Edits) => format!(
+                "{}: OpenCode has no \"edits\" permissions, use default or all",
+                scope.label
+            ),
+            (false, Permissions::All) => return true,
+        };
+        self.error(line, message);
+        false
     }
 
     /// Reports `id` when it does not follow the id rule.
@@ -1538,6 +1608,151 @@ steps:
 
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].line, Some(4));
+    }
+
+    /// An OpenCode step with every other key valid; `extra` adds lines
+    /// after its prompt (line 9 on).
+    fn opencode_step(model: &str, interactive: bool, extra: &str) -> String {
+        let extra: String = extra.lines().map(|line| format!("    {line}\n")).collect();
+        format!(
+            "  - id: x\n    source: opencode\n    model: {model}\n    effort: low\n    interactive: {interactive}\n    prompt: do\n{extra}"
+        )
+    }
+
+    #[test]
+    fn an_opencode_step_with_a_provider_and_a_model_is_valid_even_with_slashes_in_the_model() {
+        for model in ["anthropic/claude-sonnet-5-5", "openrouter/anthropic/claude"] {
+            for interactive in [false, true] {
+                let text = format!(
+                    "version: 1\nsteps:\n{}",
+                    opencode_step(model, interactive, "")
+                );
+
+                let step = only_step_of(&text);
+
+                assert_eq!(step.model, model);
+                assert_eq!(step.permissions, Permissions::Default);
+            }
+        }
+    }
+
+    #[test]
+    fn an_opencode_model_that_is_not_provider_slash_model_is_an_error_on_the_model_line() {
+        for model in ["claude-sonnet-5-5", "/model", "provider/"] {
+            let text = template_of(&[opencode_step(model, false, "")]);
+
+            assert_eq!(
+                messages(&errors_of(&text)),
+                vec![format!(
+                    "5: step \"x\": \"model\" must be \"provider/model\" for an OpenCode step, found {model:?}"
+                )],
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hash_anywhere_in_an_opencode_model_is_one_error_on_the_model_line() {
+        for model in ["p/m#high", "p#v/m", "m#high"] {
+            let text = template_of(&[opencode_step(&format!("\"{model}\""), false, "")]);
+
+            assert_eq!(
+                messages(&errors_of(&text)),
+                vec![format!(
+                    "5: step \"x\": \"model\" must not contain \"#\" for an OpenCode step (the variant comes from \"effort\"), found {model:?}"
+                )],
+                "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_sources_keep_their_models_unchecked_for_the_opencode_shape() {
+        for source in ["claude-code", "omp"] {
+            let text = template_of(&[format!(
+                "  - id: x\n    source: {source}\n    model: \"plain#model\"\n    effort: low\n    interactive: false\n    prompt: do\n"
+            )]);
+
+            assert_eq!(only_step_of(&text).model, "plain#model", "{source}");
+        }
+    }
+
+    #[test]
+    fn edits_on_an_autonomous_opencode_step_is_an_error_on_the_permissions_line_naming_default_and_all()
+     {
+        let text = template_of(&[opencode_step("p/m", false, "permissions: edits")]);
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["9: step \"x\": OpenCode has no \"edits\" permissions, use default or all"]
+        );
+    }
+
+    #[test]
+    fn an_autonomous_opencode_step_takes_default_and_all() {
+        for (name, expected) in [("default", Permissions::Default), ("all", Permissions::All)] {
+            let text = template_of(&[opencode_step("p/m", false, &format!("permissions: {name}"))]);
+
+            assert_eq!(only_step_of(&text).permissions, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_interactive_opencode_step_takes_default_only_with_one_error_for_all_and_for_edits() {
+        for name in ["all", "edits"] {
+            let text = template_of(&[opencode_step("p/m", true, &format!("permissions: {name}"))]);
+
+            assert_eq!(
+                messages(&errors_of(&text)),
+                vec![
+                    "9: step \"x\": an interactive OpenCode step only takes permissions \"default\""
+                ],
+                "{name}"
+            );
+        }
+        let text = template_of(&[opencode_step("p/m", true, "permissions: default")]);
+        assert!(check(&text, &HashSet::new()).is_ok());
+    }
+
+    #[test]
+    fn claude_code_and_omp_steps_keep_edits_interactive_or_not() {
+        for source in ["claude-code", "omp"] {
+            for interactive in [false, true] {
+                let text = template_of(&[format!(
+                    "  - id: x\n    source: {source}\n    model: m\n    effort: low\n    interactive: {interactive}\n    prompt: do\n    permissions: edits\n"
+                )]);
+
+                assert_eq!(only_step_of(&text).permissions, Permissions::Edits);
+            }
+        }
+    }
+
+    #[test]
+    fn an_opencode_step_still_needs_an_effort() {
+        let text = template_of(&[
+            "  - id: x\n    source: opencode\n    model: p/m\n    interactive: false\n    prompt: do\n"
+                .to_string(),
+        ]);
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["3: step \"x\": missing required key \"effort\""]
+        );
+    }
+
+    #[test]
+    fn check_frozen_applies_the_opencode_rules() {
+        let text = template_of(&[opencode_step("claude", false, "permissions: edits")]);
+
+        let errors = check_frozen(&text).unwrap_err();
+
+        assert_eq!(
+            messages(&errors),
+            vec![
+                "5: step \"x\": \"model\" must be \"provider/model\" for an OpenCode step, found \"claude\"",
+                "9: step \"x\": OpenCode has no \"edits\" permissions, use default or all",
+            ]
+        );
     }
 
     fn only_step_of(text: &str) -> Step {

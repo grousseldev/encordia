@@ -5,4 +5,4 @@
  * type, not [`crate::SourceKind`], which belongs to the session model
  * (and spells oh-my-pi `oh-my-pi`).
  */
-export type StepSource = "claude-code" | "omp";
+export type StepSource = "claude-code" | "omp" | "opencode";

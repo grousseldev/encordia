@@ -4,6 +4,7 @@
 // (React escapes it), never interpreted as HTML.
 
 import type { Step } from '../bindings/Step'
+import { sourceLabel } from '../lib/terminal'
 import { ResizablePanel } from './ResizablePanel'
 
 export function StepPanel({ step }: { step: Step }) {
@@ -16,7 +17,7 @@ export function StepPanel({ step }: { step: Step }) {
     >
       <h2 className="text-base font-semibold">{step.id}</h2>
       <div className="mt-2">
-        <Field label="Source" value={step.source} />
+        <Field label="Source" value={sourceLabel(step.source)} />
         <Field label="Model" value={step.model} />
         <Field label="Effort" value={step.effort} />
         <Field label="Skills" value={step.skills.length === 0 ? 'none' : step.skills.join(', ')} />

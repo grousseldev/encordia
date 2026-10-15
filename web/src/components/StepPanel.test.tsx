@@ -32,6 +32,15 @@ describe('StepPanel', () => {
     expect(markup).toContain('tickets, branch')
   })
 
+  it("shows the Source by its display name, OpenCode's included", () => {
+    const shown = (source: Step['source']) =>
+      renderToStaticMarkup(<StepPanel step={{ ...step, source }} />)
+
+    expect(shown('claude-code')).toContain('Claude Code')
+    expect(shown('omp')).toContain('oh-my-pi')
+    expect(shown('opencode')).toContain('OpenCode')
+  })
+
   it('renders the prompt and the deliverable as preformatted plain text, never as HTML', () => {
     const markup = renderToStaticMarkup(<StepPanel step={step} />)
 
