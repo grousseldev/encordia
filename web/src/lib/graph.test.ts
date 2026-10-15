@@ -282,7 +282,9 @@ describe('workflowToGraph', () => {
     expect(graph.edges).toEqual([{ source: 'spec', target: 'build' }])
     expect(graph.edges).toEqual(planned.edges)
     expect(
-      graph.nodes.map(({ status: _status, takenOver: _takenOver, ...node }) => node),
+      graph.nodes.map(
+        ({ status: _status, takenOver: _takenOver, warning: _warning, ...node }) => node,
+      ),
     ).toEqual(planned.nodes)
   })
 
@@ -295,6 +297,18 @@ describe('workflowToGraph', () => {
     expect(nodes.map((node) => [node.id, node.takenOver])).toEqual([
       ['spec', true],
       ['build', false],
+    ])
+  })
+
+  it('puts the Step warning of each step on its node', () => {
+    const { nodes } = workflowToGraph([
+      { ...stepRow({ id: 'spec' }, 'done'), warning: 'ran with the default' },
+      stepRow({ id: 'build', needs: ['spec'] }, 'pending'),
+    ])
+
+    expect(nodes.map((node) => [node.id, node.warning])).toEqual([
+      ['spec', 'ran with the default'],
+      ['build', null],
     ])
   })
 
@@ -359,6 +373,22 @@ describe('workflowToGraph, a repeated step', () => {
       forEach: null,
     })
     expect(nodes[0].label).toBeUndefined()
+  })
+
+  it("puts each item's own Step warning on its node, whatever its step's", () => {
+    const { nodes } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 't1', warning: 'ran with the default' }),
+        workflowItemRow({ id: 't2' }),
+      ]),
+      review(),
+    ])
+
+    expect(nodes.slice(1, 3).map((node) => [node.id, node.warning])).toEqual([
+      ['implement/t1', 'ran with the default'],
+      ['implement/t2', null],
+    ])
   })
 
   it('keeps the parallel badge data of a parallel step on each of its item nodes and on the unexpanded node', () => {

@@ -802,6 +802,29 @@ milestones and their status: `docs/roadmap.md`.
   zero-length and none lasts for ever); it writes nothing for an unknown
   or already cancelled Workflow. `StopWorkflowsInProgress` at startup never
   touches a cancelled Workflow (it has an end date).
+  Archive schema v14 (one migration from v13 in one transaction, every row
+  kept; milestone 9c, ADR 0027, spec #270, ticket #272): `workflow_steps`
+  and `workflow_items` gain `warning`, nullable text, the Step warning of
+  the unit (what vibetrace reports on it without failing it; the mechanism
+  is generic, the first warning is set by ticket #276), `NULL` for every
+  migrated row. User data: indexing never reads, rebuilds or deletes it.
+  `archive::set_unit_warning` (`WriterRequest::SetUnitWarning`) writes or
+  clears it in a write of its own (the fallback it records changes no
+  status). Each new autonomous run of the unit's Source clears it in the
+  same transaction as its start or status change: `StepUpdate::clears_warning`
+  (set by the engine's `Change::new_run` for a unit's start, a Retry
+  included, and for the `running` of a refused Gate, never for the
+  `running` that only records a session the unit announced) and
+  `ResumedUnit::run_again` (a Resume that runs the unit again); for an item
+  it is the item's, a repeated step's own row never has one. Interactive
+  launches (step Terminal, Takeover, Reopen terminal, a Resume back to the
+  user) leave it as it is, and the engine's reload of a Workflow from the
+  Archive never reads it, so it survives a `serve` restart.
+  `GET /api/workflows/{id}` carries `warning` (`string | null`) on every
+  step row (`WorkflowStepRow.warning`, `null` for a repeated step) and item
+  row (`WorkflowItemRow.warning`); the step and item panels show it as a
+  "Warning" field when set and the Workflow graph's step and item nodes
+  carry a "warning" badge (the text as its title).
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

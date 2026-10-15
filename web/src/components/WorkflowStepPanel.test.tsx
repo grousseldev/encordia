@@ -270,6 +270,14 @@ describe('WorkflowStepPanel', () => {
       expect(render(workflowStepRow())).not.toContain('taken over')
     })
 
+    it("shows the step's Step warning next to its other facts, and nothing when it has none", () => {
+      const markup = render(workflowStepRow({ warning: 'ran with <the> default' }))
+
+      expect(markup).toContain('>Warning<')
+      expect(markup).toContain('>ran with &lt;the&gt; default<')
+      expect(render(workflowStepRow())).not.toContain('>Warning<')
+    })
+
     it('shows the failure of a taken-over step as history, not as a current error', () => {
       const markup = render(
         workflowStepRow({
@@ -466,6 +474,17 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     const markup = renderItem(takenOver, 't1')
     expect(markup).toContain('Failed before takeover: exit code 1')
     expect(markup).toContain('>taken over<')
+  })
+
+  it("shows the item's own Step warning, not its step's, and nothing when it has none", () => {
+    const row = repeated({
+      items: [workflowItemRow({ id: 't1', warning: 'ran with the default' }), workflowItemRow({ id: 't2' })],
+    })
+
+    const warned = renderItem(row, 't1')
+    expect(warned).toContain('>Warning<')
+    expect(warned).toContain('>ran with the default<')
+    expect(renderItem(row, 't2')).not.toContain('>Warning<')
   })
 
   it("shows its step's input in the item's panel", () => {

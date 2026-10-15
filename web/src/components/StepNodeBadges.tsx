@@ -30,6 +30,7 @@ export function StepNodeBadges({ data }: { data: StepNodeData }) {
           taken over
         </Badge>
       )}
+      {data.warning != null && <Badge title={data.warning}>warning</Badge>}
       {data.merge?.state === 'merged' && (
         <Badge title={`Merged into the workflow's directory as ${data.merge.commit}`}>merged</Badge>
       )}

@@ -50,6 +50,20 @@ describe('StepNodeBadges', () => {
     expect(renderToStaticMarkup(<StepNodeBadges data={node()} />)).not.toContain('taken over')
   })
 
+  it('shows a warning badge with the text as its title, only when the node has a Step warning', () => {
+    const warned = renderToStaticMarkup(
+      <StepNodeBadges data={node({ warning: 'ran with <the> default' })} />,
+    )
+    expect(warned).toContain('>warning<')
+    expect(warned).toContain('title="ran with &lt;the&gt; default"')
+
+    for (const warning of [null, undefined]) {
+      expect(renderToStaticMarkup(<StepNodeBadges data={node({ warning })} />)).not.toContain(
+        'warning',
+      )
+    }
+  })
+
   it("says how an item node's item was merged, with the full commit in the title", () => {
     const merged = renderToStaticMarkup(
       <StepNodeBadges data={node({ merge: { state: 'merged', commit: 'abcdef1234567890' } })} />,

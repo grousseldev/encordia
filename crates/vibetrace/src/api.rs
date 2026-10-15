@@ -1813,6 +1813,10 @@ struct WorkflowDetail {
 /// step at launch, frozen with the Workflow (`null` for a step that
 /// declares no `input`): the one the step's own `Step.input` question asked
 /// for. Items do not repeat it.
+///
+/// `warning` is the step's Step warning (ticket #272), what vibetrace
+/// reports on it without failing it, `null` when it has none; a repeated
+/// step's is always `null`, its items carry theirs.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowStepRow {
@@ -1828,6 +1832,7 @@ struct WorkflowStepRow {
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
     taken_over_at: Option<DateTime<Utc>>,
+    warning: Option<String>,
     terminal: Option<WorkflowStepTerminal>,
     items: Option<Vec<WorkflowItemRow>>,
     /// The Step cost and its breakdowns (spec #214): every session of the
@@ -1864,6 +1869,7 @@ struct WorkflowItemRow {
     started_at: Option<DateTime<Utc>>,
     ended_at: Option<DateTime<Utc>>,
     taken_over_at: Option<DateTime<Utc>>,
+    warning: Option<String>,
     terminal: Option<WorkflowStepTerminal>,
     worktree: Option<String>,
     branch: Option<String>,
@@ -2505,6 +2511,7 @@ fn items_json(
                 started_at: item.started_at,
                 ended_at: item.ended_at,
                 taken_over_at: item.taken_over_at,
+                warning: item.warning.clone(),
                 terminal: step_terminal(terminals, stored.id, &step.id, Some(&item.item_id)),
                 worktree: item.worktree.as_ref().map(|worktree| worktree.path.clone()),
                 branch: item
@@ -2576,6 +2583,7 @@ fn workflow_detail_json(
                         .map(|session_id| workflow_session(&row.source, session_id)),
                     failure: row.failure.clone(),
                     taken_over_at: row.taken_over_at.filter(|_| own),
+                    warning: row.warning.clone().filter(|_| own),
                     terminal: step_terminal(terminals, stored.id, &step.id, None),
                     items: items_json(stored, &step, &row, terminals, figures),
                     stats: step_stats(&row, &step, own_figures, figures),
@@ -6587,6 +6595,7 @@ mod tests {
                     diff: archive::DiffUpdate::default(),
                     freeze: Vec::new(),
                     state: None,
+                    clears_warning: false,
                 },
                 "2026-09-20T09:01:00Z".parse().unwrap(),
             )
@@ -8452,6 +8461,7 @@ mod tests {
                     diff: archive::DiffUpdate::default(),
                     freeze: Vec::new(),
                     state: None,
+                    clears_warning: false,
                 };
             let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
             let mut start = update("plan", StepStatus::Running, Some(CALLS_MAIN));
@@ -9020,6 +9030,7 @@ mod tests {
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: None,
+                clears_warning: false,
             }
         };
         let second = launch(&mut conn, "flow", PLAN_ONLY, "/tmp/elsewhere", "02");
@@ -9174,6 +9185,7 @@ mod tests {
                 diff: archive::DiffUpdate::default(),
                 freeze: Vec::new(),
                 state: (status == StepStatus::Running).then_some(UnitState::Running),
+                clears_warning: false,
             };
         let updates = [
             (
@@ -9268,5 +9280,24 @@ mod tests {
         // `plan` has a gate and no Status history: a refusal left no trace.
         assert_eq!(stats["rework_cost"], Value::Null);
         assert!(stats["cost"]["usd"].as_f64().unwrap() > 0.0);
+    }
+
+    // --- The Step warning (spec #270, ticket #272)
+
+    #[tokio::test]
+    async fn a_step_and_an_item_carry_their_warning_and_a_repeated_step_has_none() {
+        let (temp, router, id) = calls_workflow();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        archive::set_unit_warning(&mut conn, id, "plan", None, Some("plan warning")).unwrap();
+        archive::set_unit_warning(&mut conn, id, "build", Some("t1"), Some("t1 warning")).unwrap();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let steps = &detail["steps"];
+        assert_eq!(steps[0]["warning"], "plan warning");
+        assert_eq!(steps[1]["warning"], Value::Null);
+        assert_eq!(steps[1]["items"][0]["warning"], "t1 warning");
+        assert_eq!(steps[1]["items"][1]["warning"], Value::Null);
     }
 }

@@ -97,6 +97,19 @@ pub enum WriterRequest {
         item_id: String,
         reply: Sender<Result<()>>,
     },
+    /// Record, or clear (`None`), the Step warning of a step or item
+    /// ([`archive::set_unit_warning`]).
+    #[expect(
+        dead_code,
+        reason = "its first sender is the Effort fallback of ticket #276"
+    )]
+    SetUnitWarning {
+        workflow_id: i64,
+        step_id: String,
+        item_id: Option<String>,
+        warning: Option<String>,
+        reply: Sender<Result<()>>,
+    },
     /// Record the stop of a Workflow ([`archive::stop_workflow`], at now),
     /// with the Step diff `frozen` of its units that were working.
     StopWorkflow {
@@ -287,6 +300,21 @@ pub fn spawn(
                         &step_id,
                         &item_id,
                         chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::SetUnitWarning {
+                    workflow_id,
+                    step_id,
+                    item_id,
+                    warning,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::set_unit_warning(
+                        &mut conn,
+                        workflow_id,
+                        &step_id,
+                        item_id.as_deref(),
+                        warning.as_deref(),
                     ));
                 }
                 WriterRequest::StopWorkflow {
