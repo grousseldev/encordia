@@ -17,8 +17,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -233,6 +233,25 @@ impl OpenCodeIds {
         random.copy_from_slice(&bytes[..14]);
         Ok(opencode_session_id(ms, self.counter, random))
     }
+}
+
+/// The one generator of the process: the Terminals and the Workflow engine
+/// both create their OpenCode session ids from it, so the ids of the two
+/// keep OpenCode's order and never collide.
+static OPENCODE_IDS: Mutex<OpenCodeIds> = Mutex::new(OpenCodeIds {
+    last_ms: 0,
+    counter: 0,
+});
+
+/// A fresh OpenCode session id (see [`opencode_session_id`]), dated now.
+/// vibetrace creates it before it starts OpenCode on it (`--session`
+/// creates a session that does not exist): the Terminal manager for a
+/// launch, the Workflow engine for a step.
+pub fn new_opencode_session_id() -> Result<String> {
+    OPENCODE_IDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .next()
 }
 
 /// Claude Code's arguments to resume a session: `--resume <id>` (the same
@@ -633,7 +652,6 @@ impl Terminals {
             changes: changes.clone(),
             terminals: HashMap::new(),
             launched: 0,
-            opencode_ids: OpenCodeIds::default(),
             writer,
             step_events,
         };
@@ -993,8 +1011,6 @@ struct Manager {
     terminals: HashMap<String, Terminal>,
     /// How many Terminals were launched so far.
     launched: u64,
-    /// Creates the session ids of OpenCode launches.
-    opencode_ids: OpenCodeIds,
     /// The writer thread, which records the sessions the Terminals run.
     writer: Sender<WriterRequest>,
     /// Where the step Terminals' events go ([`StepEvent`]).
@@ -1143,7 +1159,7 @@ impl Manager {
             }
             (Some(_), Source::OpenCode) => return Err(opencode_unsupported("run a workflow step")),
             (None, Source::OpenCode) => {
-                let session_id = self.opencode_ids.next()?;
+                let session_id = new_opencode_session_id()?;
                 let args = opencode_launch_args(&session_id, request.model.as_deref());
                 let labels = Labels {
                     model: request.model,
