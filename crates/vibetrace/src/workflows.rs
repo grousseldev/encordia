@@ -2131,19 +2131,21 @@ impl Manager {
         };
         let program = find_program(program_name, std::env::var_os("PATH"))
             .ok_or_else(|| format!("program {program_name} not found on PATH"))?;
-        let mut stdin = None;
-        let mut fallback_args = None;
-        let (args, session_id) = match (step.source, run) {
+        let (session_id, launch) = match (step.source, run) {
             (StepSource::ClaudeCode, Run::New { prompt }) => {
                 let id = new_session_id().map_err(|err| format!("{err:#}"))?;
-                (args::claude_step_args(&id, step, prompt), Some(id))
+                let args = args::claude_step_args(&id, step, prompt);
+                (
+                    Some(id),
+                    Launch::closed(program, args, cwd, Reading::Nothing),
+                )
             }
-            (StepSource::Omp, Run::New { prompt }) => (args::omp_step_args(step, prompt), None),
-            (StepSource::OpenCode, Run::New { prompt }) => {
-                let id = self.opencode_ids.next().map_err(|err| format!("{err:#}"))?;
-                stdin = Some(prompt.clone());
-                fallback_args = Some(args::opencode_fallback_args(&id, step));
-                (args::opencode_run_args(&id, step), Some(id))
+            (StepSource::Omp, Run::New { prompt }) => {
+                let args = args::omp_step_args(step, prompt);
+                (
+                    None,
+                    Launch::closed(program, args, cwd, Reading::SessionLine),
+                )
             }
             (
                 StepSource::ClaudeCode,
@@ -2151,38 +2153,43 @@ impl Manager {
                     session_id,
                     comment,
                 },
-            ) => (args::claude_resume_args(session_id, step, comment), None),
+            ) => {
+                let args = args::claude_resume_args(session_id, step, comment);
+                (None, Launch::closed(program, args, cwd, Reading::Nothing))
+            }
             (
                 StepSource::Omp,
                 Run::Resume {
                     session_id,
                     comment,
                 },
-            ) => (args::omp_resume_args(session_id, step, comment), None),
-            (
-                StepSource::OpenCode,
-                Run::Resume {
-                    session_id,
-                    comment,
-                },
             ) => {
-                stdin = Some(comment.clone());
-                fallback_args = Some(args::opencode_fallback_args(session_id, step));
-                (args::opencode_run_args(session_id, step), None)
+                let args = args::omp_resume_args(session_id, step, comment);
+                (None, Launch::closed(program, args, cwd, Reading::Nothing))
             }
-        };
-        let reading = match (step.source, run) {
-            (StepSource::Omp, Run::New { .. }) => Reading::SessionLine,
-            (StepSource::OpenCode, _) => Reading::ErrorLines,
-            _ => Reading::Nothing,
-        };
-        let launch = Launch {
-            program,
-            args,
-            stdin,
-            cwd: cwd.to_path_buf(),
-            reading,
-            fallback_args,
+            // The same command for a new session and a refused gate, which
+            // continues the step's session: the text goes on stdin.
+            (StepSource::OpenCode, run) => {
+                let (id, text, chosen) = match run {
+                    Run::New { prompt } => {
+                        let id = self.opencode_ids.next().map_err(|err| format!("{err:#}"))?;
+                        (id.clone(), prompt, Some(id))
+                    }
+                    Run::Resume {
+                        session_id,
+                        comment,
+                    } => (session_id.clone(), comment, None),
+                };
+                let launch = Launch {
+                    program,
+                    args: args::opencode_run_args(&id, step),
+                    stdin: Some(text.clone()),
+                    cwd: cwd.to_path_buf(),
+                    reading: Reading::ErrorLines,
+                    fallback_args: Some(args::opencode_fallback_args(&id, step)),
+                };
+                (chosen, launch)
+            }
         };
         let process = self.start_process(workflow_id, unit, launch)?;
         Ok((session_id, process))
@@ -3904,6 +3911,20 @@ struct Launch {
     /// refuses its Model variant (the same without `#<effort>`, ADR 0027);
     /// `None` when there is no variant to drop.
     fallback_args: Option<Vec<String>>,
+}
+
+impl Launch {
+    /// A launch with a closed stdin and no fallback (Claude Code, oh-my-pi).
+    fn closed(program: PathBuf, args: Vec<String>, cwd: &Path, reading: Reading) -> Self {
+        Launch {
+            program,
+            args,
+            stdin: None,
+            cwd: cwd.to_path_buf(),
+            reading,
+            fallback_args: None,
+        }
+    }
 }
 
 /// What a step's process does: start the step's session, or resume it after
