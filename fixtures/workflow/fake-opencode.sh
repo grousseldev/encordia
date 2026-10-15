@@ -44,6 +44,8 @@
 #                   commit, or leave uncommitted, a file in the working
 #                   directory (commit_if_asked, dirty_if_asked)
 #   FAKE_LIST_FILES add the files git tracks to the reply (reply_text)
+#   FAKE_COST=<usd> the reply records that cost (a recorded cost, which
+#                   OpenCode does not split: the "Unsplit" figure)
 #   FAKE_NO_VARIANT a run given a Model variant (`#<effort>`) is refused
 #                   before any session is written: exit 1 and the error
 #                   line `Variant unavailable for <provider/model>:
@@ -137,6 +139,8 @@ shift_ms=$((last_seq * 5000))
 user_at=$((created + shift_ms + 1000))
 reply_at=$((created + shift_ms + 2000))
 done_at=$((created + shift_ms + 5000))
+marker_value FAKE_COST
+reply_cost=${marker_val:-0}
 # The message data are built in variables (a brace in a quoted command
 # substitution is mangled by some shells' word expansion).
 user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\",\"files\":[],\"agents\":[]}"
@@ -148,7 +152,7 @@ user_data="{\"time\":{\"created\":$user_at},\"text\":\"$(json_escape "$prompt")\
   printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'user', %s, %s, %s, '%s');\n" \
     "$session_id" "$user_seq" "$session_id" "$user_seq" "$user_at" "$user_at" "$(sql_text "$user_data")"
   if ! has_marker FAKE_NO_REPLY; then
-    reply_data="{\"time\":{\"created\":$reply_at,\"completed\":$done_at},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$(json_escape "$(final_reply)")\"}],\"finish\":\"stop\",\"cost\":0,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
+    reply_data="{\"time\":{\"created\":$reply_at,\"completed\":$done_at},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"text\",\"text\":\"$(json_escape "$(final_reply)")\"}],\"finish\":\"stop\",\"cost\":$reply_cost,\"tokens\":{\"input\":1,\"output\":1,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}"
     printf "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES ('msg_%s_%s', '%s', 'assistant', %s, %s, %s, '%s');\n" \
       "$session_id" "$reply_seq" "$session_id" "$reply_seq" "$reply_at" "$done_at" "$(sql_text "$reply_data")"
   fi
