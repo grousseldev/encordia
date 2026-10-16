@@ -11819,13 +11819,10 @@ async fn takeover_after_a_failed_resolution_resumes_the_session_in_its_worktree_
  {
     let setup = Setup::faked().await;
     setup.git_init();
-    // The fake does not resolve: the merge conflicts again, which fails.
+    // The fake does not resolve: the recorded commit is not merged, which fails.
     let (id, head, failed) = setup.run_failed_resolution("").await;
     let failure = setup.failed_resolution_of_t2(id, &head, &failed);
-    assert_eq!(
-        failure,
-        "merge conflict after a conflict resolution: README"
-    );
+    assert_eq!(failure, format!("conflict resolution did not merge {head}"));
     let worktree = setup.worktrees.join(id.to_string()).join("t2");
     let session = item_session_id(&failed, "implement", "t2");
 
