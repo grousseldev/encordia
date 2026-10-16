@@ -765,19 +765,26 @@ pub enum ResumeAction {
     /// Wait for the user, a new Terminal with the step's prompt (the step
     /// had no session yet).
     OpenTerminal,
+    /// Merge the item again in its kept worktree: it was stopped while its
+    /// session resolved a merge conflict (ADR 0028), and what the session
+    /// committed is not thrown away.
+    MergeAgain,
 }
 
 /// What Resume does with a stopped step. An interactive or taken-over step
 /// waits for the user: its Terminal is reopened on its session, or opened
 /// with the prompt when it has none. An autonomous step that is not taken
-/// over waits for its gate again when it was stopped while `waiting`, else
-/// (`running`, or `stopped_from` absent: a stop recorded before schema v6)
-/// runs again.
+/// over waits for its gate again when it was stopped while `waiting`; one
+/// stopped while `running` that has a recorded merge conflict
+/// (`has_conflict`: an item stopped during its Conflict resolution) merges
+/// again; else (`running` with no conflict, or `stopped_from` absent: a stop
+/// recorded before schema v6) it runs again.
 pub fn resume_action(
     step: &Step,
     stopped_from: Option<StoppedFrom>,
     taken_over: bool,
     has_session: bool,
+    has_conflict: bool,
 ) -> ResumeAction {
     if step.interactive || taken_over {
         if has_session {
@@ -787,6 +794,8 @@ pub fn resume_action(
         }
     } else if stopped_from == Some(StoppedFrom::Waiting) {
         ResumeAction::WaitForGate
+    } else if stopped_from == Some(StoppedFrom::Running) && has_conflict {
+        ResumeAction::MergeAgain
     } else {
         ResumeAction::RunAgain
     }

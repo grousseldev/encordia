@@ -761,7 +761,9 @@ milestones and their status: `docs/roadmap.md`.
   `stopped_from`) runs again in a new session from its prompt, the killed
   session becoming an earlier session (`replaced_by: "resume"`); a step
   that waited for the user (interactive, or taken over) gets its Terminal
-  reopened on its session, or opened on its prompt when it had none. Then
+  reopened on its session, or opened on its prompt when it had none; an
+  item stopped during its Conflict resolution is merged again
+  (`ResumeAction::MergeAgain`, see the parallel items below). Then
   the `pending` steps whose needs are done start (a repeated step between
   two items starts its next one); `failed` steps stay failed (Retry and
   Take over apply). A Terminal or process that cannot start fails its step
@@ -1313,7 +1315,18 @@ milestones and their status: `docs/roadmap.md`.
   Resume puts each
   stopped item of a parallel step back where it was: one that waited for
   its gate waits again in its kept worktree, one that waited for the user
-  gets its Terminal reopened on its session in that worktree, and one
+  gets its Terminal reopened on its session in that worktree, one stopped
+  during its Conflict resolution (not taken over, stopped from `running`,
+  with a recorded `conflict_commit`: `ResumeAction::MergeAgain`, ticket
+  #294) is merged again in its kept worktree, never renewed (it is back
+  `running` with its Step diff still the frozen text, then the merge runs
+  as at the end of an item's process: it passes and the item is `done` as
+  after a resolution that succeeded, what its session committed being
+  kept; it conflicts, and a new Conflict resolution starts against the
+  `HEAD` of that moment, with new `conflict_commit` and `conflict_files`
+  and a new `resolving` interval, so `conflict_resolutions` counts it
+  again and it is not a second attempt of the same conflict; any other
+  refusal fails the item with its usual reason), and one
   whose process the Stop killed runs again in a new session in a **new**
   worktree (`Manager::renew_worktree`: the old one removed with
   `--force`, even when it is already gone, its branch with `-D`, a new one
@@ -1322,7 +1335,8 @@ milestones and their status: `docs/roadmap.md`.
   limit, so a Resume never bypasses it. Refuse, Reopen terminal and Take
   over of an item, and Resume of a Workflow, answer `422` naming the
   directory (`directory <path> does not exist`) when the recorded worktree
-  of an item that waited for its gate or the user is gone, and change
+  of an item that waited for its gate or the user, or that is to be merged
+  again, is gone, and change
   nothing: a session never resumes somewhere else than where its work is.
   The directories the Run
   dialog offers (`project_worktrees`) and `cwd` accepts never include

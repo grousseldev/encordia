@@ -3297,9 +3297,12 @@ impl Manager {
                 }
             }
         }
+        let mut merge_again = Vec::new();
         let units: Vec<ResumedUnit> = stopped
             .into_iter()
-            .map(|(unit, stopped_from)| self.put_unit_back(workflow_id, unit, stopped_from))
+            .map(|(unit, stopped_from)| {
+                self.put_unit_back(workflow_id, unit, stopped_from, &mut merge_again)
+            })
             .collect();
 
         let active = self
@@ -3364,6 +3367,12 @@ impl Manager {
             self.start_next_item(workflow_id, &step_id);
         }
         self.start_ready_steps(workflow_id);
+        // The Archive records these items `running`; the merge they stopped
+        // short of is made now, and decides what they become (done, a new
+        // resolution, failed). Last: it may end the Workflow.
+        for unit in merge_again {
+            self.complete(workflow_id, &unit, Change::default());
+        }
         ResumeOutcome::Resumed
     }
 
@@ -3372,20 +3381,29 @@ impl Manager {
     /// nothing to wait for its gate again (the deliverable is kept); a new
     /// process in a new session to run it again; a Terminal resuming its
     /// session, or opened on its prompt when it has none, to wait for the
-    /// user. What could not start `failed` it, with the reason as at
-    /// launch. Returns what the Archive records for it.
+    /// user; for an item stopped during its Conflict resolution, nothing
+    /// yet: it is `running` and `merge_again` gets it, for the caller to
+    /// merge it once the Resume is recorded. What could not start `failed`
+    /// it, with the reason as at launch. Returns what the Archive records
+    /// for it.
     fn put_unit_back(
         &mut self,
         workflow_id: i64,
         unit: Unit,
         stopped_from: Option<StoppedFrom>,
+        merge_again: &mut Vec<Unit>,
     ) -> ResumedUnit {
         let active = &self.active[&workflow_id];
         let step = active.step(&unit).expect("a known step").clone();
         let session_id = active.sessions.get(&unit).cloned();
         let taken_over = active.taken_over.contains(&unit);
-        let action =
-            execution::resume_action(&step, stopped_from, taken_over, session_id.is_some());
+        let action = execution::resume_action(
+            &step,
+            stopped_from,
+            taken_over,
+            session_id.is_some(),
+            active.conflicts.contains_key(&unit),
+        );
         let mut resumed = ResumedUnit {
             step_id: unit.step_id.clone(),
             item_id: unit.item_id.clone(),
@@ -3398,6 +3416,7 @@ impl Manager {
             state: None,
         };
         let for_gate = matches!(action, ResumeAction::WaitForGate);
+        let merges_again = matches!(action, ResumeAction::MergeAgain);
         let started: std::result::Result<(), String> = match action {
             ResumeAction::WaitForGate => {
                 // A refusal later must add a Marked reply to the ones this
@@ -3434,6 +3453,11 @@ impl Manager {
                 Some((step, _, prompt)) => self.launch_terminal(workflow_id, &unit, &step, prompt),
                 None => Err("the step is gone".to_string()),
             },
+            ResumeAction::MergeAgain => {
+                resumed.status = StepStatus::Running;
+                merge_again.push(unit.clone());
+                Ok(())
+            }
         };
         if let Err(reason) = started {
             resumed.status = StepStatus::Failed;
@@ -3451,7 +3475,9 @@ impl Manager {
         // Back to running or waiting for the user: the Step diff is live
         // again on the same base. Back at its gate it keeps its frozen text.
         resumed.live_diff = match resumed.status {
-            StepStatus::Running => true,
+            // An item merged again keeps the text frozen before its failed
+            // merge: a live diff would mix in the other items' work.
+            StepStatus::Running => !merges_again,
             StepStatus::Waiting => !for_gate,
             _ => false,
         };
@@ -4773,6 +4799,7 @@ fn resume_worktree_gone(active: &ActiveWorkflow, stored: &StoredWorkflow) -> Opt
                 item.stopped_from,
                 active.taken_over.contains(&unit),
                 active.sessions.contains_key(&unit),
+                active.conflicts.contains_key(&unit),
             );
             if matches!(action, ResumeAction::RunAgain) {
                 continue;
