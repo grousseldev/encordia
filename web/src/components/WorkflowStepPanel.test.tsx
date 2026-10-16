@@ -961,7 +961,9 @@ describe('WorkflowStepPanel, Usage tab', () => {
 
     expect(markup).not.toContain('Context window')
     expect(fieldValue(markup, 'Step cost')).toContain('$0.5000')
+    expect(markup).toContain('>Context curve<')
     expect(fieldValue(markup, 'Peak context size')).toBe('210.0k')
+    expect(fieldValue(markup, 'Compactions')).toBe('0')
   })
 
   it('offers Overview, Session, Usage and Diff, in that order', () => {
