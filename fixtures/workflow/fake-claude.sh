@@ -43,6 +43,12 @@
 #                  after the commit (if asked), leave <file> holding
 #                  <content> uncommitted (dirty_if_asked in common.sh)
 #   FAKE_LIST_FILES add the files git tracks to the last Reply (reply_text)
+#
+# Resumed with the Conflict resolution's instruction (a first line `##
+# Conflict resolution`, ADR 0028), it reads FAKE_RESOLVE=<file>:<content>,
+# FAKE_RESOLVE_DIRTY=<file>:<content>, FAKE_RESOLVE_WAIT_UNTIL=<path> and
+# FAKE_RESOLVE_EXIT=<code> from the item's own prompt, in the session it
+# resumes (see common.sh); without them it does nothing.
 FAKE_NAME=fake-claude
 . "${0%/*}/common.sh"
 
@@ -86,6 +92,7 @@ cwd=$(json_escape "$PWD")
 
 if [ "$session_flag" = --resume ]; then
   [ -f "$file" ] || fail "no session to resume: $session_id"
+  resolve_if_asked "$file"
   {
     printf '{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"%s","timestamp":"2026-09-20T10:10:00.000Z","cwd":"%s","isSidechain":false,"message":{"role":"user","content":"%s"}}\n' \
       "$session_id" "$cwd" "$(json_escape "$prompt")"
@@ -94,6 +101,7 @@ if [ "$session_flag" = --resume ]; then
         "$session_id" "$cwd" "$(json_escape "$(reply_text)")"
   } >>"$file"
   echo '{"type":"result","subtype":"success"}'
+  resolution_exit "$file"
   exit 0
 fi
 # write_session <reply>: the session file, whose last Reply is <reply>

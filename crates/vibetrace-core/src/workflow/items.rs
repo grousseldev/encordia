@@ -56,6 +56,22 @@ pub fn worktree_instruction(branch: &str) -> String {
     )
 }
 
+/// The whole message the session of an item receives when its merge
+/// conflicted (a Conflict resolution, ADR 0028): merge `commit`, the commit
+/// the Workflow's directory was at when the merge conflicted, into its
+/// branch, resolve the conflicts in `files` keeping the intent of both
+/// sides, commit the merge, stay on its branch and push nothing, and give no
+/// deliverable. It lives next to [`worktree_instruction`] so that what
+/// vibetrace asks of the session and what the engine checks afterwards stay
+/// together.
+pub fn conflict_instruction(commit: &str, files: &[String]) -> String {
+    let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();
+    format!(
+        "## Conflict resolution\n\nMerging your branch into the workflow's directory conflicted. In your worktree:\n\n1. Merge the commit `{commit}` into your branch.\n2. Resolve the conflicts in {}, keeping the intent of both sides.\n3. Commit the merge.\n4. Do not switch branches and do not push.\n5. No deliverable is needed.",
+        files.join(", ")
+    )
+}
+
 /// Reads the items block of a deliverable. The deliverable must hold
 /// exactly one fenced block whose opening fence is three or more backticks
 /// with the info string `items` (spaces around it tolerated), closed by a

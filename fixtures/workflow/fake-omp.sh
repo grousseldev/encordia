@@ -45,6 +45,13 @@
 #                   after the commit (if asked), leave <file> holding
 #                   <content> uncommitted (dirty_if_asked in common.sh)
 #   FAKE_LIST_FILES add the files git tracks to the last Reply (reply_text)
+#
+# Resumed with the Conflict resolution's instruction (a first line `##
+# Conflict resolution`, ADR 0028), it reads FAKE_RESOLVE=<file>:<content>,
+# FAKE_RESOLVE_DIRTY=<file>:<content>, FAKE_RESOLVE_WAIT_UNTIL=<path>,
+# FAKE_RESOLVE_EXIT=<code> and FAKE_RESOLVE_COST=<usd> from the item's own
+# prompt, in the session it resumes (see common.sh); without them it does
+# nothing.
 FAKE_NAME=fake-omp
 . "${0%/*}/common.sh"
 
@@ -82,14 +89,20 @@ if [ -n "$resume_id" ]; then
   hang_if_asked
   commit_if_asked
   dirty_if_asked
+  resolve_if_asked "$file"
+  user_at=2026-09-20T10:10:02.000Z
+  reply_at=2026-09-20T10:10:05.000Z
+  reply_cost=0
+  conflict_dating "$file"
   {
-    printf '{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-09-20T10:10:02.000Z","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' \
-      "$(json_escape "$prompt")"
+    printf '{"type":"message","id":"u2","parentId":"a1","timestamp":"%s","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' \
+      "$user_at" "$(json_escape "$prompt")"
     has_marker FAKE_NO_REPLY ||
-      printf '{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-09-20T10:10:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}\n' \
-        "$(json_escape "$(reply_text)")"
+      printf '{"type":"message","id":"a2","parentId":"u2","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":%s}},"stopReason":"stop"}}\n' \
+        "$reply_at" "$(json_escape "$(reply_text)")" "$reply_cost"
   } >>"$file"
   echo '{"type":"agent_end"}'
+  resolution_exit "$file"
   exit 0
 fi
 

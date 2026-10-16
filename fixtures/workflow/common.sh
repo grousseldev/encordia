@@ -243,6 +243,96 @@ dirty_if_asked() {
   printf '%s\n' "${marker_val#*:}" >"${marker_val%%:*}"
 }
 
+# The Conflict resolution (ADR 0028): when the merge of a parallel item
+# conflicted, vibetrace resumes the item's session with a fixed instruction
+# whose first line is `## Conflict resolution`, so a test cannot put a
+# marker in it. A fake resumed with it reads its markers from the session it
+# resumes instead, from the item's own prompt (anywhere in the session
+# file's first line holding them), and does nothing unless asked:
+#   FAKE_RESOLVE=<file>:<content>
+#                  really resolve: merge the commit the instruction names
+#                  (`git merge`, which stops on the conflict), write
+#                  <content> (no spaces) to <file>, commit the merge
+#   FAKE_RESOLVE_DIRTY=<file>:<content>
+#                  leave <file> holding <content> uncommitted
+#   FAKE_RESOLVE_WAIT_UNTIL=<path>
+#                  wait until the file <path> exists before anything else
+#   FAKE_RESOLVE_EXIT=<code>
+#                  exit with that code once the session is written
+#   FAKE_RESOLVE_COST=<usd>
+#                  the Reply records that cost and is dated now, a second
+#                  after the fake started, so it falls after the moment
+#                  vibetrace recorded the resolution (the session dates of
+#                  the other Replies are fixed)
+
+# is_conflict_instruction: whether the prompt is the Conflict resolution's
+# instruction.
+is_conflict_instruction() {
+  [ "$first_line" = "## Conflict resolution" ]
+}
+
+# session_marker <session file> <name>: sets $marker_val to the text after
+# <name>= in the file (up to the next space, backslash or double quote:
+# the prompt is JSON there), empty without one.
+session_marker() {
+  marker_val=""
+  session_found=$(grep -m 1 -o "$2=[^ \\\"]*" "$1" | head -n 1)
+  [ -n "$session_found" ] || return 0
+  marker_val=${session_found#*=}
+}
+
+# resolve_if_asked <session file>: the markers above, for a prompt that is
+# the Conflict resolution's instruction. Runs in the item's worktree.
+resolve_if_asked() {
+  is_conflict_instruction || return 0
+  session_marker "$1" FAKE_RESOLVE_WAIT_UNTIL
+  if [ -n "$marker_val" ]; then
+    polls=0
+    while [ ! -e "$marker_val" ] && [ "$polls" -lt 1200 ]; do
+      sleep 0.05
+      polls=$((polls + 1))
+    done
+  fi
+  session_marker "$1" FAKE_RESOLVE
+  if [ -n "$marker_val" ]; then
+    resolve_file=${marker_val%%:*}
+    resolve_content=${marker_val#*:}
+    resolve_sha=$(printf '%s\n' "$prompt" | grep -o '`[0-9a-f]\{40\}`' | head -n 1 | tr -d '`')
+    [ -n "$resolve_sha" ] || fail "no commit in the conflict instruction"
+    # Stops on the conflict, leaving the merge in progress.
+    git merge --no-edit --no-ff "$resolve_sha" >/dev/null 2>&1
+    printf '%s\n' "$resolve_content" >"$resolve_file"
+    git add -- "$resolve_file" &&
+      git commit --quiet --allow-empty -m "fake: resolve $resolve_file" ||
+      fail "cannot commit the resolution of $resolve_file"
+  fi
+  session_marker "$1" FAKE_RESOLVE_DIRTY
+  [ -n "$marker_val" ] && printf '%s\n' "${marker_val#*:}" >"${marker_val%%:*}"
+  return 0
+}
+
+# conflict_dating <session file>: with FAKE_RESOLVE_COST, sets $reply_cost
+# and the dates $user_at and $reply_at to now (after a second's wait). The
+# fake that calls it sets the defaults first.
+conflict_dating() {
+  is_conflict_instruction || return 0
+  session_marker "$1" FAKE_RESOLVE_COST
+  [ -n "$marker_val" ] || return 0
+  reply_cost=$marker_val
+  sleep 1
+  user_at=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  reply_at=$user_at
+}
+
+# resolution_exit <session file>: exits with the code of FAKE_RESOLVE_EXIT
+# for the Conflict resolution's instruction, returns for any other prompt.
+resolution_exit() {
+  is_conflict_instruction || return 0
+  session_marker "$1" FAKE_RESOLVE_EXIT
+  [ -n "$marker_val" ] && exit "$marker_val"
+  return 0
+}
+
 # record_pid: an interactive fake records its pid as a file named after it
 # in $FAKE_PIDS (as hang_if_asked does), so the tests look it up to see it
 # gone once its Terminal is closed.

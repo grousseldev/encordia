@@ -93,7 +93,7 @@ use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
     self, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
-    StoppedFrom, TakeoverRefusal, WaitingFor, WorkflowStatus,
+    StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
@@ -895,6 +895,10 @@ struct ActiveWorkflow {
     /// The Conflict resolution each item recorded (ADR 0028), as the
     /// Archive holds it: read back on a reload, forgotten by a Retry.
     conflicts: HashMap<Unit, ItemConflict>,
+    /// The items whose session resolves their merge conflict right now (ADR
+    /// 0028): the process each of them tracks is the resolution's, not the
+    /// item's own work. In memory only: no process survives a restart.
+    resolving: HashSet<Unit>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -1508,6 +1512,7 @@ impl Manager {
                 marked_replies: HashMap::new(),
                 worktrees: HashMap::new(),
                 conflicts: HashMap::new(),
+                resolving: HashSet::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -1815,6 +1820,17 @@ impl Manager {
         ))
     }
 
+    /// [`Manager::merge_item_checked`], the refusal as the failure reason
+    /// of the item (or the `409` of "Step done").
+    fn merge_item(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<Option<ItemMerge>, String> {
+        self.merge_item_checked(workflow_id, unit)
+            .map_err(|refusal| refusal.reason("merge conflict"))
+    }
+
     /// Merges the branch of the done item `unit` of a parallel step into the
     /// Workflow's directory with a merge commit (`--no-ff`), unless it holds
     /// no commit: then there is nothing to merge. vibetrace never stashes,
@@ -1823,34 +1839,35 @@ impl Manager {
     /// ([`Manager::check_worktree`]), then, when there is a merge to make,
     /// the Workflow's directory for tracked ones. A merge that fails is
     /// aborted. `Ok` is how the item was merged (`None` for a unit with no
-    /// Item worktree), `Err` the failure reason.
-    fn merge_item(
+    /// Item worktree), `Err` why it was not: a conflict keeps the files and
+    /// the commit the Workflow's directory was at ([`MergeRefusal`]).
+    fn merge_item_checked(
         &self,
         workflow_id: i64,
         unit: &Unit,
-    ) -> std::result::Result<Option<ItemMerge>, String> {
+    ) -> std::result::Result<Option<ItemMerge>, MergeRefusal> {
         let Some(active) = self.active.get(&workflow_id) else {
-            return Err("the workflow is gone".to_string());
+            return Err(MergeRefusal::Other("the workflow is gone".to_string()));
         };
         let Some(worktree) = active.worktrees.get(unit) else {
             return Ok(None);
         };
-        self.check_worktree(workflow_id, unit)?;
+        self.check_worktree(workflow_id, unit)
+            .map_err(MergeRefusal::Other)?;
         let git = &self.config.git;
+        let other = |err: anyhow::Error| MergeRefusal::Other(format!("{err:#}"));
         let new_commits = git
             .has_new_commits(&active.cwd, &worktree.branch)
-            .map_err(|err| format!("{err:#}"))?;
+            .map_err(other)?;
         if !new_commits {
             return Ok(Some(ItemMerge::Nothing));
         }
-        let changed = git
-            .uncommitted_files(&active.cwd, false)
-            .map_err(|err| format!("{err:#}"))?;
+        let changed = git.uncommitted_files(&active.cwd, false).map_err(other)?;
         if !changed.is_empty() {
-            return Err(format!(
+            return Err(MergeRefusal::Other(format!(
                 "the workflow's directory has uncommitted changes: {}",
                 changed.join(", ")
-            ));
+            )));
         }
         let message = format!(
             "Merge item {} of step {} (vibetrace workflow {})",
@@ -1861,20 +1878,30 @@ impl Manager {
         match git.merge_no_ff(&active.cwd, &worktree.branch, &message) {
             Ok(Merge::Merged(commit)) => Ok(Some(ItemMerge::Merged { commit })),
             Ok(Merge::Conflict(files)) => {
-                let mut reason = format!("merge conflict: {}", files.join(", "));
                 // The merge is in progress: one that cannot be aborted
                 // leaves the Workflow's directory mid-merge, which the user
                 // must know.
-                if let Err(err) = git.merge_abort(&active.cwd) {
-                    reason.push_str(&format!("; the merge could not be aborted: {err:#}"));
-                }
-                Err(reason)
+                let abort_failure = git
+                    .merge_abort(&active.cwd)
+                    .err()
+                    .map(|err| format!("{err:#}"));
+                // What the item's session is told to merge: where the
+                // directory is now, a detached `HEAD` included.
+                let head = match abort_failure {
+                    None => git.head(&active.cwd).ok(),
+                    Some(_) => None,
+                };
+                Err(MergeRefusal::Conflict {
+                    files,
+                    head,
+                    abort_failure,
+                })
             }
             Err(err) => {
                 // Best effort: there is no merge to abort when git refused
                 // to start one.
                 let _ = git.merge_abort(&active.cwd);
-                Err(format!("{err:#}"))
+                Err(other(err))
             }
         }
     }
@@ -1915,13 +1942,36 @@ impl Manager {
     /// An item of a parallel step is done (its process exited for a step
     /// without a gate, or its gate was approved): its branch is merged
     /// first, then it is `done`, its worktree is removed and what needs it
-    /// starts. A merge that fails `failed` the item instead, its worktree
-    /// kept. Any other unit is just `done`.
+    /// starts. A merge that conflicts starts the item's Conflict resolution
+    /// ([`Manager::start_resolution`]) when it can; any other merge that
+    /// fails `failed` the item instead, its worktree kept. Any other unit is
+    /// just `done`. Only an item that nobody holds gets here: an interactive
+    /// or taken-over item is ended by "Step done", which refuses a conflict
+    /// with a `409`.
     fn complete(&mut self, workflow_id: i64, unit: &Unit, change: Change) {
-        let merge = match self.merge_item(workflow_id, unit) {
-            Ok(merge) => merge,
-            Err(reason) => return self.fail_with(workflow_id, unit, &reason, change),
-        };
+        match self.merge_item_checked(workflow_id, unit) {
+            Ok(merge) => self.finish_merged(workflow_id, unit, merge, change),
+            Err(MergeRefusal::Conflict {
+                files,
+                head: Some(commit),
+                abort_failure: None,
+            }) => self.start_resolution(workflow_id, unit, change, ItemConflict { commit, files }),
+            Err(refusal) => {
+                let reason = refusal.reason("merge conflict");
+                self.fail_with(workflow_id, unit, &reason, change);
+            }
+        }
+    }
+
+    /// The item `unit` was merged (`merge`): it is `done`, its worktree is
+    /// removed and what needs it starts.
+    fn finish_merged(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+        merge: Option<ItemMerge>,
+        change: Change,
+    ) {
         let to_remove = self.worktree_of(workflow_id, unit);
         self.set_status(
             workflow_id,
@@ -1931,6 +1981,94 @@ impl Manager {
         );
         self.remove_worktree(workflow_id, unit, to_remove);
         self.after_done(workflow_id, unit);
+    }
+
+    /// The merge of the item `unit` conflicted on `conflict` (ADR 0028): its
+    /// own session is resumed, never forked, in its kept worktree with the
+    /// step's Source, model, Effort and Permissions and the fixed
+    /// instruction ([`workflow::conflict_instruction`]) as its message, the
+    /// way a refused gate resumes it, and tracked like any item process.
+    /// In one write the item stays `running` (it keeps its place among the
+    /// parallel items), its `running` interval gives way to a `resolving`
+    /// one, the conflict is recorded with `change` (the deliverable read
+    /// at its process's exit, if it has just ended) and the Step diff and
+    /// warning are left as they are. A session that cannot be resumed
+    /// `failed` the item with the conflict recorded.
+    fn start_resolution(
+        &mut self,
+        workflow_id: i64,
+        unit: &Unit,
+        change: Change,
+        conflict: ItemConflict,
+    ) {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return;
+        };
+        let step = active.step(unit).expect("a known step").clone();
+        let cwd = active.cwd_of(unit);
+        let Some(session_id) = active.sessions.get(unit).cloned() else {
+            return self.fail_with(
+                workflow_id,
+                unit,
+                &resolution_failure("no session to resume"),
+                Change {
+                    conflict: Some(conflict),
+                    ..change
+                },
+            );
+        };
+        let run = Run::Resume {
+            session_id,
+            comment: workflow::conflict_instruction(&conflict.commit, &conflict.files),
+        };
+        match self.spawn(workflow_id, unit, &step, &cwd, &run) {
+            Ok((_, process)) => {
+                self.track(workflow_id, unit, process);
+                if let Some(active) = self.active.get_mut(&workflow_id) {
+                    active.resolving.insert(unit.clone());
+                }
+                self.set_status(
+                    workflow_id,
+                    unit,
+                    StepStatus::Running,
+                    Change {
+                        conflict: Some(conflict),
+                        ..change
+                    },
+                );
+            }
+            Err(reason) => self.fail_with(
+                workflow_id,
+                unit,
+                &resolution_failure(&reason),
+                Change {
+                    conflict: Some(conflict),
+                    ..change
+                },
+            ),
+        }
+    }
+
+    /// The process of the Conflict resolution of the item `unit` ended with
+    /// `failure` (`None` for exit code `0`). A failure, or a merge that
+    /// still refuses (a conflict is a failure, never a second resolution),
+    /// `failed` the item with its worktree, branch and conflict kept; a
+    /// merge that passes makes it `done` as any merged item, with no Marked
+    /// reply read and its deliverable unchanged.
+    fn resolution_ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
+        if let Some(active) = self.active.get_mut(&workflow_id) {
+            active.resolving.remove(unit);
+        }
+        if let Some(reason) = failure {
+            return self.fail(workflow_id, unit, &resolution_failure(&reason));
+        }
+        match self.merge_item_checked(workflow_id, unit) {
+            Ok(merge) => self.finish_merged(workflow_id, unit, merge, Change::default()),
+            Err(refusal) => {
+                let reason = refusal.reason("merge conflict after a conflict resolution");
+                self.fail(workflow_id, unit, &reason);
+            }
+        }
     }
 
     /// Throws away the worktree of the item `unit` and its branch, whatever
@@ -2349,7 +2487,17 @@ impl Manager {
         if let Some(fallback) = fallback {
             return self.run_without_variant(workflow_id, unit, *fallback);
         }
+        if self.is_resolving(workflow_id, unit) {
+            return self.resolution_ended(workflow_id, unit, failure);
+        }
         self.ended(workflow_id, unit, failure);
+    }
+
+    /// Whether the process of the item `unit` is its Conflict resolution's.
+    fn is_resolving(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.active
+            .get(&workflow_id)
+            .is_some_and(|active| active.resolving.contains(unit))
     }
 
     /// Runs the unit again at once, once, on the same session without its
@@ -2372,6 +2520,9 @@ impl Manager {
             Ok(process) => {
                 self.track(workflow_id, unit, process);
                 self.set_warning(workflow_id, unit, &warning);
+            }
+            Err(reason) if self.is_resolving(workflow_id, unit) => {
+                self.resolution_ended(workflow_id, unit, Some(reason));
             }
             Err(reason) => {
                 self.freeze_diff(workflow_id, unit);
@@ -3382,6 +3533,7 @@ impl Manager {
             marked_replies: HashMap::new(),
             worktrees: HashMap::new(),
             conflicts: HashMap::new(),
+            resolving: HashSet::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
@@ -3677,10 +3829,19 @@ impl Manager {
         let waiting = active.step(unit).and_then(|step| {
             execution::waiting_for(step, status, active.taken_over.contains(unit))
         });
-        let state = execution::unit_state(status, waiting);
+        // A change that records a conflict while the item goes on running
+        // opens its Conflict resolution: its own state, not `running`.
+        let state = if status == StepStatus::Running && change.conflict.is_some() {
+            Some(UnitState::Resolving)
+        } else {
+            execution::unit_state(status, waiting)
+        };
         let retried = active.retrying.remove(unit);
         if retried {
             active.conflicts.remove(unit);
+        }
+        if let Some(conflict) = &change.conflict {
+            active.conflicts.insert(unit.clone(), conflict.clone());
         }
         let diff = active.diff_pending.remove(unit).unwrap_or_default();
         let mut item_update = None;
@@ -3727,7 +3888,7 @@ impl Manager {
                     retried,
                     worktree: change.worktree.clone(),
                     merge: change.merge.clone(),
-                    conflict: None,
+                    conflict: change.conflict.clone(),
                     diff: diff.clone(),
                 });
             }
@@ -3964,6 +4125,57 @@ struct Change {
     /// is cleared in the same write. Not set by the change that only records
     /// the session a running unit announced.
     new_run: bool,
+    /// The merge conflict of an item (ADR 0028), recorded with the change.
+    /// Given with the status `running` it opens the item's Conflict
+    /// resolution; the Step warning is not touched (`new_run` stays false).
+    conflict: Option<ItemConflict>,
+}
+
+/// Why the merge of an item was refused ([`Manager::merge_item_checked`]).
+enum MergeRefusal {
+    /// The merge conflicted and was aborted. `head` is the commit the
+    /// Workflow's directory was at, `None` when it could not be read;
+    /// `abort_failure` is git's message when the abort failed, which leaves
+    /// the directory mid-merge.
+    Conflict {
+        files: Vec<String>,
+        head: Option<String>,
+        abort_failure: Option<String>,
+    },
+    /// Anything else: its reason, as the item's failure.
+    Other(String),
+}
+
+impl MergeRefusal {
+    /// The refusal as a failure reason; a conflict says `conflict`, then
+    /// its files, and that the merge could not be aborted when it could not.
+    fn reason(&self, conflict: &str) -> String {
+        match self {
+            MergeRefusal::Conflict {
+                files,
+                abort_failure,
+                ..
+            } => {
+                let mut reason = format!("{conflict}: {}", files.join(", "));
+                if let Some(failure) = abort_failure {
+                    reason.push_str(&format!("; the merge could not be aborted: {failure}"));
+                }
+                reason
+            }
+            MergeRefusal::Other(reason) => reason.clone(),
+        }
+    }
+}
+
+/// The failure reason of an item whose Conflict resolution failed with
+/// `reason`, its process's exit reason or why it could not start. OpenCode's
+/// own error message ([`opencode_failure`]) already says what failed.
+fn resolution_failure(reason: &str) -> String {
+    if reason.starts_with("opencode: ") {
+        reason.to_string()
+    } else {
+        format!("conflict resolution failed: {reason}")
+    }
 }
 
 impl Change {
