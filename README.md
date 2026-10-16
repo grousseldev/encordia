@@ -675,11 +675,11 @@ checked for tracked uncommitted changes (`the workflow's directory has
 uncommitted changes: <files>`). A merge that conflicts is aborted (`git
 merge --abort`), the Workflow's directory left as it was and the worktree
 kept. For an autonomous item that is a Conflict resolution, not a failure
-(below); for an interactive or taken-over item it fails the item with
-`merge conflict: <files>` ("Step done" answers `409`). An abort that
-fails adds `; the merge could not be aborted:` and git's message and fails
-the item whatever its kind: the directory is then left mid-merge for you to
-abort. Any other git
+(below); for an interactive or taken-over item "Step done" answers `409`
+with `merge conflict: <files>` and the item keeps waiting in its Terminal.
+An abort that fails adds `; the merge could not be aborted:` and git's
+message (the directory is then left mid-merge for you to abort) and fails
+an autonomous item instead of resolving it. Any other git
 error during the merge (no identity, a hook, an untracked file the merge
 would overwrite) aborts it and fails the item with git's message. A failed
 item leaves the items that need it `pending` and the independent ones go on.
