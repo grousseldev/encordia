@@ -41,6 +41,22 @@ describe('SessionUsagePanel', () => {
     expect(fieldValue(render(twoAgentDetail(), 's1', true), 'Elapsed')).toMatch(/^\d+h\d{2}m$/)
   })
 
+  it('shows the main agent\'s Context window gauge under Agents', () => {
+    const detail = twoAgentDetail()
+    detail.session.agents[0].context = { tokens: 40_000, model: 'demo-model', provider: null }
+    detail.agent_context_windows = { main: 200_000 }
+
+    const markup = render(detail)
+
+    const gauge = markup.indexOf('>Context window<')
+    expect(gauge).toBeGreaterThan(markup.indexOf('>Agents<'))
+    expect(markup.slice(gauge)).toContain('<span class="text-(--success)">20%</span> 40.0k/200.0k')
+  })
+
+  it('shows no gauge for a main agent without a Context size', () => {
+    expect(render(twoAgentDetail())).not.toContain('Context window')
+  })
+
   it('is open by default, collapsible', () => {
     expect(render(twoAgentDetail())).toContain('<details open=""')
   })

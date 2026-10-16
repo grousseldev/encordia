@@ -36,8 +36,8 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   count with their main repository), see Serve below.
 - **Context window**: each agent's context size (the prompt of its last LLM
   call) against its model's context window from the price table, as a colored
-  gauge in the web UI (terminal usage, workflow step usage, agent detail) and
-  as the `ctx` segment of `inspect`.
+  gauge in the web UI (terminal usage, a workflow step's or item's Overview
+  tab, agent detail) and as the `ctx` segment of `inspect`.
 - **Cost per LLM call**: every call is priced with its own model (an agent that
   switches model is priced right) at the price in force on its date, from a
   price history that `serve` keeps in the archive, so a later LiteLLM price
@@ -1172,7 +1172,14 @@ Take over when the step can be retried, and the panel lists the step's
 **earlier sessions** (replaced by a Retry or a Resume), each a link to its
 session page with the failure a Retry replaced. A step that asks for an input
 shows it in full, as plain text, under **Input** in its Overview (nothing is
-shown for a step that asks for none). Clicking an item opens its
+shown for a step that asks for none). Right after its **Session** link, the
+Overview shows the **Context window** gauge of the main agent of the step's
+(or item's) current session, as the Terminal's Usage section does: the
+agent's Context size against its model's window (`<pct>% <size>/<window>`,
+the bar green, orange or red by third), or the size alone when the window is
+unknown; it shows whatever the step's status, updates live, and is absent
+until the session is in the Archive, when its main agent has no Context size
+and for a repeated step shown without an item. Clicking an item opens its
 own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
 full (plain text), its step's input when the step asks for one, its session,
 failure, deliverable and earlier sessions and, for an item of a parallel step

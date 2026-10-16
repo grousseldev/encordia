@@ -36,11 +36,39 @@ const actions: StepActionsProps = {
   onRetry: () => {},
 }
 
-function render(row: WorkflowStepRow, overrides: Partial<StepActionsProps> = {}) {
+/** A `QueryClient` holding the session details the Archive would answer for
+ * Source `omp` (`null`: a session it does not hold yet). */
+function clientWith(details: Record<string, SessionDetail | null> = {}): QueryClient {
+  const client = new QueryClient()
+  for (const [sessionId, detail] of Object.entries(details)) {
+    client.setQueryData(
+      sessionKeys.detail('omp', sessionId),
+      detail === null ? { found: false } : { found: true, detail },
+    )
+  }
+  return client
+}
+
+/** A session whose main agent has a Context size of `tokens`, against a
+ * Context window of `window` (`undefined`: the Price table does not know it). */
+function gaugeDetail(tokens: number, window?: number): SessionDetail {
+  const detail = sessionDetail()
+  detail.session.agents[0].context = { tokens, model: 'demo-model', provider: null }
+  if (window !== undefined) detail.agent_context_windows = { main: window }
+  return detail
+}
+
+function render(
+  row: WorkflowStepRow,
+  overrides: Partial<StepActionsProps> = {},
+  client: QueryClient = clientWith(),
+) {
   return renderToStaticMarkup(
-    <MemoryRouter>
-      <WorkflowStepPanel row={row} gate={gate} actions={{ ...actions, ...overrides }} />
-    </MemoryRouter>,
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <WorkflowStepPanel row={row} gate={gate} actions={{ ...actions, ...overrides }} />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
 }
 
@@ -305,11 +333,17 @@ describe('WorkflowStepPanel, earlier sessions', () => {
     ...overrides,
   })
 
-  function renderRow(row: WorkflowStepRow, itemId: string | null = null) {
+  function renderRow(
+    row: WorkflowStepRow,
+    itemId: string | null = null,
+    client: QueryClient = clientWith(),
+  ) {
     return renderToStaticMarkup(
-      <MemoryRouter>
-        <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
-      </MemoryRouter>,
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
+        </MemoryRouter>
+      </QueryClientProvider>,
     )
   }
 
@@ -414,16 +448,23 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
       ...overrides,
     })
 
-  function renderItem(row: WorkflowStepRow, itemId: string, overrides: Partial<StepActionsProps> = {}) {
+  function renderItem(
+    row: WorkflowStepRow,
+    itemId: string,
+    overrides: Partial<StepActionsProps> = {},
+    client: QueryClient = clientWith(),
+  ) {
     return renderToStaticMarkup(
-      <MemoryRouter>
-        <WorkflowStepPanel
-          row={row}
-          itemId={itemId}
-          gate={gate}
-          actions={{ ...actions, ...overrides }}
-        />
-      </MemoryRouter>,
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel
+            row={row}
+            itemId={itemId}
+            gate={gate}
+            actions={{ ...actions, ...overrides }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
     )
   }
 
@@ -689,19 +730,22 @@ describe('WorkflowStepPanel, Overview and Session tabs', () => {
     tab: StepPanelTab | undefined,
     timeline: MainTimeline = ready,
     itemId: string | null = null,
+    client: QueryClient = clientWith(),
   ) {
     return renderToStaticMarkup(
-      <MemoryRouter>
-        <WorkflowStepPanel
-          row={row}
-          itemId={itemId}
-          gate={gate}
-          actions={actions}
-          tab={tab}
-          onSelectTab={() => {}}
-          timeline={timeline}
-        />
-      </MemoryRouter>,
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel
+            row={row}
+            itemId={itemId}
+            gate={gate}
+            actions={actions}
+            tab={tab}
+            onSelectTab={() => {}}
+            timeline={timeline}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
     )
   }
 
@@ -764,6 +808,139 @@ describe('WorkflowStepPanel, Overview and Session tabs', () => {
   })
 })
 
+describe('WorkflowStepPanel, Context window gauge', () => {
+  const running = workflowStepRow({
+    status: 'running',
+    session: { source: 'omp', session_id: 's1' },
+  })
+
+  /** What the Overview's "Context window" row reads, tags removed; `null`
+   * when the row is absent. */
+  function gaugeRow(markup: string): string | null {
+    const match = /<dt[^>]*>Context window<\/dt><dd>(.*?)<\/dd>/.exec(markup)
+    return match === null ? null : match[1].replace(/<[^>]*>/g, '')
+  }
+
+  function renderOverview(
+    row: WorkflowStepRow,
+    details: Record<string, SessionDetail | null>,
+    itemId: string | null = null,
+  ) {
+    return renderToStaticMarkup(
+      <QueryClientProvider client={clientWith(details)}>
+        <MemoryRouter>
+          <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('shows the main agent\'s Context size against its window, after Session and before Branch, Worktree and Merge', () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets', parallel: true },
+      status: 'done',
+      items: [
+        workflowItemRow({
+          id: 't1',
+          status: 'done',
+          session: { source: 'omp', session_id: 's1' },
+          branch: 'vibetrace/t1',
+          worktree: '/tmp/wt/t1',
+          merge: { state: 'merged', commit: 'abcdef1234567890' },
+        }),
+      ],
+    })
+
+    const markup = renderOverview(row, { s1: gaugeDetail(40_000, 200_000) }, 't1')
+
+    expect(gaugeRow(markup)).toBe('20% 40.0k/200.0k')
+    const gauge = markup.indexOf('>Context window<')
+    expect(markup.indexOf('Open the session')).toBeLessThan(gauge)
+    expect(gauge).toBeLessThan(markup.indexOf('>Branch<'))
+    expect(gauge).toBeLessThan(markup.indexOf('>Worktree<'))
+    expect(gauge).toBeLessThan(markup.indexOf('>Merge<'))
+  })
+
+  it('shows the size alone when the model\'s window is unknown', () => {
+    const markup = renderOverview(running, { s1: gaugeDetail(40_000) })
+
+    expect(gaugeRow(markup)).toBe('40.0k')
+    expect(markup).not.toContain('bg-(--success)')
+  })
+
+  it('shows no gauge while the step has no session', () => {
+    const row = workflowStepRow({ status: 'pending', session: null })
+
+    expect(gaugeRow(renderOverview(row, { s1: gaugeDetail(40_000, 200_000) }))).toBeNull()
+  })
+
+  it('shows no gauge while the Archive does not hold the session, or its detail loads or fails', () => {
+    expect(gaugeRow(renderOverview(running, { s1: null }))).toBeNull()
+    expect(gaugeRow(renderOverview(running, {}))).toBeNull()
+
+    const client = clientWith()
+    client.getQueryCache().build(client, { queryKey: sessionKeys.detail('omp', 's1') }).setState({
+      status: 'error',
+      error: new Error('boom'),
+    })
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel row={running} gate={gate} actions={actions} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(gaugeRow(markup)).toBeNull()
+  })
+
+  it('shows no gauge when the main agent has no Context size', () => {
+    expect(gaugeRow(renderOverview(running, { s1: sessionDetail() }))).toBeNull()
+  })
+
+  it('shows no gauge, nor an aggregate, for a repeated step shown without an item', () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      status: 'running',
+      items: [
+        workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 's1' } }),
+        workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 's2' } }),
+      ],
+    })
+
+    const markup = renderOverview(row, {
+      s1: gaugeDetail(40_000, 200_000),
+      s2: gaugeDetail(100_000, 200_000),
+    })
+
+    expect(gaugeRow(markup)).toBeNull()
+    expect(markup).not.toContain('Context window')
+  })
+
+  it('shows an item the gauge of its own session', () => {
+    const row = workflowStepRow({
+      step: { id: 'implement', for_each: 'tickets' },
+      status: 'running',
+      items: [
+        workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 's1' } }),
+        workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 's2' } }),
+      ],
+    })
+    const details = { s1: gaugeDetail(40_000, 200_000), s2: gaugeDetail(100_000, 200_000) }
+
+    expect(gaugeRow(renderOverview(row, details, 't1'))).toBe('20% 40.0k/200.0k')
+    expect(gaugeRow(renderOverview(row, details, 't2'))).toBe('50% 100.0k/200.0k')
+  })
+
+  it.each(['running', 'waiting', 'done', 'failed', 'stopped'] as const)(
+    'shows the gauge of a %s step',
+    (status) => {
+      const markup = renderOverview({ ...running, status }, { s1: gaugeDetail(40_000, 200_000) })
+
+      expect(gaugeRow(markup)).toBe('20% 40.0k/200.0k')
+    },
+  )
+})
+
 describe('WorkflowStepPanel, Usage tab', () => {
   /** The current sessions of items `t1` and `t2`, told apart by their cost. */
   const itemSessions = {
@@ -778,15 +955,8 @@ describe('WorkflowStepPanel, Usage tab', () => {
     details: Record<string, SessionDetail | null>,
     itemId: string | null = null,
   ) {
-    const client = new QueryClient()
-    for (const [sessionId, detail] of Object.entries(details)) {
-      client.setQueryData(
-        sessionKeys.detail('omp', sessionId),
-        detail === null ? { found: false } : { found: true, detail },
-      )
-    }
     return renderToStaticMarkup(
-      <QueryClientProvider client={client}>
+      <QueryClientProvider client={clientWith(details)}>
         <MemoryRouter>
           <WorkflowStepPanel
             row={row}
@@ -800,6 +970,20 @@ describe('WorkflowStepPanel, Usage tab', () => {
       </QueryClientProvider>,
     )
   }
+
+  it('no longer shows the Context window gauge, which is in the Overview tab', () => {
+    const row = workflowStepRow({
+      status: 'done',
+      session: { source: 'omp', session_id: 's1' },
+      stats: unitStats(),
+    })
+
+    const markup = renderUsage(row, { s1: gaugeDetail(40_000, 200_000) })
+
+    expect(markup).not.toContain('Context window')
+    expect(fieldValue(markup, 'Step cost')).toContain('$0.5000')
+    expect(fieldValue(markup, 'Peak context size')).toBe('210.0k')
+  })
 
   it('offers Overview, Session, Usage and Diff, in that order', () => {
     const markup = renderToStaticMarkup(

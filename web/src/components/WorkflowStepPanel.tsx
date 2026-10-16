@@ -5,7 +5,10 @@
 // 6b, spec #109). For an item of a repeated step (`itemId`, spec #123) the
 // panel shows the item's own status, dates, prompt, session, failure and
 // deliverable, and its own gate and actions, read from the item's row
-// whichever item it is (spec #138): a repeated step has none of its own. A
+// whichever item it is (spec #138): a repeated step has none of its own. The
+// "Context window" gauge of the main agent of the current session (spec #283,
+// `MainContextGauge`) follows the Session row, live, whatever the status; a
+// repeated step shown without an item has none. A
 // parallel item also shows its branch and worktree and, once done, how it
 // was merged (its worktree and branch then removed). The sessions a step or item
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
@@ -13,7 +16,8 @@
 // the main agent of its current session, as the session page shows it,
 // live while it runs, autonomous or not. Usage (spec #153): what that
 // session used so far (cost, elapsed time, tokens, LLM calls, agents), the
-// Terminal's Usage fields (`SessionUsage`), live; the elapsed time ticks
+// Terminal's Usage fields (`SessionUsage`, without the gauge, which moved to
+// the Overview tab), live; the elapsed time ticks
 // while the step or item, or its Terminal, runs. Diff (spec #177): what the
 // step or item changed in its directory (`DiffTab`); a repeated step shown
 // without an item has none of its own. The step's input (the text the user
@@ -39,6 +43,7 @@ import { STEP_PANEL_TABS, type StepPanelTab } from '../lib/stepPanelTab'
 import type { MainTimeline } from '../lib/useMainTimeline'
 import type { LoadedStepDiff } from '../lib/useStepDiff'
 import { ContextCurve } from './ContextCurve'
+import { MainContextGauge } from './ContextGauge'
 import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
 import { ResizablePanel } from './ResizablePanel'
@@ -235,6 +240,9 @@ function Overview({
             </Link>
           )}
         </Field>
+        {unit.session !== null && (
+          <MainContextGauge source={unit.session.source} sessionId={unit.session.session_id} />
+        )}
         {unit.branch !== null && (
           <Field label="Branch">
             <span className="font-mono text-xs">{`${unit.branch}${removed}`}</span>
