@@ -11007,6 +11007,154 @@ async fn an_opencode_item_gets_the_instruction_on_its_current_session_and_keeps_
     assert_eq!(t2["earlier_sessions"], json!([]), "{t2:#}");
 }
 
+// --- A merge that conflicts after an Approve is resolved without a second
+// Gate (ticket #292, spec #285, ADR 0028).
+
+impl Setup {
+    /// Runs a gated parallel step whose items `t1` and `t2` both rewrite
+    /// README (`t2` with `t2_markers` after its prompt), approves `t1`,
+    /// waits for its merge, then approves `t2`: its merge conflicts. Returns
+    /// the id, the Workflow directory's `HEAD` at that moment and the
+    /// Approve of `t2`, which answered `204`.
+    async fn approve_conflicting_gated_item(&self, t2_markers: &str) -> (i64, String) {
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+            (
+                "t2",
+                &[],
+                &format!("do t2 FAKE_COMMIT=README:two {t2_markers}"),
+            ),
+        ]);
+        let id = self.run_parallel_items(&block, "gate: true").await;
+        self.wait_for(id, "the gates of t1 and t2", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+        let (status, body) = self.approve_item(id, "implement", "t1").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        self.wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+        let head = self.git(&["rev-parse", "HEAD"]).trim().to_string();
+        let (status, body) = self.approve_item(id, "implement", "t2").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        (id, head)
+    }
+}
+
+#[tokio::test]
+async fn an_approved_item_whose_merge_conflicts_is_resolved_with_no_second_gate_and_no_refusal() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head) = setup
+        .approve_conflicting_gated_item("FAKE_RESOLVE=README:merged")
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "done"]);
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["failure"], Value::Null, "{t2:#}");
+    assert_eq!(t2["merge"]["state"], "merged", "{t2:#}");
+    assert_eq!(
+        t2["conflict_resolution"],
+        json!({"state": "resolved", "commit": head, "files": ["README"]}),
+        "{t2:#}"
+    );
+    // The work of both items is in the Workflow's directory.
+    // (The review step that follows rewrites README itself: read the file as
+    // the merge of `t2` left it.)
+    let merge = setup.git(&["log", "--grep=Merge item t2", "--format=%H", "-1"]);
+    assert_eq!(
+        setup.git(&["show", &format!("{}:README", merge.trim())]),
+        "merged\n"
+    );
+    assert_eq!(setup.merge_subjects().len(), 2);
+    assert!(setup.vibetrace_branches().is_empty());
+    // Its Status history: the gate, then the resolution, never a `running`
+    // after the gate, so the Approve is no refusal, and no second gate.
+    assert_eq!(
+        setup.states(id, "implement/t2"),
+        ["running", "gate", "resolving"]
+    );
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &item_row(&raw, "implement", "t2")["stats"];
+    assert_eq!(stats["gate_refusals"], 0, "{stats:#}");
+    assert_eq!(stats["conflict_resolutions"], 1, "{stats:#}");
+}
+
+#[tokio::test]
+async fn a_resolution_that_fails_after_an_approve_fails_the_item_with_the_usual_reason() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head) = setup
+        .approve_conflicting_gated_item("FAKE_RESOLVE=README:merged FAKE_RESOLVE_EXIT=1")
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "failed"]);
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+    assert_eq!(failure, "conflict resolution failed: exit code 1");
+    assert_eq!(
+        setup.states(id, "implement/t2"),
+        ["running", "gate", "resolving"]
+    );
+    // Only t1 was merged.
+    assert_eq!(setup.merge_subjects().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_gate_of_a_gated_item_still_resumes_its_session_with_no_resolution() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        ("t2", &[], "do t2 FAKE_COMMIT=README:two"),
+    ]);
+    let id = setup.run_parallel_items(&block, "gate: true").await;
+    setup
+        .wait_for(id, "the gates of t1 and t2", |detail| {
+            maybe_item(detail, "implement", "t1")["waiting_for"] == "gate"
+                && maybe_item(detail, "implement", "t2")["waiting_for"] == "gate"
+        })
+        .await;
+    let (status, body) = setup.approve_item(id, "implement", "t1").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup
+        .wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+
+    let (status, body) = setup.refuse_item(id, "implement", "t2", "rework it").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Back at its gate with its session resumed, nothing merged, no
+    // conflict recorded: that is a refusal.
+    let detail = setup
+        .wait_for(id, "t2 to wait for its gate again", |detail| {
+            let t2 = maybe_item(detail, "implement", "t2");
+            t2["waiting_for"] == "gate" && t2["earlier_sessions"] == json!([])
+        })
+        .await;
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["conflict_resolution"], Value::Null, "{t2:#}");
+    assert_eq!(
+        setup.states(id, "implement/t2"),
+        ["running", "gate", "running", "gate"]
+    );
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    assert_eq!(
+        item_row(&raw, "implement", "t2")["stats"]["gate_refusals"],
+        1
+    );
+    assert_eq!(setup.merge_subjects().len(), 1);
+}
+
 // --- Recover a parallel item: Take over, Step done and Retry in a worktree
 // (ticket #171, spec #138).
 
