@@ -9021,6 +9021,7 @@ mod tests {
                     retried: false,
                     worktree: None,
                     merge: None,
+                    conflict: None,
                     diff: archive::DiffUpdate::default(),
                 }),
                 diff: archive::DiffUpdate::default(),
