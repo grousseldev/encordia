@@ -403,7 +403,7 @@ enum Request {
         workflow_id: i64,
         epoch: u64,
         unit: Unit,
-        failure: Option<String>,
+        failure: Option<ProcessFailure>,
         fallback: Option<Box<Launch>>,
     },
     /// From a helper thread: what reading the session of an exited step or
@@ -2018,7 +2018,7 @@ impl Manager {
             return self.fail_with(
                 workflow_id,
                 unit,
-                &resolution_failure("no session to resume"),
+                &resolution_failure(ProcessFailure::Exit("no session to resume".to_string())),
                 Change {
                     conflict: Some(conflict),
                     ..change
@@ -2045,7 +2045,7 @@ impl Manager {
             Err(reason) => self.fail_with(
                 workflow_id,
                 unit,
-                &resolution_failure(&reason),
+                &resolution_failure(ProcessFailure::Exit(reason)),
                 Change {
                     conflict: Some(conflict),
                     ..change
@@ -2094,9 +2094,9 @@ impl Manager {
     /// a failure, never a second resolution). A merge that passes makes it
     /// `done` as any merged item, with no Marked reply read and its
     /// deliverable unchanged.
-    fn resolution_ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
-        if let Some(reason) = failure {
-            return self.fail(workflow_id, unit, &resolution_failure(&reason));
+    fn resolution_ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<ProcessFailure>) {
+        if let Some(failure) = failure {
+            return self.fail(workflow_id, unit, &resolution_failure(failure));
         }
         if let Err(reason) = self
             .check_worktree(workflow_id, unit)
@@ -2467,9 +2467,10 @@ impl Manager {
             thread::spawn(move || {
                 let status = child.wait();
                 let _ = reaped.send(());
-                let mut failure = exit_failure(status);
+                let exit = exit_failure(status);
+                let mut failure = exit.clone().map(ProcessFailure::Exit);
                 let mut variant_fallback = None;
-                match (reading, failure.clone()) {
+                match (reading, exit) {
                     // Sent after the session id (if any) went to the
                     // manager: the exit below never overtakes it.
                     (Reading::SessionLine, _) => {
@@ -2517,7 +2518,7 @@ impl Manager {
         &mut self,
         workflow_id: i64,
         unit: &Unit,
-        failure: Option<String>,
+        failure: Option<ProcessFailure>,
         fallback: Option<Box<Launch>>,
     ) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
@@ -2532,7 +2533,7 @@ impl Manager {
         if self.is_resolving(workflow_id, unit) {
             return self.resolution_ended(workflow_id, unit, failure);
         }
-        self.ended(workflow_id, unit, failure);
+        self.ended(workflow_id, unit, failure.map(ProcessFailure::into_reason));
     }
 
     /// Whether the process of the item `unit` is its Conflict resolution's.
@@ -2566,7 +2567,7 @@ impl Manager {
                 self.set_warning(workflow_id, unit, &warning);
             }
             Err(reason) if self.is_resolving(workflow_id, unit) => {
-                self.resolution_ended(workflow_id, unit, Some(reason));
+                self.resolution_ended(workflow_id, unit, Some(ProcessFailure::Exit(reason)));
             }
             Err(reason) => {
                 self.freeze_diff(workflow_id, unit);
@@ -4236,14 +4237,31 @@ impl MergeRefusal {
     }
 }
 
+/// Why the process of a step or item did not end cleanly.
+#[derive(Debug, Clone, PartialEq)]
+enum ProcessFailure {
+    /// Its exit status, or why it could not start.
+    Exit(String),
+    /// OpenCode's message from its last error line, `opencode: <message>`
+    /// on one line ([`opencode_failure`]): it already says what failed.
+    OpenCode(String),
+}
+
+impl ProcessFailure {
+    fn into_reason(self) -> String {
+        match self {
+            ProcessFailure::Exit(reason) | ProcessFailure::OpenCode(reason) => reason,
+        }
+    }
+}
+
 /// The failure reason of an item whose Conflict resolution failed with
-/// `reason`, its process's exit reason or why it could not start. OpenCode's
-/// own error message ([`opencode_failure`]) already says what failed.
-fn resolution_failure(reason: &str) -> String {
-    if reason.starts_with("opencode: ") {
-        reason.to_string()
-    } else {
-        format!("conflict resolution failed: {reason}")
+/// `failure`: its process's exit reason or why it could not start, under
+/// `conflict resolution failed:`, or OpenCode's own message as it is.
+fn resolution_failure(failure: ProcessFailure) -> String {
+    match failure {
+        ProcessFailure::Exit(reason) => format!("conflict resolution failed: {reason}"),
+        ProcessFailure::OpenCode(reason) => reason,
     }
 }
 
@@ -4606,10 +4624,10 @@ fn skip_rest_of_line(reader: &mut impl BufRead) {
 /// Why an OpenCode process that exited non-zero failed its step: the
 /// message of its last error line, `opencode: <message>` on one line, else
 /// `exit_reason`, the reason from its exit status.
-fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> String {
+fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFailure {
     match error_message {
-        Some(message) => one_line(&format!("opencode: {message}")),
-        None => exit_reason.to_string(),
+        Some(message) => ProcessFailure::OpenCode(one_line(&format!("opencode: {message}"))),
+        None => ProcessFailure::Exit(exit_reason.to_string()),
     }
 }
 
@@ -4918,9 +4936,12 @@ mod tests {
     fn an_opencode_failure_is_its_error_message_on_one_line_else_its_exit_reason() {
         assert_eq!(
             opencode_failure("exit code 1", Some("model not found\n  try another")),
-            "opencode: model not found try another"
+            ProcessFailure::OpenCode("opencode: model not found try another".to_string())
         );
-        assert_eq!(opencode_failure("exit code 1", None), "exit code 1");
+        assert_eq!(
+            opencode_failure("exit code 1", None),
+            ProcessFailure::Exit("exit code 1".to_string())
+        );
     }
 
     fn repo_with_skills(dirs: &[(&str, &str)]) -> tempfile::TempDir {
