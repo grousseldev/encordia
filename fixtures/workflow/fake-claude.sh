@@ -46,8 +46,9 @@
 #
 # Resumed with the Conflict resolution's instruction (a first line `##
 # Conflict resolution`, ADR 0028), it reads FAKE_RESOLVE=<file>:<content>,
-# FAKE_RESOLVE_DIRTY=<file>:<content>, FAKE_RESOLVE_WAIT_UNTIL=<path> and
-# FAKE_RESOLVE_EXIT=<code> from the item's own prompt, in the session it
+# FAKE_RESOLVE_DIRTY=<file>:<content>, FAKE_RESOLVE_WAIT_UNTIL=<path>,
+# FAKE_RESOLVE_HOLD_UNTIL=<path> and FAKE_RESOLVE_EXIT=<code> from the
+# item's own prompt, in the session it
 # resumes (see common.sh); without them it does nothing.
 FAKE_NAME=fake-claude
 . "${0%/*}/common.sh"

@@ -1006,7 +1006,10 @@ impl ActiveWorkflow {
     /// The units whose Step diff is live: every step that does not repeat
     /// and every item that is `running` or waiting for the user (an
     /// interactive or taken-over one). A step waiting for its gate is not:
-    /// its diff was frozen when its process exited.
+    /// its diff was frozen when its process exited. Nor is an item in
+    /// Conflict resolution (ADR 0028): its diff was frozen before the
+    /// failed merge and stays that text, a new freeze would mix in the other
+    /// items' work its worktree merged in.
     fn working_units(&self) -> Vec<Unit> {
         let mut units = Vec::new();
         for (step, status) in self.steps.iter().zip(&self.statuses) {
@@ -1019,12 +1022,21 @@ impl ActiveWorkflow {
             };
             for (item, status) in repeated.items.iter().zip(&repeated.statuses) {
                 let unit = Unit::item(&step.id, &item.id);
-                if self.is_working(step, *status, &unit) {
+                if self.is_working(step, *status, &unit) && !self.in_resolution(*status, &unit) {
                     units.push(unit);
                 }
             }
         }
         units
+    }
+
+    /// Whether a unit of `status` is in Conflict resolution: `running` with
+    /// a recorded conflict (a conflict is recorded only by the change that
+    /// opens a resolution, and a Retry forgets it; a Takeover leaves the
+    /// item `waiting`). Also true for an item left so by a previous `serve`,
+    /// which [`ActiveWorkflow::resolving`] does not know.
+    fn in_resolution(&self, status: StepStatus, unit: &Unit) -> bool {
+        status == StepStatus::Running && self.conflicts.contains_key(unit)
     }
 
     /// Whether a unit of `step` in `status` works: it is `running` or

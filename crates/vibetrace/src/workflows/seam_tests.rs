@@ -11155,6 +11155,329 @@ async fn a_refused_gate_of_a_gated_item_still_resumes_its_session_with_no_resolu
     assert_eq!(setup.merge_subjects().len(), 1);
 }
 
+// --- Stop, `serve`'s shutdown, startup stop and Cancel during a Conflict
+// resolution (ticket #293, spec #285, ADR 0028, ADR 0021).
+
+impl Setup {
+    /// [`Setup::run_conflicting_items`] whose `t2` resolves its conflict
+    /// for real, then holds with its work in the worktree: returns the
+    /// Workflow's id, the commit it was told to merge, the file that
+    /// releases it, the pids of the Source processes that ran so far (its
+    /// first run's and the resolution's, still alive) and `t2`'s Step diff,
+    /// the one frozen before the failed merge, once the resolution runs.
+    async fn run_held_resolution(&self) -> (i64, String, PathBuf, Vec<i32>, Value) {
+        let hold = self.release_path("resolution");
+        let (id, head) = self
+            .run_conflicting_items(
+                &format!(
+                    "FAKE_RESOLVE=README:merged FAKE_RESOLVE_HOLD_UNTIL={}",
+                    hold.display()
+                ),
+                "",
+            )
+            .await;
+        self.release_conflicting_item();
+        self.wait_for(id, "the resolution to run", |detail| {
+            maybe_item(detail, "implement", "t2")["conflict_resolution"]["state"] == "running"
+        })
+        .await;
+        let pids = self.hanging(2).await;
+        let diff = self.item_diff_of(id, "implement", "t2").await;
+        assert_eq!(diff["state"], "frozen", "{diff:#}");
+        let patch = diff["files"][0]["patch"].as_str().unwrap();
+        assert!(patch.contains("+two"), "{patch}");
+        (id, head, hold, pids, diff)
+    }
+
+    /// What `t2` is left as after a Stop or a Cancel of its resolution:
+    /// `stopped` from `running`, its recorded conflict and its frozen diff
+    /// as they were, its worktree and branch kept.
+    async fn assert_resolution_left_stopped(&self, id: i64, head: &str, diff: &Value) {
+        let detail = self.detail(id).await;
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["done", "stopped", "pending", "done"],
+            "{detail:#}"
+        );
+        let t2 = item_row(&detail, "implement", "t2");
+        assert_eq!(
+            t2["conflict_resolution"],
+            json!({"state": "stopped", "commit": head, "files": ["README"]}),
+            "{t2:#}"
+        );
+        assert_eq!(t2["merge"], Value::Null, "{t2:#}");
+        assert!(self.worktrees.join(id.to_string()).join("t2").is_dir());
+        assert_eq!(self.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+        assert_eq!(self.item_diff_of(id, "implement", "t2").await, *diff);
+    }
+
+    /// What `t2` was doing when it was stopped, as the Archive recorded it.
+    fn item_stopped_from(&self, id: i64, item: &str) -> Option<String> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        conn.query_row(
+            "SELECT stopped_from FROM workflow_items WHERE workflow_id = ?1 AND item_id = ?2",
+            rusqlite::params![id, item],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_stop_during_a_resolution_kills_its_process_and_leaves_the_item_stopped_with_its_conflict_and_diff()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head, _hold, pids, diff) = setup.run_held_resolution().await;
+    assert!(is_alive(*pids.last().unwrap()));
+
+    let (status, body) = setup.stop(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The process is gone when the answer comes.
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "stopped", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "user");
+    setup.assert_resolution_left_stopped(id, &head, &diff).await;
+    assert_eq!(
+        setup.item_stopped_from(id, "t2").as_deref(),
+        Some("running")
+    );
+    // `resolving` ends where `stopped` begins, and nothing else opens.
+    let history = setup.history(id, "implement/t2");
+    assert_eq!(
+        setup.states(id, "implement/t2"),
+        ["running", "resolving", "stopped"]
+    );
+    assert!(history[1].is_followed_by(&history[2]), "{history:?}");
+    assert_eq!(history[2].ended_at, None);
+    // Nothing starts or changes later, whatever the killed process reports.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    setup.assert_resolution_left_stopped(id, &head, &diff).await;
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_resolution_stops_it_as_a_stop_does_and_changes_nothing_else() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head, _hold, pids, diff) = setup.run_held_resolution().await;
+
+    let (status, body) = setup.cancel(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["status"], "cancelled", "{detail:#}");
+    assert_eq!(detail["stop_reason"], "user");
+    setup.assert_resolution_left_stopped(id, &head, &diff).await;
+    assert_eq!(
+        setup.item_stopped_from(id, "t2").as_deref(),
+        Some("running")
+    );
+    // A Cancel opens no `stopped` interval: the `resolving` one is closed.
+    let history = setup.history(id, "implement/t2");
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
+    assert!(history[1].ended_at.is_some(), "{history:?}");
+}
+
+#[tokio::test]
+async fn the_engines_shutdown_during_a_resolution_kills_its_process_and_stops_the_item() {
+    let mut setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head, _hold, pids, diff) = setup.run_held_resolution().await;
+
+    setup.shutdown.send(true).unwrap();
+    // `serve` returns only once no Source process is left.
+    tokio::time::timeout(Duration::from_secs(10), &mut setup.serving)
+        .await
+        .expect("serve returns within 10 seconds")
+        .unwrap()
+        .unwrap();
+
+    assert!(pids.iter().all(|pid| !is_alive(*pid)), "{pids:?}");
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["stop_reason"], "serve", "{detail:#}");
+    setup.assert_resolution_left_stopped(id, &head, &diff).await;
+    assert_eq!(
+        setup.item_stopped_from(id, "t2").as_deref(),
+        Some("running")
+    );
+    assert_eq!(
+        setup.states(id, "implement/t2"),
+        ["running", "resolving", "stopped"]
+    );
+}
+
+/// Replaces the repository of the project at `project_id`'s root by a real
+/// one with a commit, then records, as a previous `serve` left it, a
+/// Workflow whose item `t2` of the parallel step `implement` was resolving
+/// its merge conflict: `running`, with its conflict, a `resolving`
+/// interval open and the Step diff frozen before the failed merge (`own.txt`).
+/// The item's worktree holds another file, `left.txt`, written after its
+/// Diff base. Returns the Workflow's id.
+fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64) -> i64 {
+    use vibetrace_core::execution::{StepStatus, UnitState};
+    let root = PathBuf::from(archive::project_root(conn, project_id).unwrap().unwrap());
+    let git = |dir: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+    };
+    std::fs::remove_dir_all(root.join(".git")).unwrap();
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["config", "user.name", "Test"]);
+    git(&root, &["config", "user.email", "test@example.com"]);
+    git(&root, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join("README"), "readme\n").unwrap();
+    git(&root, &["add", "README"]);
+    git(&root, &["commit", "--quiet", "-m", "initial"]);
+    let worktree = root.parent().unwrap().join("item-worktree");
+    let branch = "vibetrace/1/t2";
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            branch,
+            worktree.to_str().unwrap(),
+        ],
+    );
+    let base = Git::new(std::env::var_os("PATH"))
+        .snapshot_tree(&worktree)
+        .unwrap();
+    std::fs::write(worktree.join("left.txt"), "left\n").unwrap();
+    let frozen = "diff --git a/own.txt b/own.txt\nnew file mode 100644\nindex 0000000..8b13789\n--- /dev/null\n+++ b/own.txt\n@@ -0,0 +1 @@\n+own\n";
+
+    let now = "2026-09-20T09:00:00Z".parse().unwrap();
+    let steps = [
+        step_with("tickets", "omp", "do tickets", ""),
+        step_with(
+            "implement",
+            "omp",
+            "do implement",
+            "for_each: tickets\nparallel: true",
+        ),
+    ];
+    let id = archive::create_workflow(
+        conn,
+        &archive::NewWorkflow {
+            project_id,
+            template_name: "flow".to_string(),
+            template_text: template_of(&steps),
+            name: "left resolving".to_string(),
+            cwd: root.display().to_string(),
+            steps: ["tickets", "implement"]
+                .map(|step_id| archive::NewWorkflowStep {
+                    step_id: step_id.to_string(),
+                    source: "omp".to_string(),
+                    input: None,
+                })
+                .to_vec(),
+        },
+        now,
+    )
+    .unwrap();
+    let update =
+        |step: &str, status: StepStatus, item: Option<archive::ItemUpdate>| archive::StepUpdate {
+            workflow_id: id,
+            step_id: step.to_string(),
+            status,
+            session_id: None,
+            deliverable: None,
+            failure: None,
+            workflow_ends: false,
+            taken_over: false,
+            retried: false,
+            item,
+            diff: archive::DiffUpdate::default(),
+            freeze: Vec::new(),
+            state: None,
+            clears_warning: false,
+        };
+    let mut planned = update("tickets", StepStatus::Done, None);
+    planned.freeze = vec![archive::ItemsToFreeze {
+        step_id: "implement".to_string(),
+        items: vec![vibetrace_core::workflow::Item {
+            id: "t2".to_string(),
+            needs: Vec::new(),
+            prompt: "do t2".to_string(),
+        }],
+    }];
+    archive::update_workflow_step(conn, &planned, now).unwrap();
+    let mut resolving = update(
+        "implement",
+        StepStatus::Running,
+        Some(archive::ItemUpdate {
+            item_id: "t2".to_string(),
+            status: StepStatus::Running,
+            session_id: None,
+            deliverable: None,
+            failure: None,
+            taken_over: false,
+            retried: false,
+            worktree: Some(archive::ItemWorktree {
+                path: worktree.display().to_string(),
+                branch: branch.to_string(),
+            }),
+            merge: None,
+            conflict: Some(archive::ItemConflict {
+                commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                files: vec!["README".to_string()],
+            }),
+            diff: archive::DiffUpdate {
+                base: Some(base),
+                diff: Some(frozen.to_string()),
+                ..archive::DiffUpdate::default()
+            },
+        }),
+    );
+    resolving.state = Some(UnitState::Resolving);
+    archive::update_workflow_step(conn, &resolving, now).unwrap();
+    id
+}
+
+#[tokio::test]
+async fn the_startup_stop_of_a_workflow_left_during_a_resolution_stops_the_item_and_keeps_its_diff()
+{
+    let id = std::cell::Cell::new(0);
+    let setup = Setup::faked_after(|conn, project| {
+        id.set(seed_resolving_item_in_repo(conn, project));
+    })
+    .await;
+    let id = id.get();
+
+    let stopped = setup.stopped(id).await;
+
+    assert_eq!(stopped["stop_reason"], "serve", "{stopped:#}");
+    let t2 = item_row(&stopped, "implement", "t2");
+    assert_eq!(t2["status"], "stopped", "{t2:#}");
+    assert_eq!(
+        t2["conflict_resolution"],
+        json!({
+            "state": "stopped",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "files": ["README"]
+        }),
+        "{t2:#}"
+    );
+    assert_eq!(
+        setup.item_stopped_from(id, "t2").as_deref(),
+        Some("running")
+    );
+    assert_eq!(setup.states(id, "implement/t2"), ["resolving", "stopped"]);
+    // The diff is the text frozen before the failed merge, not the
+    // worktree as it is now (it holds `left.txt` too).
+    let diff = setup.item_diff_of(id, "implement", "t2").await;
+    assert_eq!(diff["state"], "frozen", "{diff:#}");
+    assert_eq!(diff_paths(&diff), ["own.txt"], "{diff:#}");
+}
+
 // --- Recover a parallel item: Take over, Step done and Retry in a worktree
 // (ticket #171, spec #138).
 
