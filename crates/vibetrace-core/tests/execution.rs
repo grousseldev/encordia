@@ -912,9 +912,67 @@ fn a_stopped_step_resumes_as_the_stop_found_it() {
     ];
     for (step, stopped_from, taken_over, has_session, expected) in cases {
         assert_eq!(
-            resume_action(step, stopped_from, taken_over, has_session),
+            resume_action(step, stopped_from, taken_over, has_session, false),
             expected,
             "interactive: {}, {stopped_from:?}, taken over: {taken_over}, session: {has_session}",
+            step.interactive
+        );
+    }
+}
+
+/// ADR 0028: an item stopped while its session resolved a merge conflict
+/// merges again in its kept worktree instead of running again from scratch.
+#[test]
+fn an_autonomous_item_stopped_during_its_conflict_resolution_merges_again() {
+    let [(_, autonomous), (_, interactive)] = autonomous_and_interactive();
+    let cases = [
+        // (step, stopped_from, taken_over, has_conflict, expected)
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            false,
+            true,
+            ResumeAction::MergeAgain,
+        ),
+        // No conflict recorded: it runs again, as before.
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            false,
+            false,
+            ResumeAction::RunAgain,
+        ),
+        // The recorded conflict of a stop before schema v6 cannot exist, and
+        // one stopped from its gate waits for it again.
+        (&autonomous, None, false, true, ResumeAction::RunAgain),
+        (
+            &autonomous,
+            Some(StoppedFrom::Waiting),
+            false,
+            true,
+            ResumeAction::WaitForGate,
+        ),
+        // A user holds it: the Terminal comes back, whatever the conflict.
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            true,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (
+            &interactive,
+            Some(StoppedFrom::Running),
+            false,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+    ];
+    for (step, stopped_from, taken_over, has_conflict, expected) in cases {
+        assert_eq!(
+            resume_action(step, stopped_from, taken_over, true, has_conflict),
+            expected,
+            "interactive: {}, {stopped_from:?}, taken over: {taken_over}, conflict: {has_conflict}",
             step.interactive
         );
     }
