@@ -1301,7 +1301,16 @@ milestones and their status: `docs/roadmap.md`.
   are never queued nor refused: the place they take only delays the next
   automatic start. A Stop (and `serve`'s shutdown) kills the processes
   and closes the Terminals of every step and item and keeps the worktrees
-  and branches of the items (ADR 0013, ticket #174). A Resume puts each
+  and branches of the items (ADR 0013, ticket #174). That includes an item
+  in Conflict resolution (ticket #293, ADR 0028; Stop, `serve`'s shutdown,
+  the startup stop and Cancel alike): its resolution's process is killed
+  like any item's, the item becomes `stopped` with `stopped_from: running`,
+  its `conflict_*` kept (`conflict_resolution.state` `stopped`), its
+  `resolving` interval closed and a `stopped` one opened (none for a
+  Cancel), and its Step diff stays the text frozen before the failed merge:
+  the stop's freezing of working units skips an item that is `running` with
+  a recorded conflict, a new freeze would mix in the other items' work. A
+  Resume puts each
   stopped item of a parallel step back where it was: one that waited for
   its gate waits again in its kept worktree, one that waited for the user
   gets its Terminal reopened on its session in that worktree, and one

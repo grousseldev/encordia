@@ -259,6 +259,11 @@ dirty_if_asked() {
 #                  wait until the file <path> exists before anything else
 #   FAKE_RESOLVE_EXIT=<code>
 #                  exit with that code once the session is written
+#   FAKE_RESOLVE_HOLD_UNTIL=<path>
+#                  once resolved (and dirtied, if asked), record the pid
+#                  in $FAKE_PIDS and wait until the file <path> exists:
+#                  a test looks at, stops or cancels the item with its
+#                  session's work already in the worktree
 #   FAKE_RESOLVE_COST=<usd>
 #                  the Reply records that cost and is dated now, a second
 #                  after the fake started, so it falls after the moment
@@ -308,6 +313,16 @@ resolve_if_asked() {
   fi
   session_marker "$1" FAKE_RESOLVE_DIRTY
   [ -n "$marker_val" ] && printf '%s\n' "${marker_val#*:}" >"${marker_val%%:*}"
+  session_marker "$1" FAKE_RESOLVE_HOLD_UNTIL
+  if [ -n "$marker_val" ]; then
+    mkdir -p "$FAKE_PIDS"
+    : >"$FAKE_PIDS/$$"
+    polls=0
+    while [ ! -e "$marker_val" ] && [ "$polls" -lt 1200 ]; do
+      sleep 0.05
+      polls=$((polls + 1))
+    done
+  fi
   return 0
 }
 
