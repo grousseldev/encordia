@@ -481,8 +481,9 @@ milestones and their status: `docs/roadmap.md`.
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the
-  "Context window" gauge for the main agent in the Usage sections and for the
-  selected agent in its detail panel. Every cost the API gives (session and
+  "Context window" gauge for the main agent in the Terminal's Usage section and
+  in the Overview tab of a workflow step or item (`MainContextGauge`, spec
+  #283) and for the selected agent in its detail panel. Every cost the API gives (session and
   project rows, `total_cost`, `agent_costs`) is a `Cost`: `{kind, usd,
   unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
   `vibetrace_core::pricing` rule, the same for the session list (which reads
@@ -551,7 +552,8 @@ milestones and their status: `docs/roadmap.md`.
   Context size per call, the Context window as a stepped line, each
   compaction as a vertical line, a selector for the subagents (the main
   agent by default), the Peak context size and the compaction count; the
-  "Context window" gauge (ADR 0016) is unchanged. An
+  "Context window" gauge (ADR 0016) is no longer in the Usage tab: it sits in
+  the Overview tab, after the Session row (spec #283). An
   interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
