@@ -72,6 +72,21 @@ function render(
   )
 }
 
+/** The panel of `row`, or of its item `itemId`, on its Overview tab. */
+function renderRow(
+  row: WorkflowStepRow,
+  itemId: string | null = null,
+  client: QueryClient = clientWith(),
+) {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
 /** The labels of the panel's action buttons and links, among the five the
  * ticket names, in the order they appear. */
 function offered(markup: string): string[] {
@@ -332,20 +347,6 @@ describe('WorkflowStepPanel, earlier sessions', () => {
     failure: null,
     ...overrides,
   })
-
-  function renderRow(
-    row: WorkflowStepRow,
-    itemId: string | null = null,
-    client: QueryClient = clientWith(),
-  ) {
-    return renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-  }
 
   it('lists no earlier sessions of a step that has none', () => {
     expect(renderRow(workflowStepRow())).not.toContain('Earlier sessions')
@@ -813,26 +814,22 @@ describe('WorkflowStepPanel, Context window gauge', () => {
     status: 'running',
     session: { source: 'omp', session_id: 's1' },
   })
+  /** A repeated step whose items `t1` and `t2` ran sessions `s1` and `s2`. */
+  const repeated = workflowStepRow({
+    step: { id: 'implement', for_each: 'tickets' },
+    status: 'running',
+    items: [
+      workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 's1' } }),
+      workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 's2' } }),
+    ],
+  })
+  const twoDetails = { s1: gaugeDetail(40_000, 200_000), s2: gaugeDetail(100_000, 200_000) }
 
   /** What the Overview's "Context window" row reads, tags removed; `null`
    * when the row is absent. */
   function gaugeRow(markup: string): string | null {
     const match = /<dt[^>]*>Context window<\/dt><dd>(.*?)<\/dd>/.exec(markup)
     return match === null ? null : match[1].replace(/<[^>]*>/g, '')
-  }
-
-  function renderOverview(
-    row: WorkflowStepRow,
-    details: Record<string, SessionDetail | null>,
-    itemId: string | null = null,
-  ) {
-    return renderToStaticMarkup(
-      <QueryClientProvider client={clientWith(details)}>
-        <MemoryRouter>
-          <WorkflowStepPanel row={row} itemId={itemId} gate={gate} actions={actions} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
   }
 
   it('shows the main agent\'s Context size against its window, after Session and before Branch, Worktree and Merge', () => {
@@ -851,7 +848,7 @@ describe('WorkflowStepPanel, Context window gauge', () => {
       ],
     })
 
-    const markup = renderOverview(row, { s1: gaugeDetail(40_000, 200_000) }, 't1')
+    const markup = renderRow(row, 't1', clientWith({ s1: gaugeDetail(40_000, 200_000) }))
 
     expect(gaugeRow(markup)).toBe('20% 40.0k/200.0k')
     const gauge = markup.indexOf('>Context window<')
@@ -862,7 +859,7 @@ describe('WorkflowStepPanel, Context window gauge', () => {
   })
 
   it('shows the size alone when the model\'s window is unknown', () => {
-    const markup = renderOverview(running, { s1: gaugeDetail(40_000) })
+    const markup = renderRow(running, null, clientWith({ s1: gaugeDetail(40_000) }))
 
     expect(gaugeRow(markup)).toBe('40.0k')
     expect(markup).not.toContain('bg-(--success)')
@@ -870,27 +867,21 @@ describe('WorkflowStepPanel, Context window gauge', () => {
 
   it('shows no gauge while the step has no session', () => {
     const row = workflowStepRow({ status: 'pending', session: null })
+    const client = clientWith({ s1: gaugeDetail(40_000, 200_000) })
 
-    expect(gaugeRow(renderOverview(row, { s1: gaugeDetail(40_000, 200_000) }))).toBeNull()
+    expect(gaugeRow(renderRow(row, null, client))).toBeNull()
   })
 
   it('shows no gauge while the Archive does not hold the session, or its detail loads or fails', () => {
-    expect(gaugeRow(renderOverview(running, { s1: null }))).toBeNull()
-    expect(gaugeRow(renderOverview(running, {}))).toBeNull()
+    expect(gaugeRow(renderRow(running, null, clientWith({ s1: null })))).toBeNull()
+    expect(gaugeRow(renderRow(running, null, clientWith()))).toBeNull()
 
     const client = clientWith()
     client.getQueryCache().build(client, { queryKey: sessionKeys.detail('omp', 's1') }).setState({
       status: 'error',
       error: new Error('boom'),
     })
-    const markup = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <WorkflowStepPanel row={running} gate={gate} actions={actions} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-    expect(gaugeRow(markup)).toBeNull()
+    expect(gaugeRow(renderRow(running, null, client))).toBeNull()
   })
 
   it('shows no stale gauge once a refresh of the session fails', () => {
@@ -900,61 +891,31 @@ describe('WorkflowStepPanel, Context window gauge', () => {
       .find({ queryKey: sessionKeys.detail('omp', 's1') })
       ?.setState({ status: 'error', error: new Error('boom') })
 
-    const markup = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter>
-          <WorkflowStepPanel row={running} gate={gate} actions={actions} />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    )
-
-    expect(gaugeRow(markup)).toBeNull()
+    expect(gaugeRow(renderRow(running, null, client))).toBeNull()
   })
 
   it('shows no gauge when the main agent has no Context size', () => {
-    expect(gaugeRow(renderOverview(running, { s1: sessionDetail() }))).toBeNull()
+    expect(gaugeRow(renderRow(running, null, clientWith({ s1: sessionDetail() })))).toBeNull()
   })
 
   it('shows no gauge, nor an aggregate, for a repeated step shown without an item', () => {
-    const row = workflowStepRow({
-      step: { id: 'implement', for_each: 'tickets' },
-      status: 'running',
-      items: [
-        workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 's1' } }),
-        workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 's2' } }),
-      ],
-    })
-
-    const markup = renderOverview(row, {
-      s1: gaugeDetail(40_000, 200_000),
-      s2: gaugeDetail(100_000, 200_000),
-    })
+    const markup = renderRow(repeated, null, clientWith(twoDetails))
 
     expect(gaugeRow(markup)).toBeNull()
     expect(markup).not.toContain('Context window')
   })
 
   it('shows an item the gauge of its own session', () => {
-    const row = workflowStepRow({
-      step: { id: 'implement', for_each: 'tickets' },
-      status: 'running',
-      items: [
-        workflowItemRow({ id: 't1', status: 'done', session: { source: 'omp', session_id: 's1' } }),
-        workflowItemRow({ id: 't2', status: 'running', session: { source: 'omp', session_id: 's2' } }),
-      ],
-    })
-    const details = { s1: gaugeDetail(40_000, 200_000), s2: gaugeDetail(100_000, 200_000) }
-
-    expect(gaugeRow(renderOverview(row, details, 't1'))).toBe('20% 40.0k/200.0k')
-    expect(gaugeRow(renderOverview(row, details, 't2'))).toBe('50% 100.0k/200.0k')
+    expect(gaugeRow(renderRow(repeated, 't1', clientWith(twoDetails)))).toBe('20% 40.0k/200.0k')
+    expect(gaugeRow(renderRow(repeated, 't2', clientWith(twoDetails)))).toBe('50% 100.0k/200.0k')
   })
 
   it.each(['running', 'waiting', 'done', 'failed', 'stopped'] as const)(
     'shows the gauge of a %s step',
     (status) => {
-      const markup = renderOverview({ ...running, status }, { s1: gaugeDetail(40_000, 200_000) })
+      const client = clientWith({ s1: gaugeDetail(40_000, 200_000) })
 
-      expect(gaugeRow(markup)).toBe('20% 40.0k/200.0k')
+      expect(gaugeRow(renderRow({ ...running, status }, null, client))).toBe('20% 40.0k/200.0k')
     },
   )
 })
