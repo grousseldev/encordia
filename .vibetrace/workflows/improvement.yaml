@@ -2,8 +2,8 @@ version: 1
 description: Ship a small improvement (a template, a visual tweak) from the idea to a PR, with a quick grill, a short spec and one implementation step; a bigger idea goes through feature-spec instead
 steps:
   - id: preflight
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: false
     permissions: all
@@ -21,8 +21,8 @@ steps:
 
   - id: grill
     needs: [preflight]
-    source: omp
-    model: claude-opus-5-5
+    source: opencode
+    model: anthropic/claude-opus-5-5
     effort: high
     skills: [grilling]
     interactive: true
@@ -53,8 +53,8 @@ steps:
 
   - id: spec
     needs: [grill]
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: false
     permissions: all
@@ -76,8 +76,8 @@ steps:
 
   - id: branch
     needs: [spec]
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: false
     permissions: all
@@ -90,8 +90,8 @@ steps:
 
   - id: implement
     needs: [branch]
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     skills: [implement, tdd]
     interactive: false
@@ -117,8 +117,8 @@ steps:
   - id: review
     needs: [implement]
     deliverables_from: [implement, branch]
-    source: omp
-    model: claude-opus-5-5
+    source: opencode
+    model: anthropic/claude-opus-5-5
     effort: high
     skills: [code-review]
     interactive: true
@@ -136,8 +136,8 @@ steps:
   - id: pr
     needs: [review]
     deliverables_from: [review, branch]
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: true
     prompt: |
@@ -151,8 +151,8 @@ steps:
   - id: cleanup
     needs: [pr]
     deliverables_from: [pr, branch]
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: true
     prompt: |

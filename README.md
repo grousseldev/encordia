@@ -378,6 +378,9 @@ small changes (a quick grill, a short spec issue, one implementation step,
 review, PR and cleanup). A fourth one, `.vibetrace/workflows/bugfix.yaml`,
 fixes a bug from the report to a PR (a diagnosis with the maintainer, an
 issue, a fix with a mandatory regression test, review, PR and cleanup).
+Both of them run on OpenCode, so `opencode` must be on `serve`'s `PATH` and
+`serve` must index OpenCode (the default; with `--source omp` or
+`--source claude-code` a launch answers `422`).
 
 ```yaml
 version: 1                      # required, only 1 is supported
