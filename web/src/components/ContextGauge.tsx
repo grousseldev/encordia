@@ -33,11 +33,12 @@ export interface MainContextGaugeProps {
 
 /** The Context window gauge of a session's main agent, in its own `<dl>`,
  * read from the session detail query (so `live.ts` keeps it current). Nothing
- * until the detail is ready, when the session is not in the Archive yet or
- * when the main agent has no Context size. */
+ * while the detail loads or fails (even with older data cached), when the
+ * session is not in the Archive yet or when the main agent has no Context
+ * size. */
 export function MainContextGauge({ source, sessionId }: MainContextGaugeProps) {
   const detail = useSessionDetail(source, sessionId ?? undefined)
-  if (sessionId === null || !detail.data?.found) return null
+  if (sessionId === null || detail.status !== 'success' || !detail.data.found) return null
   const main = mainAgent(detail.data.detail.session)
   if (main?.context == null) return null
   return (
