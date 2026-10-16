@@ -1895,8 +1895,10 @@ impl Manager {
                     .map(|err| format!("{err:#}"));
                 // What the item's session is told to merge: where the
                 // directory is now, a detached `HEAD` included.
+                // A `HEAD` that cannot be read fails the item with git's
+                // message, as any other git error of the merge.
                 let head = match abort_failure {
-                    None => git.head(&active.cwd).ok(),
+                    None => Some(git.head(&active.cwd).map_err(other)?),
                     Some(_) => None,
                 };
                 Err(MergeRefusal::Conflict {
@@ -4204,9 +4206,9 @@ struct Change {
 /// Why the merge of an item was refused ([`Manager::merge_item_checked`]).
 enum MergeRefusal {
     /// The merge conflicted and was aborted. `head` is the commit the
-    /// Workflow's directory was at, `None` when it could not be read;
-    /// `abort_failure` is git's message when the abort failed, which leaves
-    /// the directory mid-merge.
+    /// Workflow's directory was at after the abort, `None` when the abort
+    /// failed: `abort_failure` is then git's message, the directory being
+    /// left mid-merge.
     Conflict {
         files: Vec<String>,
         head: Option<String>,
