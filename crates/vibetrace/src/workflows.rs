@@ -100,8 +100,9 @@ use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
 
 use crate::Source;
 use crate::archive::{
-    self, DiffUpdate, FrozenDiff, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze, NewWorkflow,
-    ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow, StoredWorkflowStep,
+    self, DiffUpdate, FrozenDiff, ItemConflict, ItemMerge, ItemUpdate, ItemWorktree, ItemsToFreeze,
+    NewWorkflow, ResumeUpdate, ResumedUnit, SessionReadOutcome, StepUpdate, StoredWorkflow,
+    StoredWorkflowStep,
 };
 use crate::git::{Git, Merge};
 use crate::project;
@@ -891,6 +892,9 @@ struct ActiveWorkflow {
     /// The Item worktree and branch of each item of a parallel step that
     /// has been started (kept once it is done: where it ran).
     worktrees: HashMap<Unit, ItemWorktree>,
+    /// The Conflict resolution each item recorded (ADR 0028), as the
+    /// Archive holds it: read back on a reload, forgotten by a Retry.
+    conflicts: HashMap<Unit, ItemConflict>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -1503,6 +1507,7 @@ impl Manager {
                 deliverables: HashMap::new(),
                 marked_replies: HashMap::new(),
                 worktrees: HashMap::new(),
+                conflicts: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -3376,6 +3381,7 @@ impl Manager {
             deliverables: HashMap::new(),
             marked_replies: HashMap::new(),
             worktrees: HashMap::new(),
+            conflicts: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
@@ -3434,6 +3440,9 @@ impl Manager {
                 }
                 if let Some(base) = &item.diff_base {
                     active.diff_bases.insert(unit.clone(), base.clone());
+                }
+                if let Some(conflict) = &item.conflict {
+                    active.conflicts.insert(unit.clone(), conflict.clone());
                 }
                 if let Some(worktree) = &item.worktree {
                     active.worktrees.insert(unit, worktree.clone());
@@ -3670,6 +3679,9 @@ impl Manager {
         });
         let state = execution::unit_state(status, waiting);
         let retried = active.retrying.remove(unit);
+        if retried {
+            active.conflicts.remove(unit);
+        }
         let diff = active.diff_pending.remove(unit).unwrap_or_default();
         let mut item_update = None;
         let mut step_deliverable = None;
@@ -3715,6 +3727,7 @@ impl Manager {
                     retried,
                     worktree: change.worktree.clone(),
                     merge: change.merge.clone(),
+                    conflict: None,
                     diff: diff.clone(),
                 });
             }
@@ -4672,6 +4685,98 @@ mod tests {
             "{error}"
         );
         assert_eq!(skill_paths(repo.path(), &[]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_workflow_reloaded_from_the_archive_carries_the_conflict_recorded_on_its_items() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut conn = archive::open(&temp.path().join("archive.db")).unwrap();
+        conn.execute("INSERT INTO projects (root) VALUES ('/work/app')", [])
+            .unwrap();
+        let template = "version: 1\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Plan.\n  - id: build\n    for_each: plan\n    parallel: true\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n";
+        let id = archive::create_workflow(
+            &mut conn,
+            &archive::NewWorkflow {
+                project_id: 1,
+                template_name: "flow".to_string(),
+                template_text: template.to_string(),
+                name: "run".to_string(),
+                cwd: "/work/app".to_string(),
+                steps: ["plan", "build"]
+                    .map(|step_id| archive::NewWorkflowStep {
+                        step_id: step_id.to_string(),
+                        source: "omp".to_string(),
+                        input: None,
+                    })
+                    .to_vec(),
+            },
+            "2026-10-01T08:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let update = |step: &str, status: StepStatus, item: Option<ItemUpdate>| StepUpdate {
+            workflow_id: id,
+            step_id: step.to_string(),
+            status,
+            session_id: None,
+            deliverable: None,
+            failure: None,
+            workflow_ends: false,
+            taken_over: false,
+            retried: false,
+            item,
+            diff: DiffUpdate::default(),
+            freeze: Vec::new(),
+            state: None,
+            clears_warning: false,
+        };
+        let mut planned = update("plan", StepStatus::Done, None);
+        planned.freeze = vec![ItemsToFreeze {
+            step_id: "build".to_string(),
+            items: ["t1", "t2"]
+                .map(|item| Item {
+                    id: item.to_string(),
+                    needs: Vec::new(),
+                    prompt: "Do it.".to_string(),
+                })
+                .to_vec(),
+        }];
+        archive::update_workflow_step(&mut conn, &planned, "2026-10-01T09:00:00Z".parse().unwrap())
+            .unwrap();
+        let conflict = archive::ItemConflict {
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            files: vec!["src/lib.rs".to_string()],
+        };
+        let resolving = update(
+            "build",
+            StepStatus::Running,
+            Some(ItemUpdate {
+                item_id: "t1".to_string(),
+                status: StepStatus::Running,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                taken_over: false,
+                retried: false,
+                worktree: None,
+                merge: None,
+                conflict: Some(conflict.clone()),
+                diff: DiffUpdate::default(),
+            }),
+        );
+        archive::update_workflow_step(
+            &mut conn,
+            &resolving,
+            "2026-10-01T10:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let stored = archive::read_workflow(&conn, id).unwrap().unwrap();
+
+        let active = Manager::active_from(&stored).unwrap();
+
+        assert_eq!(
+            active.conflicts,
+            HashMap::from([(Unit::item("build", "t1"), conflict)])
+        );
     }
 }
 

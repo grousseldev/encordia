@@ -224,6 +224,40 @@ pub fn unit_state(status: StepStatus, waiting_for: Option<WaitingFor>) -> Option
     }
 }
 
+/// Where the Conflict resolution of an item stands (spec #285, ADR 0028):
+/// what the API shows of the conflict an item recorded. Derived, never
+/// stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum ConflictResolutionState {
+    /// The item's session resolves the conflict.
+    Running,
+    /// The item is `done`: its merge went through after the resolution.
+    Resolved,
+    /// The item failed, or was taken over after a failed resolution.
+    Failed,
+    /// A Stop interrupted the resolution.
+    Stopped,
+}
+
+/// The state of an item's recorded Conflict resolution: `failed` when the
+/// item is `failed` or was taken over (a Takeover only follows a failed
+/// resolution, since a running item cannot be taken over), else `resolved`
+/// for a `done` item, `stopped` for a `stopped` one and `running` for any
+/// other status.
+pub fn conflict_resolution_state(status: StepStatus, taken_over: bool) -> ConflictResolutionState {
+    match status {
+        _ if taken_over => ConflictResolutionState::Failed,
+        StepStatus::Failed => ConflictResolutionState::Failed,
+        StepStatus::Done => ConflictResolutionState::Resolved,
+        StepStatus::Stopped => ConflictResolutionState::Stopped,
+        StepStatus::Pending | StepStatus::Running | StepStatus::Waiting => {
+            ConflictResolutionState::Running
+        }
+    }
+}
+
 /// Why the user cannot take a step over, the first that applies (see
 /// [`takeover_refusal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

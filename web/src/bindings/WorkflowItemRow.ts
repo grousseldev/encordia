@@ -3,6 +3,7 @@ import type { StepStatus } from "./StepStatus";
 import type { UnitStats } from "./UnitStats";
 import type { WaitingFor } from "./WaitingFor";
 import type { WorkflowEarlierSession } from "./WorkflowEarlierSession";
+import type { WorkflowItemConflictResolution } from "./WorkflowItemConflictResolution";
 import type { WorkflowItemMerge } from "./WorkflowItemMerge";
 import type { WorkflowSession } from "./WorkflowSession";
 import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
@@ -21,6 +22,11 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * was merged, `null` for any other item.
  */
 export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, merge: WorkflowItemMerge | null, 
+/**
+ * The Conflict resolution the item recorded (ADR 0028), `null` for an
+ * item with no conflict; kept once the item is done.
+ */
+conflict_resolution: WorkflowItemConflictResolution | null, 
 /**
  * `null` until the item first starts.
  */
