@@ -11001,8 +11001,9 @@ async fn an_opencode_item_gets_the_instruction_on_its_current_session_and_keeps_
     assert_eq!(t2["warning"], fallback_warning("implement"), "{t2:#}");
     assert_eq!(item_session_id(&detail, "implement", "t2"), session);
     // The instruction reached that session as its new message.
-    let archived = setup.opencode_session(&session).await.to_string();
-    assert!(archived.contains("## Conflict resolution"), "{archived}");
+    let archived = setup
+        .opencode_session_holding(&session, "## Conflict resolution")
+        .await;
     assert!(archived.contains(&head), "{archived}");
     assert_eq!(t2["earlier_sessions"], json!([]), "{t2:#}");
 }
@@ -15883,6 +15884,24 @@ impl Setup {
         self.get(&format!("/api/sessions/opencode/{session}"))
             .await
             .1
+    }
+
+    /// The archived OpenCode session `session`, once its archived copy
+    /// holds `text`: a session archived before its last run reaches the
+    /// Archive only at the watcher's next pass.
+    async fn opencode_session_holding(&self, session: &str, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let archived = self.opencode_session(session).await.to_string();
+            if archived.contains(text) {
+                return archived;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {text:?} in opencode/{session}: {archived}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
