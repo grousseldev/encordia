@@ -552,9 +552,8 @@ milestones and their status: `docs/roadmap.md`.
   Context size per call, the Context window as a stepped line, each
   compaction as a vertical line, a selector for the subagents (the main
   agent by default), the Peak context size and the compaction count; the
-  "Context window" gauge (ADR 0016) is no longer in the Usage tab: it sits in
-  the Overview tab, after the Session row (spec #283). An
-  interactive step is not a
+  "Context window" gauge (ADR 0016) is in the Overview tab, after the
+  Session row (spec #283). An interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
   done and the step is `waiting` for the user (`waiting_for: "user"`); the

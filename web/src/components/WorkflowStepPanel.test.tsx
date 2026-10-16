@@ -950,7 +950,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
     )
   }
 
-  it('no longer shows the Context window gauge, which is in the Overview tab', () => {
+  it('shows no Context window gauge, which is in the Overview tab', () => {
     const row = workflowStepRow({
       status: 'done',
       session: { source: 'omp', session_id: 's1' },

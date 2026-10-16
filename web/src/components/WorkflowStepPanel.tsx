@@ -16,9 +16,9 @@
 // the main agent of its current session, as the session page shows it,
 // live while it runs, autonomous or not. Usage (spec #153): what that
 // session used so far (cost, elapsed time, tokens, LLM calls, agents), the
-// Terminal's Usage fields (`SessionUsage`, without the gauge, which moved to
-// the Overview tab), live; the elapsed time ticks
-// while the step or item, or its Terminal, runs. Diff (spec #177): what the
+// Terminal's Usage fields (`SessionUsage`; the gauge is in the Overview
+// tab), live; the elapsed time ticks while the step or item, or its
+// Terminal, runs. Diff (spec #177): what the
 // step or item changed in its directory (`DiffTab`); a repeated step shown
 // without an item has none of its own. The step's input (the text the user
 // gave at launch, shown on the step's and each of its items' panels), the
