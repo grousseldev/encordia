@@ -24,12 +24,15 @@ Usage tab shows its Step cost by model and by token kind with its Cache hit
 rate. Its time (milestone 7b, ADR 0019, closes #16) is its Active time, the
 Waiting time of each step and item by cause from a Status history the engine
 writes, and its Rework cost with its counters of failures, Retries, Takeovers
-and gate refusals. These figures are followed over time (milestone 7c, ADR
+and gate refusals (and Conflict resolutions, milestone 6h). These figures are followed over time (milestone 7c, ADR
 0020): a project's Stats tab (cost per day, week or month, the time of its
 Workflows, the templates that have Workflows), a template's Workflows tab, a
 Workflow's header figures and a step's context curve, drawn with Recharts. A
 Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
-good, nothing of it can run again. OpenCode is a third Source (milestone 9a,
+good, nothing of it can run again. The merge conflict of a parallel item
+(milestone 6h, ADR 0028, spec #285) is resolved once, in the background, by
+the item's own session in its worktree, then merged again (a Conflict
+resolution). OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
@@ -326,9 +329,10 @@ milestones and their status: `docs/roadmap.md`.
   mid-height; a gap, never a zero, for a Workflow without the step or without
   a figure), a selector Cost / Active / Waiting / Rework / Peak context /
   Cache hit (Cost by default; Waiting is `elapsed_ms - active_ms`), and at the
-  right of each row the step's failures, Retries, Takeovers and gate refusals
-  added up over the Workflows shown ("not recorded" when none of them recorded
-  the gate refusals); the range, point styles, template-change marks and
+  right of each row the step's failures, Retries, Takeovers, gate refusals and
+  Conflict resolutions (milestone 6h, ADR 0028; always a number, `0` for a
+  Workflow from before them) added up over the Workflows shown ("not recorded"
+  when none of them recorded the gate refusals); the range, point styles, template-change marks and
   click are those of "Cost per workflow". The tab's query
   (`templateWorkflowsQuery`, read only while the tab is on screen) is
   refetched on every `session-change`, on a `workflow-change` of its
@@ -927,6 +931,17 @@ milestones and their status: `docs/roadmap.md`.
   taken_over)` (`ConflictResolutionState`): `failed` when the item is
   `failed` or was taken over, else `resolved` for a `done` item, `stopped`
   for a `stopped` one and `running` for any other status.
+  The web shows it (milestone 6h, tickets #288, #289 and #296): the item
+  panel has a "Conflict resolution" field (state, the commit shortened to 7
+  characters with the full sha as its `title`, the files; kept once the item
+  is `done`), the item node of the Workflow graph a "resolving conflict" badge
+  while `state` is `running` and "conflict resolved" when it is `resolved`
+  (none for `failed`, `stopped` or `null`), the Usage tab a "Conflict
+  resolutions" row and the template's "Per step" rows the counter. A step
+  whose permissions do not let its session run `git` unattended does not
+  resolve: its item fails, most often with `conflict resolution did not
+  merge <sha>` (worktree and branch kept, the Workflow's directory
+  untouched), a reason that does not name the permissions.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

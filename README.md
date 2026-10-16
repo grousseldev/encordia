@@ -47,10 +47,10 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Time per step**: an agent's duration is its active time (`active … / span …`
   in `inspect`, on the session pages and on the graph nodes). `serve` records
   when each workflow step and item was running, waiting for its gate, for you,
-  for a place in the parallel queue or stopped, so a step's Usage tab shows its
+  for a place in the parallel queue, resolving a merge conflict or stopped, so a step's Usage tab shows its
   elapsed time, its active time and its waiting time by cause, its rework cost
-  (what failed attempts, refused gates and takeovers cost) and its counts of
-  failures, retries, takeovers and gate refusals. A workflow launched before
+  (what failed attempts, refused gates, takeovers and conflict resolutions cost) and its counts of
+  failures, retries, takeovers, gate refusals and conflict resolutions. A workflow launched before
   this was recorded shows its waiting time, its gate refusals and the rework
   cost of its gated steps as "not recorded".
 - **Statistics over time**: a project's Stats tab shows what all its sessions
@@ -664,7 +664,8 @@ and the short sha of its merge commit, the full one in the tooltip, or
 `(removed)`, and its node on the graph carries a **merged** or **nothing
 to merge** badge.
 vibetrace never stashes, commits or forces anything for you, so an item that
-cannot be merged cleanly **fails**: when its session ends with uncommitted
+cannot be merged cleanly **fails**, a conflict of an autonomous item aside
+(below): when its session ends with uncommitted
 changes in its worktree (anything `git status --porcelain` reports,
 untracked files not ignored included) it fails before its gate with
 `uncommitted changes in the item's worktree: <files>`, its deliverable kept
@@ -672,13 +673,56 @@ but not handed on; the worktree is checked again when the item is done, and
 then, for an item with a commit to merge, the Workflow's directory is
 checked for tracked uncommitted changes (`the workflow's directory has
 uncommitted changes: <files>`). A merge that conflicts is aborted (`git
-merge --abort`) and fails the item with `merge conflict: <files>`, the
-Workflow's directory left as it was and the worktree kept (an abort that
-fails adds `; the merge could not be aborted:` and git's message: the
-directory is then left mid-merge for you to abort); any other git
+merge --abort`), the Workflow's directory left as it was and the worktree
+kept. For an autonomous item that is a Conflict resolution, not a failure
+(below); for an interactive or taken-over item it fails the item with
+`merge conflict: <files>` ("Step done" answers `409`). An abort that
+fails adds `; the merge could not be aborted:` and git's message and fails
+the item whatever its kind: the directory is then left mid-merge for you to
+abort. Any other git
 error during the merge (no identity, a hook, an untracked file the merge
 would overwrite) aborts it and fails the item with git's message. A failed
 item leaves the items that need it `pending` and the independent ones go on.
+
+**Conflict resolution** (ADR 0028). Items that run at the same time often
+touch the same files, so when the merge of an autonomous item conflicts (at
+the end of its process for a step without a gate, or after you approved its
+gate, which still answers `204`) vibetrace resolves it once, in the
+background, instead of failing the item. It resumes the item's own session,
+never a fork, in the item's kept worktree, with the step's own Source,
+model, effort and permissions, and sends it one fixed instruction: merge the
+commit the Workflow directory's `HEAD` was at when the merge conflicted
+(named by its sha, a detached `HEAD` included) into your branch, resolve
+the conflicts in the listed files keeping the intent of both sides, commit
+the merge, do not switch branches and do not push; no deliverable is
+needed. The item stays `running`, keeps its place among the
+`--max-parallel-items` and is not asked for a second gate. When the session
+ends vibetrace checks, in this order, that it exited with code `0`, that
+its worktree has nothing uncommitted and that the sha is now an ancestor of
+the item's branch, then merges the item again with `--no-ff`: if that
+passes the item is `done` like any merged item, with nothing left for you
+to do. Otherwise it fails, with its worktree and branch kept, as
+`conflict resolution failed: <reason>` (`opencode: <message>` for an
+OpenCode step's own error), `uncommitted changes in the item's worktree:
+<files>`, `conflict resolution did not merge <sha>` or, when the merge
+conflicts again, `merge conflict after a conflict resolution: <files>`:
+one resolution per conflict, never a second. The resolution uses the step's
+own permissions and never more: **a step whose permissions do not let its
+session run `git` unattended (oh-my-pi's `edits`, which refuses `bash` in a
+non-interactive run, or `default` under restrictive settings of the Source)
+will not resolve**, and its item fails with one of those reasons
+(usually `conflict resolution did not merge <sha>`; its session says why).
+What you see: the item's panel has a **Conflict resolution** field (its
+state, the short sha and the files, kept after the item is done), its node
+on the graph a **resolving conflict** badge while it runs and **conflict
+resolved** afterwards, the Usage tab and the template's "Per step" rows a
+**Conflict resolutions** counter, and the resolution's LLM calls are part
+of the Rework cost (its time without activity counts as other waiting
+time). The item's Step diff stays what it was before the failed merge. Only
+a conflict triggers it: uncommitted changes, any other git error, and the
+items you hold (interactive or taken over) are unchanged. There is no
+template field or option to turn it off, and vibetrace itself still never
+commits anything: the commits are git's merge and the session's.
 
 The way out is the one of any failed item. **Refuse** resumes the item's
 session in its worktree. **Take over** resumes it, never a fork, in its own
@@ -703,14 +747,17 @@ that item and leaves the others untouched. **Stop**, and the end of
 item and keep the worktrees and branches. **Resume** puts each stopped item
 back where it was: one that waited for its gate waits again in its kept
 worktree, one that waited for you gets its Terminal back on its session in
-that worktree, and one whose process the stop killed runs again in a new
+that worktree, one stopped during its Conflict resolution is merged again
+in that worktree (what its session already committed is kept; if the merge
+conflicts again a new resolution starts against the `HEAD` of that moment),
+and one whose process the stop killed runs again in a new
 session in a **new** worktree (the old one removed with `--force`, even
 when it is already gone, its branch with `-D`, a new one created from the
 current `HEAD` at the same path and branch name); the `pending` items whose
 needs are done start through the limit, so a Resume never bypasses it.
 Refuse, Reopen terminal and Take over of an item, and Resume of a Workflow,
 answer `422` (`directory <path> does not exist`) when the recorded worktree
-of an item that waited for its gate or for you is gone, and change nothing:
+of an item that waited for its gate or for you, or is to be merged again, is gone, and change nothing:
 a session never resumes somewhere else than where its work is. Items of a
 step that is not parallel get no worktree and no instruction, and the
 directories the Run dialog offers never include anything under the
