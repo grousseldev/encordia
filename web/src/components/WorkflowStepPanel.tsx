@@ -10,7 +10,8 @@
 // `MainContextGauge`) follows the Session row, live, whatever the status; a
 // repeated step shown without an item has none. A
 // parallel item also shows its branch and worktree and, once done, how it
-// was merged (its worktree and branch then removed). The sessions a step or item
+// was merged (its worktree and branch then removed), and its Conflict
+// resolution (state, sha, files) when its merge conflicted. The sessions a step or item
 // ran before its current one (replaced by a Retry or a Resume, spec #123)
 // are listed, each linking to its page. Session: the thread (Timeline) of
 // the main agent of its current session, as the session page shows it,
@@ -33,6 +34,7 @@ import { Link, useNavigate } from 'react-router'
 import type { StepStatus } from '../bindings/StepStatus'
 import type { UnitStats } from '../bindings/UnitStats'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
+import type { WorkflowItemConflictResolution } from '../bindings/WorkflowItemConflictResolution'
 import type { WorkflowItemMerge } from '../bindings/WorkflowItemMerge'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowSession } from '../bindings/WorkflowSession'
@@ -100,6 +102,9 @@ interface Unit {
   /** How a done parallel item was merged; `null` for a step and any other
    * item. Once it is set, its worktree and branch are removed. */
   merge: WorkflowItemMerge | null
+  /** The merge conflict an item recorded; `null` for a step and any item
+   * without one. It stays once the item is done. */
+  conflict: WorkflowItemConflictResolution | null
   /** The sessions it ran before its current one. */
   earlierSessions: WorkflowEarlierSession[]
   /** Whose gate and actions the panel offers: the step's, or the item's own;
@@ -127,6 +132,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
       worktree: null,
       branch: null,
       merge: null,
+      conflict: null,
       earlierSessions: row.earlier_sessions,
       acting,
     }
@@ -147,6 +153,7 @@ function unitOf(row: WorkflowStepRow, itemId: string | null): Unit {
     worktree: item.worktree,
     branch: item.branch,
     merge: item.merge,
+    conflict: item.conflict_resolution,
     earlierSessions: item.earlier_sessions,
     acting,
   }
@@ -265,6 +272,21 @@ function Overview({
             ) : (
               <span>Nothing to merge (no commit)</span>
             )}
+          </Field>
+        )}
+        {unit.conflict !== null && (
+          <Field label="Conflict resolution">
+            <div>
+              <span>{unit.conflict.state}</span>{' '}
+              <span className="font-mono text-xs" title={unit.conflict.commit}>
+                {unit.conflict.commit.slice(0, 7)}
+              </span>
+              <ul className="font-mono text-xs">
+                {unit.conflict.files.map((file) => (
+                  <li key={file}>{file}</li>
+                ))}
+              </ul>
+            </div>
           </Field>
         )}
       </div>

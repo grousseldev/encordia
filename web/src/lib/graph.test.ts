@@ -431,6 +431,21 @@ describe('workflowToGraph, a repeated step', () => {
     ])
   })
 
+  it("gives each item node its item's Conflict resolution state, none to the other nodes", () => {
+    const conflict = (state: 'running' | 'resolved') => ({ state, commit: 'abcdef1', files: ['a'] })
+    const { nodes } = workflowToGraph([
+      tickets(),
+      implement([
+        workflowItemRow({ id: 't1', conflict_resolution: conflict('running') }),
+        workflowItemRow({ id: 't2', conflict_resolution: conflict('resolved') }),
+        workflowItemRow({ id: 't3' }),
+      ]),
+      review(),
+    ])
+
+    expect(nodes.map((node) => node.conflict ?? null)).toEqual([null, 'running', 'resolved', null, null])
+  })
+
   it('links every edge into the step to each item without needs and every edge out of it from each item no other item needs', () => {
     const { edges } = workflowToGraph([
       tickets(),

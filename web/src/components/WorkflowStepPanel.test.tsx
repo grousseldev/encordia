@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { AgentStats } from '../bindings/AgentStats'
+import type { ConflictResolutionState } from '../bindings/ConflictResolutionState'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { StepDiff } from '../bindings/StepDiff'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
@@ -600,6 +601,31 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     const nothing = renderItem(done({ state: 'nothing' }), 't1')
     expect(nothing).toContain('Nothing to merge (no commit)')
     expect(nothing).toContain('vibetrace/7/t1 (removed)')
+  })
+
+  it('shows the Conflict resolution of an item with its state, shortened sha and every file, for each state, and none for null', () => {
+    const files = ['src/a.rs', 'docs/<b>.md']
+    const withConflict = (state: ConflictResolutionState) =>
+      repeated({
+        items: [
+          workflowItemRow({
+            id: 't1',
+            conflict_resolution: { state, commit: 'abcdef1234567890', files },
+          }),
+        ],
+      })
+
+    for (const state of ['running', 'resolved', 'failed', 'stopped'] as const) {
+      const markup = renderItem(withConflict(state), 't1')
+      expect(markup).toContain('>Conflict resolution<')
+      expect(markup).toContain(`>${state}<`)
+      expect(markup).toContain('>abcdef1<')
+      expect(markup).toContain('title="abcdef1234567890"')
+      expect(markup).toContain('src/a.rs')
+      expect(markup).toContain('docs/&lt;b&gt;.md')
+    }
+
+    expect(renderItem(repeated(), 't3')).not.toContain('Conflict resolution')
   })
 
   describe('its own gate and actions', () => {

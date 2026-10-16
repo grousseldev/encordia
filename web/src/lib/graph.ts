@@ -3,6 +3,7 @@
 // render, with no dependency on the DOM or on ELK.
 
 import type { Agent } from '../bindings/Agent'
+import type { ConflictResolutionState } from '../bindings/ConflictResolutionState'
 import type { Session } from '../bindings/Session'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { Step } from '../bindings/Step'
@@ -68,6 +69,7 @@ export interface StepGraphNode {
   status?: StepStatus
   takenOver?: boolean
   merge?: WorkflowItemMerge | null
+  conflict?: ConflictResolutionState | null
   warning?: string | null
   label?: string
   stepId?: string
@@ -153,6 +155,7 @@ export function workflowToGraph(rows: WorkflowStepRow[]): GraphModel<StepGraphNo
       status: item.status,
       takenOver: item.taken_over_at !== null,
       merge: item.merge,
+      conflict: item.conflict_resolution?.state ?? null,
       warning: item.warning,
     }))
   })

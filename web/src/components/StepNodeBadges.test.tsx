@@ -78,4 +78,23 @@ describe('StepNodeBadges', () => {
       expect(renderToStaticMarkup(<StepNodeBadges data={node({ merge })} />)).not.toContain('merge')
     }
   })
+
+  it('shows the resolving and resolved conflict badges for running and resolved only, next to the merge badges', () => {
+    const merge = { state: 'merged', commit: 'abcdef1234567890' } as const
+
+    const running = renderToStaticMarkup(<StepNodeBadges data={node({ conflict: 'running' })} />)
+    expect(running).toContain('>resolving conflict<')
+    expect(running).not.toContain('conflict resolved')
+
+    const resolved = renderToStaticMarkup(<StepNodeBadges data={node({ conflict: 'resolved', merge })} />)
+    expect(resolved).toContain('>conflict resolved<')
+    expect(resolved).toContain('>merged<')
+    expect(resolved).not.toContain('resolving conflict')
+
+    for (const conflict of ['failed', 'stopped', null, undefined] as const) {
+      const markup = renderToStaticMarkup(<StepNodeBadges data={node({ conflict })} />)
+      expect(markup).not.toContain('resolving conflict')
+      expect(markup).not.toContain('conflict resolved')
+    }
+  })
 })
