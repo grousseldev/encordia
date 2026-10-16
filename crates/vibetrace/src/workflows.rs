@@ -2049,18 +2049,58 @@ impl Manager {
         }
     }
 
+    /// The failure reason of the item `unit` when the commit its Conflict
+    /// resolution was told to merge is not an ancestor of its branch: a
+    /// session that did nothing, or something else, is caught before the
+    /// merge is run again. `Err` is also git's message when it cannot say.
+    /// `Ok` for a unit with no Item worktree or no recorded conflict.
+    fn check_resolution_merged(
+        &self,
+        workflow_id: i64,
+        unit: &Unit,
+    ) -> std::result::Result<(), String> {
+        let Some(active) = self.active.get(&workflow_id) else {
+            return Ok(());
+        };
+        let (Some(worktree), Some(conflict)) =
+            (active.worktrees.get(unit), active.conflicts.get(unit))
+        else {
+            return Ok(());
+        };
+        match self
+            .config
+            .git
+            .is_ancestor(&active.cwd, &conflict.commit, &worktree.branch)
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "conflict resolution did not merge {}",
+                conflict.commit
+            )),
+            Err(err) => Err(format!("{err:#}")),
+        }
+    }
+
     /// The process of the Conflict resolution of the item `unit` ended with
-    /// `failure` (`None` for exit code `0`). A failure, or a merge that
-    /// still refuses (a conflict is a failure, never a second resolution),
-    /// `failed` the item with its worktree, branch and conflict kept; a
-    /// merge that passes makes it `done` as any merged item, with no Marked
-    /// reply read and its deliverable unchanged.
+    /// `failure` (`None` for exit code `0`). In this order, the first that
+    /// fails `failed` the item with its worktree, branch and conflict kept:
+    /// the exit, uncommitted changes in its worktree, the recorded commit
+    /// not merged into its branch, then the merge run again (a conflict is
+    /// a failure, never a second resolution). A merge that passes makes it
+    /// `done` as any merged item, with no Marked reply read and its
+    /// deliverable unchanged.
     fn resolution_ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.resolving.remove(unit);
         }
         if let Some(reason) = failure {
             return self.fail(workflow_id, unit, &resolution_failure(&reason));
+        }
+        if let Err(reason) = self
+            .check_worktree(workflow_id, unit)
+            .and_then(|()| self.check_resolution_merged(workflow_id, unit))
+        {
+            return self.fail(workflow_id, unit, &reason);
         }
         match self.merge_item_checked(workflow_id, unit) {
             Ok(merge) => self.finish_merged(workflow_id, unit, merge, Change::default()),

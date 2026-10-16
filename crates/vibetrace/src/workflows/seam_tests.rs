@@ -10456,7 +10456,7 @@ async fn an_item_whose_merge_finds_tracked_changes_in_the_workflows_directory_fa
 }
 
 #[tokio::test]
-async fn a_merge_conflict_fails_the_item_with_the_files_aborts_the_merge_and_keeps_its_worktree() {
+async fn an_unresolved_merge_conflict_fails_the_item_aborts_the_merge_and_keeps_its_worktree() {
     let setup = Setup::faked().await;
     setup.git_init();
     let release = setup.release_path("go");
@@ -10485,11 +10485,14 @@ async fn a_merge_conflict_fails_the_item_with_the_files_aborts_the_merge_and_kee
         item_statuses(&detail, "implement"),
         ["done", "failed", "pending", "done"]
     );
-    let failure = item_row(&detail, "implement", "t2")["failure"]
-        .as_str()
-        .unwrap();
-    assert!(failure.starts_with("merge conflict"), "{failure}");
-    assert!(failure.contains("README"), "{failure}");
+    let t2 = item_row(&detail, "implement", "t2");
+    // The session did nothing, so the item fails on the commit it was told
+    // to merge, the conflicting file kept with the conflict.
+    assert_eq!(
+        t2["failure"],
+        format!("conflict resolution did not merge {}", head.trim())
+    );
+    assert_eq!(t2["conflict_resolution"]["files"], json!(["README"]));
     assert_eq!(item_row(&detail, "implement", "t2")["merge"], Value::Null);
     // The Workflow's directory is as t1's merge left it: no merge in
     // progress, nothing modified, and t2's worktree is still there with its
@@ -10580,7 +10583,10 @@ async fn an_approve_whose_merge_conflicts_answers_204_and_fails_the_item() {
     let failure = item_row(&detail, "implement", "t2")["failure"]
         .as_str()
         .unwrap();
-    assert!(failure.starts_with("merge conflict"), "{failure}");
+    assert!(
+        failure.starts_with("conflict resolution did not merge "),
+        "{failure}"
+    );
     assert_eq!(setup.merge_subjects().len(), 1);
 }
 
@@ -10744,6 +10750,23 @@ async fn a_resolution_that_leaves_uncommitted_changes_fails_the_item_with_them()
     );
     let worktree = setup.worktrees.join(id.to_string()).join("t2");
     assert!(worktree.join("scratch.txt").is_file());
+}
+
+#[tokio::test]
+async fn a_resolution_that_did_not_merge_the_recorded_commit_fails_the_item_instead_of_a_second_conflict()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    // The session exits 0 and does nothing: the merge would conflict again,
+    // but the check of the recorded commit comes first.
+    let (id, head, detail) = setup.run_failed_resolution("").await;
+
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+
+    assert_eq!(failure, format!("conflict resolution did not merge {head}"));
+    // Nothing was merged for it: t1's merge only, the conflict recorded.
+    assert_eq!(setup.merge_subjects().len(), 1);
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
 }
 
 #[tokio::test]
@@ -10967,12 +10990,13 @@ async fn an_opencode_item_gets_the_instruction_on_its_current_session_and_keeps_
 
     let detail = setup.finished(id).await;
 
-    // The fake does not resolve: the merge conflicts again, which fails.
+    // The fake does not resolve: the commit it was told to merge is not
+    // merged, which fails the item.
     assert_eq!(detail["status"], "failed", "{detail:#}");
     let t2 = item_row(&detail, "implement", "t2");
     assert_eq!(
         t2["failure"],
-        "merge conflict after a conflict resolution: README"
+        format!("conflict resolution did not merge {head}")
     );
     assert_eq!(t2["warning"], fallback_warning("implement"), "{t2:#}");
     assert_eq!(item_session_id(&detail, "implement", "t2"), session);
@@ -11016,7 +11040,7 @@ impl Setup {
             t2["failure"]
                 .as_str()
                 .unwrap()
-                .starts_with("merge conflict"),
+                .starts_with("conflict resolution did not merge "),
             "{t2:#}"
         );
         assert_eq!(t2["can_take_over"], true, "{t2:#}");
