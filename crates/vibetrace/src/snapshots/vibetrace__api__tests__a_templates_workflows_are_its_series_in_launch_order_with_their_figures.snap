@@ -87,6 +87,7 @@ expression: body
               input: 49
               output: 340
         cache_hit_rate: 0.950985422
+        conflict_resolutions: 0
         cost:
           kind: recorded
           unknown_calls: 0
@@ -135,6 +136,7 @@ expression: body
                   input: 2120
                   output: 82
             cache_hit_rate: 0.533333333
+            conflict_resolutions: 0
             cost:
               kind: recorded
               unknown_calls: 0
@@ -184,6 +186,7 @@ expression: body
               input: 2120
               output: 82
         cache_hit_rate: 0.533333333
+        conflict_resolutions: 0
         cost:
           kind: recorded
           unknown_calls: 0
@@ -257,6 +260,7 @@ expression: body
               input: 34
               output: 250
         cache_hit_rate: 0.958094613
+        conflict_resolutions: 0
         cost:
           kind: recorded
           unknown_calls: 0
@@ -306,6 +310,7 @@ expression: body
         active_ms: 0
         by_model: []
         cache_hit_rate: ~
+        conflict_resolutions: 0
         cost:
           kind: unknown
           unknown_calls: 0

@@ -187,8 +187,12 @@ A repeated step whose template allows its independent items to run at the same t
 _Avoid_: concurrent step, fan-out, batch
 
 **Item worktree**:
-The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory, so the items that need it start from its work.
+The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
 _Avoid_: sandbox, copy, checkout, clone
+
+**Conflict resolution**:
+vibetrace resuming in the background the session of an autonomous item of a parallel step whose merge conflicted, with a fixed instruction: merge into its branch the commit the workflow's directory was at when the merge conflicted, resolve the conflicts and commit; vibetrace then merges the item again. One per conflict, with no new gate and no new deliverable. Its LLM calls count in the Rework cost.
+_Avoid_: auto-merge, rebase, fix-up, auto-fix, retry (Retry is something else)
 
 **Step diff**:
 The changes a step or an item left in its working directory between its diff base and its end (or now, while it works), frozen when it ends.
@@ -221,7 +225,7 @@ What a step or an item cost: the cost of every LLM call of every session it ran 
 _Avoid_: step price, workflow cost (that is the sum of the Step costs), usage
 
 **Rework cost**:
-The part of a Step cost that came from replaced sessions (Retry, Resume) and from the work redone after a refused gate or a Takeover: the cost of the earlier sessions, plus that of the current session's calls that started after the first refusal or Takeover, each call counted once. Unknown ("not recorded") for a gated step of a workflow launched before its Status history existed, since a refusal left no trace there.
+The part of a Step cost that came from replaced sessions (Retry, Resume) and from the work redone after a refused gate, a Takeover or a Conflict resolution: the cost of the earlier sessions, plus that of the current session's calls that started after the first refusal, Takeover or Conflict resolution, each call counted once. Unknown ("not recorded") for a gated step of a workflow launched before its Status history existed, since a refusal left no trace there.
 _Avoid_: waste, retry cost
 
 **Active time**:
@@ -237,7 +241,7 @@ Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped
 _Avoid_: idle time, pause
 
 **Status history**:
-The dated intervals during which a step or an item was running, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
+The dated intervals during which a step or an item was running, resolving a merge conflict, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
 _Avoid_: timeline (that is an agent's), log, events
 
 ### Agents

@@ -381,6 +381,11 @@ struct UnitStats {
     /// directly follows (only a Refuse does that); `null` for a Workflow
     /// with no Status history.
     gate_refusals: Option<u32>,
+    /// The `resolving` intervals of its Status history: the Conflict
+    /// resolutions of the item, a repeated step's being its items' summed
+    /// (milestone 6h, ADR 0028). `0` for a unit with none and for a
+    /// Workflow from before they existed, never `null`.
+    conflict_resolutions: u32,
 }
 
 /// A unit's Waiting time (spec #214, ADR 0019): its Elapsed time minus its
@@ -2188,6 +2193,7 @@ struct Rework {
     cost: CostSum,
     counters: stats::Counters,
     gate_refusals: u32,
+    conflict_resolutions: u32,
 }
 
 impl Rework {
@@ -2197,6 +2203,7 @@ impl Rework {
             cost: CostSum::recorded(0.0),
             counters: stats::Counters::default(),
             gate_refusals: 0,
+            conflict_resolutions: 0,
         }
     }
 
@@ -2206,6 +2213,7 @@ impl Rework {
         self.counters.retries += other.counters.retries;
         self.counters.takeovers += other.counters.takeovers;
         self.gate_refusals += other.gate_refusals;
+        self.conflict_resolutions += other.conflict_resolutions;
     }
 }
 
@@ -2230,9 +2238,11 @@ fn unit_rework(
         .map(|session| session.cost)
         .collect();
     let refusals = stats::gate_refusals(states);
+    let resolutions = stats::resolution_starts(states);
     let since = stats::rework_since(
         &refusals,
         taken_over_at,
+        &resolutions,
         earlier.last().map(|session| session.replaced_at),
     );
     let current = session_id
@@ -2249,6 +2259,7 @@ fn unit_rework(
         cost: stats::rework_cost(&earlier_costs, current, since),
         counters: stats::counters(&facts, failed_now, taken_over_at.is_some()),
         gate_refusals: refusals.len() as u32,
+        conflict_resolutions: stats::conflict_resolutions(states),
     }
 }
 
@@ -2279,6 +2290,7 @@ fn unit_stats(
         retries: rework.counters.retries,
         takeovers: rework.counters.takeovers,
         gate_refusals: recorded.then_some(rework.gate_refusals),
+        conflict_resolutions: rework.conflict_resolutions,
     }
 }
 
@@ -8950,6 +8962,92 @@ mod tests {
         });
         round_floats(&mut figures);
         insta::assert_yaml_snapshot!(figures);
+    }
+
+    /// [`calls_workflow_with_history`] where the item `t1` resolved two
+    /// conflicts: `resolving` from 13:00 to 13:30 and from 13:50 on, its
+    /// status `running` throughout.
+    fn calls_workflow_with_conflicts() -> (tempfile::TempDir, Router, i64) {
+        use vibetrace_core::execution::UnitState;
+        let (temp, router, id) = calls_workflow_with_history();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        for (state, when) in [
+            (UnitState::Resolving, "13:00"),
+            (UnitState::Running, "13:30"),
+            (UnitState::Resolving, "13:50"),
+        ] {
+            let update = archive::StepUpdate {
+                workflow_id: id,
+                step_id: "build".to_string(),
+                status: StepStatus::Running,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: Some(archive::ItemUpdate {
+                    item_id: "t1".to_string(),
+                    status: StepStatus::Running,
+                    session_id: None,
+                    deliverable: None,
+                    failure: None,
+                    taken_over: false,
+                    retried: false,
+                    worktree: None,
+                    merge: None,
+                    diff: archive::DiffUpdate::default(),
+                }),
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state: Some(state),
+                clears_warning: false,
+            };
+            archive::update_workflow_step(
+                &mut conn,
+                &update,
+                at(&format!("2026-10-01T{when}:00Z")),
+            )
+            .unwrap();
+        }
+        (temp, router, id)
+    }
+
+    #[tokio::test]
+    async fn a_unit_counts_its_conflict_resolutions_and_their_calls_are_rework() {
+        let (_temp, router, id) = calls_workflow_with_conflicts();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let plan = &detail["steps"][0];
+        let build = &detail["steps"][1];
+        let item = &build["items"][0];
+        assert_eq!(item["stats"]["conflict_resolutions"], 2);
+        assert_eq!(build["stats"]["conflict_resolutions"], 2);
+        assert_eq!(plan["stats"]["conflict_resolutions"], 0);
+        // `t1`'s calls after the first resolution began (13:00): the 14:00
+        // wake-up, the subagent's two included, as after a Takeover.
+        let usd = |unit: &Value| unit["stats"]["rework_cost"]["usd"].as_f64().unwrap();
+        assert!((usd(item) - (0.000984 + 0.000708 + 0.00069 + 0.00062)).abs() < 1e-9);
+        assert!((usd(build) - usd(item)).abs() < 1e-9);
+        // The resolution is no gate refusal.
+        assert_eq!(item["stats"]["gate_refusals"], 0);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_without_a_conflict_resolution_counts_zero_never_null() {
+        for (_temp, router, id) in [calls_workflow(), calls_workflow_with_history()] {
+            let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+            assert_eq!(status, StatusCode::OK);
+            let build = &detail["steps"][1];
+            for unit in [&detail["steps"][0], build, &build["items"][0]] {
+                assert_eq!(unit["stats"]["conflict_resolutions"], 0);
+            }
+            assert_eq!(build["items"][1]["stats"], Value::Null);
+        }
     }
 
     #[tokio::test]

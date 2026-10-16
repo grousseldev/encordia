@@ -179,6 +179,7 @@ export function unitStats(overrides: Partial<UnitStats> = {}): UnitStats {
     retries: 0,
     takeovers: 0,
     gate_refusals: 0,
+    conflict_resolutions: 0,
     ...overrides,
   }
 }

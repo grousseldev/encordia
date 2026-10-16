@@ -1526,6 +1526,7 @@ fn unit_states_are_stored_under_their_names_and_nothing_else_parses() {
         (UnitState::User, "user"),
         (UnitState::Queue, "queue"),
         (UnitState::Stopped, "stopped"),
+        (UnitState::Resolving, "resolving"),
     ] {
         assert_eq!(state.as_str(), name);
         assert_eq!(UnitState::parse(name), Some(state));

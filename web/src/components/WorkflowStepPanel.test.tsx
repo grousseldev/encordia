@@ -1138,6 +1138,14 @@ describe('WorkflowStepPanel, Usage tab', () => {
       expect(fieldValue(markup, 'Gate refusals')).toBe('0')
     })
 
+    it('shows the Conflict resolutions of the unit, 0 included', () => {
+      const resolved = renderUsage(row(unitStats({ conflict_resolutions: 2 })), { s1: twoAgentDetail() })
+      const none = renderUsage(row(unitStats({ conflict_resolutions: 0 })), { s1: twoAgentDetail() })
+
+      expect(fieldValue(resolved, 'Conflict resolutions')).toBe('2')
+      expect(fieldValue(none, 'Conflict resolutions')).toBe('0')
+    })
+
     it('shows the Rework cost and the gate refusals of a workflow from before 7b as not recorded', () => {
       const markup = renderUsage(row(unitStats({ rework_cost: null, gate_refusals: null, failures: 1 })), {
         s1: twoAgentDetail(),
