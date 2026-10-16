@@ -63,6 +63,7 @@ export function StepCost({ stats, items = [] }: StepCostProps) {
           label="Gate refusals"
           value={stats.gate_refusals === null ? NOT_RECORDED : String(stats.gate_refusals)}
         />
+        <UsageField label="Conflict resolutions" value={String(stats.conflict_resolutions)} />
       </dl>
 
       {stats.by_model.length > 0 && (

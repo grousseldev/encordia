@@ -30,6 +30,7 @@ expression: units
           input: 49
           output: 340
     cache_hit_rate: 0.950985422
+    conflict_resolutions: 0
     cost:
       kind: recorded
       unknown_calls: 0
@@ -76,6 +77,7 @@ expression: units
               input: 2120
               output: 82
         cache_hit_rate: 0.533333333
+        conflict_resolutions: 0
         cost:
           kind: recorded
           unknown_calls: 0
@@ -124,6 +126,7 @@ expression: units
           input: 2120
           output: 82
     cache_hit_rate: 0.533333333
+    conflict_resolutions: 0
     cost:
       kind: recorded
       unknown_calls: 0

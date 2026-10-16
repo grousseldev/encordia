@@ -26,3 +26,5 @@ A unit's (and a Workflow's) **Waiting time** is its **Elapsed time** minus its A
 - Waiting causes, gate refusals (a `gate` interval directly followed by a `running` one: only a Refuse does that) and the refusal part of the Rework cost exist only for Workflows launched after the migration ("not recorded" before).
 - An agent's displayed duration becomes its Active time, with the span next to it.
 - Every status write of the engine goes through one rule, so a new way to change a status needs a state to be recorded.
+
+Supplemented by [ADR 0028](0028-a-parallel-item-whose-merge-conflicts-is-resolved-once-by-its-own-session-in-the-background-then-merged-again.md): a sixth state, `resolving`, for an item whose own session resolves a merge conflict (its time with no activity is `other`, never a gate refusal), and a third starting point of the Rework cost, the start of a Conflict resolution, with a `conflict_resolutions` counter.

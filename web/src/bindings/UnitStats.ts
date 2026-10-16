@@ -53,4 +53,11 @@ takeovers: number,
  * directly follows (only a Refuse does that); `null` for a Workflow
  * with no Status history.
  */
-gate_refusals: number | null, };
+gate_refusals: number | null, 
+/**
+ * The `resolving` intervals of its Status history: the Conflict
+ * resolutions of the item, a repeated step's being its items' summed
+ * (milestone 6h, ADR 0028). `0` for a unit with none and for a
+ * Workflow from before they existed, never `null`.
+ */
+conflict_resolutions: number, };

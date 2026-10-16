@@ -226,7 +226,7 @@ pub fn waiting_time(
                 Some(UnitState::User) => &mut waiting.user,
                 Some(UnitState::Queue) => &mut waiting.queue,
                 Some(UnitState::Stopped) => &mut waiting.stopped,
-                Some(UnitState::Running) => &mut waiting.other,
+                Some(UnitState::Running | UnitState::Resolving) => &mut waiting.other,
                 None if first.is_some_and(|first| first <= start) => &mut waiting.other,
                 None => &mut waiting.not_recorded,
             };
@@ -237,14 +237,14 @@ pub fn waiting_time(
 }
 
 /// Which cause wins when several intervals cover an instant: the lowest.
-/// `running` is no cause of its own, it comes last.
+/// `running` and `resolving` are no cause of their own, they come last.
 fn cause_rank(state: UnitState) -> u8 {
     match state {
         UnitState::Gate => 0,
         UnitState::User => 1,
         UnitState::Queue => 2,
         UnitState::Stopped => 3,
-        UnitState::Running => 4,
+        UnitState::Running | UnitState::Resolving => 4,
     }
 }
 
@@ -286,20 +286,40 @@ pub fn gate_refusals(states: &[StateInterval]) -> Vec<DateTime<Utc>> {
         .collect()
 }
 
-/// Where the current session's rework begins (spec #214): the earliest of
-/// the end of a refused gate (`refusals`) and `taken_over_at`, among those
-/// that came after `session_started_at` (a refusal or Takeover of a session
-/// a Retry or Resume replaced has its cost in that session already). `None`
-/// when there is none.
+/// When the Conflict resolutions of a unit began (ADR 0028): the start of
+/// each `resolving` interval of `states` (one unit's Status history).
+pub fn resolution_starts(states: &[StateInterval]) -> Vec<DateTime<Utc>> {
+    states
+        .iter()
+        .filter(|interval| interval.state == UnitState::Resolving)
+        .map(|interval| interval.started_at)
+        .collect()
+}
+
+/// The number of Conflict resolutions of a unit: its `resolving` intervals.
+/// Zero for a unit with none, and for a Workflow from before they existed.
+pub fn conflict_resolutions(states: &[StateInterval]) -> u32 {
+    resolution_starts(states).len() as u32
+}
+
+/// Where the current session's rework begins (spec #214, ADR 0028): the
+/// earliest of the end of a refused gate (`refusals`), `taken_over_at` and
+/// the start of a Conflict resolution (`resolutions`,
+/// [`resolution_starts`]), among those that came after `session_started_at`
+/// (a refusal, Takeover or resolution of a session a Retry or Resume
+/// replaced has its cost in that session already). `None` when there is
+/// none.
 pub fn rework_since(
     refusals: &[DateTime<Utc>],
     taken_over_at: Option<DateTime<Utc>>,
+    resolutions: &[DateTime<Utc>],
     session_started_at: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     refusals
         .iter()
         .copied()
         .chain(taken_over_at)
+        .chain(resolutions.iter().copied())
         .filter(|at| session_started_at.is_none_or(|start| *at > start))
         .min()
 }
@@ -1464,6 +1484,35 @@ mod tests {
     }
 
     #[test]
+    fn time_no_activity_covers_under_resolving_goes_to_other_like_running() {
+        // A conflict resolution 20..60: idle 20..30 and 40..60 are `other`,
+        // no cause of its own; the gate before it keeps its own.
+        let states = [
+            state(UnitState::Gate, 0, Some(20)),
+            state(UnitState::Resolving, 20, Some(60)),
+        ];
+        let active = [(t(30), t(40))];
+
+        let waiting = waiting_time((t(0), t(60)), &active, &states);
+
+        assert_eq!(causes(waiting), [20, 0, 0, 0, 30, 0]);
+    }
+
+    #[test]
+    fn a_cause_beats_resolving_where_both_cover_an_instant() {
+        // The items of a repeated step: one resolves 0..40, another waits
+        // for its gate 10..20.
+        let states = [
+            state(UnitState::Resolving, 0, Some(40)),
+            state(UnitState::Gate, 10, Some(20)),
+        ];
+
+        let waiting = waiting_time((t(0), t(40)), &[], &states);
+
+        assert_eq!(causes(waiting), [10, 0, 0, 0, 30, 0]);
+    }
+
+    #[test]
     fn a_waiting_time_and_the_active_time_add_up_to_the_elapsed_time() {
         let states = [
             state(UnitState::Running, 0, Some(40)),
@@ -1554,14 +1603,63 @@ mod tests {
     }
 
     #[test]
+    fn an_approved_gate_followed_by_a_resolution_is_no_refusal() {
+        let states = [
+            state(UnitState::Gate, 10, Some(20)),
+            state(UnitState::Resolving, 20, Some(30)),
+            state(UnitState::Running, 30, None),
+        ];
+
+        assert!(gate_refusals(&states).is_empty());
+    }
+
+    #[test]
+    fn rework_also_starts_at_a_resolution_and_the_earliest_of_the_three_wins() {
+        assert_eq!(rework_since(&[], None, &[t(50)], None), Some(t(50)));
+        assert_eq!(
+            rework_since(&[t(40)], Some(t(30)), &[t(50), t(35)], None),
+            Some(t(30))
+        );
+        assert_eq!(
+            rework_since(&[t(40)], Some(t(30)), &[t(10)], None),
+            Some(t(10))
+        );
+    }
+
+    #[test]
+    fn a_resolution_before_the_current_session_started_is_no_start_of_rework() {
+        // The resolution at 20 belongs to the session a Retry replaced at 25.
+        assert_eq!(rework_since(&[], None, &[t(20)], Some(t(25))), None);
+        assert_eq!(
+            rework_since(&[], None, &[t(20), t(60)], Some(t(25))),
+            Some(t(60))
+        );
+    }
+
+    #[test]
+    fn the_conflict_resolutions_of_a_unit_are_its_resolving_intervals() {
+        let states = [
+            state(UnitState::Running, 0, Some(10)),
+            state(UnitState::Resolving, 10, Some(20)),
+            state(UnitState::Running, 20, Some(30)),
+            state(UnitState::Resolving, 30, None),
+        ];
+
+        assert_eq!(resolution_starts(&states), [t(10), t(30)]);
+        assert_eq!(conflict_resolutions(&states), 2);
+        assert_eq!(conflict_resolutions(&states[..1]), 0);
+        assert_eq!(conflict_resolutions(&[]), 0);
+    }
+
+    #[test]
     fn rework_starts_at_the_earliest_refusal_or_takeover_of_the_current_session() {
         assert_eq!(
-            rework_since(&[t(40), t(20)], Some(t(30)), None),
+            rework_since(&[t(40), t(20)], Some(t(30)), &[], None),
             Some(t(20))
         );
-        assert_eq!(rework_since(&[t(40)], Some(t(30)), None), Some(t(30)));
-        assert_eq!(rework_since(&[], Some(t(30)), None), Some(t(30)));
-        assert_eq!(rework_since(&[], None, None), None);
+        assert_eq!(rework_since(&[t(40)], Some(t(30)), &[], None), Some(t(30)));
+        assert_eq!(rework_since(&[], Some(t(30)), &[], None), Some(t(30)));
+        assert_eq!(rework_since(&[], None, &[], None), None);
     }
 
     #[test]
@@ -1569,10 +1667,10 @@ mod tests {
         // A refusal at 20 belongs to the session a Retry replaced at 25:
         // the new session's calls are not rework for it.
         assert_eq!(
-            rework_since(&[t(20), t(60)], None, Some(t(25))),
+            rework_since(&[t(20), t(60)], None, &[], Some(t(25))),
             Some(t(60))
         );
-        assert_eq!(rework_since(&[t(20)], Some(t(10)), Some(t(25))), None);
+        assert_eq!(rework_since(&[t(20)], Some(t(10)), &[], Some(t(25))), None);
     }
 
     #[test]
@@ -1598,7 +1696,7 @@ mod tests {
             dated(Some(40), 8.0),
         ];
         // A refusal at 20 then a Takeover at 35: one start, the earliest.
-        let since = rework_since(&[t(20)], Some(t(35)), None);
+        let since = rework_since(&[t(20)], Some(t(35)), &[], None);
 
         let cost = rework_cost(&[], &current, since);
 

@@ -957,8 +957,10 @@ milestones and their status: `docs/roadmap.md`.
   `retries`, `takeovers` (numbers) and `gate_refusals` (`number | null`).
   The Rework cost of a unit is the Step cost of its earlier sessions
   (`replaced_by` retry or resume) plus the cost of the calls of its current
-  session that started after the earliest of the end of a refused gate and
-  `taken_over_at` (only those that came after the current session started:
+  session that started after the earliest of the end of a refused gate,
+  `taken_over_at` and the start of a `resolving` interval of the unit's
+  Status history (a Conflict resolution, milestone 6h, ADR 0028; only those
+  that came after the current session started:
   a refusal or Takeover of a session a Retry or Resume replaced is in that
   session's cost already); each call counts once, a call with no date is
   never rework, and a unit with nothing redone costs a known 0. Failures
@@ -967,15 +969,22 @@ milestones and their status: `docs/roadmap.md`.
   Takeovers 1 when `taken_over_at` is set, Gate refusals the `gate`
   intervals of the unit's Status history that a `running` interval starts
   right at the end of (only a Refuse does gate to running; an approved gate
-  followed later by a Retry is not one). A Workflow with no Status history
+  followed later by a Retry, or by `resolving`, is not one) and
+  `conflict_resolutions` (a number, ADR 0028) the unit's `resolving`
+  intervals, `0` for a unit with none and for a Workflow from before they
+  existed, never `null`. The `resolving` state is a sixth `UnitState`,
+  stored as `resolving` in `workflow_unit_states.state` (no table rebuild):
+  its time with no activity goes to the `other` Waiting time exactly as a
+  `running` one's, no new cause. A Workflow with no Status history
   (launched before schema v12) has `gate_refusals: null`, and the
   `rework_cost` of a unit whose step has a `gate` is `null` too (a refusal
   left no trace, so that part is unknown), while one with no gate, which no
   refusal could touch, has its known cost. For a repeated step the figures
   are the sums over its items'. The pure rules are
   `vibetrace_core::stats::dated_call_costs`, `gate_refusals`,
+  `resolution_starts`, `conflict_resolutions`,
   `rework_since`, `rework_cost` and `counters`; the Usage tab shows "not
-  recorded" for a `null` figure.
+  recorded" for a `null` figure and a "Conflict resolutions" row.
   The Workflow page header figures (milestone 7c, spec #214, ticket #231):
   `GET /api/workflows/{id}` carries `stats: WorkflowStats` next to `steps`
   (`{cost, rework_cost, elapsed_ms, active_ms, waiting}`, read from

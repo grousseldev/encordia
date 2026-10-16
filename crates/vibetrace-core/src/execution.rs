@@ -174,14 +174,19 @@ pub enum UnitState {
     Queue,
     /// Stopped by a Stop or `serve`'s shutdown, until a Resume.
     Stopped,
+    /// An item whose merge conflicted, while its own session resolves the
+    /// conflict (ADR 0028). Its status stays `running`: the engine opens
+    /// this state itself, no status change maps to it.
+    Resolving,
 }
 
-const UNIT_STATES: [(&str, UnitState); 5] = [
+const UNIT_STATES: [(&str, UnitState); 6] = [
     ("running", UnitState::Running),
     ("gate", UnitState::Gate),
     ("user", UnitState::User),
     ("queue", UnitState::Queue),
     ("stopped", UnitState::Stopped),
+    ("resolving", UnitState::Resolving),
 ];
 
 impl UnitState {
