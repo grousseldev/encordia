@@ -915,9 +915,8 @@ milestones and their status: `docs/roadmap.md`.
   the item (`ItemUpdate::retried`) clears them. `StoredWorkflowItem.conflict`
   reads them back and the engine's reload of a Workflow from the Archive
   (`Manager::active_from`, for Retry, Takeover and Resume) holds them in
-  `ActiveWorkflow.conflicts`. Nothing in the engine records one yet (the
-  resolution itself is tickets #290 onwards): the data is exercised by
-  seeded rows and the Archive's write.
+  `ActiveWorkflow.conflicts`. The engine records one when a Conflict
+  resolution opens (ticket #290, see the merge paragraph below).
   `GET /api/workflows/{id}` carries `conflict_resolution`
   (`WorkflowItemConflictResolution`: `{state: "running" | "resolved" |
   "failed" | "stopped", commit, files}`, `null` when the item has no
@@ -1196,7 +1195,8 @@ milestones and their status: `docs/roadmap.md`.
   `done`), then starts what needs the item: git runs on the manager thread,
   so the git operations of a Workflow never overlap. vibetrace never
   stashes, commits or forces anything for the user, so an item that cannot
-  be merged cleanly fails (ADR 0013, ticket #170): when its session ends
+  be merged cleanly fails (ADR 0013, ticket #170; a plain conflict of an
+  autonomous item is first resolved by its own session, below): when its session ends
   with uncommitted changes in its worktree (anything `git status
   --porcelain` reports, untracked files not ignored included) it fails
   before its gate with `uncommitted changes in the item's worktree: <files>`,
@@ -1204,13 +1204,57 @@ milestones and their status: `docs/roadmap.md`.
   again when the item is done (an Approve included), then, for an item with
   a commit to merge, the Workflow's directory is checked for tracked
   uncommitted changes (`the workflow's directory has uncommitted changes:
-  <files>`). A merge that conflicts is aborted (`git merge --abort`) and
-  fails the item with `merge conflict: <files>`, the Workflow's directory
-  left as it was and the worktree kept (an abort that fails adds `; the
-  merge could not be aborted: <git's message>`, the directory then being
-  left mid-merge); any other git error during the
-  merge (no identity, a hook, an untracked file the merge would overwrite)
-  aborts the merge and fails the item with git's message. A failed item
+  <files>`). A merge that conflicts is aborted (`git merge --abort`); the
+  Workflow's directory is left as it was and the worktree kept (an abort
+  that fails adds `; the merge could not be aborted: <git's message>`,
+  the directory then being left mid-merge, and fails the item with
+  `merge conflict: <files>`). Any other git error during the merge (no
+  identity, a hook, an untracked file the merge would overwrite) aborts the
+  merge and fails the item with git's message.
+  A conflict of an autonomous item (end of its process with no Gate, or
+  Approve of a gated one, which still answers `204`) is a Conflict
+  resolution (milestone 6h, ADR 0028, spec #285, ticket #290), not a
+  failure: the sha of the Workflow directory's `HEAD` at that moment (a
+  detached one included) and the conflicting files are read after the abort
+  (`MergeRefusal::Conflict`), and the engine resumes the item's current
+  session, never a fork, in its kept worktree, with the step's own Source,
+  model, Effort and Permissions (`Run::Resume`, the path of a refused
+  Gate; OpenCode gets it on stdin with `--session <current id>` and the
+  Effort fallback of ADR 0027, the unit staying `running`). The whole
+  message the session receives is `workflow::conflict_instruction(commit,
+  files)` (next to `worktree_instruction`): merge the sha into your
+  branch, resolve the conflicts in the files keeping the intent of both
+  sides, commit the merge, do not switch branches and do not push, no
+  deliverable is needed. The process is tracked like any item process, in
+  the same run epoch, so Stop, Cancel and `serve`'s shutdown reach it. In
+  one write the item stays `running` (it keeps its place among the
+  `--max-parallel-items` and never goes back through the queue; Takeover
+  and Retry are refused while it runs, by the current rules), its
+  `running` Status history interval closes and a `resolving` one opens,
+  `conflict_commit` and `conflict_files` are recorded, the Deliverable read
+  at its process's exit is recorded as before, the frozen Step diff and the
+  Step warning are left as they are; `workflow-change` is sent. No
+  resolution for uncommitted changes in the item's worktree or in the
+  Workflow's directory, any other git error, or a conflict whose abort
+  failed (they fail the item as above), nor for an interactive or
+  taken-over item ("Step done" keeps its `409 merge conflict`); there is no
+  template field and no `serve` option. A process that cannot start
+  (program not on `PATH`, no session) fails the item with
+  `conflict resolution failed: <reason>`, the conflict recorded. When the
+  process exits, in this order, the first failure decides: an exit code
+  other than `0` (`conflict resolution failed: <exit reason>`, or
+  `opencode: <message>` for an OpenCode last error line); uncommitted
+  changes in the worktree (`uncommitted changes in the item's worktree:
+  <files>`); then the merge runs again with all its checks and the same
+  `--no-ff` message: a conflict fails the item with `merge conflict after a
+  conflict resolution: <files>` (aborted as above, the abort-failure suffix
+  kept), never a second resolution, and any other refusal keeps its usual
+  reason. On success the item is `done` with its merge commit, its
+  worktree is removed and its branch deleted, what needs it starts, no
+  Marked reply is read or required and its Deliverable does not change; on
+  failure it is `failed` with its worktree, branch and `conflict_*` kept,
+  so Takeover and Retry apply as below. vibetrace never commits, stashes
+  or forces anything. A failed item
   leaves its dependants `pending` and the independent items go on; an
   Approve whose merge fails still answers `204`. A Refuse resumes
   the item's session in its worktree. The way out of a merge failure is

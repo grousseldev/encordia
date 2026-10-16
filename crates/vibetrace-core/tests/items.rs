@@ -1,7 +1,8 @@
 //! The items block of a deliverable (ADR 0010): `check_items` on values.
 
 use vibetrace_core::workflow::{
-    ID_RULE, ITEMS_FORMAT_INSTRUCTION, Item, TemplateError, check_items, worktree_instruction,
+    ID_RULE, ITEMS_FORMAT_INSTRUCTION, Item, TemplateError, check_items, conflict_instruction,
+    worktree_instruction,
 };
 
 /// A deliverable holding one `items` block with `content` (the text after
@@ -69,6 +70,32 @@ fn the_worktree_instruction_names_the_branch_and_is_fixed() {
     let text = worktree_instruction("vibetrace/7/t101");
     assert!(text.contains("`vibetrace/7/t101`"), "{text}");
     insta::assert_snapshot!(text);
+}
+
+#[test]
+fn the_conflict_instruction_names_the_commit_and_every_file_and_gives_the_five_points_in_order() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let files = ["src/lib.rs".to_string(), "docs/a b.md".to_string()];
+    let text = conflict_instruction(sha, &files);
+
+    assert!(text.contains(&format!("`{sha}`")), "{text}");
+    for file in &files {
+        assert!(text.contains(&format!("`{file}`")), "{file}: {text}");
+    }
+    let points = [
+        "Merge the commit",
+        "Resolve the conflicts in",
+        "Commit the merge",
+        "Do not switch branches and do not push",
+        "No deliverable is needed",
+    ];
+    let mut from = 0;
+    for point in points {
+        let at = text[from..]
+            .find(point)
+            .unwrap_or_else(|| panic!("{point:?} is missing or out of order in: {text}"));
+        from += at + point.len();
+    }
 }
 
 #[test]

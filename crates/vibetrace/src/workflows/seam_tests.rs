@@ -10584,6 +10584,405 @@ async fn an_approve_whose_merge_conflicts_answers_204_and_fails_the_item() {
     assert_eq!(setup.merge_subjects().len(), 1);
 }
 
+// --- A merge that conflicts is resolved by the item's own session
+// (ticket #290, spec #285, ADR 0028).
+
+impl Setup {
+    /// Runs a parallel step whose items `t1` and `t2` both rewrite README:
+    /// `t1` is merged first, then `t2` (held by [`Setup::release_path`]
+    /// `go` until the test writes it, with `t2_markers` after its prompt)
+    /// conflicts. `t3` needs `t2` and `t4` is independent. Returns the id
+    /// and the Workflow directory's `HEAD` once `t1` and `t4` are merged:
+    /// what the resolution is told to merge. `t2` still runs.
+    async fn run_conflicting_items(&self, t2_markers: &str, repeated_extra: &str) -> (i64, String) {
+        let release = self.release_path("go");
+        let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+            (
+                "t2",
+                &[],
+                &format!("do t2 {wait} FAKE_COMMIT=README:two {t2_markers}"),
+            ),
+            ("t3", &["t2"], "do t3"),
+            ("t4", &[], "do t4"),
+        ]);
+        let id = self.run_parallel_items(&block, repeated_extra).await;
+        self.wait_for(id, "t1 and t4 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+                && maybe_item(detail, "implement", "t4")["status"] == "done"
+        })
+        .await;
+        let head = self.git(&["rev-parse", "HEAD"]).trim().to_string();
+        (id, head)
+    }
+
+    /// Lets the item held by [`Setup::run_conflicting_items`] end.
+    fn release_conflicting_item(&self) {
+        std::fs::write(self.release_path("go"), "").unwrap();
+    }
+
+    /// [`Setup::run_conflicting_items`] with the item released and run to
+    /// the end: a Workflow whose `t2` failed, `t3` pending.
+    async fn run_failed_resolution(&self, t2_markers: &str) -> (i64, String, Value) {
+        let (id, head) = self.run_conflicting_items(t2_markers, "").await;
+        self.release_conflicting_item();
+        let detail = self.finished(id).await;
+        assert_eq!(detail["status"], "failed", "{detail:#}");
+        assert_eq!(
+            item_statuses(&detail, "implement"),
+            ["done", "failed", "pending", "done"]
+        );
+        (id, head, detail)
+    }
+
+    /// What a failed Conflict resolution leaves of `t2`: the conflict it was
+    /// told, its worktree and its branch. Returns its failure.
+    fn failed_resolution_of_t2(&self, id: i64, head: &str, detail: &Value) -> String {
+        let t2 = item_row(detail, "implement", "t2");
+        assert_eq!(
+            t2["conflict_resolution"],
+            json!({"state": "failed", "commit": head, "files": ["README"]}),
+            "{t2:#}"
+        );
+        assert_eq!(t2["merge"], Value::Null, "{t2:#}");
+        assert!(self.worktrees.join(id.to_string()).join("t2").is_dir());
+        assert_eq!(self.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+        t2["failure"].as_str().unwrap().to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_merge_conflict_is_resolved_by_the_items_own_session_then_merged_and_its_dependants_start()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head) = setup
+        .run_conflicting_items("FAKE_RESOLVE=README:merged FAKE_RESOLVE_COST=0.5", "")
+        .await;
+    setup.release_conflicting_item();
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done", "done"]
+    );
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["failure"], Value::Null, "{t2:#}");
+    assert_eq!(t2["merge"]["state"], "merged", "{t2:#}");
+    // The resolution is recorded with what it was told to merge, and kept.
+    assert_eq!(
+        t2["conflict_resolution"],
+        json!({"state": "resolved", "commit": head, "files": ["README"]}),
+        "{t2:#}"
+    );
+    // The session resolved in its own worktree and the merge brought it
+    // to the Workflow's directory; nothing of it is left.
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "merged\n"
+    );
+    assert_eq!(
+        setup.merge_subjects(),
+        [
+            "Merge item t1 of step implement (vibetrace workflow parallel run)",
+            "Merge item t2 of step implement (vibetrace workflow parallel run)"
+        ]
+    );
+    assert!(!worktree.exists());
+    assert!(setup.vibetrace_branches().is_empty());
+    // The item was `running` throughout, `resolving` for the conflict.
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
+    // Its resolution counts once and its calls are rework.
+    let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
+    let stats = &item_row(&raw, "implement", "t2")["stats"];
+    assert_eq!(stats["conflict_resolutions"], 1, "{stats:#}");
+    assert_eq!(stats["rework_cost"]["usd"], 0.5, "{stats:#}");
+    assert_eq!(stats["failures"], 0, "{stats:#}");
+    // The deliverable of the item is the one its first run gave.
+    let deliverable = t2["deliverable"].as_str().unwrap();
+    assert!(
+        !deliverable.contains("Conflict resolution"),
+        "{deliverable}"
+    );
+}
+
+#[tokio::test]
+async fn a_resolution_that_exits_non_zero_fails_the_item_keeping_its_worktree_branch_and_conflict()
+{
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head, detail) = setup
+        .run_failed_resolution("FAKE_RESOLVE=README:merged FAKE_RESOLVE_EXIT=1")
+        .await;
+
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+
+    assert_eq!(failure, "conflict resolution failed: exit code 1");
+    // The exit decides before the merge is tried again: t1's merge only.
+    assert_eq!(setup.merge_subjects().len(), 1);
+    // Its Status history: running, then the resolution, then nothing.
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
+}
+
+#[tokio::test]
+async fn a_resolution_that_leaves_uncommitted_changes_fails_the_item_with_them() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head, detail) = setup
+        .run_failed_resolution("FAKE_RESOLVE_DIRTY=scratch.txt:notes")
+        .await;
+
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+
+    assert_eq!(
+        failure,
+        "uncommitted changes in the item's worktree: scratch.txt"
+    );
+    let worktree = setup.worktrees.join(id.to_string()).join("t2");
+    assert!(worktree.join("scratch.txt").is_file());
+}
+
+#[tokio::test]
+async fn a_workflow_directory_that_moved_on_during_the_resolution_fails_the_item_on_the_second_conflict()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let hold = setup.release_path("resolution");
+    let (id, head) = setup
+        .run_conflicting_items(
+            &format!(
+                "FAKE_RESOLVE=README:merged FAKE_RESOLVE_WAIT_UNTIL={}",
+                hold.display()
+            ),
+            "",
+        )
+        .await;
+    setup.release_conflicting_item();
+    setup
+        .wait_for(id, "the resolution to run", |detail| {
+            maybe_item(detail, "implement", "t2")["conflict_resolution"]["state"] == "running"
+        })
+        .await;
+    // The user commits to README in the Workflow's directory meanwhile.
+    std::fs::write(setup.repo.join("README"), "the user's edit\n").unwrap();
+    setup.git(&["commit", "--quiet", "-am", "the user's edit"]);
+    let moved_on = setup.git(&["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(&hold, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+    assert_eq!(
+        failure,
+        "merge conflict after a conflict resolution: README"
+    );
+    // Aborted as any conflict: the directory is as the user left it, and the
+    // session was not asked a second time.
+    assert_eq!(setup.git(&["rev-parse", "HEAD"]).trim(), moved_on);
+    assert!(!setup.repo.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "the user's edit\n"
+    );
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
+}
+
+#[tokio::test]
+async fn a_resolution_that_cannot_start_fails_the_item_with_the_conflict_recorded() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let (id, head) = setup.run_conflicting_items("", "").await;
+    // oh-my-pi is gone when the engine goes to resume the item's session.
+    std::fs::remove_file(setup.repo.parent().unwrap().join("bin").join("omp")).unwrap();
+    setup.release_conflicting_item();
+
+    let detail = setup.finished(id).await;
+
+    let failure = setup.failed_resolution_of_t2(id, &head, &detail);
+    assert!(
+        failure.starts_with("conflict resolution failed: program "),
+        "{failure}"
+    );
+    assert!(failure.ends_with(" not found on PATH"), "{failure}");
+}
+
+#[tokio::test]
+async fn a_workflow_change_is_sent_when_a_resolution_starts_and_when_it_ends() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let hold = setup.release_path("resolution");
+    let (id, _) = setup
+        .run_conflicting_items(
+            &format!(
+                "FAKE_RESOLVE=README:merged FAKE_RESOLVE_WAIT_UNTIL={}",
+                hold.display()
+            ),
+            "",
+        )
+        .await;
+    // t2 runs, held: nothing changes until it is released.
+    let mut changes = setup.workflows.subscribe();
+    let drain = |changes: &mut broadcast::Receiver<crate::workflows::WorkflowChange>| {
+        let mut seen = 0;
+        while let Ok(change) = changes.try_recv() {
+            assert_eq!(change.workflow_id, id);
+            seen += 1;
+        }
+        seen
+    };
+    assert_eq!(drain(&mut changes), 0);
+    setup.release_conflicting_item();
+    setup
+        .wait_for(id, "the resolution to run", |detail| {
+            maybe_item(detail, "implement", "t2")["conflict_resolution"]["state"] == "running"
+        })
+        .await;
+    assert!(drain(&mut changes) >= 1, "no change at the start");
+
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+
+    // Announced right after the write the Workflow's status shows.
+    let mut ended = drain(&mut changes);
+    for _ in 0..50 {
+        if ended >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        ended += drain(&mut changes);
+    }
+    assert!(ended >= 1, "no change at the end");
+}
+
+#[tokio::test]
+async fn an_item_keeps_its_place_while_its_conflict_is_resolved_and_its_diff_stays_the_one_frozen_before()
+ {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let resolution_hold = setup.release_path("resolution");
+    // One place: t1 runs alone, t2 waits for it. The user commits to README
+    // in the Workflow's directory while t1 runs, so t1's merge conflicts.
+    let block = items_block(&[
+        (
+            "t1",
+            &[],
+            &format!(
+                "do t1 {} FAKE_COMMIT=README:one FAKE_RESOLVE=README:merged FAKE_RESOLVE_WAIT_UNTIL={}",
+                hold(&release),
+                resolution_hold.display()
+            ),
+        ),
+        ("t2", &[], "do t2"),
+    ]);
+    let id = setup.run_parallel_items(&block, "").await;
+    setup
+        .wait_for(id, "t1 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+        })
+        .await;
+    std::fs::write(setup.repo.join("README"), "the user's edit\n").unwrap();
+    setup.git(&["commit", "--quiet", "-am", "the user's edit"]);
+    std::fs::write(&release, "").unwrap();
+    let during = setup
+        .wait_for(id, "the resolution to run", |detail| {
+            maybe_item(detail, "implement", "t1")["conflict_resolution"]["state"] == "running"
+        })
+        .await;
+    let diff_before = setup.item_diff_of(id, "implement", "t1").await;
+
+    // The item is `running` and holds the only place: t2 stays pending, and
+    // the user's Takeover and Retry are refused as for any running item.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let still = setup.detail(id).await;
+    assert_eq!(
+        item_statuses(&still, "implement"),
+        ["running", "pending"],
+        "{during:#}"
+    );
+    let t1 = item_row(&still, "implement", "t1");
+    assert_eq!(t1["can_take_over"], false, "{t1:#}");
+    assert_eq!(t1["can_retry"], false, "{t1:#}");
+    for refused in [
+        setup.takeover_item(id, "implement", "t1").await,
+        setup.retry_item(id, "implement", "t1").await,
+    ] {
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    }
+    // The diff is the item's own work, frozen, not live during the
+    // resolution.
+    assert_eq!(diff_before["state"], "frozen", "{diff_before:#}");
+    assert_eq!(diff_paths(&diff_before), ["README"], "{diff_before:#}");
+
+    std::fs::write(&resolution_hold, "").unwrap();
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(item_statuses(&detail, "implement"), ["done", "done"]);
+    assert_eq!(
+        item_row(&detail, "implement", "t1")["conflict_resolution"]["state"],
+        "resolved"
+    );
+    assert_eq!(setup.item_diff_of(id, "implement", "t1").await, diff_before);
+    // t2 went through the queue once t1's place was free, not before.
+    assert_eq!(setup.states(id, "implement/t2")[..1], ["queue"]);
+}
+
+#[tokio::test]
+async fn an_opencode_item_gets_the_instruction_on_its_current_session_and_keeps_its_step_warning() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let release = setup.release_path("go");
+    let variant = setup.release_path("variant");
+    // t2 falls back on its first run (Effort `low` is no variant) and warns.
+    // The variant is accepted once `variant` exists: the resolution's run
+    // needs no fallback, so only a Step warning that was left alone survives.
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        (
+            "t2",
+            &[],
+            &format!(
+                "do t2 {} FAKE_COMMIT=README:two FAKE_VARIANT_UNTIL={}",
+                hold(&release),
+                variant.display()
+            ),
+        ),
+    ]);
+    let id = setup.run_opencode_items(&block, true, "").await;
+    setup
+        .wait_for(id, "t1 merged and t2 warned", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+                && maybe_item(detail, "implement", "t2")["warning"] == fallback_warning("implement")
+        })
+        .await;
+    let head = setup.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let session = item_session_id(&setup.detail(id).await, "implement", "t2");
+    std::fs::write(&variant, "").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let detail = setup.finished(id).await;
+
+    // The fake does not resolve: the merge conflicts again, which fails.
+    assert_eq!(detail["status"], "failed", "{detail:#}");
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(
+        t2["failure"],
+        "merge conflict after a conflict resolution: README"
+    );
+    assert_eq!(t2["warning"], fallback_warning("implement"), "{t2:#}");
+    assert_eq!(item_session_id(&detail, "implement", "t2"), session);
+    // The instruction reached that session as its new message.
+    let archived = setup.opencode_session(&session).await.to_string();
+    assert!(archived.contains("## Conflict resolution"), "{archived}");
+    assert!(archived.contains(&head), "{archived}");
+    assert_eq!(t2["earlier_sessions"], json!([]), "{t2:#}");
+}
+
 // --- Recover a parallel item: Take over, Step done and Retry in a worktree
 // (ticket #171, spec #138).
 
@@ -10658,9 +11057,10 @@ async fn takeover_of_an_item_failed_on_a_conflict_resumes_its_session_in_its_wor
     let terminal = setup.take_over_t2(id).await;
 
     // The item's own session, resumed where the item works, not in the
-    // Workflow's directory.
+    // Workflow's directory. It already holds the Reply of the Conflict
+    // resolution that failed.
     setup.type_line(&terminal, "cwd");
-    let replies = setup.replies("omp", &session, 2).await;
+    let replies = setup.replies("omp", &session, 3).await;
     assert_eq!(
         replies.last().unwrap(),
         &format!("cwd:{}", worktree.display())
@@ -11029,6 +11429,57 @@ async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in
         assert_eq!(setup.worktree_paths().len(), 1, "{source}");
         assert_eq!(setup.vibetrace_branches(), Vec::<String>::new(), "{source}");
     }
+}
+
+#[tokio::test]
+async fn step_done_on_an_interactive_item_whose_merge_conflicts_answers_409_and_resolves_nothing() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    let block = items_block(&[
+        ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
+        ("t2", &[], "do t2 FAKE_COMMIT=README:two"),
+    ]);
+    let id = setup.run_interactive_parallel_items("omp", &block).await;
+    let detail = setup
+        .wait_for(id, "both items to wait in their Terminals", |detail| {
+            ["t1", "t2"].iter().all(|item| {
+                let row = maybe_item(detail, "implement", item);
+                row["status"] == "waiting"
+                    && row["terminal"].is_object()
+                    && row["session"].is_object()
+            })
+        })
+        .await;
+    setup
+        .say_and_end(
+            id,
+            "t1",
+            &item_terminal_id(&detail, "implement", "t1"),
+            "the work of t1",
+        )
+        .await;
+    setup
+        .wait_for(id, "t1 to be merged", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "done"
+        })
+        .await;
+    let terminal = item_terminal_id(&detail, "implement", "t2");
+    setup.type_line(&terminal, "reply_marked the work of t2");
+    setup.session_file_holds("the work of t2").await;
+    let head = setup.git(&["rev-parse", "HEAD"]);
+
+    let (status, body) = setup.done_item(id, "implement", "t2").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body, "merge conflict: README");
+    // The user holds the session: nothing resumed it, nothing was recorded.
+    let detail = setup.detail(id).await;
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(t2["status"], "waiting", "{t2:#}");
+    assert_eq!(t2["waiting_for"], "user", "{t2:#}");
+    assert_eq!(t2["conflict_resolution"], Value::Null, "{t2:#}");
+    assert_eq!(setup.states(id, "implement/t2"), ["user"]);
+    assert_eq!(setup.git(&["rev-parse", "HEAD"]), head);
 }
 
 #[tokio::test]
