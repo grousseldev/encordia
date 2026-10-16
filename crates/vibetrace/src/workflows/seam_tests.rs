@@ -9104,7 +9104,7 @@ async fn resume_answers_404_for_an_unknown_workflow_or_malformed_id() {
 
 #[tokio::test]
 async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_started() {
-    use crate::workflows::{Request, Unit};
+    use crate::workflows::{ProcessFailure, Request, Unit};
     let setup = Setup::faked().await;
     let (marker, _release) = setup.wait_until("never");
     let id = setup
@@ -9145,7 +9145,7 @@ async fn a_request_of_a_run_the_stop_ended_does_not_touch_the_run_the_resume_sta
             workflow_id: id,
             epoch: 1,
             unit,
-            failure: Some("killed by signal 15".to_string()),
+            failure: Some(ProcessFailure::Exit("killed by signal 15".to_string())),
             fallback: None,
         })
         .unwrap();
