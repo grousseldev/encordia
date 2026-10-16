@@ -895,10 +895,6 @@ struct ActiveWorkflow {
     /// The Conflict resolution each item recorded (ADR 0028), as the
     /// Archive holds it: read back on a reload, forgotten by a Retry.
     conflicts: HashMap<Unit, ItemConflict>,
-    /// The items whose session resolves their merge conflict right now (ADR
-    /// 0028): the process each of them tracks is the resolution's, not the
-    /// item's own work. In memory only: no process survives a restart.
-    resolving: HashSet<Unit>,
     /// The process of each running step or item (its pid, also its process
     /// group's id).
     processes: HashMap<Unit, Process>,
@@ -1033,8 +1029,9 @@ impl ActiveWorkflow {
     /// Whether a unit of `status` is in Conflict resolution: `running` with
     /// a recorded conflict (a conflict is recorded only by the change that
     /// opens a resolution, and a Retry forgets it; a Takeover leaves the
-    /// item `waiting`). Also true for an item left so by a previous `serve`,
-    /// which [`ActiveWorkflow::resolving`] does not know.
+    /// item `waiting`). So the process a running item tracks is its
+    /// resolution's exactly when this holds, and an item left so by a
+    /// previous `serve` is in resolution too.
     fn in_resolution(&self, status: StepStatus, unit: &Unit) -> bool {
         status == StepStatus::Running && self.conflicts.contains_key(unit)
     }
@@ -1524,7 +1521,6 @@ impl Manager {
                 marked_replies: HashMap::new(),
                 worktrees: HashMap::new(),
                 conflicts: HashMap::new(),
-                resolving: HashSet::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
                 ending: HashSet::new(),
@@ -2036,9 +2032,6 @@ impl Manager {
         match self.spawn(workflow_id, unit, &step, &cwd, &run) {
             Ok((_, process)) => {
                 self.track(workflow_id, unit, process);
-                if let Some(active) = self.active.get_mut(&workflow_id) {
-                    active.resolving.insert(unit.clone());
-                }
                 self.set_status(
                     workflow_id,
                     unit,
@@ -2102,9 +2095,6 @@ impl Manager {
     /// `done` as any merged item, with no Marked reply read and its
     /// deliverable unchanged.
     fn resolution_ended(&mut self, workflow_id: i64, unit: &Unit, failure: Option<String>) {
-        if let Some(active) = self.active.get_mut(&workflow_id) {
-            active.resolving.remove(unit);
-        }
         if let Some(reason) = failure {
             return self.fail(workflow_id, unit, &resolution_failure(&reason));
         }
@@ -2547,9 +2537,11 @@ impl Manager {
 
     /// Whether the process of the item `unit` is its Conflict resolution's.
     fn is_resolving(&self, workflow_id: i64, unit: &Unit) -> bool {
-        self.active
-            .get(&workflow_id)
-            .is_some_and(|active| active.resolving.contains(unit))
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active
+                .status_of(unit)
+                .is_some_and(|status| active.in_resolution(status, unit))
+        })
     }
 
     /// Runs the unit again at once, once, on the same session without its
@@ -3611,7 +3603,6 @@ impl Manager {
             marked_replies: HashMap::new(),
             worktrees: HashMap::new(),
             conflicts: HashMap::new(),
-            resolving: HashSet::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
             taken_over: HashSet::new(),
