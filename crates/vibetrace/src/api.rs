@@ -35,7 +35,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
-use vibetrace_core::execution::{self, StepStatus, StopReason, WaitingFor, WorkflowStatus};
+use vibetrace_core::execution::{
+    self, ConflictResolutionState, StepStatus, StopReason, WaitingFor, WorkflowStatus,
+};
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::stats::{self, CallsStats};
 use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
@@ -1879,6 +1881,9 @@ struct WorkflowItemRow {
     worktree: Option<String>,
     branch: Option<String>,
     merge: Option<WorkflowItemMerge>,
+    /// The Conflict resolution the item recorded (ADR 0028), `null` for an
+    /// item with no conflict; kept once the item is done.
+    conflict_resolution: Option<WorkflowItemConflictResolution>,
     /// `null` until the item first starts.
     stats: Option<UnitStats>,
     earlier_sessions: Vec<WorkflowEarlierSession>,
@@ -1893,6 +1898,16 @@ struct WorkflowItemRow {
 enum WorkflowItemMerge {
     Merged { commit: String },
     Nothing,
+}
+
+/// The merge conflict an item recorded and where its resolution stands
+/// (spec #285): the sha its session merges and the conflicting files.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowItemConflictResolution {
+    state: ConflictResolutionState,
+    commit: String,
+    files: Vec<String>,
 }
 
 impl From<&archive::ItemMerge> for WorkflowItemMerge {
@@ -2531,6 +2546,13 @@ fn items_json(
                     .as_ref()
                     .map(|worktree| worktree.branch.clone()),
                 merge: item.merge.as_ref().map(WorkflowItemMerge::from),
+                conflict_resolution: item.conflict.as_ref().map(|conflict| {
+                    WorkflowItemConflictResolution {
+                        state: execution::conflict_resolution_state(item.status, taken_over),
+                        commit: conflict.commit.clone(),
+                        files: conflict.files.clone(),
+                    }
+                }),
                 stats: item_stats(&row.source, step, item, figures),
                 earlier_sessions: earlier_sessions_json(&row.source, &item.earlier_sessions),
             }
@@ -8523,6 +8545,7 @@ mod tests {
                 retried: false,
                 worktree: None,
                 merge: None,
+                conflict: None,
                 diff: archive::DiffUpdate::default(),
             });
             build.state = running;
@@ -8539,6 +8562,7 @@ mod tests {
                     retried: false,
                     worktree: None,
                     merge: None,
+                    conflict: None,
                     diff: archive::DiffUpdate::default(),
                 });
                 takeover.state = Some(UnitState::User);
@@ -9275,6 +9299,7 @@ mod tests {
                     retried: false,
                     worktree: None,
                     merge: None,
+                    conflict: None,
                     diff: archive::DiffUpdate::default(),
                 }),
                 diff: archive::DiffUpdate::default(),
@@ -9394,5 +9419,102 @@ mod tests {
         assert_eq!(steps[1]["warning"], Value::Null);
         assert_eq!(steps[1]["items"][0]["warning"], "t1 warning");
         assert_eq!(steps[1]["items"][1]["warning"], Value::Null);
+    }
+
+    // --- The Conflict resolution of an item (spec #285, ticket #287)
+
+    #[tokio::test]
+    async fn an_item_with_a_recorded_conflict_shows_its_resolution_by_its_status_and_others_show_none()
+     {
+        let (temp, router, id) = calls_workflow();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let write = |conn: &mut Connection,
+                     status: StepStatus,
+                     taken_over: bool,
+                     conflict: Option<archive::ItemConflict>,
+                     when: &str| {
+            let update = archive::StepUpdate {
+                workflow_id: id,
+                step_id: "build".to_string(),
+                status: StepStatus::Running,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: Some(archive::ItemUpdate {
+                    item_id: "t1".to_string(),
+                    status,
+                    session_id: None,
+                    deliverable: None,
+                    failure: None,
+                    taken_over,
+                    retried: false,
+                    worktree: None,
+                    merge: None,
+                    conflict,
+                    diff: archive::DiffUpdate::default(),
+                }),
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state: None,
+                clears_warning: false,
+            };
+            archive::update_workflow_step(conn, &update, at(when)).unwrap();
+        };
+        let resolution = |detail: &Value, item: usize| {
+            detail["steps"][1]["items"][item]["conflict_resolution"].clone()
+        };
+
+        // No recorded conflict: `null`, for the running item and the pending one.
+        let (_, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+        assert_eq!(resolution(&detail, 0), Value::Null);
+        assert_eq!(resolution(&detail, 1), Value::Null);
+
+        // Recorded with the item running: `running`, the other item untouched.
+        let conflict = archive::ItemConflict {
+            commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+        };
+        write(
+            &mut conn,
+            StepStatus::Running,
+            false,
+            Some(conflict),
+            "2026-10-01T13:00:00Z",
+        );
+        let (_, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+        assert_eq!(
+            resolution(&detail, 0),
+            serde_json::json!({
+                "state": "running",
+                "commit": "0123456789abcdef0123456789abcdef01234567",
+                "files": ["src/lib.rs", "README.md"],
+            })
+        );
+        assert_eq!(resolution(&detail, 1), Value::Null);
+
+        // Then by the item's status, the conflict kept.
+        for (status, taken_over, state) in [
+            (StepStatus::Stopped, false, "stopped"),
+            (StepStatus::Failed, false, "failed"),
+            (StepStatus::Done, false, "resolved"),
+            // A Takeover stays: the item is taken over from then on.
+            (StepStatus::Waiting, true, "failed"),
+        ] {
+            write(&mut conn, status, taken_over, None, "2026-10-01T13:30:00Z");
+            let (_, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+            let shown = resolution(&detail, 0);
+            assert_eq!(
+                shown["state"], state,
+                "{status:?}, taken over: {taken_over}"
+            );
+            assert_eq!(
+                shown["files"],
+                serde_json::json!(["src/lib.rs", "README.md"])
+            );
+        }
     }
 }

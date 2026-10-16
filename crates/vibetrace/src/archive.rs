@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -88,6 +88,7 @@ const MIGRATIONS: [&str; 14] = [
     MIGRATION_V12_SQL,
     MIGRATION_V13_SQL,
     MIGRATION_V14_SQL,
+    MIGRATION_V15_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -556,6 +557,17 @@ ALTER TABLE workflows ADD COLUMN cancelled_at TEXT;
 const MIGRATION_V14_SQL: &str = "
 ALTER TABLE workflow_steps ADD COLUMN warning TEXT;
 ALTER TABLE workflow_items ADD COLUMN warning TEXT;
+";
+
+/// The v14 -> v15 step (spec #285, ticket #287, ADR 0028): `workflow_items`
+/// gains the Conflict resolution an item recorded, `conflict_commit` (the
+/// sha its resolution merges) and `conflict_files` (a JSON list of the
+/// conflicting paths), nullable text, NULL for an item with no conflict and
+/// for every migrated row. User data: indexing never reads, rebuilds or
+/// deletes them.
+const MIGRATION_V15_SQL: &str = "
+ALTER TABLE workflow_items ADD COLUMN conflict_commit TEXT;
+ALTER TABLE workflow_items ADD COLUMN conflict_files TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1841,6 +1853,10 @@ pub struct ItemUpdate {
     /// How the item was merged, written in the same transaction as its
     /// `done`.
     pub merge: Option<ItemMerge>,
+    /// The Conflict resolution the item starts with this change; the
+    /// recorded one is kept when `None` (after `done`, `failed` and
+    /// `stopped` too), replaced by a new one and cleared by a Retry.
+    pub conflict: Option<ItemConflict>,
     /// What the Step diff of the item learned with this change.
     pub diff: DiffUpdate,
 }
@@ -1885,6 +1901,35 @@ pub enum ItemMerge {
     Merged { commit: String },
     /// Its branch held no commit: there was nothing to merge.
     Nothing,
+}
+
+/// The merge conflict an item recorded when its Conflict resolution began
+/// (ADR 0028): the sha of the commit its branch must merge, and the files
+/// that conflicted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemConflict {
+    pub commit: String,
+    pub files: Vec<String>,
+}
+
+impl ItemConflict {
+    /// `conflict_commit` and `conflict_files` (a JSON list).
+    fn columns(&self) -> (&str, String) {
+        let files = serde_json::to_string(&self.files).expect("a list of strings is JSON");
+        (&self.commit, files)
+    }
+
+    /// From `conflict_commit` and `conflict_files`; `None` for an item with
+    /// no recorded conflict.
+    fn parse(commit: Option<String>, files: Option<String>) -> Result<Option<ItemConflict>> {
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
+        let files = files.context("a conflict commit with no conflict files")?;
+        let files = serde_json::from_str(&files)
+            .with_context(|| format!("conflict files {files:?} are not a JSON list of paths"))?;
+        Ok(Some(ItemConflict { commit, files }))
+    }
 }
 
 impl ItemMerge {
@@ -2079,7 +2124,11 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                  diff = CASE WHEN ?18 THEN ?16 ELSE COALESCE(?16, diff) END,
                  diff_unavailable = CASE WHEN ?18 THEN ?17
                                          ELSE COALESCE(?17, diff_unavailable) END,
-                 warning = CASE WHEN ?19 THEN NULL ELSE warning END
+                 warning = CASE WHEN ?19 THEN NULL ELSE warning END,
+                 conflict_commit = CASE WHEN ?10 THEN ?20
+                                        ELSE COALESCE(?20, conflict_commit) END,
+                 conflict_files = CASE WHEN ?10 THEN ?21
+                                       ELSE COALESCE(?21, conflict_files) END
              WHERE workflow_id = ?1 AND step_id = ?2 AND item_id = ?3",
             params![
                 update.workflow_id,
@@ -2101,6 +2150,8 @@ fn update_item(tx: &Transaction, update: &StepUpdate, item: &ItemUpdate, now: &s
                 item.diff.unavailable,
                 item.diff.clear,
                 update.clears_warning,
+                item.conflict.as_ref().map(|conflict| conflict.columns().0),
+                item.conflict.as_ref().map(|conflict| conflict.columns().1),
             ],
         )
         .context("recording the workflow item")?;
@@ -3721,6 +3772,10 @@ mod reads {
         /// How the done item of a parallel step was merged; `None` for any
         /// other item.
         pub merge: Option<super::ItemMerge>,
+        /// The Conflict resolution the item recorded, kept after it ended;
+        /// `None` for an item with no conflict and for one from before
+        /// schema v15.
+        pub conflict: Option<super::ItemConflict>,
         pub earlier_sessions: Vec<StoredEarlierSession>,
         /// As [`StoredWorkflowStep::diff_base`].
         pub diff_base: Option<String>,
@@ -4009,7 +4064,7 @@ mod reads {
                         wi.status, wi.deliverable, wi.failure,
                         wi.started_at, wi.ended_at, wi.taken_over_at, wi.stopped_from,
                         wi.worktree, wi.branch, wi.merge_result, wi.merge_commit, wi.diff_base,
-                        wi.warning
+                        wi.warning, wi.conflict_commit, wi.conflict_files
                  FROM workflow_items wi WHERE wi.workflow_id = ?1 AND wi.step_id = ?2
                  ORDER BY wi.position",
             )
@@ -4034,6 +4089,8 @@ mod reads {
                     row.get::<_, Option<String>>(14)?,
                     row.get::<_, Option<String>>(15)?,
                     row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
+                    row.get::<_, Option<String>>(18)?,
                 ))
             })
             .context("reading the workflow items")?
@@ -4059,9 +4116,15 @@ mod reads {
             merge_commit,
             diff_base,
             warning,
+            conflict_commit,
+            conflict_files,
         ) in rows
         {
             let merge = super::ItemMerge::parse(merge_result.as_deref(), merge_commit)
+                .with_context(|| {
+                    format!("item {item_id} of step {step_id} of workflow {workflow_id}")
+                })?;
+            let conflict = super::ItemConflict::parse(conflict_commit, conflict_files)
                 .with_context(|| {
                     format!("item {item_id} of step {step_id} of workflow {workflow_id}")
                 })?;
@@ -4090,6 +4153,7 @@ mod reads {
                 taken_over_at: parse_timestamp(taken.as_deref())?,
                 stopped_from: parse_stopped_from(stopped_from.as_deref())?,
                 merge,
+                conflict,
                 diff_base,
                 warning,
                 worktree: worktree
@@ -8677,6 +8741,7 @@ mod tests {
             retried: false,
             worktree: None,
             merge: None,
+            conflict: None,
             diff: DiffUpdate::default(),
         }
     }
@@ -8981,6 +9046,8 @@ mod tests {
                  ALTER TABLE workflows DROP COLUMN cancelled_at;
                  ALTER TABLE workflow_steps DROP COLUMN warning;
                  ALTER TABLE workflow_items DROP COLUMN warning;
+                 ALTER TABLE workflow_items DROP COLUMN conflict_commit;
+                 ALTER TABLE workflow_items DROP COLUMN conflict_files;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -9623,5 +9690,177 @@ mod tests {
             stored.steps[1].warning.as_deref(),
             Some("ran with the default")
         );
+    }
+
+    // --- Schema v15 (spec #285, ticket #287, ADR 0028):
+    // `workflow_items.conflict_commit` and `conflict_files`.
+
+    #[test]
+    fn opening_the_previous_archive_adds_null_conflict_columns_and_keeps_every_item() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..14] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'build', 'omp', 'running');
+                 INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status, warning)
+                 VALUES (1, 'build', 't1', 0, '[]', 'Do the first.', 'done', 'a warning');
+                 INSERT INTO workflow_items (workflow_id, step_id, item_id, position, needs, prompt, status)
+                 VALUES (1, 'build', 't2', 1, '[\"t1\"]', 'Do the second.', 'running');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 14).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        let [build] = &stored.steps[..] else {
+            panic!("one step");
+        };
+        let [t1, t2] = &build.items[..] else {
+            panic!("two items");
+        };
+        assert_eq!(t1.status, StepStatus::Done);
+        assert_eq!(t1.warning.as_deref(), Some("a warning"));
+        assert_eq!(t1.conflict, None);
+        assert_eq!(t2.prompt, "Do the second.");
+        assert_eq!(t2.conflict, None);
+    }
+
+    #[test]
+    fn a_conflict_is_written_survives_done_failed_and_stopped_is_overwritten_and_cleared_by_a_retry()
+     {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
+        let conflict = |commit: &str, files: &[&str]| ItemConflict {
+            commit: commit.to_string(),
+            files: files.iter().map(|file| file.to_string()).collect(),
+        };
+        let write = |conn: &mut Connection,
+                     status: StepStatus,
+                     conflict: Option<ItemConflict>,
+                     retried: bool,
+                     when: &str| {
+            let mut update = step_update(id, "implement", StepStatus::Running, None);
+            update.item = Some(ItemUpdate {
+                conflict,
+                retried,
+                ..item_update("t1", status, None)
+            });
+            update_workflow_step(conn, &update, at(when)).unwrap();
+        };
+        let read = |conn: &Connection, item: usize| {
+            read_workflow(conn, id).unwrap().unwrap().steps[1].items[item]
+                .conflict
+                .clone()
+        };
+
+        // Written with the opening of a resolution, the item running.
+        let first = conflict("aaaa111", &["src/lib.rs", "docs/a b.md"]);
+        write(
+            &mut conn,
+            StepStatus::Running,
+            Some(first.clone()),
+            false,
+            "2026-09-20T09:02:00Z",
+        );
+        assert_eq!(read(&conn, 0), Some(first.clone()));
+        assert_eq!(read(&conn, 1), None);
+        // A write that says nothing of it keeps it, whatever the status.
+        for (status, when) in [
+            (StepStatus::Stopped, "2026-09-20T09:03:00Z"),
+            (StepStatus::Failed, "2026-09-20T09:04:00Z"),
+            (StepStatus::Done, "2026-09-20T09:05:00Z"),
+        ] {
+            write(&mut conn, status, None, false, when);
+            assert_eq!(read(&conn, 0), Some(first.clone()), "after {status:?}");
+        }
+        // A second recording overwrites the first.
+        let second = conflict("bbbb222", &["src/main.rs"]);
+        write(
+            &mut conn,
+            StepStatus::Running,
+            Some(second.clone()),
+            false,
+            "2026-09-20T09:06:00Z",
+        );
+        assert_eq!(read(&conn, 0), Some(second));
+        // A Retry forgets it.
+        write(
+            &mut conn,
+            StepStatus::Running,
+            None,
+            true,
+            "2026-09-20T09:07:00Z",
+        );
+        assert_eq!(read(&conn, 0), None);
+    }
+
+    #[test]
+    fn indexing_and_rebuilding_the_derived_rows_leave_a_recorded_conflict_alone() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let id = create_workflow(
+            &mut conn,
+            &new_workflow(project, "run", &["tickets", "implement"]),
+            "2026-09-20T09:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let mut done = step_update(id, "tickets", StepStatus::Done, None);
+        done.freeze = vec![ItemsToFreeze {
+            step_id: "implement".to_string(),
+            items: frozen_items(),
+        }];
+        update_workflow_step(&mut conn, &done, "2026-09-20T09:01:00Z".parse().unwrap()).unwrap();
+        let conflict = ItemConflict {
+            commit: "aaaa111".to_string(),
+            files: vec!["src/lib.rs".to_string()],
+        };
+        let mut update = step_update(id, "implement", StepStatus::Running, None);
+        update.item = Some(ItemUpdate {
+            conflict: Some(conflict.clone()),
+            ..item_update("t1", StepStatus::Running, None)
+        });
+        update_workflow_step(&mut conn, &update, "2026-09-20T09:02:00Z".parse().unwrap()).unwrap();
+
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+
+        let stored = read_workflow(&conn, id).unwrap().unwrap();
+        assert_eq!(stored.steps[1].items[0].conflict, Some(conflict));
     }
 }

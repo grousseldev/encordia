@@ -10,11 +10,12 @@ use std::collections::HashSet;
 use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::diff::DiffOverlap;
 use vibetrace_core::execution::{
-    ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
-    StoppedFrom, TakeoverRefusal, UnitState, UnitWindow, WaitingFor, WorkflowStatus, build_prompt,
-    can_retry, can_take_over, deliverable, diff_overlaps, item_order, marked_reply_count,
-    other_active_item, ready_items, repeated_deliverable, repeated_step_status, resume_action,
-    retry_refusal, startable_steps, takeover_refusal, unit_state, waiting_for, workflow_status,
+    ConflictResolutionState, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal,
+    StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, UnitWindow, WaitingFor,
+    WorkflowStatus, build_prompt, can_retry, can_take_over, conflict_resolution_state, deliverable,
+    diff_overlaps, item_order, marked_reply_count, other_active_item, ready_items,
+    repeated_deliverable, repeated_step_status, resume_action, retry_refusal, startable_steps,
+    takeover_refusal, unit_state, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -1550,6 +1551,32 @@ fn the_waiting_a_unit_does_decides_its_state_with_the_same_rule_as_waiting_for()
             Some(expected),
             "interactive: {}, taken over: {taken_over}",
             step.interactive
+        );
+    }
+}
+
+#[test]
+fn a_conflict_resolution_is_failed_for_a_failed_or_taken_over_item_else_follows_the_items_status() {
+    use ConflictResolutionState as State;
+    let cases = [
+        (Pending, false, State::Running),
+        (Running, false, State::Running),
+        (Waiting, false, State::Running),
+        (Done, false, State::Resolved),
+        (Failed, false, State::Failed),
+        (Stopped, false, State::Stopped),
+        // A Takeover can only follow a failed resolution: whatever the
+        // status of the taken-over item, the resolution failed.
+        (Waiting, true, State::Failed),
+        (Running, true, State::Failed),
+        (Done, true, State::Failed),
+        (Failed, true, State::Failed),
+    ];
+    for (status, taken_over, expected) in cases {
+        assert_eq!(
+            conflict_resolution_state(status, taken_over),
+            expected,
+            "{status:?}, taken over: {taken_over}"
         );
     }
 }

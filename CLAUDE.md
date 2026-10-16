@@ -902,6 +902,30 @@ milestones and their status: `docs/roadmap.md`.
   row (`WorkflowItemRow.warning`); the step and item panels show it as a
   "Warning" field when set and the Workflow graph's step and item nodes
   carry a "warning" badge (the text as its title).
+  Archive schema v15 (one migration from v14 in one transaction, every row
+  kept; milestone 6h, ADR 0028, spec #285, ticket #287): `workflow_items`
+  gains `conflict_commit` (the sha of the commit the item's Conflict
+  resolution merges) and `conflict_files` (a JSON list of the conflicting
+  paths), nullable text, `NULL` for an item with no recorded conflict and
+  for every migrated row. User data: indexing and `rebuild_derived` never
+  read, rebuild or delete them. `archive::ItemUpdate.conflict`
+  (`ItemConflict {commit, files}`) writes both with the change that opens
+  a resolution; a write that gives none keeps them (after `done`, `failed`
+  and `stopped` too), a new one overwrites them and the write of a Retry of
+  the item (`ItemUpdate::retried`) clears them. `StoredWorkflowItem.conflict`
+  reads them back and the engine's reload of a Workflow from the Archive
+  (`Manager::active_from`, for Retry, Takeover and Resume) holds them in
+  `ActiveWorkflow.conflicts`. Nothing in the engine records one yet (the
+  resolution itself is tickets #290 onwards): the data is exercised by
+  seeded rows and the Archive's write.
+  `GET /api/workflows/{id}` carries `conflict_resolution`
+  (`WorkflowItemConflictResolution`: `{state: "running" | "resolved" |
+  "failed" | "stopped", commit, files}`, `null` when the item has no
+  recorded conflict) on every item row (`WorkflowItemRow.conflict_resolution`).
+  The state is the pure rule `execution::conflict_resolution_state(status,
+  taken_over)` (`ConflictResolutionState`): `failed` when the item is
+  `failed` or was taken over, else `resolved` for a `done` item, `stopped`
+  for a `stopped` one and `running` for any other status.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it
