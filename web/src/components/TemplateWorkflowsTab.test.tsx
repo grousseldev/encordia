@@ -77,7 +77,7 @@ describe('TemplateWorkflowsTab', () => {
   })
 
   it('shows each step with its counters at the right', () => {
-    const stats = unitStats({ failures: 2, retries: 1, takeovers: 3, gate_refusals: 4 })
+    const stats = unitStats({ failures: 2, retries: 1, takeovers: 3, gate_refusals: 4, conflict_resolutions: 5 })
     const markup = render([
       templateWorkflowRow({ steps: [{ id: 'build', status: 'done', stats, items: null }] }),
     ])
@@ -87,6 +87,7 @@ describe('TemplateWorkflowsTab', () => {
     expect(markup).toContain('Retries 1')
     expect(markup).toContain('Takeovers 3')
     expect(markup).toContain('Gate refusals 4')
+    expect(markup).toContain('Conflict resolutions 5')
   })
 
   it('says a gate-refusal count was not recorded', () => {

@@ -2,7 +2,8 @@
 // #214): one row per step, each on its own scale (its min to its max, a flat
 // row at mid-height), one point per Workflow in launch order with a gap where
 // the Workflow lacks the step, and at the right of the row the step's
-// failures, Retries, Takeovers and gate refusals over the Workflows shown.
+// failures, Retries, Takeovers, gate refusals and Conflict resolutions over the
+// Workflows shown.
 // Points are styled by status, dotted lines flag a template change and a click
 // on a point opens the Workflow, as in "Cost per workflow". The figures are
 // `lib/templateSeries`'s.
@@ -86,13 +87,14 @@ export function TemplateStepRows({
 }
 
 function Counters({ row }: { row: StepRow }) {
-  const { failures, retries, takeovers, gateRefusals } = row.counters
+  const { failures, retries, takeovers, gateRefusals, conflictResolutions } = row.counters
   return (
     <div className="grid w-56 shrink-0 grid-cols-2 gap-x-3 text-xs text-neutral-600">
       <span>{`Failures ${failures}`}</span>
       <span>{`Retries ${retries}`}</span>
       <span>{`Takeovers ${takeovers}`}</span>
       <span>{gateRefusals === null ? 'Gate refusals not recorded' : `Gate refusals ${gateRefusals}`}</span>
+      <span className="col-span-2">{`Conflict resolutions ${conflictResolutions}`}</span>
     </div>
   )
 }

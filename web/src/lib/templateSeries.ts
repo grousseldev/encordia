@@ -125,6 +125,9 @@ export interface StepCounters {
   /** `null` when no Workflow shown recorded the count (launched before the
    * Status history existed). */
   gateRefusals: number | null
+  /** Always a number: 0 for a step that resolved no conflict and for a
+   * Workflow from before Conflict resolutions existed. */
+  conflictResolutions: number
 }
 
 /** One row of the "Per step" view: a step drawn on its own scale. */
@@ -170,13 +173,20 @@ export function stepRows(rows: TemplateWorkflowRow[], metric: StepMetric): StepR
 
 /** The counters of step `id` over the Workflows that started it. */
 function stepCounters(rows: TemplateWorkflowRow[], id: string): StepCounters {
-  const counters: StepCounters = { failures: 0, retries: 0, takeovers: 0, gateRefusals: null }
+  const counters: StepCounters = {
+    failures: 0,
+    retries: 0,
+    takeovers: 0,
+    gateRefusals: null,
+    conflictResolutions: 0,
+  }
   for (const row of rows) {
     const stats = row.steps.find((step) => step.id === id)?.stats
     if (stats === undefined || stats === null) continue
     counters.failures += stats.failures
     counters.retries += stats.retries
     counters.takeovers += stats.takeovers
+    counters.conflictResolutions += stats.conflict_resolutions
     if (stats.gate_refusals !== null) {
       counters.gateRefusals = (counters.gateRefusals ?? 0) + stats.gate_refusals
     }

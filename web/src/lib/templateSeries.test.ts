@@ -191,6 +191,7 @@ describe('the rows of the per-step view', () => {
         retries: 3,
         takeovers: 1,
         gateRefusals: 3,
+        conflictResolutions: 0,
       })
     }
   })
@@ -204,6 +205,30 @@ describe('the rows of the per-step view', () => {
 
     const some = [workflow(1, [refusals(null)]), workflow(2, [refusals(2)])]
     expect(stepRows(some, 'cost')[0]?.counters.gateRefusals).toBe(2)
+  })
+
+  it('adds the Conflict resolutions of a step over the Workflows in range, ignoring a Workflow without the step', () => {
+    const resolved = (count: number) => step('plan', 1, { stats: unitStats({ conflict_resolutions: count }) })
+    const rows = [
+      workflow(1, [resolved(5)]),
+      workflow(2, [resolved(2)]),
+      workflow(3, []),
+      workflow(4, [resolved(1)]),
+      workflow(5, [step('plan', 1, { stats: null })]),
+    ]
+
+    expect(stepRows(rows, 'cost')[0]?.counters.conflictResolutions).toBe(8)
+    expect(stepRows(rows.slice(1), 'cost')[0]?.counters.conflictResolutions).toBe(3)
+
+    const series = Array.from({ length: 21 }, (_, index) => workflow(index + 1, [resolved(index === 0 ? 100 : 1)]))
+    expect(stepRows(series, 'cost')[0]?.counters.conflictResolutions).toBe(120)
+    expect(stepRows(inRange(series, '20'), 'cost')[0]?.counters.conflictResolutions).toBe(20)
+  })
+
+  it('counts no Conflict resolution as 0, never as not recorded', () => {
+    const rows = [workflow(1, [step('plan', 1, { stats: unitStats() })])]
+
+    expect(stepRows(rows, 'cost')[0]?.counters.conflictResolutions).toBe(0)
   })
 })
 
