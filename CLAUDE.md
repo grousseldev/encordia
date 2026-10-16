@@ -481,11 +481,11 @@ milestones and their status: `docs/roadmap.md`.
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the
-  "Context window" gauge for the main agent in the Terminal's Usage section and
-  in the Overview tab of a workflow step or item (`MainContextGauge`, spec
-  #283) and for the selected agent in its detail panel. Every cost the API gives (session and
-  project rows, `total_cost`, `agent_costs`) is a `Cost`: `{kind, usd,
-  unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
+  "Context window" gauge for the main agent in the Terminal's Usage section
+  and in the Overview tab of a workflow step or item (`MainContextGauge`,
+  spec #283) and for the selected agent in its detail panel. Every cost the
+  API gives (session and project rows, `total_cost`, `agent_costs`) is a
+  `Cost`: `{kind, usd, unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
   `vibetrace_core::pricing` rule, the same for the session list (which reads
   the calls from `llm_calls`), the session detail (which re-parses the
   session) and `inspect`. When the agent's recorded cost is complete (ADR
