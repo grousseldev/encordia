@@ -893,6 +893,24 @@ describe('WorkflowStepPanel, Context window gauge', () => {
     expect(gaugeRow(markup)).toBeNull()
   })
 
+  it('shows no stale gauge once a refresh of the session fails', () => {
+    const client = clientWith({ s1: gaugeDetail(40_000, 200_000) })
+    client
+      .getQueryCache()
+      .find({ queryKey: sessionKeys.detail('omp', 's1') })
+      ?.setState({ status: 'error', error: new Error('boom') })
+
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <WorkflowStepPanel row={running} gate={gate} actions={actions} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(gaugeRow(markup)).toBeNull()
+  })
+
   it('shows no gauge when the main agent has no Context size', () => {
     expect(gaugeRow(renderOverview(running, { s1: sessionDetail() }))).toBeNull()
   })

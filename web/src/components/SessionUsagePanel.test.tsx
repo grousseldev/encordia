@@ -57,6 +57,26 @@ describe('SessionUsagePanel', () => {
     expect(render(twoAgentDetail())).not.toContain('Context window')
   })
 
+  it('shows no stale gauge once a refresh of the session fails', () => {
+    const detail = twoAgentDetail()
+    detail.session.agents[0].context = { tokens: 40_000, model: 'demo-model', provider: null }
+    const client = new QueryClient()
+    client.setQueryData(sessionKeys.detail('omp', 's1'), { found: true, detail })
+    client
+      .getQueryCache()
+      .find({ queryKey: sessionKeys.detail('omp', 's1') })
+      ?.setState({ status: 'error', error: new Error('boom') })
+
+    const markup = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <SessionUsagePanel source="omp" sessionId="s1" running={false} />
+      </QueryClientProvider>,
+    )
+
+    expect(markup).toContain('Could not load the session')
+    expect(markup).not.toContain('Context window')
+  })
+
   it('is open by default, collapsible', () => {
     expect(render(twoAgentDetail())).toContain('<details open=""')
   })
