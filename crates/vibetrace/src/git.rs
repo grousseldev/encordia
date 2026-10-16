@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
@@ -115,6 +115,24 @@ impl Git {
         let range = format!("HEAD..{branch}");
         let count = self.run(dir, &["rev-list", "--count", &range])?;
         Ok(count.trim() != "0")
+    }
+
+    /// Whether `commit` is an ancestor of `branch` (`git merge-base
+    /// --is-ancestor`, a commit is its own ancestor): exit `0` is yes, exit
+    /// `1` is no, anything else (an unknown commit) an error carrying git's
+    /// message.
+    pub fn is_ancestor(&self, dir: &Path, commit: &str, branch: &str) -> Result<bool> {
+        let args = ["merge-base", "--is-ancestor", commit, branch];
+        let output = self.output(dir, &args, &[])?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => bail!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        }
     }
 
     /// The files `git status --porcelain` reports in the working tree
@@ -461,14 +479,7 @@ impl Git {
 
     /// [`Git::run`] with these environment variables set for git.
     fn run_with(&self, dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<String> {
-        let program = self
-            .program()
-            .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
-        let output = Command::new(program)
-            .args(args)
-            .envs(env.iter().copied())
-            .current_dir(dir)
-            .output()?;
+        let output = self.output(dir, args, env)?;
         if !output.status.success() {
             bail!(
                 "git {}: {}",
@@ -477,6 +488,19 @@ impl Git {
             );
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Runs `git <args>` in `dir` with these environment variables set for
+    /// git: its whole output, whatever its exit status.
+    fn output(&self, dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<Output> {
+        let program = self
+            .program()
+            .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
+        Ok(Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(dir)
+            .output()?)
     }
 }
 
@@ -771,6 +795,32 @@ mod tests {
     fn operation_of(dir: &Path) -> Option<GitOperation> {
         let git = real_git();
         git.read_operation(dir, &git.read_budget()).unwrap()
+    }
+
+    #[test]
+    fn a_commit_is_an_ancestor_of_a_branch_that_holds_it_not_of_one_that_does_not_and_an_unknown_sha_is_an_error()
+     {
+        let (repo, main) = conflicting_branches();
+        let main_head = git(repo.path(), &["rev-parse", "HEAD"]);
+        let other_head = git(repo.path(), &["rev-parse", "other"]);
+        let fork = git(repo.path(), &["merge-base", "other", &main]);
+        let git_ = real_git();
+
+        // The fork point is behind both branches; each tip is behind itself.
+        assert!(git_.is_ancestor(repo.path(), fork.trim(), "other").unwrap());
+        assert!(
+            git_.is_ancestor(repo.path(), other_head.trim(), "other")
+                .unwrap()
+        );
+        // The two tips are on diverging branches.
+        assert!(
+            !git_
+                .is_ancestor(repo.path(), main_head.trim(), "other")
+                .unwrap()
+        );
+        let unknown = "0123456789abcdef0123456789abcdef01234567";
+        // An unknown commit is neither yes nor no.
+        assert!(git_.is_ancestor(repo.path(), unknown, "other").is_err());
     }
 
     #[test]

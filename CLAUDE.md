@@ -1245,7 +1245,10 @@ milestones and their status: `docs/roadmap.md`.
   other than `0` (`conflict resolution failed: <exit reason>`, or
   `opencode: <message>` for an OpenCode last error line); uncommitted
   changes in the worktree (`uncommitted changes in the item's worktree:
-  <files>`); then the merge runs again with all its checks and the same
+  <files>`); the recorded sha not an ancestor of the item's branch
+  (`git::Git::is_ancestor`, `git merge-base --is-ancestor`: exit `0` yes,
+  `1` no, anything else an error whose git message is the reason;
+  `conflict resolution did not merge <sha>`); then the merge runs again with all its checks and the same
   `--no-ff` message: a conflict fails the item with `merge conflict after a
   conflict resolution: <files>` (aborted as above, the abort-failure suffix
   kept), never a second resolution, and any other refusal keeps its usual
