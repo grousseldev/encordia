@@ -1178,8 +1178,9 @@ Overview shows the **Context window** gauge of the main agent of the step's
 agent's Context size against its model's window (`<pct>% <size>/<window>`,
 the bar green, orange or red by third), or the size alone when the window is
 unknown; it shows whatever the step's status, updates live, and is absent
-until the session is in the Archive, when its main agent has no Context size
-and for a repeated step shown without an item. Clicking an item opens its
+until the session is in the Archive, while the session loads or cannot be
+read, when its main agent has no Context size and for a repeated step shown
+without an item. Clicking an item opens its
 own panel (`?step=<id>&item=<item>`): its status and dates, its prompt in
 full (plain text), its step's input when the step asks for one, its session,
 failure, deliverable and earlier sessions and, for an item of a parallel step
