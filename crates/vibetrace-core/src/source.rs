@@ -114,8 +114,7 @@ impl SessionRead {
     /// The session `adapter` builds from the files read, with the read's
     /// issues added to its own. `parse_session` knows only the relative
     /// path of the main file: its `NotASession` is translated back to the
-    /// reference this read was made with, so callers (e.g. `inspect`'s
-    /// "try --source ...") see what they passed.
+    /// reference this read was made with, so callers see what they passed.
     pub fn parse(self, adapter: &dyn SourceAdapter) -> Result<Session, SourceError> {
         let mut session = match adapter.parse_session(&self.files) {
             Ok(session) => session,

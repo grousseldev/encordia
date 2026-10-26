@@ -8,7 +8,6 @@ mod git;
 mod opencode_store;
 mod prices;
 mod project;
-mod render;
 mod repository;
 mod security;
 mod template;
@@ -34,13 +33,13 @@ use vibetrace_core::claude_code::ClaudeCodeAdapter;
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::pricing::{PriceHistory, PriceTable};
-use vibetrace_core::source::{SourceError, UserDirs};
+use vibetrace_core::source::UserDirs;
 
 /// Which tool's sessions vibetrace knows: the `--source` of `index` and
 /// `serve`, the Source of a Terminal and the one an adapter is looked up
 /// by (ADR 0024, milestone 9b). OpenCode is run in a Terminal (milestone
 /// 9b) but never as a Workflow step (milestone 9c: a step's Source is a
-/// `StepSource`); the frozen `sessions` and `inspect` take a [`CliSource`].
+/// `StepSource`).
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Omp,
@@ -59,33 +58,6 @@ impl Source {
             Source::Omp => &OmpAdapter,
             Source::ClaudeCode => &ClaudeCodeAdapter,
             Source::OpenCode => &OpenCodeAdapter,
-        }
-    }
-}
-
-/// Which tool's sessions the frozen `sessions` and `inspect` read (issue
-/// #247, ADR 0024): OpenCode is refused at the command line.
-#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum CliSource {
-    Omp,
-    ClaudeCode,
-}
-
-impl CliSource {
-    /// The adapter of the [`Source`] of the same name: each Source is
-    /// mapped to its adapter once.
-    fn adapter(self) -> &'static (dyn SourceAdapter + Sync) {
-        match self {
-            CliSource::Omp => Source::Omp.adapter(),
-            CliSource::ClaudeCode => Source::ClaudeCode.adapter(),
-        }
-    }
-
-    /// The other value, suggested when `--source` doesn't match the file.
-    fn other(self) -> &'static str {
-        match self {
-            CliSource::Omp => "claude-code",
-            CliSource::ClaudeCode => "omp",
         }
     }
 }
@@ -115,32 +87,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List the sessions found on this machine for the selected source.
-    Sessions {
-        /// Folder to scan (default: the source's own default location).
-        #[arg(long)]
-        root: Option<PathBuf>,
-        /// Which tool's sessions to read.
-        #[arg(long, value_enum, default_value_t = CliSource::Omp)]
-        source: CliSource,
-    },
-    /// Show the agent tree of one session, with tokens, duration and cost.
-    Inspect {
-        /// Path to a session's main `.jsonl` file.
-        session: PathBuf,
-        /// LiteLLM price table (model_prices_and_context_window.json).
-        /// Overrides the cached price table: given, it is used as is, no
-        /// cache or network access. Omitted, the cached table is used (or
-        /// refreshed automatically if missing or stale).
-        #[arg(long)]
-        prices: Option<PathBuf>,
-        /// Print the parsed session as JSON instead of a tree.
-        #[arg(long)]
-        json: bool,
-        /// Which tool wrote this session.
-        #[arg(long, value_enum, default_value_t = CliSource::Omp)]
-        source: CliSource,
-    },
     /// Manage the local LiteLLM price table cache.
     Prices {
         #[command(subcommand)]
@@ -172,7 +118,7 @@ enum Command {
         /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
         #[arg(long)]
         db: Option<PathBuf>,
-        /// LiteLLM price table, as `inspect --prices` (default: the
+        /// LiteLLM price table (default: the
         /// automatic download/cache; never fatal, just means estimated
         /// costs are unknown).
         #[arg(long)]
@@ -188,10 +134,9 @@ enum Command {
         max_parallel_items: u32,
     },
     /// Copy every session found in a Source's Session store into the local
-    /// Archive, so it survives the Source's own cleanup. Unlike
-    /// `sessions`/`inspect`, `--source` omitted means all three Sources
-    /// (indexing is about the whole history), oh-my-pi, Claude Code then
-    /// OpenCode.
+    /// Archive, so it survives the Source's own cleanup. `--source` omitted
+    /// means all three Sources (indexing is about the whole history),
+    /// oh-my-pi, Claude Code then OpenCode.
     Index {
         /// Restrict indexing to one Source (default: all three).
         #[arg(long, value_enum)]
@@ -248,55 +193,6 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Sessions { root, source } => {
-            let adapter = source.adapter();
-            let root = match root {
-                Some(root) => root,
-                None => adapter.default_root(&user_dirs()?),
-            };
-            let sessions = adapter
-                .discover(&root)
-                .with_context(|| format!("cannot scan {}", root.display()))?;
-            for session in &sessions {
-                println!("{}", session.reference);
-            }
-            eprintln!("{} session(s) in {}", sessions.len(), root.display());
-        }
-        Command::Inspect {
-            session,
-            prices,
-            json,
-            source,
-        } => {
-            let adapter = source.adapter();
-            // A file Source's reference is the path of its main file, so
-            // the directory read from is never looked at.
-            let root = session.parent().unwrap_or(Path::new(""));
-            let session = adapter
-                .read_session(root, &session.to_string_lossy())
-                .and_then(|read| read.parse(adapter))
-                .map_err(|err| match err {
-                    SourceError::NotASession(path) => anyhow::anyhow!(
-                        "{} is not a session for --source {}; try --source {}",
-                        path.display(),
-                        adapter.name(),
-                        source.other()
-                    ),
-                    other => anyhow::Error::from(other),
-                })?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&session)?);
-            } else {
-                let prices = match prices {
-                    Some(path) => Some(load_prices(&path)?),
-                    None => prices::load_or_refresh(),
-                };
-                // `inspect` prices with the current table alone, valid at
-                // every date: it never needs the Archive.
-                let history = prices.map(PriceHistory::single).unwrap_or_default();
-                print!("{}", render::tree(&session, &history));
-            }
-        }
         Command::Prices { command } => match command {
             PricesCommand::Update => {
                 let (table, path) = prices::update()?;

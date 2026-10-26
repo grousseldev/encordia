@@ -111,7 +111,7 @@ impl PriceHistory {
     }
 
     /// One table as a history of one version per key, valid at every date:
-    /// what `inspect` and `serve --prices` price with.
+    /// what `serve --prices` prices with.
     pub fn single(table: PriceTable) -> Self {
         Self::from_versions(
             table

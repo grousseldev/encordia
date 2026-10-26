@@ -37,7 +37,7 @@ The LiteLLM table of per-token model prices and context windows, downloaded and 
 _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
 
 **Price history**:
-The versions of each model's prices and Context window that vibetrace has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `inspect` and `serve --prices` use one version of the current table, valid at every date instead.
+The versions of each model's prices and Context window that vibetrace has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `serve --prices` uses one version of the current table, valid at every date instead.
 _Avoid_: price archive, price log, rate card
 
 **Cache hit rate**:

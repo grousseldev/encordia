@@ -127,8 +127,9 @@ changes the plan.
 Grill until these are settled:
 - which milestone it belongs to, and what is out of scope
 - which `SourceAdapter` / model types are touched
-- the test seams (prefer existing ones: the `inspect` CLI output and insta
-  snapshots on `fixtures/` are the highest seam today)
+- the test seams (prefer existing ones: the model's insta YAML snapshot of
+  `parse_session` and the API seam's `fixture_cases` on `fixtures/`; the CLI
+  has no `inspect` any more, ADR 0024)
 - whether a new crate is needed
 
 Record new terms in `CONTEXT.md`, decisions in `docs/adr/`.

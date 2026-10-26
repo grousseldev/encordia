@@ -116,7 +116,7 @@ impl SourceAdapter for OmpAdapter {
             let dotted_id = stem_of_relative_path(&file.relative_path);
             let file_label = relative_file_name(&file.relative_path).to_string();
             let sniff = String::from_utf8_lossy(&file.content);
-            // Only the file given to `inspect` can fail as `NotASession`;
+            // Only the main file can fail as `NotASession`;
             // a subagent file without a valid header is reported but still
             // loaded, so no agent is ever dropped.
             if session_header(&sniff).is_none() {

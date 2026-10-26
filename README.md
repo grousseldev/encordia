@@ -24,8 +24,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Local only**: your session data never leaves your machine; the only network access
   is downloading the public LiteLLM price table (see below).
 - **Sources**: Claude Code, oh-my-pi and OpenCode (v2). `index` and `serve`
-  read all three by default and take `--source omp|claude-code|opencode`;
-  `sessions` and `inspect` take `omp` (default) or `claude-code`. OpenCode
+  read all three by default and take `--source omp|claude-code|opencode`. OpenCode
   keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
   (else `~/.local/share/opencode/opencode.db`, on macOS too): vibetrace opens
   it read only and never writes it, though SQLite may create or update its
@@ -37,7 +36,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Context window**: each agent's context size (the prompt of its last LLM
   call) against its model's context window from the price table, as a colored
   gauge in the web UI (terminal usage, a workflow step's or item's Overview
-  tab, agent detail) and as the `ctx` segment of `inspect`.
+  tab, agent detail).
 - **Cost per LLM call**: every call is priced with its own model (an agent that
   switches model is priced right) at the price in force on its date, from a
   price history that `serve` keeps in the archive, so a later LiteLLM price
@@ -45,7 +44,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   are flagged `+?`, never counted as zero. A step's Usage tab shows its step
   cost by model and by token kind, with its cache hit rate.
 - **Time per step**: an agent's duration is its active time (`active … / span …`
-  in `inspect`, on the session pages and on the graph nodes). `serve` records
+  on the session pages and on the graph nodes). `serve` records
   when each workflow step and item was running, waiting for its gate, for you,
   for a place in the parallel queue, resolving a merge conflict or stopped, so a step's Usage tab shows its
   elapsed time, its active time and its waiting time by cause, its rework cost
@@ -163,9 +162,7 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
    page shows its Agent graph (the screenshot at the top): each agent and
    subagent with its model, active time, tokens and cost. Click an agent to
    see its detail panel: model, tokens, cost, Context window gauge and its
-   Timeline of Prompts, Replies, Tool calls and compaction summaries. The
-   same session as text: `vibetrace inspect --source omp <session.jsonl>`
-   (see [Try it](#try-it)).
+   Timeline of Prompts, Replies, Tool calls and compaction summaries.
 
 4. **Start a session.** On a project's Overview tab, "New session" opens the
    Source's own interface (Claude Code, oh-my-pi or OpenCode) in a terminal
@@ -222,68 +219,30 @@ Requires a Rust toolchain ([rustup](https://rustup.rs)). From a checkout,
 `cargo run -- <command>` below is `vibetrace <command>` once installed.
 
 ```sh
-# List your oh-my-pi sessions (default source, ~/.omp/agent/sessions)
-cargo run -- sessions
-
-# ... or your Claude Code sessions
-cargo run -- sessions --source claude-code
-
-# Show the agent tree of one session — costs are shown by default: `$` when
-# the source recorded one itself (oh-my-pi), `~$` when it is estimated from
-# the LiteLLM price table (Claude Code, or an omp agent with no recorded
-# cost). vibetrace downloads and caches that table itself, see below.
-cargo run -- inspect --source omp ~/.omp/agent/sessions/<bucket>/<timestamp>_<session-id>.jsonl
-cargo run -- inspect --source claude-code ~/.claude/projects/<project>/<session-id>.jsonl
-
-# Try it on the bundled fixtures
-cargo run -- inspect --source omp fixtures/omp/sessions/-Users-demo-code-omp-app/2026-09-20T10-00-00-000Z_01a0d900-1a2b-7000-8000-0a0b0c0d0e0f.jsonl
-cargo run -- inspect --source claude-code fixtures/claude-code/projects/-Users-demo-code-demo-app/0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f.jsonl
+# Index your sessions, then browse them (see Serve below)
+cargo run -- serve
 ```
 
-Example output, `--source omp` (default): the session total and each agent show their
-resolved cost — `$` for a cost oh-my-pi recorded itself, `$?` when none can be resolved:
+Each agent's cost is `$` when the source recorded one itself (oh-my-pi), `~$`
+when it is estimated from the LiteLLM price table (Claude Code, or an omp agent
+with no recorded cost), `$?` when none can be resolved. An agent's duration is
+its **active time**: the time an LLM call or a tool call was in progress,
+overlaps counted once, next to its **span**, the time between its first and
+last timestamps. A subagent woken up hours apart shows minutes of active time,
+not hours.
 
-```text
-session 01a0d900-1a2b-7000-8000-0a0b0c0d0e0f · OhMyPi · /Users/demo/code/omp-app
-01a0d900 [main] claude-opus-5-5 · 7 LLM call(s) · 3 tool call(s) (1 failed) · active 7s / span 24s · in 60 · out 233 · cache read 25.5k · cache write 300 · $0.0013
-├─ DemoSubagent [explore: DemoSubagent] claude-sonnet-5 · 2 LLM call(s) · 1 tool call(s) · active 2s / span 9s · in 12 · out 38 · cache read 2.4k · cache write 0 · $0.0002
-│  └─ DemoSubagent.NestedChild [review: NestedChild] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 5s · in 8 · out 21 · cache read 1.6k · cache write 0 · $0.0000
-└─ SmokeOpus [smoke: SmokeOpus] claude-haiku-5 · 2 LLM call(s) · 1 tool call(s) · active 1s / span 3s · in 9 · out 18 · cache read 0 · cache write 0 · $?
-
-total · in 89 · out 310 · cache read 29.5k · cache write 300 · $0.0015
-```
-
-Example output, `--source claude-code`: Claude Code never records a cost itself, so
-every cost is estimated from the LiteLLM price table, marked `~$`. This is the default
-`inspect` output, no `--prices` needed:
-
-```text
-session 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f · ClaudeCode · /Users/demo/code/demo-app
-0f6c2a4e [main] claude-sonnet-4-5-20250929 · 3 LLM call(s) · 2 tool call(s) · active 1m20s / span 1m20s · in 40 · out 270 · cache read 53.3k · cache write 4.3k · ~$0.0363
-└─ a1b2c3d4 [Explore: Find config loading] claude-haiku-4-5-20251001 · 4 LLM call(s) · 3 tool call(s) (1 failed) · active 1m02s / span 1m02s · in 5.7k · out 295 · cache read 4.8k · cache write 0 · ~$0.0061
-   └─ e5f6a7b8 [Explore: Check config tests] claude-haiku-4-5-20251001 · 1 LLM call(s) · 0 tool call(s) · active 14s / span 14s · in 800 · out 40 · cache read 0 · cache write 0 · ~$0.0008
-
-total · in 6.5k · out 605 · cache read 58.1k · cache write 4.3k · ~$0.0432
-```
-
-An agent's duration is its **active time**: the time an LLM call or a tool call was in
-progress, overlaps counted once, next to its **span**, the time between its first and
-last timestamps. A subagent woken up hours apart shows minutes of active time, not
-hours.
-
-**The price table.** The first time `inspect` needs one, it downloads the LiteLLM
+**The price table.** The first time `serve` needs one, it downloads the LiteLLM
 `model_prices_and_context_window.json` and keeps it in your system cache directory
 (`~/Library/Caches/vibetrace/` on macOS, `~/.cache/vibetrace/` on Linux), with a
 one-line notice on stderr; it refreshes that copy automatically once it is more than
-7 days old. Offline, or if a refresh fails, `inspect` warns on stderr and keeps
-printing the tree with the previous cached table, or `$?` if there never was one — it
+7 days old. Offline, or if a refresh fails, `serve` warns on stderr and keeps
+the previous cached table, or shows `$?` if there never was one — it
 never fails because of the price table. Pass `--prices <file>` to use your own table
-instead: it overrides the cache, and `inspect` then touches neither the cache nor the
+instead: it overrides the cache, and `serve` then touches neither the cache nor the
 network. Run `vibetrace prices update` to force a fresh download right now, whatever
 the cached file's age: it reports the model count and cache path on success, and
 exits with an error — leaving the previous cache untouched — on any failure.
-`inspect` prices each call with one version of that table, valid at every date.
-`serve` also records the table it loads in the archive's **price history** (one
+`serve` records the table it loads in the archive's **price history** (one
 row per model each time its price or context window changed) and prices each
 call at the price in force on its date, so a LiteLLM price change never
 rewrites a past session's cost and the archive alone still prices sessions
@@ -331,9 +290,7 @@ that pass, tried again at the next, and `index` and `serve` go on with the
 other Sources. Re-running
 `index` only re-reads sessions that changed since the last run, and a
 session's files stay archived even after the Source deletes them.
-`sessions` and `inspect` still read straight from disk, for Claude Code and
-oh-my-pi only (they are frozen: `--source opencode` is refused); the web
-interface reads from the archive.
+The web interface reads from the archive.
 
 **Live indexing.** `vibetrace index --watch` keeps the Archive up to date
 while your coding agents run: it starts with the same full index as above
@@ -1079,7 +1036,7 @@ processes are children of `serve`.
 # Full index, then watch, then listen on http://127.0.0.1:4317 (default)
 cargo run -- serve
 
-# Same options as `index`/`inspect`: port, source, archive file, price table
+# Same options as `index`: port, source, archive file, price table
 cargo run -- serve --port 4400 --source claude-code --db /tmp/vibetrace-test.db --prices prices.json
 
 # Cap the items of parallel steps active at once, all Workflows together (default 3, at least 1)
@@ -1517,7 +1474,7 @@ answers `403`, a missing or wrong token `401`):
   the session detail below and on a project's session rows.
 
 - `GET /api/sessions/{source}/{session_id}` (`{source}` is `omp` or
-  `claude-code`): the full session, the same JSON as `inspect --json`,
+  `claude-code`): the full parsed session,
   plus its `project` (same shape as above, `null` for none), its
   `launched` and `name` (as above), each agent's resolved cost and the
   session's total, with every agent's `timeline` sent empty (`[]`) — fetch
@@ -1526,7 +1483,7 @@ answers `403`, a missing or wrong token `401`):
 
   ```json
   {
-    "session": { "...": "the inspect --json Session" },
+    "session": { "...": "the parsed Session" },
     "project": { "id": 3, "root": "/Users/demo/code/omp-app", "worktree": null },
     "launched": true,
     "name": "graph fix",
@@ -1543,9 +1500,9 @@ answers `403`, a missing or wrong token `401`):
 
   A cost is `{kind, usd, unknown_calls}`: `kind` is `recorded`, `estimated`
   or `unknown` (`usd` is `null` only for `unknown`), the JSON counterpart of
-  `inspect`'s `$`, `~$` and `$?`; `unknown_calls` is the number of LLM calls
-  of a model the price history does not know, missing from `usd` (`inspect`'s
-  and the UI's ` +?` mark). The examples below leave it out for brevity. Every
+  the `$`, `~$` and `$?` displays; `unknown_calls` is the number of LLM calls
+  of a model the price history does not know, missing from `usd` (the UI's
+  ` +?` mark). The examples below leave it out for brevity. Every
   cost is a sum of per-call costs, each estimated with its own model at the
   price in force on its date.
 

@@ -6381,9 +6381,9 @@ mod tests {
     }
 
     /// Independently recomputes what a fixture session's summary should be
-    /// from a full parse (`SourceAdapter::parse_session`), the same cost
-    /// rule `render::tree` uses. `list_sessions` builds the same numbers
-    /// from the derived tables alone (no full parse): the two must agree.
+    /// from a full parse (`SourceAdapter::parse_session`). `list_sessions`
+    /// builds the same numbers from the derived tables alone (no full
+    /// parse): the two must agree.
     fn expected_summary_from_full_parse(
         session: &Session,
         prices: &PriceHistory,

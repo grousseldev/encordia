@@ -17,3 +17,7 @@ OpenCode becomes the third Source (milestone 9a, spec #248, ADRs 0022 and 0023).
 
 - Test seams for a new Source move to model snapshots (the `Session` an adapter builds) and the API seam (what the read routes answer); a new Source has no `inspect` snapshot.
 - The CLI's `--source` of `sessions` and `inspect` (the Sources vibetrace can also run: Claude Code and oh-my-pi) and that of `index` and `serve` (every Source it indexes) are two sets, so a Source that is only observed (OpenCode, until milestones 9b and 9c) is refused where it would have nothing to show, and no Terminal, step Terminal or Workflow step is ever offered one.
+
+## Outcome
+
+Issue #247 retired `sessions` and `inspect`, with `CliSource` and the text tree renderer: the CLI is now `serve`, `index`, `template check`, `token rotate` and `prices update`. What `inspect` showed is in the web interface and the API.

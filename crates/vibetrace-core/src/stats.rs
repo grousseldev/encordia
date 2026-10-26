@@ -559,7 +559,7 @@ pub struct CostPoint {
     pub cost_by_kind: KindCosts,
 }
 
-/// The project's cost over time (spec #214, 7c): every call of `sessions`
+/// The project's cost over time (spec #214, 7c): every call of the sessions
 /// priced by the core rule, summed per 15-minute UTC bucket, per
 /// in-a-Workflow or not, model and provider. A call belongs to the bucket
 /// of its start, else of its end; one with neither date has no place on a

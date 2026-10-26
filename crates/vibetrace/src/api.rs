@@ -568,7 +568,7 @@ struct Worktree {
 }
 
 /// Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
-/// `inspect --json` shape (spec #39) except that every agent's `timeline`
+/// parsed `Session` (spec #39) except that every agent's `timeline`
 /// is sent empty (`[]`, spec #54): a client must not read it here, but
 /// fetch an agent's Timeline from
 /// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`
@@ -4366,7 +4366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_detail_matches_inspect_json_and_has_one_agent_cost_per_agent() {
+    async fn session_detail_matches_the_parsed_session_and_has_one_agent_cost_per_agent() {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
         let real_store = crate::opencode_store::OpenCodeStore::real_fixture();

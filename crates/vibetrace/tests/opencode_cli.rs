@@ -1,8 +1,7 @@
 //! OpenCode on the command line (milestone 9a, ADR 0024), through the real
-//! binary: `index` reads OpenCode's database like the other Sources, and
-//! `sessions` and `inspect`, which are frozen, refuse it.
+//! binary: `index` reads OpenCode's database like the other Sources.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use rusqlite::Connection;
@@ -192,41 +191,6 @@ fn indexing_never_writes_to_the_opencode_database() {
     assert_eq!(std::fs::read(&db).unwrap(), before);
 }
 
-fn assert_refuses_opencode(output: &Output) {
-    assert!(!output.status.success());
-    let err = stderr(output);
-    assert!(err.contains("invalid value 'opencode'"), "{err}");
-    assert!(err.contains("--source"), "{err}");
-}
-
-#[test]
-fn sessions_and_inspect_refuse_opencode_on_the_command_line() {
-    let machine = Machine::new();
-
-    assert_refuses_opencode(&machine.vibetrace(&["sessions", "--source", "opencode"]));
-    assert_refuses_opencode(&machine.vibetrace(&[
-        "inspect",
-        Path::new("whatever.jsonl").to_str().unwrap(),
-        "--source",
-        "opencode",
-    ]));
-}
-
-#[test]
-fn sessions_and_inspect_still_take_claude_code_and_oh_my_pi() {
-    let machine = Machine::new();
-    let help =
-        |command: &str| String::from_utf8(machine.vibetrace(&[command, "--help"]).stdout).unwrap();
-
-    for command in ["sessions", "inspect"] {
-        let help = help(command);
-        assert!(
-            help.contains("[possible values: omp, claude-code]"),
-            "{help}"
-        );
-    }
-}
-
 #[test]
 fn index_and_serve_list_opencode_among_their_sources() {
     let machine = Machine::new();
@@ -237,5 +201,36 @@ fn index_and_serve_list_opencode_among_their_sources() {
             help.contains("[possible values: omp, claude-code, opencode]"),
             "{command}: {help}"
         );
+    }
+}
+
+#[test]
+fn sessions_and_inspect_are_retired_and_the_help_lists_the_other_commands() {
+    let machine = Machine::new();
+
+    for command in ["sessions", "inspect"] {
+        let output = machine.vibetrace(&[command]);
+        assert!(!output.status.success());
+        assert!(
+            stderr(&output).contains("unrecognized subcommand"),
+            "{command}: {}",
+            stderr(&output)
+        );
+    }
+
+    let help = String::from_utf8(machine.vibetrace(&["--help"]).stdout).unwrap();
+    let listed: Vec<&str> = help
+        .lines()
+        .skip_while(|line| !line.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .collect();
+    for name in ["serve", "index", "template", "token", "prices"] {
+        assert!(listed.contains(&name), "{name} missing from {listed:?}");
+    }
+    for name in ["sessions", "inspect"] {
+        assert!(!listed.contains(&name), "{name} still listed: {listed:?}");
     }
 }

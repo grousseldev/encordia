@@ -7,7 +7,7 @@ import type { SessionWorkflow } from "./SessionWorkflow";
 
 /**
  * Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
- * `inspect --json` shape (spec #39) except that every agent's `timeline`
+ * parsed `Session` (spec #39) except that every agent's `timeline`
  * is sent empty (`[]`, spec #54): a client must not read it here, but
  * fetch an agent's Timeline from
  * `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`

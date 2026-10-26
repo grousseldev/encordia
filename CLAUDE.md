@@ -17,7 +17,7 @@ execution of a Template, run inside `serve`. A project's page also shows
 directories (the Repository status, read from git on demand, never written).
 Each agent also shows (milestone 6 bis, ADR 0016) its Context size, the prompt
 of its last LLM call, against its model's Context window from the Price
-table, as a "Context window" gauge and in `inspect`. Each LLM call is priced
+table, as a "Context window" gauge. Each LLM call is priced
 (milestone 7a, ADRs 0017 and 0018) with its own model at the price in force
 on its date, from a Price history kept in the Archive, and a step's or item's
 Usage tab shows its Step cost by model and by token kind with its Cache hit
@@ -51,38 +51,12 @@ milestones and their status: `docs/roadmap.md`.
 ## Commands
 - `cargo test`: all tests. Snapshot tests use insta: `cargo insta review`.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt` must pass (CI).
-- `cargo run -- inspect <session.jsonl> --source omp [--prices prices.json] [--json]`
-  (frozen, issue #247, ADR 0024: `--source opencode` is refused by the command
-  line; default source is `omp`; use `--source claude-code` for Claude Code sessions;
-  each agent line shows `active <time> / span <time>` where its duration was
-  (ADR 0019, closes #16): the Active time, the union of the agent's LLM call
-  and Tool call intervals (a Tool call without a result lasts up to the
-  agent's last timestamp; overlaps counted once, so it covers old sessions
-  and a subagent woken up hours apart), next to the first-to-last span; it
-  ends with `ctx <size>/<window> <pct>%` before the cost,
-  `ctx <size>` when the Price table has no window for the model of its last
-  call, nothing for an agent with no Context size; `--json` carries `context`
-  and, for each agent, its `calls`: every LLM call's `started_at`, `ended_at`,
-  `model`, `provider`, `usage` and `recorded_cost` (`{total, by_kind}`,
-  `by_kind` when the Source splits it, as oh-my-pi does; ADR 0017). The
-  agent's `llm_calls`, `usage`, `recorded_cost` and `context` derive from them).
-  `inspect` prices every call with its own model, at the current Price table
-  (or `--prices`) whatever the call's date (`PriceHistory::single`, so it never
-  needs the Archive): an agent that used several models gets, under its line,
-  one sub-line per model, `↳ <model> · <n> LLM call(s) · <usage> · <cost>`
-  (calls of `<synthetic>` messages are no model's and get none), which add up
-  to the agent's cost; a cost is `$1.2345` (recorded), `~$1.2345` (estimated)
-  or `$?` (no part known), followed by ` +?` when calls of a model the table
-  does not know are missing from it (ADR 0017)
-- `cargo run -- sessions --source omp [--root <dir>]` (same default note; `--source claude-code` for Claude Code;
-  frozen like `inspect` (issue #247, ADR 0024): `--source opencode` is refused
-  by the command line, nothing else changed)
 - `cargo run -- prices update`: force a fresh download of the price table now,
-  whatever the cached file's age (`inspect` downloads and caches it automatically
+  whatever the cached file's age (`serve` downloads and caches it automatically
   unless `--prices` is given).
 - `cargo run -- index [--source omp|claude-code|opencode] [--db <path>] [--watch]`: copy
-  sessions into the local SQLite Archive (all three sources by default, unlike
-  the other commands; default archive path is the system data dir). OpenCode
+  sessions into the local SQLite Archive (all three sources by default; default archive path is the
+  system data dir). OpenCode
   (milestone 9a, ADRs 0022 to 0024) is read from its database,
   `$XDG_DATA_HOME/opencode/opencode.db` (else `~/.local/share/opencode`),
   opened read only and never written, with no `opencode` program needed: no
@@ -108,7 +82,7 @@ milestones and their status: `docs/roadmap.md`.
   `another serve is using the archive <path>` before any write, so it never
   stops the first one's Workflows at startup (the lock is released by the OS
   when the process ends, a crash included, so a leftover `.lock` file never
-  blocks; `index`, `inspect` and `sessions` take none). Routes:
+  blocks; `index` takes none). Routes:
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,
@@ -492,7 +466,7 @@ milestones and their status: `docs/roadmap.md`.
   `Cost`: `{kind, usd, unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
   `vibetrace_core::pricing` rule, the same for the session list (which reads
   the calls from `llm_calls`), the session detail (which re-parses the
-  session) and `inspect`. When the agent's recorded cost is complete (ADR
+  session). When the agent's recorded cost is complete (ADR
   0002, all or nothing) each call costs its recorded total; otherwise it is
   estimated with the price of its own model at its start (its end when it
   has no start). A call with no token costs 0 and is known; a call with no
@@ -531,8 +505,8 @@ milestones and their status: `docs/roadmap.md`.
   rate, the by-model and by-token-kind tables (an "Unsplit" row only when a
   recorded cost has some) and, for a repeated step shown without an item, the
   detail per item; every cost display (`formatCost`, `CostText`) ends with
-  ` +?` and a tooltip of the number of unknown calls when `unknown_calls > 0`,
-  as `inspect`'s. The context curve, Peak context size and
+  ` +?` and a tooltip of the number of unknown calls when `unknown_calls > 0`.
+  The context curve, Peak context size and
   compactions (milestone 7c, spec #214, ticket #226) add to `AgentStats`
   `peak_context` (the largest Context size, `input + cache read + cache
   write`, among the agent's calls that are not `<synthetic>`; `null` without
@@ -840,7 +814,7 @@ milestones and their status: `docs/roadmap.md`.
   prices or window differ from its newest row's and `valid_from` is later
   than that row's; a key that disappears keeps its last row; the same table
   twice adds nothing. A failure to record is a warning on stderr, never
-  fatal. `serve --prices <file>` records nothing; `index`, `inspect` and
+  fatal. `serve --prices <file>` records nothing; `index` and
   `prices update` never touch `model_prices` (a table `prices update`
   downloads enters the history at the next `serve` start). Then `serve`
   builds its `PriceHistory` from `model_prices` (`archive::load_price_history`;

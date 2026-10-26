@@ -34,7 +34,8 @@ steps:
       must fit a milestone or explicitly say it changes the plan. Settle which
       milestone it belongs to and what is out of scope, which SourceAdapter
       and model types it touches, the test seams (prefer the existing ones:
-      the inspect CLI output and insta snapshots on fixtures/), and whether a
+      the model's insta YAML snapshot of parse_session and the API seam's
+      fixture_cases on fixtures/), and whether a
       new crate is needed. This workflow changes nothing in the repository:
       do not create, edit, commit or push any file or branch, CONTEXT.md and
       docs/adr/ included. Keep the new terms and the decisions worth an ADR

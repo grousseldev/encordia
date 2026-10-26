@@ -3,7 +3,7 @@
 //!
 //! This module owns everything about the price table on disk and on the
 //! network: cache location, refresh decision, download, validation,
-//! atomic write and `inspect`'s loading policy. `vibetrace-core` does no
+//! atomic write and `serve`'s loading policy. `vibetrace-core` does no
 //! I/O besides reading session files (see `CLAUDE.md`); `download` and
 //! [`load_or_refresh`] are the only place that touches the network.
 
@@ -25,7 +25,7 @@ const PRICE_TABLE_URL: &str =
 const CACHE_FILE_NAME: &str = "model_prices_and_context_window.json";
 
 /// Bounds the whole download; `ureq` has no timeout by default, and
-/// `inspect` must never hang on a slow or dead network.
+/// `serve` must never hang on a slow or dead network.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Well above the price table's current ~2.9 MB; `ureq`'s own default read
@@ -191,7 +191,7 @@ pub fn update() -> Result<(PriceTable, PathBuf)> {
     Ok((table, path))
 }
 
-/// `inspect`'s price table loading policy when `--prices` is not given.
+/// `serve`'s price table loading policy when `--prices` is not given.
 ///
 /// - No cache directory on this system: warn, no table.
 /// - Fresh cache: use it (falling back to a refresh if it turns out to be
