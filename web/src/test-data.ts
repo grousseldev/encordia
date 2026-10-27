@@ -2,6 +2,7 @@
 // neutral values, overridden field by field; and the markup readers several
 // tests share.
 
+import type { DirectoryDiff } from './bindings/DirectoryDiff'
 import type { FileDiff } from './bindings/FileDiff'
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { RepositoryStatus } from './bindings/RepositoryStatus'
@@ -368,6 +369,24 @@ export function stepDiff(overrides: Partial<StepDiff> = {}, files: FileDiff[] = 
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     overlaps: [],
+    ...overrides,
+  }
+}
+
+/** A Directory diff against `HEAD` of the given files, its totals their sums. */
+export function directoryDiff(
+  overrides: Partial<DirectoryDiff> = {},
+  files: FileDiff[] = [fileDiff()],
+): DirectoryDiff {
+  return {
+    directory: '/Users/demo/code/my-app',
+    base: { kind: 'head', ref: 'HEAD', commit: '0123456789abcdef0123456789abcdef01234567' },
+    available_bases: ['head'],
+    branch_unavailable: 'the Branch base is not available yet',
+    reason: null,
+    files,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     ...overrides,
   }
 }

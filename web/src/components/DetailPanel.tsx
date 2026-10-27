@@ -1,6 +1,8 @@
-// The session page's side panel (spec #46/#49): an agent's full detail
-// when one is selected, else the session summary and its parse issues. Its
-// width is the user's to change (`ResizablePanel`, spec #189).
+// The session page's side panel (spec #46/#49): two tabs. Details (the
+// default) is an agent's full detail when one is selected, else the session
+// summary and its parse issues; Diff (spec #298) is the Directory diff of
+// the session's working tree. Its width is the user's to change
+// (`ResizablePanel`, spec #189).
 
 import type { ReactNode } from 'react'
 import type { Agent } from '../bindings/Agent'
@@ -15,10 +17,14 @@ import {
   formatTimestamp,
   formatTokens,
 } from '../lib/format'
+import { SESSION_PANEL_TABS, type SessionPanelTab } from '../lib/sessionPanelTab'
 import { sessionTimeRange } from '../lib/sessionUsage'
+import type { LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
 import { ContextGauge } from './ContextGauge'
 import { CostText } from './CostText'
+import { DirectoryDiffTab } from './DirectoryDiffTab'
 import { ResizablePanel } from './ResizablePanel'
+import { Tabs } from './Tabs'
 import { Timeline, type TimelineQueryState } from './Timeline'
 
 export interface DetailPanelProps {
@@ -31,6 +37,11 @@ export interface DetailPanelProps {
   selectedAgent: Agent | null
   timeline: TimelineQueryState
   onSelectAgent: (agentId: string | null) => void
+  /** The tab shown and its change (the page keeps it in the URL, `?tab=`). */
+  tab: SessionPanelTab
+  onSelectTab: (tab: SessionPanelTab) => void
+  /** The Diff tab's Directory diff, loaded while the tab is displayed. */
+  diff: LoadedDirectoryDiff
 }
 
 export function DetailPanel({
@@ -43,6 +54,9 @@ export function DetailPanel({
   selectedAgent,
   timeline,
   onSelectAgent,
+  tab,
+  onSelectTab,
+  diff,
 }: DetailPanelProps) {
   return (
     <ResizablePanel
@@ -51,18 +65,25 @@ export function DetailPanel({
       minWidth={384}
       className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
     >
-      {selectedAgent ? (
-        <AgentDetail
-          session={session}
-          agentCosts={agentCosts}
-          agentStats={agentStats}
-          agentContextWindows={agentContextWindows}
-          agent={selectedAgent}
-          timeline={timeline}
-          onSelectAgent={onSelectAgent}
-        />
+      <Tabs tabs={SESSION_PANEL_TABS} value={tab} onChange={onSelectTab} />
+      {tab === 'diff' ? (
+        <DirectoryDiffTab diff={diff} />
       ) : (
-        <SessionSummary session={session} totalCost={totalCost} sourceName={sourceName} />
+        <div className="mt-4">
+          {selectedAgent ? (
+            <AgentDetail
+              session={session}
+              agentCosts={agentCosts}
+              agentStats={agentStats}
+              agentContextWindows={agentContextWindows}
+              agent={selectedAgent}
+              timeline={timeline}
+              onSelectAgent={onSelectAgent}
+            />
+          ) : (
+            <SessionSummary session={session} totalCost={totalCost} sourceName={sourceName} />
+          )}
+        </div>
       )}
     </ResizablePanel>
   )

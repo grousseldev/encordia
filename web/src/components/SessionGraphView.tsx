@@ -1,6 +1,8 @@
 // A session's Agent graph (spec #46) with its side panel (spec #49), fed by
 // the session detail query, on the session page. The caller owns the
-// selected agent (the URL's `?agent=`) and whether the panel is shown.
+// selected agent (the URL's `?agent=`), the panel's tab (`?tab=`) and
+// whether the panel is shown. The Diff tab's Directory diff (spec #298) is
+// read only while that tab is displayed.
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -8,7 +10,9 @@ import { fetchAgentTimeline, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
+import { type SessionPanelTab } from '../lib/sessionPanelTab'
 import { sourceLabel } from '../lib/terminal'
+import { useDirectoryDiff } from '../lib/useDirectoryDiff'
 import { useSessionDetail } from '../lib/useSessionDetail'
 import { DetailPanel } from './DetailPanel'
 import { FlowGraph } from './FlowGraph'
@@ -20,6 +24,9 @@ export interface SessionGraphViewProps {
   onSelectAgent: (agentId: string | null) => void
   /** Whether the side panel is shown; the graph fills the width otherwise. */
   detailOpen: boolean
+  /** The side panel's tab, Details by default, and its change. */
+  tab?: SessionPanelTab
+  onSelectTab?: (tab: SessionPanelTab) => void
   /** Shown in place of the graph while the API answers `404` for the
    * session (the session page shows its own page for that). */
   notFound?: ReactNode
@@ -31,9 +38,12 @@ export function SessionGraphView({
   selectedAgentId,
   onSelectAgent,
   detailOpen,
+  tab = 'details',
+  onSelectTab = () => {},
   notFound = null,
 }: SessionGraphViewProps) {
   const { data, isPending, isError } = useSessionDetail(source, sessionId)
+  const diff = useDirectoryDiff(source, sessionId, detailOpen && tab === 'diff')
 
   const graphKey = `${source}/${sessionId}`
   const [laidOut, setLaidOut] = useState<{ key: string; graph: LaidOutGraph } | null>(null)
@@ -116,6 +126,9 @@ export function SessionGraphView({
           selectedAgent={selectedAgent}
           timeline={{ isPending: timelineIsPending, isError: timelineIsError, result: timelineData }}
           onSelectAgent={onSelectAgent}
+          tab={tab}
+          onSelectTab={onSelectTab}
+          diff={diff}
         />
       )}
     </div>

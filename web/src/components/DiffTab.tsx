@@ -10,6 +10,7 @@ import type { DiffOverlap } from '../bindings/DiffOverlap'
 import type { FileDiff } from '../bindings/FileDiff'
 import type { FileStatus } from '../bindings/FileStatus'
 import type { StepDiff } from '../bindings/StepDiff'
+import { diffSummary } from '../lib/diffSummary'
 import type { LoadedStepDiff } from '../lib/useStepDiff'
 
 /** A file with more changed lines than this (a lockfile, a generated file)
@@ -55,36 +56,50 @@ function ReadyDiff({
             {diff.state === 'live' ? 'Live' : 'Frozen'}
           </span>
         )}
-        {!unavailable && <span className="text-neutral-600">{summary(diff)}</span>}
-        <button
-          type="button"
-          disabled={refreshing}
-          onClick={onRefresh}
-          className="ml-auto rounded border border-neutral-300 px-2 py-0.5 hover:bg-neutral-50 disabled:text-neutral-400"
-        >
-          Refresh
-        </button>
+        {!unavailable && <span className="text-neutral-600">{diffSummary(diff)}</span>}
+        <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
       </div>
       {diff.overlaps.length > 0 && <OverlapBanner overlaps={diff.overlaps} />}
       {unavailable ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
-      ) : diff.files.length === 0 ? (
-        <p className="mt-2 text-neutral-500">No changes.</p>
       ) : (
-        <div className="mt-2 space-y-2">
-          {diff.files.map((file) => (
-            <FileBlock key={`${file.old_path ?? ''}\n${file.path}`} file={file} />
-          ))}
-        </div>
+        <DiffFiles files={diff.files} />
       )}
     </div>
   )
 }
 
-/** "2 files, +5 −3". */
-function summary(diff: StepDiff): string {
-  const count = diff.files.length
-  return `${count} ${count === 1 ? 'file' : 'files'}, +${diff.additions} −${diff.deletions}`
+/** The Refresh button, pushed to the right of its header line. */
+function RefreshButton({
+  refreshing,
+  onRefresh,
+}: {
+  refreshing: boolean
+  onRefresh: () => void
+}) {
+  return (
+    <button
+      type="button"
+      disabled={refreshing}
+      onClick={onRefresh}
+      className="ml-auto rounded border border-neutral-300 px-2 py-0.5 hover:bg-neutral-50 disabled:text-neutral-400"
+    >
+      Refresh
+    </button>
+  )
+}
+
+/** The files of a diff, one collapsible block each; "No changes." for none.
+ * The Step diff and the Directory diff (spec #298) share it. */
+export function DiffFiles({ files }: { files: FileDiff[] }) {
+  if (files.length === 0) return <p className="mt-2 text-neutral-500">No changes.</p>
+  return (
+    <div className="mt-2 space-y-2">
+      {files.map((file) => (
+        <FileBlock key={`${file.old_path ?? ''}\n${file.path}`} file={file} />
+      ))}
+    </div>
+  )
 }
 
 /** One line per other unit that worked in the same directory meanwhile. */
