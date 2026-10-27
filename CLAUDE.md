@@ -91,9 +91,14 @@ milestones and their status: `docs/roadmap.md`.
   (`worktrees` is the one list `project_worktrees` builds, ADR 0029, spec
   #200, ticket #299: the worktrees the project's sessions ran in, under the
   Archive's name, plus those its repository registers, the
-  `.git/worktrees/*/gitdir` files of a root holding a `.git` directory, read
-  as files, never through `git`, named after their registry entry; only
-  directories that exist, one entry per path, sorted by name then path, Item
+  `.git/worktrees/*/gitdir` files of the root's git dir (a `.git` directory,
+  the directory a `.git` file names, as in a submodule's own checkout, or the
+  root itself for a bare repository), read as files, never through `git`,
+  named after their registry entry; `locked` and `prunable` worktrees are
+  listed, a worktree outside the project's parent directory too, and a git
+  dir with no `worktrees/`, a malformed or unreadable entry or an entry whose
+  directory is gone give nothing, never an error; only directories that
+  exist, one entry per path, sorted by name then path, Item
   worktrees never; the same list feeds "New session", the Run dialog, the
   `cwd` that `POST /api/terminals` and `POST /api/projects/{id}/workflows`
   accept and the Repository section, so a worktree made with `git worktree

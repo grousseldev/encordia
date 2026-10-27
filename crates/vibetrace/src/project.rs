@@ -108,13 +108,39 @@ pub struct RegisteredWorktree {
     pub dir: PathBuf,
 }
 
+/// The git dir of the repository whose root is `root`: its `.git` directory,
+/// the directory its `.git` file names (`gitdir: <path>`, relative to `root`;
+/// a submodule's own checkout), or `root` itself for a bare repository.
+/// `None` for a plain directory and an unreadable or malformed `.git` file.
+fn root_git_dir(root: &Path) -> Option<PathBuf> {
+    let git_entry = root.join(".git");
+    if let Ok(metadata) = std::fs::metadata(&git_entry) {
+        if metadata.is_dir() {
+            return Some(git_entry);
+        }
+        let content = std::fs::read_to_string(&git_entry).ok()?;
+        let target = content
+            .lines()
+            .find_map(|line| line.strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|target| !target.is_empty())?;
+        return Some(normalize_joined(root, target));
+    }
+    (root.join("HEAD").is_file() && root.join("objects").is_dir()).then(|| root.to_path_buf())
+}
+
 /// The worktrees registered by the repository at `root` (ADR 0029): one per
-/// `worktrees/<name>/gitdir` file of its git dir, read as files, never
-/// through `git`. Only a root holding a `.git` directory is read here; a
-/// directory that does not exist any more, an entry without a readable
-/// `gitdir` file and a plain directory give nothing, never an error.
+/// `worktrees/<name>/gitdir` file of its git dir ([`root_git_dir`]: a regular
+/// repository, a bare one or a root whose `.git` is a file), read as files,
+/// never through `git`. `locked` and `prunable` entries are listed like the
+/// others; a directory that does not exist any more, an entry without a
+/// readable or well-formed `gitdir` file, a git dir without `worktrees/` and
+/// a plain directory give nothing, never an error.
 pub fn registered_worktrees(root: &Path) -> Vec<RegisteredWorktree> {
-    let registry = root.join(".git").join("worktrees");
+    let Some(git_dir) = root_git_dir(root) else {
+        return Vec::new();
+    };
+    let registry = git_dir.join("worktrees");
     let Ok(entries) = std::fs::read_dir(&registry) else {
         return Vec::new();
     };
