@@ -191,7 +191,7 @@ The git worktree, on a branch of its own, that vibetrace creates for one item of
 _Avoid_: sandbox, copy, checkout, clone
 
 **Session worktree**:
-The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it: the user does.
+The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it once its session runs: the user does. The one exception is a launch whose Terminal fails to start right after the worktree was made: vibetrace then removes that worktree and its branch, so a failed launch leaves nothing.
 _Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it)
 
 **Conflict resolution**:

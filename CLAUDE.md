@@ -216,7 +216,48 @@ milestones and their status: `docs/roadmap.md`.
   an item) that is `running` or waiting for the user: it is reopened from
   its Workflow only (a step or item `pending`, `done`, `failed`, `stopped`
   or waiting for its
-  gate resumes as a Launched session). A launch with `source: "opencode"`
+  gate resumes as a Launched session). A launch in a new Session worktree
+  (spec #200 part 2, ADR 0029, tickets #302 to #305) sends, instead of `cwd`,
+  `new_worktree: {name?}` (`POST /api/terminals` `{project_id, source,
+  new_worktree: {name?}, model?, name?}`; `new_worktree.name` is the
+  worktree's, never the Session `name`): a body with both a `cwd` and a
+  `new_worktree`, or with neither, is refused like any malformed body (`422`,
+  nothing created). The name is a slug (`session_worktree::validate_slug`:
+  trimmed, letters, digits, `-`, `_` and `.`, starting with a letter or a
+  digit, no `..`, not ending with `.` or `.lock`, at most 60 characters, so
+  one path component and a valid branch name; anything else `400`, checked
+  with the model, name and Source and before the project is read, so before
+  a `404`); blank or absent it is the UTC time, `YYYYMMDD-HHMMSS`. vibetrace
+  builds the path itself, never from the request: `<data dir>/vibetrace/
+  session-worktrees/<project id>/<slug>` (`WorkflowConfig.session_worktree_root`,
+  a seam for tests, distinct from the Item worktree root `worktree_root`, so
+  `project_worktrees` lists it, named after its directory, accepts it as a
+  `cwd` and never takes it for an Item worktree), and runs, from the
+  project's root and off the async runtime (`session_worktree::create`,
+  `Git::add_worktree_from_ref`, one value per argument, never a shell),
+  `git worktree add --no-track -b vibetrace/session/<slug> <dir> <ref>`,
+  `<ref>` being the Default branch (`origin/HEAD`, else `origin/main`, else
+  `origin/master`, `Git::default_branch_ref`, the Repository status's rule, as
+  of the last fetch; nothing is fetched), so the root's `HEAD` and uncommitted
+  changes play no part and the branch tracks nothing. Before anything is
+  written, in this order: `422` when `git` is not on `serve`'s `PATH`, when
+  the project has no git repository (`project::has_repository`; no root
+  either) and when the repository has no Default branch, each with its own
+  message; `409` naming the conflict when the directory (any entry, a
+  symlink included) or the branch `vibetrace/session/<slug>` already exists,
+  never suffixed, nothing changed; `500` when git cannot read the Default
+  branch or `git worktree add` fails. `201` answers `{terminal_id, cwd}` (a
+  `cwd` launch answers `{terminal_id}` only): `cwd` is the new directory the
+  Terminal runs in. If the Terminal then fails to start (`422` program or
+  directory, `500` PTY), `session_worktree::discard` removes what this launch
+  just made, the worktree (`--force`), the branch (`-D`) and the empty
+  `<project id>` directory, never what a `409` named; a removal that fails
+  is logged at `warn` and the launch's own error is still the answer. That is
+  the only removal: vibetrace never merges, removes or prunes a Session
+  worktree once its session runs, they pile up until the user removes them
+  with `git`, and a Terminal started leaves its worktree and branch in place.
+  A Session worktree has none of the repository's untracked files, as an Item
+  worktree. A launch with `source: "opencode"`
   (milestone 9b, ADR 0025, spec #263, ticket #265) works as for the other
   Sources: model and name validation `400`, the `cwd` whitelist, `422` for a
   missing `opencode` program or directory, `201` with the Terminal's id; it
@@ -251,7 +292,25 @@ milestones and their status: `docs/roadmap.md`.
   (`TERMINAL_SOURCES`) offers Claude Code, oh-my-pi and OpenCode, in that
   order, `isTerminalSource` guarding against a Source name the web does not
   know, and the session page offers Resume (or "Open terminal" while a Terminal
-  runs it) for an OpenCode session as for the others. Launching
+  runs it) for an OpenCode session as for the others. "New session" also
+  offers a new Session worktree (ticket #304, `web/src/lib/sessionWorktree.ts`,
+  `NewSessionForm`): a last working-directory choice, "New Session worktree
+  (from <ref>)" (`CwdSelect` takes it as `children`; the Run dialog and the
+  other forms that share `CwdSelect` never pass it), `<ref>` the Default
+  branch of the root's Repository status that the page already reads
+  (`default_branch.ref`, as of the last fetch), no new route. It is disabled
+  ("(unavailable)") with the reason shown under the fields, `New Session
+  worktree: <reason>`, while the status is not read yet or could not be, when
+  the root is `unavailable` (its reason: no repository, `git` missing, ...) and
+  when it has no Default branch; a choice made that then becomes unavailable
+  (a refetch) falls back to the root. Choosing it shows an optional "Worktree
+  name" field (this choice only) and launching sends `new_worktree: {}` or
+  `{name}` instead of a `cwd` (`newSessionRequest`; `LaunchBody` is the body
+  without the project, `LaunchRequest` with it), model and Session name as
+  before; `launchTerminal` shows the `400`, `409` and `422` messages under the
+  form and the page opens the Terminal by its id, as for any launch. The new
+  worktree is in the worktree choices and the Repository section once the page
+  refetches. Launching
   is macOS/Linux only and runs `claude`/`omp`/`opencode` from `serve`'s
   `PATH`; `serve`
   kills every Terminal's process on shutdown. A `TerminalRow` also carries

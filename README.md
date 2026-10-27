@@ -132,10 +132,15 @@ by hand:
 | Data directory: the Archive `vibetrace.db`, the access token `token` | `~/Library/Application Support/vibetrace/` | `~/.local/share/vibetrace/` |
 | Cache directory: the LiteLLM price table | `~/Library/Caches/vibetrace/` | `~/.cache/vibetrace/` |
 | Item worktrees of parallel steps, `<data dir>/vibetrace/worktrees/` | `~/Library/Application Support/vibetrace/worktrees/` | `~/.local/share/vibetrace/worktrees/` |
+| Session worktrees ("New session" in a new worktree), `<data dir>/vibetrace/session-worktrees/<project id>/<name>` | `~/Library/Application Support/vibetrace/session-worktrees/` | `~/.local/share/vibetrace/session-worktrees/` |
 
 The worktrees are inside the data directory, so deleting it removes them; the
-branches `vibetrace/<workflow id>/<item id>` they used stay in your
-repositories until you delete them with git. The Archive keeps sessions that
+branches `vibetrace/<workflow id>/<item id>` and `vibetrace/session/<name>`
+they used stay in your repositories until you delete them with git (and
+`git worktree prune` forgets the entries of the directories that are gone).
+Unlike an item's, a Session worktree is yours: vibetrace never merges,
+removes or prunes it, and what you did not commit there is lost with the
+directory. The Archive keeps sessions that
 Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 
 ## Quick start
@@ -1282,9 +1287,12 @@ and this content like the session files on disk (see Privacy below).
 **Launching and resuming sessions.** On a project page, "New session"
 opens a form: Source (Claude Code, oh-my-pi or OpenCode), model (free text, with
 suggestions from the models already seen in the Archive for that Source (OpenCode's as `provider/model`, the form `opencode mini` expects, hinted next to the field's label);
-empty means the Source's own default), working directory (the project root
-or one of the project's worktrees known from its sessions and still on
-disk, never a free path) and an optional Session name. Submitting starts
+empty means the Source's own default), working directory (the project root,
+one of the project's worktrees, or a new Session worktree, never a free
+path) and an optional Session name. The worktrees offered are the ones the
+project's repository registers (`git worktree add` makes one appear before
+any session ran in it) and those its sessions ran in, as long as their
+directory exists, never an item's. Submitting starts
 the Source's own interactive interface in a **Terminal** and opens its
 control screen. "Resume" on a session page does the same for that
 session: `--resume` on the same session (Claude Code and oh-my-pi;
@@ -1300,6 +1308,34 @@ message naming the Workflow (and the item), where "Reopen terminal"
 resumes it. The sessions of the steps
 that are pending, done, failed, stopped or waiting for their gate resume
 like any other.
+
+**New Session worktree.** The working-directory choice "New Session worktree
+(from `origin/main`)" starts the session apart from your other directories:
+vibetrace runs `git worktree add` from the project's root (one argument per
+value, never a shell), on a new branch `vibetrace/session/<name>` that starts
+at the project's Default branch (`origin/HEAD`, else `origin/main`, else
+`origin/master`, as of your last fetch: vibetrace never fetches, so fetch in
+a Terminal first if you want it fresh), in
+`<data dir>/vibetrace/session-worktrees/<project id>/<name>`, then runs the
+Terminal there. The root's current `HEAD` and uncommitted changes play no
+part, and like an item's, the new worktree has none of the repository's
+untracked files (build outputs, dependencies, local settings). The "Worktree
+name" field, shown for this choice only, is optional: letters, digits, `-`,
+`_` and `.`, starting with a letter or a digit, at most 60 characters; left
+empty, the name is the UTC time (`20261027-101530`). It is the worktree's name, not
+the Session name. A name already taken, as a directory or as the branch, is
+refused with its message under the form, never made unique with a suffix, and
+nothing is changed. The choice is disabled, with the reason under the
+fields, when the project is not a git repository, `git` is not on the `PATH`
+of `serve`, the repository has no Default branch, or the Repository status
+is not read yet; it is offered in "New session" only, not in the Run
+dialog. If the Terminal fails to start right after the worktree is made
+(the program is not on the `PATH`, say), vibetrace removes the worktree and
+the branch it just made, so a failed launch leaves nothing. Once the session
+runs, the worktree is yours: vibetrace never merges, removes or prunes it,
+and it stays, listed in "New session", the Run dialog and the Repository
+section, until you remove it with `git worktree remove` and delete the
+branch with git.
 
 What runs is `claude`, `omp` or `opencode`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
@@ -1607,8 +1643,11 @@ answers `403`, a missing or wrong token `401`):
 - `GET /api/projects/{project_id}` (`{project_id}` is the numeric id, or
   `none` for "No project"): `{ "project": <row above>, "sessions": [...],
   "worktrees": [...] }`, the sessions being `GET /api/sessions` rows in the
-  same order and `worktrees` the git worktrees of the project's sessions
-  that still exist on disk (each once, sorted by name), the directories a
+  same order and `worktrees` the git worktrees of the project, each once,
+  sorted by name then path, that still exist on disk: those its sessions ran
+  in plus those its repository registers (the `.git/worktrees/*/gitdir` files,
+  read as files, locked and prunable ones included, whether or not a session
+  ran in them; never the worktrees of a Workflow's items), the directories a
   Terminal may run in besides the project root (`[]` for "No project"):
 
   ```json
@@ -2037,20 +2076,45 @@ answers `403`, a missing or wrong token `401`):
   cancelled, Resume, Retry and Take over (step and item routes) answer `409`
   "the workflow is cancelled". A refusal changes nothing.
 - `POST /api/terminals` (JSON, like the other writes): starts a Terminal
-  and answers `{"terminal_id": "<32 hex characters>"}`. Two bodies. A
+  and answers `{"terminal_id": "<32 hex characters>"}`. Three bodies. A
   launch, `{"project_id": 3, "cwd": "/abs/dir", "source": "claude-code" |
-  "omp", "model"?: "...", "name"?: "..."}`: `cwd` must be the project's
-  root or one of its `worktrees`. A resume, `{"resume": {"source":
+  "omp" | "opencode", "model"?: "...", "name"?: "..."}`: `cwd` must be the
+  project's root or one of its `worktrees`. A launch in a new Session
+  worktree, `{"project_id": 3, "new_worktree": {"name"?: "feat-x"},
+  "source": "omp", "model"?: "...", "name"?: "..."}`, instead of `cwd` (both
+  or neither: `422`, as for any malformed body): `new_worktree.name` is the
+  worktree's name, not the Session `name`; it must be a slug (letters,
+  digits, `-`, `_` and `.`, starting with a letter or a digit, no `..`, not
+  ending with `.` or `.lock`, at most 60 characters), blank or absent it is
+  the UTC time (`20261027-101530`). vibetrace runs `git worktree add` from
+  the project's root, creating the branch `vibetrace/session/<name>` at the
+  Default branch (`origin/HEAD`, else `origin/main`, else `origin/master`, as
+  of your last fetch; it never fetches) in `<data dir>/vibetrace/
+  session-worktrees/<project id>/<name>`, a path it builds itself, and runs the
+  Terminal there; the root's `HEAD` and uncommitted changes play no part. The
+  answer is `201` `{"terminal_id": "...", "cwd": "<the new directory>"}`, and
+  the directory is listed in `worktrees` afterwards. A resume, `{"resume": {"source":
   "omp", "session_id": "..."}, "model"?: "...", "name"?: "..."}`: the
   session runs in its recorded working directory. Answers: `201` a
   Terminal started; `200` (resume only) the session is the current
   session of a running Terminal, that Terminal's id is returned, nothing
   is started and the model and name are ignored; `400` invalid model,
-  name or source, or a `cwd` outside the project; `404` unknown project,
-  or session not archived; `422` the program is not on `serve`'s `PATH`,
-  the directory does not exist, or (resume) the session has no recorded
+  name or source, a worktree name that is not a slug, or a `cwd` outside the
+  project; `404` unknown project,
+  or session not archived; `409` (new Session worktree) the directory or the
+  branch `vibetrace/session/<name>` already exists, named in the message,
+  nothing changed, never a suffixed name (resume: the session is a running
+  or waiting step of a Workflow); `422` the program is not on `serve`'s
+  `PATH`, the directory does not exist, (new Session worktree) `git` is not on
+  `serve`'s `PATH`, the project is not a git repository or the repository has
+  no Default branch, each with its own message and nothing created, or
+  (resume) the session has no recorded
   working directory or no project; `500` the PTY or process could not be
-  created. Error messages are plain text.
+  created, or `git worktree add` failed. A launch that created a Session
+  worktree and whose Terminal then fails to start (`422` or `500`) removes the
+  worktree and the branch it just made and answers its own error; once a
+  Terminal runs, the Session worktree and its branch stay: vibetrace never
+  merges, removes or prunes one. Error messages are plain text.
 - `GET /api/terminals[?project_id=3]`: the project's Terminals (every
   Terminal without `project_id`), most recently started first; `GET
   /api/terminals/{terminal_id}` one of them, `404` if unknown:
