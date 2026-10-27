@@ -1,5 +1,5 @@
 // The step section of a step's Terminal control screen (milestone 6b, spec
-// #109), at the top of its side panel: "Workflow <name> · step <id>[ ·
+// #109), in the Step tab of its side panel: "Workflow <name> · step <id>[ ·
 // item <item>]" (spec #123) linking back to the step (or item) on the
 // Workflow page, the session's deliverable as the server computed it, shown
 // in full (what "Step done" would hand on) and the "Step done" button. The request and the preview's query belong to the page around it
@@ -32,7 +32,7 @@ export function StepTerminalPanel({
   onDone,
 }: StepTerminalPanelProps) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col border-b border-neutral-200 bg-violet-50 px-4 py-3 text-sm">
+    <section className="flex min-h-0 flex-1 flex-col bg-violet-50 px-4 py-3 text-sm">
       <Link
         to={workflowStepPath(workflow.id, workflow.step_id, workflow.item_id)}
         className="shrink-0 truncate font-medium underline"

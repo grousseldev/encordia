@@ -2,11 +2,12 @@
 // (project link, Source, working directory, state, Close), the Source's own
 // interface in xterm on the left and a side panel on the right: the link to
 // the current session's page (where its Agent graph lives) and the previous
-// sessions, then the current session's tabs (`?tab=`): its live "Usage"
-// (the default) and its "Diff", the Directory diff (spec #298). A Terminal that
-// runs a Workflow step (spec #109) puts its step at the top of the panel:
-// the link back to the step, the session's deliverable in full (as the
-// server computes it) and "Step done". The panel's width is the user's to
+// sessions, then tabs (`?tab=`): on a Terminal that runs a Workflow step
+// (spec #109), "Step" first and by default (the link back to the step, the
+// session's deliverable in full as the server computes it, and "Step
+// done"), then the current session's live "Usage" (the default otherwise)
+// and its "Diff", the Directory diff (spec #298), each with the panel's
+// whole height. The panel's width is the user's to
 // change (`ResizablePanel`, spec #189). A Terminal the API answers `404` for (a
 // stale link after a restart of `serve` or a Close) shows "Terminal not
 // found".
@@ -31,12 +32,17 @@ import { useTabParam } from '../lib/useTabParam'
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
   const navigate = useNavigate()
-  const [tab, selectTab] = useTabParam(terminalPanelTab, 'usage')
 
   const { data, isPending, isError } = useQuery({
     queryKey: terminalKeys.detail(terminalId),
     queryFn: () => fetchTerminal(terminalId),
   })
+  // A step's Terminal opens on its Step tab, any other on Usage.
+  const hasStep = data?.found === true && data.terminal.workflow !== null
+  const [tab, selectTab] = useTabParam(
+    (param) => terminalPanelTab(param, hasStep),
+    hasStep ? 'step' : 'usage',
+  )
 
   const close = useMutation({
     mutationFn: () => closeTerminal(terminalId),
@@ -88,9 +94,6 @@ export function TerminalPage() {
           minWidth={288}
           className="flex min-h-0 flex-col border-l border-neutral-200"
         >
-          {terminal.workflow !== null && (
-            <StepSection terminal={terminal} workflow={terminal.workflow} />
-          )}
           <TerminalSessions
             source={terminal.source}
             currentSession={terminal.current_session}
@@ -102,6 +105,11 @@ export function TerminalPage() {
             running={terminal.state === 'running'}
             tab={tab}
             onSelectTab={selectTab}
+            step={
+              terminal.workflow === null ? null : (
+                <StepSection terminal={terminal} workflow={terminal.workflow} />
+              )
+            }
           />
         </ResizablePanel>
       </div>

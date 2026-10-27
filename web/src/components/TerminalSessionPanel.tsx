@@ -1,11 +1,15 @@
-// The Terminal control screen's panel of the current session (spec #72,
-// spec #298): two tabs. Usage (the default) is what the session used so far
-// and its main agent's "Context window" gauge; Diff is the Directory diff of
-// the session's working tree, read through the session's own route, so only
-// once the Archive holds the session, and only while the tab is displayed.
+// The Terminal control screen's tabbed panel (spec #72, spec #109, spec
+// #298). Step, first and the default on a Terminal that runs a Workflow
+// step or item, holds the step's deliverable and "Step done" (`step`, owned
+// by the page). Usage (the default otherwise) is what the current session
+// used so far and its main agent's "Context window" gauge; Diff is the
+// Directory diff of the session's working tree, read through the session's
+// own route, so only once the Archive holds the session, and only while the
+// tab is displayed. Each tab has the panel's whole height.
 
+import type { ReactNode } from 'react'
 import { useDirectoryDiff } from '../lib/useDirectoryDiff'
-import { TERMINAL_PANEL_TABS, type TerminalPanelTab } from '../lib/terminalPanelTab'
+import { terminalPanelTabs, type TerminalPanelTab } from '../lib/terminalPanelTab'
 import { MainContextGauge } from './ContextGauge'
 import { DirectoryDiffTab } from './DirectoryDiffTab'
 import { SessionUsage } from './SessionUsage'
@@ -20,6 +24,8 @@ export interface TerminalSessionPanelProps {
   /** The tab shown and its change (the page keeps it in the URL, `?tab=`). */
   tab: TerminalPanelTab
   onSelectTab: (tab: TerminalPanelTab) => void
+  /** The Step tab's content; `null` for a Terminal that runs no step. */
+  step: ReactNode | null
 }
 
 export function TerminalSessionPanel({
@@ -28,24 +34,35 @@ export function TerminalSessionPanel({
   running,
   tab,
   onSelectTab,
+  step,
 }: TerminalSessionPanelProps) {
+  const shown = tab === 'step' && step === null ? 'usage' : tab
   return (
     <section className="flex min-h-0 flex-1 flex-col text-sm">
-      <Tabs tabs={TERMINAL_PANEL_TABS} value={tab} onChange={onSelectTab} className="shrink-0 px-4 pt-2" />
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
-        {tab === 'diff' ? (
-          sessionId === null ? (
-            <p className="mt-4 text-neutral-500">Waiting for session…</p>
+      <Tabs
+        tabs={terminalPanelTabs(step !== null)}
+        value={shown}
+        onChange={onSelectTab}
+        className="shrink-0 px-4 pt-2"
+      />
+      {shown === 'step' ? (
+        <div className="flex min-h-0 flex-1 flex-col">{step}</div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+          {shown === 'diff' ? (
+            sessionId === null ? (
+              <p className="mt-4 text-neutral-500">Waiting for session…</p>
+            ) : (
+              <TerminalDiff source={source} sessionId={sessionId} />
+            )
           ) : (
-            <TerminalDiff source={source} sessionId={sessionId} />
-          )
-        ) : (
-          <>
-            <SessionUsage source={source} sessionId={sessionId} running={running} />
-            <MainContextGauge source={source} sessionId={sessionId} />
-          </>
-        )}
-      </div>
+            <>
+              <SessionUsage source={source} sessionId={sessionId} running={running} />
+              <MainContextGauge source={source} sessionId={sessionId} />
+            </>
+          )}
+        </div>
+      )}
     </section>
   )
 }
