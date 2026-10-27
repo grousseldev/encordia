@@ -6556,6 +6556,187 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_bare_root_lists_its_worktrees_in_the_page_and_the_repository_section_in_the_same_order()
+     {
+        let (temp, path) = temp_archive();
+        let source = repository_at(&temp, "source");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let bare = physical.join("app.git");
+        git_in(
+            &physical,
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                source.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+        let second = physical.join("app-second");
+        let first = physical.join("app-first");
+        for (dir, branch) in [(&second, "second"), (&first, "first")] {
+            git_in(
+                &bare,
+                &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
+            );
+        }
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &bare, "s-root", &bare, None);
+        drop(conn);
+        let router = router_with_git_and_worktree_root(&path, &physical.join("items"));
+        let id = project_id_of(&router, bare.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+        let (_, repository) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([
+                {"name": "app-first", "path": first.to_string_lossy()},
+                {"name": "app-second", "path": second.to_string_lossy()},
+            ])
+        );
+        let blocks: Vec<(&str, &str)> = repository
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| {
+                (
+                    block["path"].as_str().unwrap(),
+                    block["state"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![
+                (bare.to_str().unwrap(), "unavailable"),
+                (first.to_str().unwrap(), "available"),
+                (second.to_str().unwrap(), "available"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_root_whose_git_is_a_file_reads_its_registry_from_the_gitdir_it_names() {
+        let (temp, path) = temp_archive();
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let root = physical.join("app");
+        std::fs::create_dir_all(physical.join("gitdirs")).unwrap();
+        git_in(
+            &physical,
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                physical.join("gitdirs/app").to_str().unwrap(),
+                root.to_str().unwrap(),
+            ],
+        );
+        assert!(root.join(".git").is_file());
+        git_in(&root, &["config", "user.name", "Test"]);
+        git_in(&root, &["config", "user.email", "test@example.com"]);
+        git_in(&root, &["config", "commit.gpgsign", "false"]);
+        git_in(&root, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+        let fresh = physical.join("app-fresh");
+        git_in(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "fresh",
+                fresh.to_str().unwrap(),
+            ],
+        );
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &root, "s-root", &root, None);
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, root.to_str().unwrap()).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([{"name": "app-fresh", "path": fresh.to_string_lossy()}])
+        );
+    }
+
+    #[tokio::test]
+    async fn locked_and_prunable_worktrees_whose_directory_exists_are_listed_and_broken_entries_are_skipped()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        // Outside the project's parent directory.
+        let outside = physical.join("elsewhere/deep/app-locked");
+        let prunable = physical.join("app-prunable");
+        let gone = physical.join("app-gone");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        for (dir, branch) in [
+            (&outside, "locked"),
+            (&prunable, "prunable"),
+            (&gone, "gone"),
+        ] {
+            git_in(
+                &repo,
+                &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
+            );
+        }
+        git_in(&repo, &["worktree", "lock", outside.to_str().unwrap()]);
+        // Its `.git` file is gone: git calls it prunable, its directory remains.
+        std::fs::remove_file(prunable.join(".git")).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+        let registry = repo.join(".git/worktrees");
+        std::fs::create_dir_all(registry.join("no-gitdir")).unwrap();
+        std::fs::create_dir_all(registry.join("empty-gitdir")).unwrap();
+        std::fs::write(registry.join("empty-gitdir/gitdir"), "").unwrap();
+        std::fs::create_dir_all(registry.join("not-a-git-file")).unwrap();
+        std::fs::write(
+            registry.join("not-a-git-file/gitdir"),
+            format!("{}\n", physical.display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(registry.join("gitdir-is-a-directory/gitdir")).unwrap();
+        std::fs::write(registry.join("stray-file"), "not an entry\n").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-root", &repo, None);
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([
+                {"name": "app-locked", "path": outside.to_string_lossy()},
+                {"name": "app-prunable", "path": prunable.to_string_lossy()},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_git_dir_without_a_worktrees_directory_gives_an_empty_list() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-root", &repo, None);
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["worktrees"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
     async fn a_plain_directory_project_has_no_worktrees() {
         let (temp, path) = temp_archive();
         let dir = temp.path().join("plain");
@@ -7083,6 +7264,28 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{text}");
         let (status, _) = setup
             .launch(serde_json::json!({ "cwd": gone.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn launching_in_a_registered_worktree_outside_the_project_s_parent_directory_is_allowed()
+    {
+        let setup = launch_setup().await;
+        let outside = setup._temp.path().join("elsewhere/deep/wt");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        let outside = std::fs::canonicalize(outside.parent().unwrap())
+            .unwrap()
+            .join("wt");
+        make_worktree(&setup.repo, &outside, "outside");
+        let unregistered = outside.parent().unwrap().to_path_buf();
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "cwd": outside.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (status, _) = setup
+            .launch(serde_json::json!({ "cwd": unregistered.to_str().unwrap() }))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
