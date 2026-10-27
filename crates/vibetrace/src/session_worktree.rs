@@ -121,8 +121,11 @@ pub fn create(
 
     std::fs::create_dir_all(&project_dir)
         .map_err(|err| Refusal::Failed(anyhow::Error::new(err)))?;
-    git.add_worktree_from_ref(root, &branch, &dir, &default_branch)
-        .map_err(Refusal::Failed)?;
+    if let Err(err) = git.add_worktree_from_ref(root, &branch, &dir, &default_branch) {
+        // The project's directory, if it holds no other Session worktree.
+        let _ = std::fs::remove_dir(&project_dir);
+        return Err(Refusal::Failed(err));
+    }
     Ok(SessionWorktree { dir, branch })
 }
 

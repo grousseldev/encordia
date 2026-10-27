@@ -246,7 +246,8 @@ milestones and their status: `docs/roadmap.md`.
   message; `409` naming the conflict when the directory (any entry, a
   symlink included) or the branch `vibetrace/session/<slug>` already exists,
   never suffixed, nothing changed; `500` when git cannot read the Default
-  branch or `git worktree add` fails. `201` answers `{terminal_id, cwd}` (a
+  branch or `git worktree add` fails (the `<project id>` directory then
+  removed when empty). `201` answers `{terminal_id, cwd}` (a
   `cwd` launch answers `{terminal_id}` only): `cwd` is the new directory the
   Terminal runs in. If the Terminal then fails to start (`422` program or
   directory, `500` PTY), `session_worktree::discard` removes what this launch
