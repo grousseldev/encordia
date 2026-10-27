@@ -46,6 +46,7 @@ use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::project;
 use crate::repository;
+use crate::session_worktree;
 use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
 use crate::workflows::{self, Workflows};
@@ -1403,9 +1404,10 @@ async fn set_project_hidden(
     }
 }
 
-/// Body of `POST /api/terminals`: a launch (`project_id`, `cwd`, `source`)
-/// or a resume (`resume`), each with an optional `model` and `name`.
-/// Untagged: the body with a `resume` member is a resume.
+/// Body of `POST /api/terminals`: a launch (`project_id`, `source` and
+/// either a `cwd` or a `new_worktree`) or a resume (`resume`), each with an
+/// optional `model` and `name`. Untagged: the body with a `resume` member
+/// is a resume.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum TerminalBody {
@@ -1413,14 +1415,64 @@ enum TerminalBody {
     Launch(LaunchBody),
 }
 
-/// Launch mode of [`TerminalBody`].
+/// Launch mode of [`TerminalBody`]: a body with both a `cwd` and a
+/// `new_worktree`, or with neither, is malformed (`422`, as for a missing
+/// field).
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "RawLaunchBody")]
 struct LaunchBody {
     project_id: i64,
-    cwd: String,
+    target: LaunchTarget,
     source: String,
     model: Option<String>,
     name: Option<String>,
+}
+
+/// Where a launch runs.
+#[derive(Debug)]
+enum LaunchTarget {
+    /// The project's root or one of its worktrees.
+    Cwd(String),
+    /// A new Session worktree (ADR 0029).
+    NewWorktree(NewWorktree),
+}
+
+/// A request for a new Session worktree.
+#[derive(Debug, Deserialize)]
+struct NewWorktree {
+    /// The worktree's slug; a timestamp when absent or blank. Not the
+    /// Session name.
+    name: Option<String>,
+}
+
+/// [`LaunchBody`] as it is on the wire.
+#[derive(Debug, Deserialize)]
+struct RawLaunchBody {
+    project_id: i64,
+    cwd: Option<String>,
+    new_worktree: Option<NewWorktree>,
+    source: String,
+    model: Option<String>,
+    name: Option<String>,
+}
+
+impl TryFrom<RawLaunchBody> for LaunchBody {
+    type Error = &'static str;
+
+    fn try_from(raw: RawLaunchBody) -> Result<LaunchBody, Self::Error> {
+        let target = match (raw.cwd, raw.new_worktree) {
+            (Some(cwd), None) => LaunchTarget::Cwd(cwd),
+            (None, Some(worktree)) => LaunchTarget::NewWorktree(worktree),
+            _ => return Err("a launch needs exactly one of `cwd` and `new_worktree`"),
+        };
+        Ok(LaunchBody {
+            project_id: raw.project_id,
+            target,
+            source: raw.source,
+            model: raw.model,
+            name: raw.name,
+        })
+    }
 }
 
 /// Resume mode of [`TerminalBody`].
@@ -1442,6 +1494,20 @@ struct ResumedSession {
 #[derive(Debug, Serialize)]
 struct LaunchedTerminal {
     terminal_id: String,
+}
+
+/// Answer of a launch in a new Session worktree: where the Terminal runs.
+#[derive(Debug, Serialize)]
+struct LaunchedInNewWorktree {
+    terminal_id: String,
+    cwd: String,
+}
+
+/// Where a launch runs once its request is checked.
+enum Place {
+    Cwd(String),
+    /// A new Session worktree of this slug.
+    NewWorktree(String),
 }
 
 /// `POST /api/terminals`: starts the Source's own interactive interface in
@@ -1491,15 +1557,20 @@ fn launch_error_response(err: terminal::LaunchError) -> Response {
     }
 }
 
-/// Launch mode of `POST /api/terminals` `{"project_id", "cwd", "source",
-/// "model"?, "name"?}`. `400` for an invalid model, name or Source, or a
-/// `cwd` that is neither the project's root nor one of its worktrees;
-/// `404` for an unknown project; `422` when the program is not on
-/// `serve`'s `PATH` or the directory is gone; `500` when the PTY or the
-/// process cannot be created; else `201` with the Terminal's id. The first
-/// session of a Claude Code or OpenCode launch, the id it was given, is
-/// recorded as a Launched session by the Terminal itself
-/// ([`crate::terminal`]).
+/// Launch mode of `POST /api/terminals` `{"project_id", "source", "cwd" |
+/// "new_worktree": {"name"?}, "model"?, "name"?}`. `400` for an invalid
+/// model, name or Source, an invalid worktree name (a slug, see
+/// [`session_worktree::validate_slug`]), or a `cwd` that is neither the
+/// project's root nor one of its worktrees; `404` for an unknown project;
+/// for a new Session worktree (ADR 0029) `422` when `git` is not on
+/// `serve`'s `PATH`, the project has no repository or the repository has no
+/// Default branch, and `409` when the directory or the branch is taken,
+/// with nothing written; `422` when the program is not on `serve`'s `PATH`
+/// or the directory is gone; `500` when the PTY or the process cannot be
+/// created; else `201` with the Terminal's id (and, for a new Session
+/// worktree, the `cwd` it runs in). The first session of a Claude Code or
+/// OpenCode launch, the id it was given, is recorded as a Launched session
+/// by the Terminal itself ([`crate::terminal`]).
 async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
     let (model, name) = match validate_model_and_name(body.model.as_deref(), body.name.as_deref()) {
         Ok(validated) => validated,
@@ -1512,6 +1583,17 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         )
             .into_response();
     };
+    let place = match body.target {
+        LaunchTarget::Cwd(cwd) => Place::Cwd(cwd),
+        LaunchTarget::NewWorktree(worktree) => {
+            match session_worktree::validate_slug(worktree.name.as_deref().unwrap_or("")) {
+                Ok(slug) => Place::NewWorktree(
+                    slug.unwrap_or_else(|| session_worktree::timestamp_slug(chrono::Utc::now())),
+                ),
+                Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+            }
+        }
+    };
 
     let (project, sessions) =
         match read_project_outcome(&state, archive::ProjectKey::Id(body.project_id)).await {
@@ -1521,14 +1603,17 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             }
             Err(response) => return *response,
         };
-    let cwd = match allowed_cwd(
-        &project,
-        sessions,
-        &body.cwd,
-        state.workflows.worktree_root(),
-    )
-    .await
-    {
+    let (cwd, in_new_worktree) = match place {
+        Place::Cwd(cwd) => (
+            allowed_cwd(&project, sessions, &cwd, state.workflows.worktree_root()).await,
+            false,
+        ),
+        Place::NewWorktree(slug) => (
+            create_session_worktree(&state, body.project_id, &project, slug).await,
+            true,
+        ),
+    };
+    let cwd = match cwd {
         Ok(cwd) => cwd,
         Err(response) => return *response,
     };
@@ -1538,18 +1623,70 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         .launch(terminal::LaunchRequest {
             project_id: body.project_id,
             source,
-            cwd,
+            cwd: cwd.clone(),
             model,
             name,
             step: None,
         })
         .await;
-    match launched {
-        Ok(terminal_id) => {
+    match (launched, in_new_worktree) {
+        (Ok(terminal_id), false) => {
             (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
         }
-        Err(err) => launch_error_response(err),
+        (Ok(terminal_id), true) => (
+            StatusCode::CREATED,
+            Json(LaunchedInNewWorktree {
+                terminal_id,
+                cwd: cwd.to_string_lossy().into_owned(),
+            }),
+        )
+            .into_response(),
+        (Err(err), _) => launch_error_response(err),
     }
+}
+
+/// Creates the Session worktree `slug` of the project `project_id`
+/// (`project`, [`session_worktree::create`]) in `serve`'s Session worktree
+/// root, in `spawn_blocking`: its directory, or the response to send
+/// (`422`, `409`, `500`).
+async fn create_session_worktree(
+    state: &AppState,
+    project_id: i64,
+    project: &archive::ProjectSummary,
+    slug: String,
+) -> Result<PathBuf, Box<Response>> {
+    let Some(root) = project.root.clone().map(PathBuf::from) else {
+        return Err(Box::new(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the project has no root directory: a Session worktree needs a git repository",
+            )
+                .into_response(),
+        ));
+    };
+    let git = state.workflows.git().clone();
+    let session_root = state.workflows.session_worktree_root().to_path_buf();
+    let created = run_blocking(move || {
+        Ok(session_worktree::create(
+            &git,
+            &root,
+            &session_root,
+            project_id,
+            &slug,
+        ))
+    })
+    .await?;
+    created.map_err(|refusal| {
+        Box::new(match refusal {
+            session_worktree::Refusal::Unprocessable(message) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+            }
+            session_worktree::Refusal::Conflict(message) => {
+                (StatusCode::CONFLICT, message).into_response()
+            }
+            session_worktree::Refusal::Failed(err) => internal_error(err),
+        })
+    })
 }
 
 /// Why the session `(source, session_id)` must not be resumed from the
@@ -7288,6 +7425,322 @@ mod tests {
             .launch(serde_json::json!({ "cwd": unregistered.to_str().unwrap() }))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// A declared project on a real repository (one commit, and
+    /// `origin/main` at it), its Terminals running `/bin/cat`, its engine
+    /// finding the real `git` and putting Session worktrees under
+    /// `session_root`.
+    struct SessionWorktreeSetup {
+        _temp: tempfile::TempDir,
+        repo: PathBuf,
+        session_root: PathBuf,
+        router: Router,
+        project_id: i64,
+        /// The commit `origin/main` names.
+        base: String,
+    }
+
+    async fn session_worktree_setup() -> SessionWorktreeSetup {
+        session_worktree_setup_with(crate::git::Git::new(std::env::var_os("PATH"))).await
+    }
+
+    async fn session_worktree_setup_with(git: crate::git::Git) -> SessionWorktreeSetup {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "repo");
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let base = git_in(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        let session_root = std::fs::canonicalize(temp.path())
+            .unwrap()
+            .join("session-worktrees");
+        let state = state_with_writer_at(&path, None);
+        let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
+        let terminals = Terminals::start(
+            TerminalConfig {
+                omp_program: "/bin/cat".to_string(),
+                ..terminal_config()
+            },
+            state.writer.clone(),
+            step_events_tx,
+        );
+        let workflows = Workflows::start(
+            WorkflowConfig {
+                git,
+                session_worktree_root: session_root.clone(),
+                ..WorkflowConfig::unavailable()
+            },
+            path.clone(),
+            state.writer.clone(),
+            terminals.clone(),
+            step_events_rx,
+        );
+        let router = router(AppState {
+            terminals,
+            workflows,
+            ..state
+        });
+        let (status, text) = json_request(
+            &router,
+            "POST",
+            "/api/projects",
+            serde_json::json!({ "path": repo.to_str().unwrap() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        SessionWorktreeSetup {
+            _temp: temp,
+            repo,
+            session_root,
+            router,
+            project_id: json_body(&text)["id"].as_i64().unwrap(),
+            base,
+        }
+    }
+
+    impl SessionWorktreeSetup {
+        /// Launches an `omp` session in a new Session worktree, `worktree`
+        /// being the request (`{"name": …}`, `{}` for no name).
+        async fn launch(&self, worktree: Value) -> (StatusCode, String) {
+            self.launch_for(self.project_id, worktree).await
+        }
+
+        async fn launch_for(&self, project_id: i64, worktree: Value) -> (StatusCode, String) {
+            self.launch_body(serde_json::json!({
+                "project_id": project_id,
+                "source": "omp",
+                "new_worktree": worktree,
+            }))
+            .await
+        }
+
+        async fn launch_body(&self, body: Value) -> (StatusCode, String) {
+            json_request(&self.router, "POST", "/api/terminals", body).await
+        }
+
+        fn worktree_dir(&self, slug: &str) -> PathBuf {
+            self.session_root
+                .join(self.project_id.to_string())
+                .join(slug)
+        }
+
+        /// Declares a project rooted at the plain directory `root`: its id.
+        async fn declare(&self, root: &Path) -> i64 {
+            let (status, text) = json_request(
+                &self.router,
+                "POST",
+                "/api/projects",
+                serde_json::json!({ "path": root.to_str().unwrap() }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{text}");
+            json_body(&text)["id"].as_i64().unwrap()
+        }
+
+        /// Everything under the Session worktree root and the branches of
+        /// the repository: what a refusal must leave as it was.
+        fn on_disk(&self) -> (Vec<PathBuf>, String) {
+            let mut entries = Vec::new();
+            let mut pending = vec![self.session_root.clone()];
+            while let Some(dir) = pending.pop() {
+                let Ok(read) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in read {
+                    let path = entry.unwrap().path();
+                    pending.push(path.clone());
+                    entries.push(path);
+                }
+            }
+            entries.sort();
+            (entries, git_in(&self.repo, &["branch", "--list"]))
+        }
+    }
+
+    #[tokio::test]
+    async fn launching_in_a_new_session_worktree_starts_at_the_default_branch_and_runs_there() {
+        let setup = session_worktree_setup().await;
+        // The root has moved on and holds uncommitted changes: none of it
+        // may reach the new worktree.
+        std::fs::write(setup.repo.join("later.txt"), "later\n").unwrap();
+        git_in(&setup.repo, &["add", "later.txt"]);
+        git_in(&setup.repo, &["commit", "--quiet", "-m", "later"]);
+        std::fs::write(setup.repo.join("README"), "edited\n").unwrap();
+        std::fs::write(setup.repo.join("scratch.txt"), "scratch\n").unwrap();
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "name": "feature-x" }))
+            .await;
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let dir = setup.worktree_dir("feature-x");
+        let launched = json_body(&text);
+        assert_eq!(launched["cwd"], dir.to_str().unwrap());
+        assert_eq!(git_in(&dir, &["rev-parse", "HEAD"]).trim(), setup.base);
+        assert_eq!(
+            git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+            "vibetrace/session/feature-x"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("README")).unwrap(),
+            "readme\n"
+        );
+        assert!(!dir.join("later.txt").exists());
+        assert!(!dir.join("scratch.txt").exists());
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all[0]["id"], launched["terminal_id"]);
+        assert_eq!(all[0]["cwd"], dir.to_str().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_new_session_worktree_without_a_name_takes_the_time_and_is_listed_and_launchable_afterwards()
+     {
+        let setup = session_worktree_setup().await;
+
+        let (status, text) = setup.launch(serde_json::json!({})).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let dir = PathBuf::from(json_body(&text)["cwd"].as_str().unwrap());
+        let slug = dir.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(dir.parent().unwrap(), setup.worktree_dir(""));
+        let digits = |part: &str, len: usize| {
+            part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        let (date, time) = slug.split_once('-').unwrap();
+        assert!(digits(date, 8) && digits(time, 6), "{slug}");
+        let branches = git_in(
+            &setup.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/vibetrace/session",
+            ],
+        );
+        assert_eq!(branches.trim(), format!("vibetrace/session/{slug}"));
+        // Part 1 lists it, named after its directory, and accepts it.
+        let (_, project) = request(
+            &setup.router,
+            &format!("/api/projects/{}", setup.project_id),
+        )
+        .await;
+        assert_eq!(
+            project["worktrees"],
+            serde_json::json!([{ "name": slug, "path": dir.to_str().unwrap() }])
+        );
+        let (status, text) = setup
+            .launch_body(serde_json::json!({
+                "project_id": setup.project_id,
+                "source": "omp",
+                "cwd": dir.to_str().unwrap(),
+            }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_new_session_worktree_is_refused_with_422_and_its_own_message_when_it_cannot_start() {
+        let no_git = session_worktree_setup_with(crate::git::Git::new(None)).await;
+        let (status, no_git_message) = no_git.launch(serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{no_git_message}");
+        assert!(no_git_message.contains("`git` was not found"));
+
+        let setup = session_worktree_setup().await;
+        let plain = setup._temp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain_id = setup.declare(&plain).await;
+        let before = setup.on_disk();
+        let (status, no_repository_message) =
+            setup.launch_for(plain_id, serde_json::json!({})).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{no_repository_message}"
+        );
+        assert!(no_repository_message.contains("has no git repository"));
+
+        git_in(
+            &setup.repo,
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+        let before_default = setup.on_disk();
+        let (status, no_default_message) = setup.launch(serde_json::json!({})).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{no_default_message}"
+        );
+        assert!(no_default_message.contains("no Default branch"));
+
+        assert_ne!(no_git_message, no_repository_message);
+        assert_ne!(no_repository_message, no_default_message);
+        assert_eq!(setup.on_disk(), before);
+        assert_eq!(setup.on_disk(), before_default);
+        assert!(!no_git.session_root.exists());
+    }
+
+    #[tokio::test]
+    async fn a_taken_session_worktree_name_answers_409_and_changes_nothing_on_disk() {
+        let setup = session_worktree_setup().await;
+        let (status, text) = setup.launch(serde_json::json!({ "name": "taken" })).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        git_in(
+            &setup.repo,
+            &["branch", "vibetrace/session/branch-only", "HEAD"],
+        );
+        std::fs::create_dir_all(setup.worktree_dir("directory-only")).unwrap();
+        let before = setup.on_disk();
+
+        let (status, directory_taken) = setup.launch(serde_json::json!({ "name": "taken" })).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{directory_taken}");
+        assert!(directory_taken.contains(setup.worktree_dir("taken").to_str().unwrap()));
+        let (status, branch_taken) = setup
+            .launch(serde_json::json!({ "name": "branch-only" }))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{branch_taken}");
+        assert!(branch_taken.contains("vibetrace/session/branch-only"));
+        let (status, directory_only) = setup
+            .launch(serde_json::json!({ "name": "directory-only" }))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{directory_only}");
+
+        assert_eq!(setup.on_disk(), before);
+    }
+
+    #[tokio::test]
+    async fn a_session_worktree_name_that_is_not_a_slug_answers_400_and_a_malformed_target_422() {
+        let setup = session_worktree_setup().await;
+        let before = setup.on_disk();
+
+        for name in [
+            "a/b",
+            "..",
+            "../escape",
+            "a..b",
+            ".hidden",
+            "x y",
+            "trailing.",
+            "n.lock",
+        ] {
+            let (status, text) = setup.launch(serde_json::json!({ "name": name })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}: {text}");
+        }
+        let long = "n".repeat(61);
+        let (status, _) = setup.launch(serde_json::json!({ "name": long })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let both = serde_json::json!({
+            "project_id": setup.project_id,
+            "source": "omp",
+            "cwd": setup.repo.to_str().unwrap(),
+            "new_worktree": {},
+        });
+        let neither = serde_json::json!({ "project_id": setup.project_id, "source": "omp" });
+        for body in [both, neither] {
+            let (status, text) = setup.launch_body(body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        }
+
+        assert_eq!(setup.on_disk(), before);
+        let (_, all) = request(&setup.router, "/api/terminals").await;
+        assert_eq!(all, serde_json::json!([]));
     }
 
     #[tokio::test]

@@ -1,0 +1,120 @@
+//! The Session worktree (ADR 0029): a git worktree vibetrace creates on
+//! request for a new session, on a new branch `vibetrace/session/<slug>`
+//! that starts at the Default branch, in
+//! `<session worktree root>/<project id>/<slug>`. Nothing here removes or
+//! merges one: once its session runs, the user owns it.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+
+use crate::git::Git;
+use crate::project;
+
+/// What every Session worktree's branch name starts with.
+const BRANCH_PREFIX: &str = "vibetrace/session/";
+
+/// The longest name a Session worktree takes.
+const MAX_SLUG_LEN: usize = 60;
+
+/// Why a Session worktree was not created.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The project or the machine cannot give one: `422`.
+    Unprocessable(String),
+    /// The name is taken: `409`.
+    Conflict(String),
+    /// Git failed on a request that looked fine: `500`.
+    Failed(anyhow::Error),
+}
+
+/// A name as the request gave it, checked as a slug: letters, digits, `-`,
+/// `_` and `.`, starting with a letter or a digit, no `..`, not ending
+/// with `.` or `.lock`, at most 60 characters, so that it is one path
+/// component and a valid git branch name. Blank is `Ok(None)`: the slug is
+/// then a timestamp ([`timestamp_slug`]). `Err` is a readable message.
+pub fn validate_slug(raw: &str) -> Result<Option<String>, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let invalid = |why: &str| Err(format!("worktree name {name:?} is not a valid slug: {why}"));
+    if name.chars().count() > MAX_SLUG_LEN {
+        return invalid(&format!("at most {MAX_SLUG_LEN} characters"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return invalid("only letters, digits, `-`, `_` and `.` are allowed");
+    }
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return invalid("it must start with a letter or a digit");
+    }
+    if name.contains("..") || name.ends_with('.') || name.ends_with(".lock") {
+        return invalid("it must not contain `..` or end with `.` or `.lock`");
+    }
+    Ok(Some(name.to_string()))
+}
+
+/// The slug of a Session worktree given no name: the UTC time, to the
+/// second.
+pub fn timestamp_slug(now: DateTime<Utc>) -> String {
+    now.format("%Y%m%d-%H%M%S").to_string()
+}
+
+/// Creates the Session worktree `slug` of the project `project_id` rooted
+/// at `root`: its directory. In this order, a refusal is: `git` is not on
+/// the `PATH`, the project has no git repository, the repository has no
+/// Default branch (`origin/HEAD`, `origin/main`, `origin/master`, as of the
+/// last fetch; nothing is fetched), then the directory or the branch is
+/// taken. Every refusal happens before anything is written. Runs `git`:
+/// call it off the async runtime.
+pub fn create(
+    git: &Git,
+    root: &Path,
+    session_worktree_root: &Path,
+    project_id: i64,
+    slug: &str,
+) -> Result<PathBuf, Refusal> {
+    if !git.is_available() {
+        return Err(Refusal::Unprocessable(
+            "`git` was not found: a Session worktree needs it, and it must be on the PATH of the shell that started `vibetrace serve`".to_string(),
+        ));
+    }
+    if !project::has_repository(root) {
+        return Err(Refusal::Unprocessable(format!(
+            "the project {} has no git repository: a Session worktree needs one",
+            root.display()
+        )));
+    }
+    let default_branch = git
+        .default_branch_ref(root, &git.read_budget())
+        .map_err(Refusal::Failed)?
+        .ok_or_else(|| {
+            Refusal::Unprocessable(
+                "the repository has no Default branch (origin/HEAD, origin/main or origin/master): a Session worktree starts from it".to_string(),
+            )
+        })?;
+
+    let project_dir = session_worktree_root.join(project_id.to_string());
+    let dir = project_dir.join(slug);
+    if dir.symlink_metadata().is_ok() {
+        return Err(Refusal::Conflict(format!(
+            "the directory {} already exists",
+            dir.display()
+        )));
+    }
+    let branch = format!("{BRANCH_PREFIX}{slug}");
+    if git.branch_exists(root, &branch) {
+        return Err(Refusal::Conflict(format!(
+            "the branch {branch} already exists"
+        )));
+    }
+
+    std::fs::create_dir_all(&project_dir)
+        .map_err(|err| Refusal::Failed(anyhow::Error::new(err)))?;
+    git.add_worktree_from_ref(root, &branch, &dir, &default_branch)
+        .map_err(Refusal::Failed)?;
+    Ok(dir)
+}

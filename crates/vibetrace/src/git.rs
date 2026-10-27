@@ -110,6 +110,38 @@ impl Git {
         Ok(())
     }
 
+    /// Creates the worktree `path` of the repository `dir` belongs to, on
+    /// the new branch `branch` started from the ref `reference`, which the
+    /// branch does not track (`--no-track`: a Session worktree's branch is
+    /// the user's, not a copy of the Default branch).
+    pub fn add_worktree_from_ref(
+        &self,
+        dir: &Path,
+        branch: &str,
+        path: &Path,
+        reference: &str,
+    ) -> Result<()> {
+        let path = path_arg(path)?;
+        let args = [
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            branch,
+            path,
+            reference,
+        ];
+        self.run(dir, &args)?;
+        Ok(())
+    }
+
+    /// Whether the local branch `branch` exists.
+    pub fn branch_exists(&self, dir: &Path, branch: &str) -> bool {
+        let reference = format!("refs/heads/{branch}");
+        self.run(dir, &["rev-parse", "--verify", "--quiet", &reference])
+            .is_ok()
+    }
+
     /// Whether `branch` holds a commit the `HEAD` of `dir` lacks.
     pub fn has_new_commits(&self, dir: &Path, branch: &str) -> Result<bool> {
         let range = format!("HEAD..{branch}");
@@ -210,11 +242,7 @@ impl Git {
     /// Deletes `branch` even when it is not merged (`-D`): its commits are
     /// on no branch any more. Nothing to do when it does not exist.
     pub fn delete_branch_force(&self, dir: &Path, branch: &str) -> Result<()> {
-        let reference = format!("refs/heads/{branch}");
-        if self
-            .run(dir, &["rev-parse", "--verify", "--quiet", &reference])
-            .is_err()
-        {
+        if !self.branch_exists(dir, branch) {
             return Ok(());
         }
         self.run(dir, &["branch", "-D", branch])?;
@@ -369,7 +397,7 @@ impl Git {
     }
 
     /// The full name of the Default branch's ref, when there is one.
-    fn default_branch_ref(&self, dir: &Path, budget: &ReadBudget) -> Result<Option<String>> {
+    pub fn default_branch_ref(&self, dir: &Path, budget: &ReadBudget) -> Result<Option<String>> {
         let head = ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"];
         if let Some(target) = self.probe_read(dir, &head, budget)? {
             let target = target.trim_end_matches('\n');

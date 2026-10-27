@@ -404,6 +404,7 @@ impl Setup {
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
             worktree_root: worktrees.clone(),
+            session_worktree_root: temp_root.join("session-worktrees"),
             max_parallel_items,
         };
         let terminal_config = TerminalConfig {
