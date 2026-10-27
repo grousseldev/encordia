@@ -229,7 +229,7 @@ milestones and their status: `docs/roadmap.md`.
   with the model, name and Source and before the project is read, so before
   a `404`); blank or absent it is the UTC time, `YYYYMMDD-HHMMSS`. vibetrace
   builds the path itself, never from the request: `<data dir>/vibetrace/
-  session-worktrees/<project id>/<slug>` (`WorkflowConfig.session_worktree_root`,
+  session-worktrees/<project id>/<slug>` (`AppState.session_worktree_root`,
   a seam for tests, distinct from the Item worktree root `worktree_root`, so
   `project_worktrees` lists it, named after its directory, accepts it as a
   `cwd` and never takes it for an Item worktree), and runs, from the

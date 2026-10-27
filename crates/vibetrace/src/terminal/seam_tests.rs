@@ -132,6 +132,9 @@ impl Server {
                 std::sync::mpsc::channel().1,
             ),
             sources: std::sync::Arc::new(crate::selected_sources(None)),
+            session_worktree_root: std::sync::Arc::new(std::path::PathBuf::from(
+                "/nonexistent/session-worktrees",
+            )),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

@@ -595,7 +595,7 @@ async fn run_serve(
         workflows: workflows::Workflows::start(
             workflows::WorkflowConfig {
                 max_parallel_items: max_parallel_items as usize,
-                ..workflows::WorkflowConfig::new(worktree_root, session_worktree_root)
+                ..workflows::WorkflowConfig::new(worktree_root)
             },
             db_path,
             request_tx,
@@ -604,6 +604,7 @@ async fn run_serve(
         ),
         terminals,
         sources: Arc::new(sources),
+        session_worktree_root: Arc::new(session_worktree_root),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

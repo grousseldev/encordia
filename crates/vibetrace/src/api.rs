@@ -64,9 +64,10 @@ use crate::writer::WriterRequest;
 /// writes to the Archive, so it goes through the writer thread, the
 /// Archive's single writer), and what [`crate::security::guard`] checks
 /// every `/api` request against: the access token (read once at start)
-/// and the port `serve` listens on; and the Sources `serve` indexes
-/// (`--source`), as a Workflow step on another one could never be read.
-/// `Clone` is cheap (four `Arc` clones, two `Sender` clones and a
+/// and the port `serve` listens on; the Sources `serve` indexes
+/// (`--source`), as a Workflow step on another one could never be read;
+/// and the directory Session worktrees are created under (ADR 0029).
+/// `Clone` is cheap (five `Arc` clones, two `Sender` clones and a
 /// `Receiver` clone): axum clones the state into every handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -80,6 +81,12 @@ pub struct AppState {
     pub terminals: Terminals,
     pub workflows: Workflows,
     pub sources: Arc<Vec<crate::Source>>,
+    /// `<data dir>/vibetrace/session-worktrees` in `serve`: a Session
+    /// worktree is `<session_worktree_root>/<project id>/<slug>`. Distinct
+    /// from the Item worktrees' root, so that the list of a project's
+    /// worktrees keeps Session worktrees and never takes one for an Item
+    /// worktree.
+    pub session_worktree_root: Arc<PathBuf>,
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -1662,7 +1669,7 @@ async fn create_session_worktree(
 ) -> Result<session_worktree::SessionWorktree, Box<Response>> {
     let root = project.root.clone().map(PathBuf::from);
     let git = state.workflows.git().clone();
-    let session_root = state.workflows.session_worktree_root().to_path_buf();
+    let session_root = state.session_worktree_root.as_ref().clone();
     let created = run_blocking(move || {
         Ok(session_worktree::create(
             &git,
@@ -4353,6 +4360,7 @@ mod tests {
             terminals,
             workflows,
             sources: Arc::new(crate::selected_sources(None)),
+            session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
         }
     }
 
@@ -5436,6 +5444,7 @@ mod tests {
             terminals,
             workflows,
             sources: Arc::new(crate::selected_sources(None)),
+            session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
         }
     }
 
@@ -7505,7 +7514,6 @@ mod tests {
         let workflows = Workflows::start(
             WorkflowConfig {
                 git,
-                session_worktree_root: session_root.clone(),
                 ..WorkflowConfig::unavailable()
             },
             path.clone(),
@@ -7516,6 +7524,7 @@ mod tests {
         let router = router(AppState {
             terminals,
             workflows,
+            session_worktree_root: Arc::new(session_root.clone()),
             ..state
         });
         let (status, text) = json_request(
