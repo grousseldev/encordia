@@ -75,6 +75,56 @@ pub struct StepDiff {
     pub overlaps: Vec<DiffOverlap>,
 }
 
+/// The base a Directory diff is read against (ADR 0030): a closed
+/// enumeration, so that a request never names a ref.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum DirectoryDiffBase {
+    /// The merge-base of `HEAD` and the Default branch.
+    Branch,
+    /// `HEAD` itself: the Uncommitted files only.
+    Head,
+}
+
+/// The base a Directory diff was read against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct DirectoryDiffBaseUsed {
+    pub kind: DirectoryDiffBase,
+    /// The ref the base comes from: `HEAD`, or the Default branch.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    /// The commit diffed against; null for an unborn `HEAD`, which has the
+    /// empty tree.
+    pub commit: Option<String>,
+}
+
+/// What `GET /api/sessions/{source}/{session_id}/diff` answers: the
+/// changes of a session's whole git working tree as they are now (spec
+/// #298, ADR 0030).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct DirectoryDiff {
+    /// The working tree's root; the session's directory when none could be
+    /// found.
+    pub directory: String,
+    /// The base the files were read against; null when there is no diff.
+    pub base: Option<DirectoryDiffBaseUsed>,
+    /// The bases that can be asked for, `branch` first.
+    pub available_bases: Vec<DirectoryDiffBase>,
+    /// Why the Branch base is not offered, when a diff exists without it.
+    pub branch_unavailable: Option<String>,
+    /// Why there is no diff at all.
+    pub reason: Option<String>,
+    pub files: Vec<FileDiff>,
+    /// The sum of the files' additions.
+    pub additions: u32,
+    /// The sum of the files' deletions.
+    pub deletions: u32,
+}
+
 /// A file being read: its result so far and the two names git gave it.
 struct Reading {
     file: FileDiff,

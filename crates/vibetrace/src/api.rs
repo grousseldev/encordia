@@ -44,6 +44,7 @@ use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
+use crate::directory_diff;
 use crate::project;
 use crate::repository;
 use crate::session_worktree;
@@ -182,6 +183,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/workflows/{workflow_id}/stop", post(stop_workflow))
         .route("/api/workflows/{workflow_id}/cancel", post(cancel_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
+        .route(
+            "/api/sessions/{source}/{session_id}/diff",
+            get(session_diff),
+        )
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
             get(agent_timeline),
@@ -4119,6 +4124,56 @@ async fn session_detail(
     .into_response()
 }
 
+/// Query of `GET /api/sessions/{source}/{session_id}/diff`.
+#[derive(Debug, Deserialize)]
+struct SessionDiffQuery {
+    base: Option<String>,
+}
+
+/// `GET /api/sessions/{source}/{session_id}/diff?base=branch|head`: the
+/// Directory diff (`DirectoryDiff`, ADR 0030) of the whole git working tree
+/// the session's `cwd` is in, read from the Archive's session row, computed
+/// now and never stored. `base` is a closed enumeration (`branch`, the
+/// default, or `head`) and nothing in the request names a path or a ref.
+/// `200` whatever git says (a directory with no diff gives a reason); `400`
+/// for another `base`; `404` for an unknown Source name or a session not
+/// archived. Reads the Archive and the repository, writes nothing.
+async fn session_diff(
+    State(state): State<AppState>,
+    Path((source, session_id)): Path<(String, String)>,
+    Query(query): Query<SessionDiffQuery>,
+) -> Response {
+    match query.base.as_deref() {
+        None | Some("branch" | "head") => {}
+        Some(_) => {
+            return (StatusCode::BAD_REQUEST, "base must be `branch` or `head`").into_response();
+        }
+    }
+    let Some(adapter) = crate::adapter_named(&source) else {
+        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let git = state.workflows.git().clone();
+    let read = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(target) = archive::session_resume_target(&conn, adapter.name(), &session_id)?
+        else {
+            return Ok(None);
+        };
+        let cwd = target.cwd.filter(|cwd| !cwd.is_empty());
+        Ok(Some(match cwd {
+            Some(cwd) => directory_diff::read(&git, std::path::Path::new(&cwd)),
+            None => directory_diff::unavailable(String::new(), "the session recorded no directory"),
+        }))
+    })
+    .await;
+    match read {
+        Ok(Some(diff)) => Json(diff).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "session not archived").into_response(),
+        Err(response) => *response,
+    }
+}
+
 /// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`: same
 /// read path as [`session_detail`] ([`read_archived_session`]), so an
 /// unknown Source name or a session not archived under it both give
@@ -6235,6 +6290,257 @@ mod tests {
             assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
         }
     }
+
+    /// Records an archived session of Source `omp` that ran in `cwd`,
+    /// straight in the derived `sessions` table.
+    fn insert_session_in(path: &Path, session_id: &str, cwd: Option<&Path>) {
+        Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions (source, session_id, cwd) VALUES ('omp', ?1, ?2)",
+                rusqlite::params![
+                    session_id,
+                    cwd.map(|cwd| cwd.to_string_lossy().into_owned())
+                ],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_directory_diff_against_head_holds_the_edits_and_untracked_files_of_the_whole_working_tree_for_a_session_in_a_subdirectory()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("README"), "edited\n").unwrap();
+        std::fs::write(repo.join("src/new.txt"), "new\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo.join("src")));
+        let router = router(state_with_git_at(&path));
+        let head = git_in(&repo, &["rev-parse", "HEAD"]);
+
+        let (status, body) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["directory"], repo.to_str().unwrap());
+        assert_eq!(
+            body["base"],
+            serde_json::json!({"kind": "head", "ref": "HEAD", "commit": head.trim()})
+        );
+        assert_eq!(body["available_bases"], serde_json::json!(["head"]));
+        assert_eq!(body["reason"], Value::Null);
+        let files: Vec<(&str, &str)> = body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().unwrap(),
+                    file["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(files, [("README", "modified"), ("src/new.txt", "added")]);
+        assert_eq!(
+            (body["additions"].clone(), body["deletions"].clone()),
+            (2.into(), 1.into())
+        );
+    }
+
+    /// The reason of a Directory diff with none to give (`200`, no base, no
+    /// file).
+    async fn directory_diff_reason(router: &Router, session_id: &str) -> String {
+        let (status, body) = request(
+            router,
+            &format!("/api/sessions/omp/{session_id}/diff?base=head"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["base"], Value::Null, "{body}");
+        assert_eq!(body["available_bases"], serde_json::json!([]), "{body}");
+        assert_eq!(body["files"], serde_json::json!([]), "{body}");
+        body["reason"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_is_gone_outside_git_or_a_bare_repository_gives_a_reason_not_an_error()
+    {
+        let (temp, path) = temp_archive();
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let gone = physical.join("gone");
+        let plain = physical.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let bare = physical.join("app.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_in(&bare, &["init", "--quiet", "--bare"]);
+        insert_session_in(&path, "gone", Some(&gone));
+        insert_session_in(&path, "plain", Some(&plain));
+        insert_session_in(&path, "bare", Some(&bare));
+        insert_session_in(&path, "no-cwd", None);
+        let router = router(state_with_git_at(&path));
+
+        assert_eq!(
+            directory_diff_reason(&router, "gone").await,
+            format!("directory {} does not exist", gone.display())
+        );
+        assert_eq!(
+            directory_diff_reason(&router, "plain").await,
+            "not a git working tree"
+        );
+        assert_eq!(
+            directory_diff_reason(&router, "bare").await,
+            "not a git working tree"
+        );
+        assert_eq!(
+            directory_diff_reason(&router, "no-cwd").await,
+            "the session recorded no directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_without_git_on_the_path_gives_a_reason() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let git = crate::git::Git::new(Some(temp.path().join("no-bin").into_os_string()));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        assert_eq!(
+            directory_diff_reason(&router, "s1").await,
+            "git was not found on the PATH"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_read_over_its_budget_is_killed_and_gives_the_timeout() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let hanging = bin.join("git");
+        std::fs::write(&hanging, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(
+            &hanging,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()))
+            .with_read_budget(std::time::Duration::from_millis(300));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        assert_eq!(
+            directory_diff_reason(&router, "s1").await,
+            "git timed out after 5 s"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_names_only_the_uncommitted_base_until_the_branch_base_exists_and_defaults_to_it()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (status, by_default) = request(&router, "/api/sessions/omp/s1/diff").await;
+        let (_, branch) = request(&router, "/api/sessions/omp/s1/diff?base=branch").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(by_default, branch);
+        assert_eq!(by_default["base"]["kind"], "head");
+        assert_eq!(by_default["available_bases"], serde_json::json!(["head"]));
+        assert_eq!(
+            by_default["branch_unavailable"],
+            "the Branch base is not available yet"
+        );
+        assert_eq!(by_default["files"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_of_an_unknown_session_or_source_is_404_and_of_another_base_400() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        for uri in [
+            "/api/sessions/omp/nope/diff",
+            "/api/sessions/nosource/s1/diff",
+            "/api/sessions/claude-code/s1/diff",
+        ] {
+            let (status, _) = request(&router, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+        for base in ["main", "", "HEAD", "Branch", "head&base=x%2Fy"] {
+            let (status, _) =
+                request(&router, &format!("/api/sessions/omp/s1/diff?base={base}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{base}");
+        }
+        // A path or a ref in the request changes nothing about what is read.
+        let (status, body) = request(
+            &router,
+            &format!(
+                "/api/sessions/omp/s1/diff?base=head&cwd=/&ref=main&path={}",
+                repo.display()
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["directory"], repo.to_str().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_leaves_the_index_head_refs_files_and_the_archive_as_they_were() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::write(repo.join("README"), "edited\n").unwrap();
+        std::fs::write(repo.join("staged.txt"), "staged\n").unwrap();
+        git_in(&repo, &["add", "staged.txt"]);
+        std::fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo));
+        let archive_before = std::fs::read(&path).unwrap();
+        let observe = || {
+            (
+                std::fs::read(repo.join(".git/index")).unwrap(),
+                git_in(&repo, &["status", "--porcelain"]),
+                git_in(&repo, &["for-each-ref"]),
+                git_in(&repo, &["rev-parse", "HEAD"]),
+                std::fs::read_to_string(repo.join("README")).unwrap(),
+                repo.join(".git/index.lock").exists(),
+            )
+        };
+        let before = observe();
+        let router = router(state_with_git_at(&path));
+
+        let (status, body) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["files"].as_array().unwrap().len(), 3);
+        assert_eq!(observe(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), archive_before);
+    }
+
+    #[tokio::test]
+    async fn the_directory_diff_of_a_repository_with_no_commit_is_against_the_empty_tree() {
+        let (temp, path) = temp_archive();
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("fresh");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (status, body) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["base"],
+            serde_json::json!({"kind": "head", "ref": "HEAD", "commit": null})
+        );
+        assert_eq!(body["files"][0]["path"], "a.txt");
+        assert_eq!(body["files"][0]["status"], "added");
+    }
+
     /// `.vibetrace/workflows/` files of the template tests: a minimal
     /// valid template, a valid one using every field and the skill the
     /// repository has, one with errors whose description is readable, and

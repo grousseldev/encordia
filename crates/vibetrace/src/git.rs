@@ -280,20 +280,7 @@ impl Git {
     /// no external diff or textconv, unquoted paths, `a/` and `b/` prefixes,
     /// renames detected), for `vibetrace_core::diff::parse`.
     pub fn diff(&self, dir: &Path, base: &str, end: &str) -> Result<String> {
-        let args = [
-            "-c",
-            "core.quotepath=off",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "-M",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            base,
-            end,
-        ];
-        self.run(dir, &args)
+        self.run(dir, &diff_args(base, end))
     }
 
     /// The diff of the working tree `dir` as it is now against tree `base`:
@@ -323,6 +310,69 @@ impl Git {
             "--untracked-files=normal",
         ];
         self.run_read(dir, &args, budget)
+    }
+
+    /// Whether `dir` is inside a git working tree, for the Directory diff:
+    /// a directory outside git and a bare repository are both `false`, not
+    /// an error. The question is asked with `LC_ALL=C`, so that git's
+    /// "not a git repository" is recognised whatever the user's language.
+    pub fn read_in_work_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<bool> {
+        let env = [("LC_ALL", OsStr::new("C"))];
+        let args = ["rev-parse", "--is-inside-work-tree"];
+        match self.run_read_with(dir, &args, &env, budget) {
+            Ok(output) => Ok(output.trim() == "true"),
+            Err(err) if err.to_string().contains("not a git repository") => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The root of the working tree `dir` is in, as git writes it (a
+    /// worktree's own root for a worktree). An error for a bare repository
+    /// and for a directory outside git.
+    pub fn read_toplevel(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
+        let output = self.run_read(dir, &["rev-parse", "--show-toplevel"], budget)?;
+        Ok(output.trim_end_matches('\n').to_string())
+    }
+
+    /// The commit `HEAD` points to; `None` for an unborn `HEAD`.
+    pub fn read_head_commit(&self, dir: &Path, budget: &ReadBudget) -> Result<Option<String>> {
+        let args = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        let output = self.probe_read(dir, &args, budget)?;
+        Ok(output.map(|sha| sha.trim().to_string()))
+    }
+
+    /// The empty tree of the repository `dir` belongs to (its hash depends
+    /// on the repository's hash function), what an unborn `HEAD` is
+    /// compared with.
+    pub fn read_empty_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
+        let output = self.run_read(dir, &["hash-object", "-t", "tree", "--stdin"], budget)?;
+        Ok(output.trim().to_string())
+    }
+
+    /// [`Git::snapshot_tree`] under `budget`, every command run with
+    /// `--no-optional-locks` (ADR 0030): the Directory diff's tree. Only
+    /// objects are written.
+    pub fn read_snapshot_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
+        let index = TemporaryIndex::new(&std::env::temp_dir());
+        let env = [("GIT_INDEX_FILE", index.path().as_os_str())];
+        let head = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        if self.probe_read(dir, &head, budget)?.is_some() {
+            self.run_read_with(dir, &["read-tree", "HEAD"], &env, budget)?;
+        }
+        self.run_read_with(dir, &["add", "-A"], &env, budget)?;
+        let tree = self.run_read_with(dir, &["write-tree"], &env, budget)?;
+        Ok(tree.trim().to_string())
+    }
+
+    /// [`Git::diff`] under `budget`, for the Directory diff.
+    pub fn read_diff(
+        &self,
+        dir: &Path,
+        base: &str,
+        end: &str,
+        budget: &ReadBudget,
+    ) -> Result<String> {
+        self.run_read(dir, &diff_args(base, end), budget)
     }
 
     /// The git operation left unfinished in `dir`, read from the directory's
@@ -425,7 +475,18 @@ impl Git {
     /// (their whole process group) and the error is `git timed out after
     /// 5 s`.
     fn run_read(&self, dir: &Path, args: &[&str], budget: &ReadBudget) -> Result<String> {
-        let (status, stdout, stderr) = self.spawn_read(dir, args, budget)?;
+        self.run_read_with(dir, args, &[], budget)
+    }
+
+    /// [`Git::run_read`] with these environment variables set for git.
+    fn run_read_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        budget: &ReadBudget,
+    ) -> Result<String> {
+        let (status, stdout, stderr) = self.spawn_read(dir, args, env, budget)?;
         if !status.success() {
             bail!("git {}: {}", args.join(" "), stderr.trim());
         }
@@ -436,7 +497,7 @@ impl Git {
     /// when the answer is no (`symbolic-ref --quiet`, `rev-parse --verify
     /// --quiet`): `None` for that status, an error for any other failure.
     fn probe_read(&self, dir: &Path, args: &[&str], budget: &ReadBudget) -> Result<Option<String>> {
-        let (status, stdout, stderr) = self.spawn_read(dir, args, budget)?;
+        let (status, stdout, stderr) = self.spawn_read(dir, args, &[], budget)?;
         if status.success() {
             Ok(Some(stdout))
         } else if status.code() == Some(1) {
@@ -452,6 +513,7 @@ impl Git {
         &self,
         dir: &Path,
         args: &[&str],
+        env: &[(&str, &OsStr)],
         budget: &ReadBudget,
     ) -> Result<(ExitStatus, String, String)> {
         let program = self
@@ -463,6 +525,7 @@ impl Git {
         let mut child = Command::new(program)
             .arg("--no-optional-locks")
             .args(args)
+            .envs(env.iter().copied())
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -570,6 +633,24 @@ impl Drop for TemporaryIndex {
 fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("{} is not valid UTF-8", path.display()))
+}
+
+/// The arguments of [`Git::diff`]: one fixed command, whatever the user's
+/// git configuration says.
+fn diff_args<'a>(base: &'a str, end: &'a str) -> [&'a str; 11] {
+    [
+        "-c",
+        "core.quotepath=off",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        base,
+        end,
+    ]
 }
 
 /// Reads `pipe` to its end on its own thread, so that git never blocks on
