@@ -33,7 +33,12 @@ impl Resolution {
 /// directory: it holds a `.git` entry, or it is a bare repository itself
 /// (what [`resolve`] gives for a bare repository's worktree).
 pub fn has_repository(root: &Path) -> bool {
-    root.join(".git").exists() || (root.join("HEAD").is_file() && root.join("objects").is_dir())
+    root.join(".git").exists() || is_bare_repository(root)
+}
+
+/// Whether `root` is a bare repository: it holds `HEAD` and `objects/`.
+fn is_bare_repository(root: &Path) -> bool {
+    root.join("HEAD").is_file() && root.join("objects").is_dir()
 }
 
 /// Resolves `cwd` to its project. `cwd` is normalized lexically first
@@ -126,7 +131,7 @@ fn root_git_dir(root: &Path) -> Option<PathBuf> {
             .filter(|target| !target.is_empty())?;
         return Some(normalize_joined(root, target));
     }
-    (root.join("HEAD").is_file() && root.join("objects").is_dir()).then(|| root.to_path_buf())
+    is_bare_repository(root).then(|| root.to_path_buf())
 }
 
 /// The worktrees registered by the repository at `root` (ADR 0029): one per
