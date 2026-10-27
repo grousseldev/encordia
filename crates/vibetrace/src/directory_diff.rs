@@ -40,34 +40,39 @@ pub fn unavailable(directory: String, reason: impl Into<String>) -> DirectoryDif
     }
 }
 
-/// A Branch base found: the Default branch's ref (`origin/main`) and the
-/// merge-base commit.
-struct BranchBase {
-    reference: String,
-    commit: String,
+/// The Branch base of a working tree: found, or why it is not offered.
+enum BranchBase {
+    /// The Default branch's ref (`origin/main`) and the merge-base commit.
+    Found { reference: String, commit: String },
+    /// Why Branch is not offered.
+    Unavailable(String),
 }
 
 /// The Branch base, or why there is none. The Default branch is read as of
-/// the last fetch: nothing is fetched.
+/// the last fetch: nothing is fetched. An error is a git command that failed.
 fn branch_base(
     git: &Git,
     root: &Path,
     head: Option<&str>,
     budget: &ReadBudget,
-) -> Result<std::result::Result<BranchBase, String>> {
+) -> Result<BranchBase> {
     if head.is_none() {
-        return Ok(Err("HEAD has no commit yet".to_string()));
+        return Ok(BranchBase::Unavailable(
+            "HEAD has no commit yet".to_string(),
+        ));
     }
     let Some(full) = git.default_branch_ref(root, budget)? else {
-        return Ok(Err("the repository has no Default branch".to_string()));
+        return Ok(BranchBase::Unavailable(
+            "the repository has no Default branch".to_string(),
+        ));
     };
     let reference = full.strip_prefix("refs/remotes/").unwrap_or(&full);
     Ok(match git.read_merge_base(root, &full, budget)? {
-        Some(commit) => Ok(BranchBase {
+        Some(commit) => BranchBase::Found {
             reference: reference.to_string(),
             commit,
-        }),
-        None => Err(format!("HEAD shares no commit with {reference}")),
+        },
+        None => BranchBase::Unavailable(format!("HEAD shares no commit with {reference}")),
     })
 }
 
@@ -87,25 +92,25 @@ fn read_against(git: &Git, cwd: &Path, requested: DirectoryDiffBase) -> Result<D
     let root_path = Path::new(&root);
     let head = git.read_head_commit(root_path, &budget)?;
     let branch = branch_base(git, root_path, head.as_deref(), &budget)?;
-    let (used, available_bases, branch_unavailable) = match (&branch, requested) {
-        (Ok(found), DirectoryDiffBase::Branch) => (
+    let (used, available_bases, branch_unavailable) = match (branch, requested) {
+        (BranchBase::Found { reference, commit }, DirectoryDiffBase::Branch) => (
             DirectoryDiffBaseUsed {
                 kind: DirectoryDiffBase::Branch,
-                reference: found.reference.clone(),
-                commit: Some(found.commit.clone()),
+                reference,
+                commit: Some(commit),
             },
             vec![DirectoryDiffBase::Branch, DirectoryDiffBase::Head],
             None,
         ),
-        (Ok(_), DirectoryDiffBase::Head) => (
+        (BranchBase::Found { .. }, DirectoryDiffBase::Head) => (
             head_base(&head),
             vec![DirectoryDiffBase::Branch, DirectoryDiffBase::Head],
             None,
         ),
-        (Err(reason), _) => (
+        (BranchBase::Unavailable(reason), _) => (
             head_base(&head),
             vec![DirectoryDiffBase::Head],
-            Some(reason.clone()),
+            Some(reason),
         ),
     };
     let base_tree = match &used.commit {
