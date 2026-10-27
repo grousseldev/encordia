@@ -2,6 +2,7 @@
 
 /**
  * The base a Directory diff is read against (ADR 0030): a closed
- * enumeration, so that a request never names a ref.
+ * enumeration, so that a request never names a ref; read from the request
+ * by its serialized name.
  */
 export type DirectoryDiffBase = "branch" | "head";

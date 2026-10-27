@@ -3,7 +3,7 @@
 //! The engine and the API produce the text; this module is the one place
 //! that reads it, for live and frozen diffs alike.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Where a Step diff stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -76,8 +76,9 @@ pub struct StepDiff {
 }
 
 /// The base a Directory diff is read against (ADR 0030): a closed
-/// enumeration, so that a request never names a ref.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+/// enumeration, so that a request never names a ref; read from the request
+/// by its serialized name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum DirectoryDiffBase {

@@ -22,6 +22,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -4127,7 +4128,7 @@ async fn session_detail(
 /// Query of `GET /api/sessions/{source}/{session_id}/diff`.
 #[derive(Debug, Deserialize)]
 struct DirectoryDiffQuery {
-    base: Option<String>,
+    base: Option<DirectoryDiffBase>,
 }
 
 /// `GET /api/sessions/{source}/{session_id}/diff?base=branch|head`: the
@@ -4141,15 +4142,12 @@ struct DirectoryDiffQuery {
 async fn directory_diff(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
-    Query(query): Query<DirectoryDiffQuery>,
+    query: Result<Query<DirectoryDiffQuery>, QueryRejection>,
 ) -> Response {
-    let base = match query.base.as_deref() {
-        None | Some("branch") => DirectoryDiffBase::Branch,
-        Some("head") => DirectoryDiffBase::Head,
-        Some(_) => {
-            return (StatusCode::BAD_REQUEST, "base must be `branch` or `head`").into_response();
-        }
+    let Ok(Query(query)) = query else {
+        return (StatusCode::BAD_REQUEST, "base must be `branch` or `head`").into_response();
     };
+    let base = query.base.unwrap_or(DirectoryDiffBase::Branch);
     let Some(adapter) = crate::adapter_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
