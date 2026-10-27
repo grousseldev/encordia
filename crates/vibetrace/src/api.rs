@@ -1659,21 +1659,13 @@ async fn create_session_worktree(
     project: &archive::ProjectSummary,
     slug: String,
 ) -> Result<session_worktree::SessionWorktree, Box<Response>> {
-    let Some(root) = project.root.clone().map(PathBuf::from) else {
-        return Err(Box::new(
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "the project has no root directory: a Session worktree needs a git repository",
-            )
-                .into_response(),
-        ));
-    };
+    let root = project.root.clone().map(PathBuf::from);
     let git = state.workflows.git().clone();
     let session_root = state.workflows.session_worktree_root().to_path_buf();
     let created = run_blocking(move || {
         Ok(session_worktree::create(
             &git,
-            &root,
+            root.as_deref(),
             &session_root,
             project_id,
             &slug,
