@@ -6,6 +6,7 @@
 
 import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
+import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { ProjectStats } from '../bindings/ProjectStats'
@@ -33,10 +34,13 @@ export const sessionKeys = {
    * open agent's Timeline on a session change (spec #54/#59). */
   agent: (source: string, sessionId: string, agentId: string) =>
     ['sessions', source, sessionId, 'agents', agentId] as const,
-  /** A session's Directory diff (spec #298). Its own root, so the detail
-   * key's prefix never reaches it: git runs only while the tab is on
-   * screen. */
-  diff: (source: string, sessionId: string) => [SESSION_DIFF_KEY_ROOT, source, sessionId] as const,
+  /** A session's Directory diff against one base (spec #298). Its own root,
+   * so the detail key's prefix never reaches it: git runs only while the tab
+   * is on screen. */
+  diff: (source: string, sessionId: string, base: DirectoryDiffBase) =>
+    [SESSION_DIFF_KEY_ROOT, source, sessionId, base] as const,
+  /** Every base of a session's Directory diff: what `live.ts` invalidates. */
+  diffs: (source: string, sessionId: string) => [SESSION_DIFF_KEY_ROOT, source, sessionId] as const,
 }
 
 /** The first element of every `projectKeys.repository` key: what
@@ -166,13 +170,16 @@ export async function fetchSessionDetail(
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
 export type DirectoryDiffResult = { found: true; diff: DirectoryDiff } | { found: false }
 
-/** `GET /api/sessions/{source}/{session_id}/diff`: the Directory diff of a
- * session, against the server's default base (spec #298). */
+/** `GET /api/sessions/{source}/{session_id}/diff?base=`: the Directory diff
+ * of a session against `base` (spec #298). The server answers the
+ * Uncommitted diff to a `branch` it cannot offer. */
 export async function fetchDirectoryDiff(
   source: string,
   sessionId: string,
+  base: DirectoryDiffBase,
 ): Promise<DirectoryDiffResult> {
-  const url = `/api/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/diff`
+  const session = `${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}`
+  const url = `/api/sessions/${session}/diff?base=${base}`
   const response = await apiFetch(url)
   if (response.status === 404) {
     return { found: false }

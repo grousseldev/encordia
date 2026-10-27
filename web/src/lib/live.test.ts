@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
@@ -47,6 +47,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['projects'],
       ['sessions', 'omp', 's1'],
+      ['session-diff', 'omp', 's1'],
       ['template-workflows'],
     ])
   })
@@ -146,6 +147,7 @@ describe('queryKeysForEvent', () => {
       ['terminals'],
       ['workflows'],
       ['sessions', 'omp', 's1'],
+      ['session-diff', 'omp', 's1'],
       ['template-workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
@@ -226,6 +228,7 @@ describe('queryKeysForEvent', () => {
       ['workflows', 'list', 12],
       ['sessions'],
       ['sessions', 'omp', 's1'],
+      ['session-diff', 'omp', 's1'],
       ['projects', '12'],
       ['project-repository', 12],
       ['project-stats', 12],
@@ -270,6 +273,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['terminals', 'list', 12],
       ['sessions', 'omp', 'unrelated'],
+      ['session-diff', 'omp', 'unrelated'],
       ['projects', '99'],
     ])
   })
@@ -798,5 +802,80 @@ describe('the session of the item on screen on the Workflow page', () => {
       itemId: null,
     })
     expect(openStepFromPath('/workflows/5', '?item=t2')).toBeNull()
+  })
+})
+
+describe("the open session's Directory diff", () => {
+  const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+  const diffKeys = sessionKeys.diffs('omp', 's1')
+
+  it('is touched, every base at once, by an event that concerns the open session', () => {
+    const events: LiveEvent[] = [
+      { type: 'session-change', change: change() },
+      { type: 'terminal-change', change: terminalChange() },
+      { type: 'workflow-change', change: workflowChange() },
+      { type: 'resync' },
+      { type: 'reconnect' },
+    ]
+    for (const event of events) {
+      expect(queryKeysForEvent(event, openSession, null)).toContainEqual(diffKeys)
+    }
+  })
+
+  it('is left alone by a change of another session, and when no session is open', () => {
+    const other: LiveEvent = { type: 'session-change', change: change({ session_id: 'other' }) }
+
+    expect(queryKeysForEvent(other, openSession, null)).not.toContainEqual(diffKeys)
+    expect(queryKeysForEvent({ type: 'resync' }, null, null)).not.toContainEqual(diffKeys)
+  })
+
+  describe('read through a live query', () => {
+    /** An observer on the open session's Branch diff, each read held until released. */
+    function watch() {
+      let reads = 0
+      const releases: (() => void)[] = []
+      const queryClient = new QueryClient()
+      const observer = new QueryObserver(queryClient, {
+        queryKey: sessionKeys.diff('omp', 's1', 'branch'),
+        queryFn: () => {
+          reads += 1
+          return new Promise<string>((resolve) => releases.push(() => resolve('diff')))
+        },
+      })
+      const unsubscribe = observer.subscribe(() => {})
+      const release = async () => {
+        releases.splice(0).forEach((resolve) => resolve())
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return { queryClient, reads: () => reads, release, unsubscribe }
+    }
+    const event: LiveEvent = { type: 'session-change', change: change() }
+
+    it('reads again once on an event', async () => {
+      const { queryClient, reads, release, unsubscribe } = watch()
+      await release()
+      expect(reads()).toBe(1)
+
+      invalidateForEvent(queryClient, event, openSession, null)
+      await release()
+
+      expect(reads()).toBe(2)
+      unsubscribe()
+    })
+
+    it('neither cancels nor doubles a read in flight: a burst of events costs one read after it', async () => {
+      const { queryClient, reads, release, unsubscribe } = watch()
+      await release()
+
+      invalidateForEvent(queryClient, event, openSession, null)
+      invalidateForEvent(queryClient, event, openSession, null)
+      invalidateForEvent(queryClient, event, openSession, null)
+      expect(reads()).toBe(2)
+      await release()
+      await release()
+
+      expect(reads()).toBe(3)
+      unsubscribe()
+    })
   })
 })
