@@ -28,6 +28,13 @@ pub enum Refusal {
     Failed(anyhow::Error),
 }
 
+/// A Session worktree [`create`] made: its directory and its branch.
+#[derive(Debug)]
+pub struct SessionWorktree {
+    pub dir: PathBuf,
+    pub branch: String,
+}
+
 /// A name as the request gave it, checked as a slug: letters, digits, `-`,
 /// `_` and `.`, starting with a letter or a digit, no `..`, not ending
 /// with `.` or `.lock`, at most 60 characters, so that it is one path
@@ -76,7 +83,7 @@ pub fn create(
     session_worktree_root: &Path,
     project_id: i64,
     slug: &str,
-) -> Result<PathBuf, Refusal> {
+) -> Result<SessionWorktree, Refusal> {
     if !git.is_available() {
         return Err(Refusal::Unprocessable(
             "`git` was not found: a Session worktree needs it, and it must be on the PATH of the shell that started `vibetrace serve`".to_string(),
@@ -116,30 +123,30 @@ pub fn create(
         .map_err(|err| Refusal::Failed(anyhow::Error::new(err)))?;
     git.add_worktree_from_ref(root, &branch, &dir, &default_branch)
         .map_err(Refusal::Failed)?;
-    Ok(dir)
+    Ok(SessionWorktree { dir, branch })
 }
 
-/// Removes the Session worktree `dir`, as [`create`] returned it, and its
-/// branch: only for a launch whose Terminal failed to start right after
+/// Removes the Session worktree `worktree`, as [`create`] returned it, and
+/// its branch: only for a launch whose Terminal failed to start right after
 /// [`create`], so that it leaves nothing behind. Nothing else removes a
 /// Session worktree. A removal that fails is logged, never returned: the
 /// launch's own error is the answer. Runs `git`: call it off the async
 /// runtime.
-pub fn discard(git: &Git, root: &Path, dir: &Path) {
-    if let Err(err) = git.remove_worktree_force(root, dir) {
+pub fn discard(git: &Git, root: &Path, worktree: &SessionWorktree) {
+    if let Err(err) = git.remove_worktree_force(root, &worktree.dir) {
         tracing::warn!(
             "cannot remove the Session worktree {}: {err:#}",
-            dir.display()
+            worktree.dir.display()
         );
     }
-    if let Some(slug) = dir.file_name().and_then(|name| name.to_str()) {
-        let branch = format!("{BRANCH_PREFIX}{slug}");
-        if let Err(err) = git.delete_branch_force(root, &branch) {
-            tracing::warn!("cannot delete the Session worktree branch {branch}: {err:#}");
-        }
+    if let Err(err) = git.delete_branch_force(root, &worktree.branch) {
+        tracing::warn!(
+            "cannot delete the Session worktree branch {}: {err:#}",
+            worktree.branch
+        );
     }
     // The project's directory, once it holds no Session worktree.
-    if let Some(project_dir) = dir.parent() {
+    if let Some(project_dir) = worktree.dir.parent() {
         let _ = std::fs::remove_dir(project_dir);
     }
 }
