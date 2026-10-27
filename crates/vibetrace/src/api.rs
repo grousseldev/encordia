@@ -7751,6 +7751,26 @@ mod tests {
         assert_eq!(setup.on_disk(), before);
     }
 
+    #[tokio::test]
+    async fn a_git_failure_creating_a_session_worktree_answers_500_and_leaves_no_directory() {
+        let setup = session_worktree_setup().await;
+        // A branch `vibetrace/session` makes every `vibetrace/session/<slug>`
+        // impossible to create, though none exists.
+        git_in(&setup.repo, &["branch", "vibetrace/session", "HEAD"]);
+        let before = setup.on_disk();
+
+        let (status, text) = setup.launch(serde_json::json!({ "name": "doomed" })).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+
+        assert!(
+            !setup
+                .session_root
+                .join(setup.project_id.to_string())
+                .exists()
+        );
+        assert_eq!(setup.on_disk(), before);
+    }
+
     /// The paths git registers as worktrees of `repo`.
     fn registered_worktrees(repo: &Path) -> String {
         git_in(repo, &["worktree", "list", "--porcelain"])
