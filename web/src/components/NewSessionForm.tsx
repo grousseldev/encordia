@@ -19,10 +19,6 @@ import {
 import { modelSuggestions, TERMINAL_SOURCES, type TerminalSource } from '../lib/terminal'
 import { CwdSelect } from './CwdSelect'
 
-/** What the user chose: the launch body minus the project, which the page
- * knows. */
-export type NewSession = LaunchBody
-
 export interface NewSessionFormProps {
   /** The project's root: the default working directory. */
   root: string
@@ -37,7 +33,9 @@ export interface NewSessionFormProps {
   error: string | null
   /** A launch is on its way. */
   pending: boolean
-  onSubmit: (session: NewSession) => void
+  /** What the user chose: the launch body minus the project, which the page
+   * knows. */
+  onSubmit: (session: LaunchBody) => void
   onCancel: () => void
 }
 
