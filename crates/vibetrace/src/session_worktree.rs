@@ -72,14 +72,14 @@ pub fn timestamp_slug(now: DateTime<Utc>) -> String {
 
 /// Creates the Session worktree `slug` of the project `project_id` rooted
 /// at `root`: its directory. In this order, a refusal is: `git` is not on
-/// the `PATH`, the project has no git repository, the repository has no
-/// Default branch (`origin/HEAD`, `origin/main`, `origin/master`, as of the
-/// last fetch; nothing is fetched), then the directory or the branch is
-/// taken. Every refusal happens before anything is written. Runs `git`:
-/// call it off the async runtime.
+/// the `PATH`, the project has no root or no git repository, the
+/// repository has no Default branch (`origin/HEAD`, `origin/main`,
+/// `origin/master`, as of the last fetch; nothing is fetched), then the
+/// directory or the branch is taken. Every refusal happens before anything
+/// is written. Runs `git`: call it off the async runtime.
 pub fn create(
     git: &Git,
-    root: &Path,
+    root: Option<&Path>,
     session_worktree_root: &Path,
     project_id: i64,
     slug: &str,
@@ -89,6 +89,12 @@ pub fn create(
             "`git` was not found: a Session worktree needs it, and it must be on the PATH of the shell that started `vibetrace serve`".to_string(),
         ));
     }
+    let Some(root) = root else {
+        return Err(Refusal::Unprocessable(
+            "the project has no root directory: a Session worktree needs a git repository"
+                .to_string(),
+        ));
+    };
     if !project::has_repository(root) {
         return Err(Refusal::Unprocessable(format!(
             "the project {} has no git repository: a Session worktree needs one",
