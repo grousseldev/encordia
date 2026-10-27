@@ -47,7 +47,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['projects'],
       ['sessions', 'omp', 's1'],
-      ['session-diff', 'omp', 's1'],
+      ['directory-diff', 'omp', 's1'],
       ['template-workflows'],
     ])
   })
@@ -147,7 +147,7 @@ describe('queryKeysForEvent', () => {
       ['terminals'],
       ['workflows'],
       ['sessions', 'omp', 's1'],
-      ['session-diff', 'omp', 's1'],
+      ['directory-diff', 'omp', 's1'],
       ['template-workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
@@ -228,7 +228,7 @@ describe('queryKeysForEvent', () => {
       ['workflows', 'list', 12],
       ['sessions'],
       ['sessions', 'omp', 's1'],
-      ['session-diff', 'omp', 's1'],
+      ['directory-diff', 'omp', 's1'],
       ['projects', '12'],
       ['project-repository', 12],
       ['project-stats', 12],
@@ -273,7 +273,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['terminals', 'list', 12],
       ['sessions', 'omp', 'unrelated'],
-      ['session-diff', 'omp', 'unrelated'],
+      ['directory-diff', 'omp', 'unrelated'],
       ['projects', '99'],
     ])
   })

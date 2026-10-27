@@ -14,7 +14,7 @@ import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
-  SESSION_DIFF_KEY_ROOT,
+  DIRECTORY_DIFF_KEY_ROOT,
   TEMPLATE_WORKFLOWS_KEY_ROOT,
   projectKeys,
   sessionKeys,
@@ -186,7 +186,7 @@ export function invalidateForEvent(
     openWorkflowId,
   )) {
     if (
-      queryKey[0] === SESSION_DIFF_KEY_ROOT ||
+      queryKey[0] === DIRECTORY_DIFF_KEY_ROOT ||
       queryKey[0] === REPOSITORY_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
