@@ -1612,7 +1612,7 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         }
         Place::NewWorktree(slug) => {
             match create_session_worktree(&state, body.project_id, &project, slug).await {
-                Ok(dir) => (dir.clone(), Some(dir)),
+                Ok(worktree) => (worktree.dir.clone(), Some(worktree)),
                 Err(response) => return *response,
             }
         }
@@ -1636,13 +1636,13 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
                 terminal_id,
                 cwd: created
                     .as_ref()
-                    .map(|dir| dir.to_string_lossy().into_owned()),
+                    .map(|worktree| worktree.dir.to_string_lossy().into_owned()),
             }),
         )
             .into_response(),
         Err(err) => {
-            if let Some(dir) = created {
-                discard_session_worktree(&state, &project, dir).await;
+            if let Some(worktree) = created {
+                discard_session_worktree(&state, &project, worktree).await;
             }
             launch_error_response(err)
         }
@@ -1651,14 +1651,14 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
 
 /// Creates the Session worktree `slug` of the project `project_id`
 /// (`project`, [`session_worktree::create`]) in `serve`'s Session worktree
-/// root, in `spawn_blocking`: its directory, or the response to send
+/// root, in `spawn_blocking`: the worktree, or the response to send
 /// (`422`, `409`, `500`).
 async fn create_session_worktree(
     state: &AppState,
     project_id: i64,
     project: &archive::ProjectSummary,
     slug: String,
-) -> Result<PathBuf, Box<Response>> {
+) -> Result<session_worktree::SessionWorktree, Box<Response>> {
     let Some(root) = project.root.clone().map(PathBuf::from) else {
         return Err(Box::new(
             (
@@ -1693,20 +1693,20 @@ async fn create_session_worktree(
     })
 }
 
-/// Removes the Session worktree `dir` that [`create_session_worktree`] just
-/// made for a Terminal that did not start ([`session_worktree::discard`]),
-/// in `spawn_blocking`. Never fails: a removal that does not work is logged.
+/// Removes the Session worktree that [`create_session_worktree`] just made
+/// for a Terminal that did not start ([`session_worktree::discard`]), in
+/// `spawn_blocking`. Never fails: a removal that does not work is logged.
 async fn discard_session_worktree(
     state: &AppState,
     project: &archive::ProjectSummary,
-    dir: PathBuf,
+    worktree: session_worktree::SessionWorktree,
 ) {
     let Some(root) = project.root.clone().map(PathBuf::from) else {
         return;
     };
     let git = state.workflows.git().clone();
     let _ = run_blocking(move || {
-        session_worktree::discard(&git, &root, &dir);
+        session_worktree::discard(&git, &root, &worktree);
         Ok(())
     })
     .await;
