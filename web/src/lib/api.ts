@@ -358,22 +358,24 @@ export async function fetchTerminals(projectId: number): Promise<TerminalRow[]> 
   return (await response.json()) as TerminalRow[]
 }
 
-/** Body of a launch (`POST /api/terminals`): `cwd` is the project's root
- * or one of its worktrees; an absent `model` or `name` means the Source's
- * default and no Session name. */
-export interface LaunchRequest {
-  project_id: number
-  cwd: string
+/** Body of a launch (`POST /api/terminals`): either a `cwd` (the project's
+ * root or one of its worktrees) or a `new_worktree` (a new Session worktree,
+ * ADR 0029, with an optional name for it); an absent `model` or `name` means
+ * the Source's default and no Session name. */
+export type LaunchBody = {
   source: TerminalSource
   model?: string
   name?: string
-}
+} & ({ cwd: string } | { new_worktree: { name?: string } })
 
-/** A `400` (invalid model, name or directory) or `422` (program or
- * directory missing) is the user's to fix, not a failure: its plain-text
- * message is shown under the launch form. A resume adds the `404` of an
- * unknown session and the `409` of a session a Workflow step is running
- * or waiting on (the message points to the Workflow). */
+export type LaunchRequest = { project_id: number } & LaunchBody
+
+/** A `400` (invalid model, name, worktree name or directory), `409` (a
+ * Session worktree name already taken) or `422` (program, directory,
+ * repository or Default branch missing) is the user's to fix, not a
+ * failure: its plain-text message is shown under the launch form. A resume
+ * adds the `404` of an unknown session and the `409` of a session a Workflow
+ * step is running or waiting on (the message points to the Workflow). */
 export type LaunchResult = { ok: true; terminalId: string } | { ok: false; message: string }
 
 /** `POST /api/terminals` with `body`: the new Terminal's id, or the
@@ -397,7 +399,7 @@ async function postTerminal(body: object, refusals: number[]): Promise<LaunchRes
 /** `POST /api/terminals` for a new session: `201` gives the new Terminal's
  * id. */
 export function launchTerminal(request: LaunchRequest): Promise<LaunchResult> {
-  return postTerminal(request, [400, 422])
+  return postTerminal(request, [400, 409, 422])
 }
 
 /** Body of a resume: the session to pick up again, with an optional model

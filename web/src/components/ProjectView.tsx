@@ -187,6 +187,7 @@ export function ProjectView({
                 <NewSessionForm
                   root={project.root}
                   worktrees={detail.worktrees}
+                  repository={repository}
                   sessions={archivedSessions}
                   error={launch.error}
                   pending={launch.pending}

@@ -1,25 +1,36 @@
 // The project page's "New session" form (spec #72, ADR 0004): Source, model
 // (free text, with the models the Archive already saw for that Source as
-// suggestions), working directory (the project root or one of its
-// worktrees, never a free path) and an optional Session name. The request
-// itself belongs to the page around it (`ProjectPage`); the server's
-// message for a launch it refused is shown under the form.
+// suggestions), working directory (the project root, one of its worktrees or
+// a new Session worktree, ADR 0029, never a free path) and an optional
+// Session name. The request itself belongs to the page around it
+// (`ProjectPage`); the server's message for a launch it refused is shown
+// under the form.
 
 import { useState, type FormEvent } from 'react'
+import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { Worktree } from '../bindings/Worktree'
-import type { LaunchRequest } from '../lib/api'
+import type { LaunchBody } from '../lib/api'
+import {
+  newSessionRequest,
+  NEW_SESSION_WORKTREE,
+  sessionWorktreeChoice,
+} from '../lib/sessionWorktree'
 import { modelSuggestions, TERMINAL_SOURCES, type TerminalSource } from '../lib/terminal'
 import { CwdSelect } from './CwdSelect'
 
 /** What the user chose: the launch body minus the project, which the page
  * knows. */
-export type NewSession = Omit<LaunchRequest, 'project_id'>
+export type NewSession = LaunchBody
 
 export interface NewSessionFormProps {
   /** The project's root: the default working directory. */
   root: string
   worktrees: Worktree[]
+  /** The Repository status of the project's directories (`statuses`, root
+   * first, `null` until read) or why it could not be read: where a new
+   * Session worktree starts, or why it is not offered. */
+  repository: { statuses: RepositoryStatus[] | null; error: string | null }
   /** Every archived session, the source of the model suggestions. */
   sessions: Pick<SessionRow, 'source' | 'main_agent_model' | 'main_agent_provider'>[]
   /** The server's message for the last launch it refused, if any. */
@@ -43,6 +54,7 @@ export function NewSessionForm({
   root,
   worktrees,
   sessions,
+  repository,
   error,
   pending,
   onSubmit,
@@ -52,13 +64,14 @@ export function NewSessionForm({
   const [model, setModel] = useState('')
   const [cwd, setCwd] = useState(root)
   const [name, setName] = useState('')
+  const [worktreeName, setWorktreeName] = useState('')
+  const choice = sessionWorktreeChoice(repository.statuses, repository.error)
+  // A choice that became unavailable (a refetch) is no longer the one made.
+  const place = cwd === NEW_SESSION_WORKTREE && !choice.available ? root : cwd
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    const session: NewSession = { source, cwd }
-    if (model.trim() !== '') session.model = model.trim()
-    if (name.trim() !== '') session.name = name.trim()
-    onSubmit(session)
+    onSubmit(newSessionRequest({ source, model, name, place, worktreeName }))
   }
 
   return (
@@ -103,11 +116,30 @@ export function NewSessionForm({
           <CwdSelect
             root={root}
             worktrees={worktrees}
-            value={cwd}
+            value={place}
             onChange={setCwd}
             className={FIELD}
-          />
+          >
+            <option value={NEW_SESSION_WORKTREE} disabled={!choice.available}>
+              {choice.available
+                ? `New Session worktree (from ${choice.ref})`
+                : 'New Session worktree (unavailable)'}
+            </option>
+          </CwdSelect>
         </label>
+        {place === NEW_SESSION_WORKTREE && (
+          <label className="flex flex-col gap-1 text-sm">
+            Worktree name
+            <input
+              type="text"
+              value={worktreeName}
+              onChange={(event) => setWorktreeName(event.target.value)}
+              placeholder="optional"
+              aria-label="Worktree name"
+              className={FIELD}
+            />
+          </label>
+        )}
         <label className="flex flex-col gap-1 text-sm">
           Session name
           <input
@@ -120,6 +152,9 @@ export function NewSessionForm({
           />
         </label>
       </div>
+      {!choice.available && (
+        <p className="mt-2 text-xs text-neutral-500">{`New Session worktree: ${choice.reason}`}</p>
+      )}
       <div className="mt-4 flex gap-2">
         <button
           type="submit"
