@@ -1100,7 +1100,8 @@ milestones and their status: `docs/roadmap.md`.
   `+?` mark, Rework cost, Elapsed, Active and Waiting time, then the causes
   that have some time; "not recorded" for a `null` Rework cost); it has no
   Stats view and no series, and refetches on `workflow-change` as before.
-  The Directory diff of a session (ADR 0030, spec #298, ticket #307) is the
+  The Directory diff of a session (ADR 0030, spec #298, tickets #307 and
+  #308) is the
   changes of the whole git working tree its `cwd` is in, as they are now:
   `GET /api/sessions/{source}/{session_id}/diff?base=branch|head` answers
   `200` with a `DirectoryDiff` `{directory, base: {kind: "branch" | "head",
@@ -1112,20 +1113,35 @@ milestones and their status: `docs/roadmap.md`.
   The `cwd` is the one of the session's row in the Archive (no re-parse):
   `base` is a closed enumeration and nothing in the request names a path or
   a ref (`400` for another `base`, `404` for an unknown Source name or a
-  session not archived; an unknown query parameter is ignored). This ticket
-  offers the Uncommitted base only: `base=branch` (the default when `base`
-  is absent) answers the diff against `HEAD` (`base.kind` `head`,
-  `ref` `HEAD`, `commit` the sha of `HEAD`, `null` for an unborn `HEAD`,
-  which has the empty tree), `available_bases` `["head"]` and
-  `branch_unavailable` "the Branch base is not available yet". It is
+  session not archived; an unknown query parameter is ignored). Two bases:
+  Branch (`base=branch`, the default when `base` is absent) is the
+  merge-base of `HEAD` and the Default branch (`origin/HEAD`, else
+  `origin/main`, else `origin/master`, `Git::default_branch_ref`, the
+  Repository status's rule, as of the last fetch: nothing is fetched)
+  compared with the directory's tree, so the commits ahead of the Default
+  branch and the Uncommitted files both show (`base` `{kind: "branch",
+  ref: "origin/main", commit: <merge-base sha>}`, `ref` the Default
+  branch without `refs/remotes/`); Uncommitted (`base=head`) is the diff
+  against `HEAD` (`base` `{kind: "head", ref: "HEAD", commit: <sha of
+  HEAD>}`, `commit` `null` for an unborn `HEAD`, which has the empty tree),
+  the untracked files and edits only. When Branch is available
+  `available_bases` is `["branch", "head"]` and `branch_unavailable` is
+  `null`, whichever base was asked. When it is not, `available_bases` is
+  `["head"]`, `branch_unavailable` gives the reason and both `base=branch`
+  and `base=head` answer the Uncommitted diff: `the repository has no
+  Default branch`, `HEAD shares no commit with <ref>` (no merge-base) or
+  `HEAD has no commit yet` (an unborn `HEAD`). It is
   computed on each read, in `spawn_blocking` (`directory_diff::read`): the
-  directory's root (`rev-parse --show-toplevel`), `HEAD`, the tree
+  directory's root (`rev-parse --show-toplevel`), `HEAD`, the Default
+  branch and `Git::read_merge_base` (`git merge-base HEAD <ref>`, exit
+  `1` meaning no merge-base), the tree
   `Git::read_snapshot_tree` writes (the Step diff's `snapshot_tree`: a
   temporary index outside the repository, untracked files that are not
   ignored included, only objects written) and `Git::read_diff` (the Step
   diff's fixed `git diff`), never stored and never written to the Archive.
-  Every command runs `git --no-optional-locks` under one 5 s budget shared
-  by all of them (`run_read`'s: git and what it started are killed at
+  Every command, the merge-base included, runs `git --no-optional-locks`
+  under one 5 s budget shared by all of them (`run_read`'s: git and what
+  it started are killed at
   expiry). When no diff can be produced the route still answers `200`:
   `base` is `null`, `available_bases` `[]`, `files` `[]` and `reason` one
   of `directory <path> does not exist`, `git was not found on the PATH`,
