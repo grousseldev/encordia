@@ -1,6 +1,7 @@
 // The `/sessions/{source}/{sessionId}` route: the session's Agent graph
 // (spec #46) with the side panel (spec #49): an agent's full detail when
-// `?agent=<id>` selects a node, else the session summary. Part b (spec #72)
+// `?agent=<id>` selects a node, else the session summary; its "Diff" tab
+// (`?tab=diff`, spec #298) shows the Directory diff. Part b (spec #72)
 // adds the session's Resume, which opens the control screen of its Terminal.
 
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -12,8 +13,10 @@ import { SessionResume } from '../components/SessionResume'
 import { WorkflowBadge } from '../components/WorkflowBadge'
 import { fetchTerminals, resumeTerminal, terminalKeys } from '../lib/api'
 import { formatProject, projectPath, terminalPath } from '../lib/format'
+import { sessionPanelTab } from '../lib/sessionPanelTab'
 import { sourceLabel, type TerminalSource } from '../lib/terminal'
 import { useSessionDetail } from '../lib/useSessionDetail'
+import { useTabParam } from '../lib/useTabParam'
 
 export function SessionPage() {
   const { source, sessionId } = useParams<{
@@ -22,6 +25,7 @@ export function SessionPage() {
   }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedAgentId = searchParams.get('agent')
+  const [tab, selectTab] = useTabParam(sessionPanelTab, 'details')
 
   const { data } = useSessionDetail(source, sessionId)
   const navigate = useNavigate()
@@ -49,6 +53,8 @@ export function SessionPage() {
           const next = new URLSearchParams(previous)
           if (agentId) {
             next.set('agent', agentId)
+            // An agent's detail is on the Details tab.
+            next.delete('tab')
           } else {
             next.delete('agent')
           }
@@ -133,6 +139,8 @@ export function SessionPage() {
           selectedAgentId={selectedAgentId}
           onSelectAgent={selectAgent}
           detailOpen
+          tab={tab}
+          onSelectTab={selectTab}
         />
       )}
     </div>

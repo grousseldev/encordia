@@ -1149,6 +1149,25 @@ milestones and their status: `docs/roadmap.md`.
   out after 5 s`, git's own message, or `the session recorded no
   directory`. The user's index, `HEAD`, refs and files are unchanged by a
   read. Same token, `Origin` and `Host` guard as every `/api` route.
+  The session page's side panel has two tabs (ticket #309,
+  `web/src/lib/sessionPanelTab.ts`, `?tab=details|diff`, an unknown value is
+  Details; choosing an agent on the graph goes back to Details): "Details"
+  (the agent's detail or the session summary, as before) and "Diff"
+  (`DirectoryDiffTab`), for every session whatever its Source or Workflow.
+  The tab reads the route above (`fetchDirectoryDiff`, the default base)
+  with `useDirectoryDiff`, whose query (`sessionKeys.diff`, its own key root
+  `session-diff`, so the session detail key's prefix never reaches it) is
+  enabled only while the tab is displayed: no request is made otherwise.
+  Its header gives the directory (the working tree's root), the base (`Against
+  <ref> (<7-character sha>)`, `no commit yet` for an unborn `HEAD`) and says
+  it holds the changes of the directory now, not only the session's, then
+  the files' count and totals and the files, drawn by the Step diff's own
+  `DiffFiles` (a file over 400 changed lines starts collapsed; binary files,
+  renames, statuses and the plain-text patch as in the Step diff tab). A
+  response with no diff (`base` null: directory gone, outside git, `git`
+  missing, ...) shows its `reason` in place of the files, never an error;
+  only a failed request shows "Could not load the diff". The Branch/
+  Uncommitted switch, Refresh and the live refetch come with ticket #310.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

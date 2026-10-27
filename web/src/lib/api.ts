@@ -5,6 +5,7 @@
 // reaches the app whichever screen made the call.
 
 import type { AgentTimeline } from '../bindings/AgentTimeline'
+import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { ProjectStats } from '../bindings/ProjectStats'
@@ -21,6 +22,9 @@ import type { WorkflowRow } from '../bindings/WorkflowRow'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
+/** The first element of every `sessionKeys.diff` key. */
+export const SESSION_DIFF_KEY_ROOT = 'session-diff'
+
 export const sessionKeys = {
   list: () => ['sessions'] as const,
   detail: (source: string, sessionId: string) => ['sessions', source, sessionId] as const,
@@ -29,6 +33,10 @@ export const sessionKeys = {
    * open agent's Timeline on a session change (spec #54/#59). */
   agent: (source: string, sessionId: string, agentId: string) =>
     ['sessions', source, sessionId, 'agents', agentId] as const,
+  /** A session's Directory diff (spec #298). Its own root, so the detail
+   * key's prefix never reaches it: git runs only while the tab is on
+   * screen. */
+  diff: (source: string, sessionId: string) => [SESSION_DIFF_KEY_ROOT, source, sessionId] as const,
 }
 
 /** The first element of every `projectKeys.repository` key: what
@@ -153,6 +161,26 @@ export async function fetchSessionDetail(
     throw new Error(`GET /api/sessions/${source}/${sessionId} failed: ${response.status}`)
   }
   return { found: true, detail: (await response.json()) as SessionDetail }
+}
+
+/** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
+export type DirectoryDiffResult = { found: true; diff: DirectoryDiff } | { found: false }
+
+/** `GET /api/sessions/{source}/{session_id}/diff`: the Directory diff of a
+ * session, against the server's default base (spec #298). */
+export async function fetchDirectoryDiff(
+  source: string,
+  sessionId: string,
+): Promise<DirectoryDiffResult> {
+  const url = `/api/sessions/${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}/diff`
+  const response = await apiFetch(url)
+  if (response.status === 404) {
+    return { found: false }
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return { found: true, diff: (await response.json()) as DirectoryDiff }
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
