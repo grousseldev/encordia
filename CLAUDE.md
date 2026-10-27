@@ -1193,10 +1193,14 @@ milestones and their status: `docs/roadmap.md`.
   used (`DiffFiles`' `empty`).
   The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
-  "Usage" (the default: the Usage fields and the "Context window" gauge, as
-  before) and "Diff" (`TerminalSessionPanel`,
-  `web/src/lib/terminalPanelTab.ts`, `?tab=usage|diff`, an unknown value is
-  Usage). Diff is the Directory diff of the Terminal's current session,
+  "Step" (only on a Terminal that runs a Workflow step or item, first and
+  its default: the link back to the step, the deliverable and "Step done",
+  formerly at the top of the panel), "Usage" (the default otherwise: the
+  Usage fields and the "Context window" gauge) and "Diff", each with the
+  panel's whole height (`TerminalSessionPanel`,
+  `web/src/lib/terminalPanelTab.ts`, `?tab=step|usage|diff`, an unknown
+  value, or `step` on a plain Terminal, is the default). Diff is the
+  Directory diff of the Terminal's current session,
   through the session's route and `useDirectoryDiff` (same switch, Refresh,
   focus and `live.ts` refetch: `openSessionOnScreen` names that session),
   read only while the tab is displayed; "Waiting for session…" while the

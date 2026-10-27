@@ -15,6 +15,7 @@ function renderPanel(
     running = false,
     tab = 'usage',
     diff,
+    step = null,
     client = new QueryClient(),
   }: {
     sessionId?: string | null
@@ -22,6 +23,7 @@ function renderPanel(
     tab?: TerminalPanelTab
     diff?: DirectoryDiff | null
     client?: QueryClient
+    step?: string | null
   } = {},
 ) {
   client.setQueryData(
@@ -42,6 +44,7 @@ function renderPanel(
         running={running}
         tab={tab}
         onSelectTab={() => {}}
+        step={step === null ? null : <p>{step}</p>}
       />
     </QueryClientProvider>,
   )
@@ -55,6 +58,25 @@ describe('TerminalSessionPanel', () => {
       ['true', 'Usage'],
       ['false', 'Diff'],
     ])
+  })
+
+  describe('Step tab', () => {
+    it('comes first on a step Terminal, with Usage and Diff after it', () => {
+      const markup = renderPanel(twoAgentDetail(), { tab: 'step', step: 'Step done here' })
+
+      expect([...markup.matchAll(/role="tab" aria-selected="(\w+)"[^>]*>([^<]+)</g)].map((m) => m.slice(1))).toEqual([
+        ['true', 'Step'],
+        ['false', 'Usage'],
+        ['false', 'Diff'],
+      ])
+      expect(markup).toContain('Step done here')
+      expect(markup).not.toContain('Input tokens')
+    })
+
+    it('takes no room in the Usage and Diff tabs', () => {
+      expect(renderPanel(twoAgentDetail(), { tab: 'usage', step: 'Step done here' })).not.toContain('Step done here')
+      expect(renderPanel(twoAgentDetail(), { tab: 'diff', step: 'Step done here' })).not.toContain('Step done here')
+    })
   })
 
   describe('Usage tab', () => {
@@ -107,7 +129,7 @@ describe('TerminalSessionPanel', () => {
 
       const markup = renderToStaticMarkup(
         <QueryClientProvider client={client}>
-          <TerminalSessionPanel source="omp" sessionId="s1" running={false} tab="usage" onSelectTab={() => {}} />
+          <TerminalSessionPanel source="omp" sessionId="s1" running={false} tab="usage" onSelectTab={() => {}} step={null} />
         </QueryClientProvider>,
       )
 
