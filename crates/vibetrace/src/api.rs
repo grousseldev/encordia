@@ -806,14 +806,20 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
     match read_project_outcome(&state, key).await {
         Ok(archive::ProjectReadOutcome::Found { project, sessions }) => {
             let for_worktrees = sessions.clone();
+            let root = project.root.clone().map(PathBuf::from);
             let worktree_root = state.workflows.worktree_root().to_path_buf();
-            let worktrees =
-                match run_blocking(move || Ok(project_worktrees(&for_worktrees, &worktree_root)))
-                    .await
-                {
-                    Ok(worktrees) => worktrees,
-                    Err(response) => return *response,
-                };
+            let worktrees = match run_blocking(move || {
+                Ok(project_worktrees(
+                    root.as_deref(),
+                    &for_worktrees,
+                    &worktree_root,
+                ))
+            })
+            .await
+            {
+                Ok(worktrees) => worktrees,
+                Err(response) => return *response,
+            };
             Json(ProjectDetail {
                 project: project.into(),
                 sessions: sessions.into_iter().map(SessionRow::from).collect(),
@@ -831,7 +837,7 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
 /// `GET /api/projects/{project_id}/repository`: the Repository status of
 /// the project's directories (ADR 0015), read from git at each request:
 /// `RepositoryStatus[]`, the root, then the worktrees [`project_worktrees`]
-/// finds among the project's sessions (the order of `ProjectDetail.worktrees`),
+/// lists (the order of `ProjectDetail.worktrees`),
 /// read one after the other. `200` whatever git says (an unreadable
 /// directory is `unavailable` with its reason); `404` for `none` and an
 /// unknown id. A hidden project is served normally. Reads the Archive and
@@ -855,8 +861,8 @@ async fn project_repository(
     let git = state.workflows.git().clone();
     let item_worktrees = state.workflows.worktree_root().to_path_buf();
     let read = move || {
-        let mut directories = vec![repository::read_root(&git, &PathBuf::from(root))];
-        for worktree in project_worktrees(&sessions, &item_worktrees) {
+        let mut directories = vec![repository::read_root(&git, &PathBuf::from(&root))];
+        for worktree in project_worktrees(Some(&PathBuf::from(&root)), &sessions, &item_worktrees) {
             directories.push(repository::read_worktree(
                 &git,
                 &worktree.name,
@@ -1164,20 +1170,33 @@ async fn template_detail(
     }
 }
 
-/// The directories a Terminal may run in besides the project root, from
-/// the project's sessions (ticket #75): for each session attached with a
-/// worktree name, the directory holding its worktree's `.git` file
-/// ([`project::worktree_dir`]), kept only while it still exists, one entry
-/// per path, sorted by name (then path). An Item worktree, anything under
-/// `item_worktrees` (ADR 0013), is never one: vibetrace removes it once its
-/// item is merged. Reads the filesystem, so it runs in [`run_blocking`].
+/// The directories a Terminal may run in besides the project root, the one
+/// list of `ProjectDetail.worktrees`, "New session", the Run dialog, the
+/// accepted `cwd` and the Repository section (ADR 0029): the worktrees the
+/// project's sessions ran in (for each session attached with a worktree
+/// name, the directory holding its worktree's `.git` file,
+/// [`project::worktree_dir`], under the Archive's name), then those the
+/// repository at `root` registers ([`project::registered_worktrees`], files
+/// only, named after their registry entry) that no session gave. Only
+/// directories that still exist, one entry per path, sorted by name (then
+/// path). An Item worktree, anything under `item_worktrees` (ADR 0013), is
+/// never one: vibetrace removes it once its item is merged. Paths come from
+/// the repository and the Archive only. Reads the filesystem, so it runs in
+/// [`run_blocking`].
 fn project_worktrees(
+    root: Option<&std::path::Path>,
     sessions: &[SessionSummary],
     item_worktrees: &std::path::Path,
 ) -> Vec<Worktree> {
     let mut worktrees: Vec<Worktree> = Vec::new();
     // A Source records the physical directory it ran in.
     let physical_root = std::fs::canonicalize(item_worktrees).ok();
+    let is_item_worktree = |dir: &std::path::Path| {
+        dir.starts_with(item_worktrees)
+            || physical_root
+                .as_ref()
+                .is_some_and(|root| dir.starts_with(root))
+    };
     for session in sessions {
         let Some(name) = session
             .project
@@ -1193,11 +1212,7 @@ fn project_worktrees(
         else {
             continue;
         };
-        if dir.starts_with(item_worktrees)
-            || physical_root
-                .as_ref()
-                .is_some_and(|root| dir.starts_with(root))
-        {
+        if is_item_worktree(&dir) {
             continue;
         }
         let path = dir.to_string_lossy().into_owned();
@@ -1205,12 +1220,24 @@ fn project_worktrees(
             worktrees.push(Worktree { name, path });
         }
     }
+    for registered in root.map(project::registered_worktrees).unwrap_or_default() {
+        if is_item_worktree(&registered.dir) {
+            continue;
+        }
+        let path = registered.dir.to_string_lossy().into_owned();
+        if worktrees.iter().all(|known| known.path != path) {
+            worktrees.push(Worktree {
+                name: registered.name,
+                path,
+            });
+        }
+    }
     worktrees.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
     worktrees
 }
 
 /// `cwd` when it is the project's root or one of its worktrees (the ones
-/// [`project_worktrees`] finds among `sessions`), as a Terminal or a
+/// [`project_worktrees`] lists), as a Terminal or a
 /// Workflow may run there; `Err` is the `400` to send.
 async fn allowed_cwd(
     project: &archive::ProjectSummary,
@@ -1219,7 +1246,15 @@ async fn allowed_cwd(
     item_worktrees: &std::path::Path,
 ) -> Result<PathBuf, Box<Response>> {
     let item_worktrees = item_worktrees.to_path_buf();
-    let worktrees = run_blocking(move || Ok(project_worktrees(&sessions, &item_worktrees))).await?;
+    let root = project.root.clone().map(PathBuf::from);
+    let worktrees = run_blocking(move || {
+        Ok(project_worktrees(
+            root.as_deref(),
+            &sessions,
+            &item_worktrees,
+        ))
+    })
+    .await?;
     let cwd = PathBuf::from(cwd);
     let allowed = project
         .root
@@ -5908,6 +5943,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_repository_of_a_project_gives_a_worktree_no_session_ran_in() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let fresh = physical.join("app-fresh");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "fresh",
+                fresh.to_str().unwrap(),
+            ],
+        );
+        let (_, id) = project_rooted_at(&path, &repo).await;
+        let router = router_with_git_and_worktree_root(&path, &physical.join("items"));
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/repository")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let blocks = body.as_array().unwrap();
+        assert_eq!(blocks.len(), 2, "{body}");
+        assert_eq!(blocks[1]["name"], "app-fresh");
+        assert_eq!(blocks[1]["path"], fresh.to_str().unwrap());
+        assert_eq!(blocks[1]["head"]["branch"], "fresh");
+    }
+
+    #[tokio::test]
     async fn a_bare_repository_root_is_unavailable_while_its_worktrees_still_show() {
         let (temp, path) = temp_archive();
         let source = repository_at(&temp, "source");
@@ -6342,6 +6407,11 @@ mod tests {
         let git_dir = repo.join(".git/worktrees").join(name);
         std::fs::create_dir_all(&git_dir).unwrap();
         std::fs::write(git_dir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            git_dir.join("gitdir"),
+            format!("{}\n", worktree_dir.join(".git").display()),
+        )
+        .unwrap();
         std::fs::create_dir_all(worktree_dir).unwrap();
         std::fs::write(
             worktree_dir.join(".git"),
@@ -6419,6 +6489,87 @@ mod tests {
                 {"name": "bravo", "path": bravo.to_string_lossy()},
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn a_project_page_lists_the_worktrees_its_repository_registers_before_any_session_ran_in_them()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let fresh = physical.join("app-fresh");
+        let ran = physical.join("app-ran");
+        let gone = physical.join("app-gone");
+        let item = physical.join("items/1/t1");
+        for (dir, branch) in [
+            (&fresh, "fresh"),
+            (&ran, "ran"),
+            (&gone, "gone"),
+            (&item, "t1"),
+        ] {
+            git_in(
+                &repo,
+                &["worktree", "add", "-q", "-b", branch, dir.to_str().unwrap()],
+            );
+        }
+        // The registry keeps its entry for a deleted directory until `git worktree prune`.
+        std::fs::remove_dir_all(&gone).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-ran", &ran, Some("renamed"));
+        drop(conn);
+        let router = router_with_git_and_worktree_root(&path, &physical.join("items"));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        // Unnamed: the registry entry's name; a session's worktree: the
+        // Archive's name, once.
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([
+                {"name": "app-fresh", "path": fresh.to_string_lossy()},
+                {"name": "renamed", "path": ran.to_string_lossy()},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unnamed_registry_worktree_is_named_after_its_registry_entry() {
+        let (temp, path) = temp_archive();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let dir = temp.path().join("somewhere-else");
+        make_worktree(&repo, &dir, "feat");
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &repo, "s-root", &repo, None);
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, &repo.to_string_lossy()).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(
+            body["worktrees"],
+            serde_json::json!([{"name": "feat", "path": dir.to_string_lossy()}])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_directory_project_has_no_worktrees() {
+        let (temp, path) = temp_archive();
+        let dir = temp.path().join("plain");
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        insert_project_session(&conn, &dir, "s-plain", &dir, None);
+        drop(conn);
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, &dir.to_string_lossy()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["worktrees"], serde_json::json!([]));
     }
 
     #[tokio::test]
@@ -6908,6 +7059,26 @@ mod tests {
 
         let (status, text) = setup
             .launch(serde_json::json!({ "cwd": alive.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let (status, _) = setup
+            .launch(serde_json::json!({ "cwd": gone.to_str().unwrap() }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn launching_in_a_registered_worktree_no_session_ran_in_is_allowed() {
+        let setup = launch_setup().await;
+        let base = setup.repo.parent().unwrap().to_path_buf();
+        let fresh = base.join("repo-fresh");
+        let gone = base.join("repo-gone");
+        make_worktree(&setup.repo, &fresh, "fresh");
+        make_worktree(&setup.repo, &gone, "gone");
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        let (status, text) = setup
+            .launch(serde_json::json!({ "cwd": fresh.to_str().unwrap() }))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{text}");
         let (status, _) = setup

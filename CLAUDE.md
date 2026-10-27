@@ -87,7 +87,18 @@ milestones and their status: `docs/roadmap.md`.
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,
   `workflow-change`, `resync`), the
-  project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`,
+  project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`
+  (`worktrees` is the one list `project_worktrees` builds, ADR 0029, spec
+  #200, ticket #299: the worktrees the project's sessions ran in, under the
+  Archive's name, plus those its repository registers, the
+  `.git/worktrees/*/gitdir` files of a root holding a `.git` directory, read
+  as files, never through `git`, named after their registry entry; only
+  directories that exist, one entry per path, sorted by name then path, Item
+  worktrees never; the same list feeds "New session", the Run dialog, the
+  `cwd` that `POST /api/terminals` and `POST /api/projects/{id}/workflows`
+  accept and the Repository section, so a worktree made with `git worktree
+  add` appears in all of them before any session ran in it; a plain directory
+  or a gitdir with no `worktrees/` gives none; no change to `Worktree`),
   `PATCH /api/projects/{id}` (declare/hide, through the writer thread),
   `GET /api/projects/{id}/repository` (the Repository status of the project's
   directories, ADR 0015, spec #191: `RepositoryStatus[]`, the project's root

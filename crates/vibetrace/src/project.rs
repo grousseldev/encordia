@@ -99,6 +99,51 @@ pub fn worktree_dir(cwd: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A worktree the repository's registry knows: `name` is its entry's
+/// directory name (`.git/worktrees/<name>`), `dir` the directory the entry's
+/// `gitdir` file points to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredWorktree {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// The worktrees registered by the repository at `root` (ADR 0029): one per
+/// `worktrees/<name>/gitdir` file of its git dir, read as files, never
+/// through `git`. Only a root holding a `.git` directory is read here; a
+/// directory that does not exist any more, an entry without a readable
+/// `gitdir` file and a plain directory give nothing, never an error.
+pub fn registered_worktrees(root: &Path) -> Vec<RegisteredWorktree> {
+    let registry = root.join(".git").join("worktrees");
+    let Ok(entries) = std::fs::read_dir(&registry) else {
+        return Vec::new();
+    };
+    let mut worktrees = Vec::new();
+    for entry in entries.flatten() {
+        let entry_dir = entry.path();
+        let Ok(content) = std::fs::read_to_string(entry_dir.join("gitdir")) else {
+            continue;
+        };
+        // `gitdir` holds the path of the worktree's `.git` file, absolute or
+        // relative to the entry.
+        let git_file = normalize_joined(&entry_dir, content.trim_end_matches(['\r', '\n']));
+        if git_file.file_name().is_none_or(|name| name != ".git") {
+            continue;
+        }
+        let Some(dir) = git_file.parent() else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        worktrees.push(RegisteredWorktree {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            dir: dir.to_path_buf(),
+        });
+    }
+    worktrees
+}
+
 /// Resolves a `.git` file found in `dir` (its path is `git_file`):
 /// reads its `gitdir: <path>` line (relative paths resolved against
 /// `dir`) and, when the target directory holds a `commondir` file,
