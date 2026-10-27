@@ -14,9 +14,10 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
+import type { LaunchBody } from '../lib/api'
 import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
-import { NewSessionForm, type NewSession } from './NewSessionForm'
+import { NewSessionForm } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
 import { ProjectRepository, type ProjectRepositoryProps } from './ProjectRepository'
 import { ProjectStatsTab, type ProjectStatsTabProps } from './ProjectStatsTab'
@@ -37,7 +38,7 @@ export interface LaunchState {
   error: string | null
   /** A launch is on its way. */
   pending: boolean
-  onSubmit: (session: NewSession) => void
+  onSubmit: (session: LaunchBody) => void
   /** Forgets the last error: the form was closed. */
   onReset: () => void
 }
