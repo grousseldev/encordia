@@ -1166,8 +1166,30 @@ milestones and their status: `docs/roadmap.md`.
   renames, statuses and the plain-text patch as in the Step diff tab). A
   response with no diff (`base` null: directory gone, outside git, `git`
   missing, ...) shows its `reason` in place of the files, never an error;
-  only a failed request shows "Could not load the diff". The Branch/
-  Uncommitted switch, Refresh and the live refetch come with ticket #310.
+  only a failed request shows "Could not load the diff". The tab is
+  controlled and kept current (ticket #310): a switch of the bases the
+  response's `available_bases` lists, "Branch" (the default, asked as
+  `?base=branch`) and "Uncommitted" (`?base=head`), the selected one pressed
+  (`selectedBase`: the one asked for when offered, else the first offered);
+  when only Uncommitted is offered the switch has that one button and
+  "Branch is not offered: <branch_unavailable>" shows under it. The base
+  chosen is state of `useDirectoryDiff`, per session (another session starts
+  on Branch), and each base is its own query (`sessionKeys.diff(source, id,
+  base)`), the files of the previous base staying on screen while the new one
+  loads (`placeholderData`, the same session only). A Refresh button (the
+  Step diff's `RefreshButton`, disabled while a read runs, also shown when
+  there is no diff) refetches without cancelling a read in flight; the
+  window's focus refetches (TanStack Query's own, joining a read in flight);
+  and `live.ts` invalidates `sessionKeys.diffs(source, id)` (every base, a
+  prefix) for the open session on every event that concerns it, a
+  `session-change` naming it, any `terminal-change` or `workflow-change`,
+  `resync` and `reconnect`, a change of another session leaving it alone,
+  through `invalidateWithoutCancelling` as the Repository status: a read in
+  flight is neither cancelled nor doubled, a burst of events costs it and one
+  more read after it. Only the query on screen is read (`enabled` is the
+  tab's), so no read happens while another tab is displayed. A diff with no
+  change says "No changes against <ref> (<7-character sha>)." naming the base
+  used (`DiffFiles`' `empty`).
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

@@ -70,7 +70,7 @@ function ReadyDiff({
 }
 
 /** The Refresh button, pushed to the right of its header line. */
-function RefreshButton({
+export function RefreshButton({
   refreshing,
   onRefresh,
 }: {
@@ -89,10 +89,11 @@ function RefreshButton({
   )
 }
 
-/** The files of a diff, one collapsible block each; "No changes." for none.
- * The Step diff and the Directory diff (spec #298) share it. */
-export function DiffFiles({ files }: { files: FileDiff[] }) {
-  if (files.length === 0) return <p className="mt-2 text-neutral-500">No changes.</p>
+/** The files of a diff, one collapsible block each; `empty` (default "No
+ * changes.") for none. The Step diff and the Directory diff (spec #298)
+ * share it. */
+export function DiffFiles({ files, empty = 'No changes.' }: { files: FileDiff[]; empty?: string }) {
+  if (files.length === 0) return <p className="mt-2 text-neutral-500">{empty}</p>
   return (
     <div className="mt-2 space-y-2">
       {files.map((file) => (

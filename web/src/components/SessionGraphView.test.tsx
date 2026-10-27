@@ -11,7 +11,7 @@ describe('SessionGraphView', () => {
   function renderView(detailOpen: boolean, tab?: SessionPanelTab, diff?: DirectoryDiff) {
     const client = new QueryClient()
     client.setQueryData(sessionKeys.detail('omp', 's1'), { found: true, detail: sessionDetail() })
-    if (diff !== undefined) client.setQueryData(sessionKeys.diff('omp', 's1'), { found: true, diff })
+    if (diff !== undefined) client.setQueryData(sessionKeys.diff('omp', 's1', 'branch'), { found: true, diff })
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
         <SessionGraphView
@@ -80,7 +80,57 @@ describe('SessionGraphView', () => {
 
       expect(markup).toContain('origin/main')
       expect(markup).toContain('abcdef0')
-      expect(markup).toContain('No changes')
+      expect(markup).toContain('No changes against origin/main (abcdef0)')
+    })
+
+    it('names the Uncommitted base when it has no changes', () => {
+      const markup = renderView(true, 'diff', directoryDiff({}, []))
+
+      expect(markup).toContain('No changes against HEAD (0123456)')
+    })
+
+    /** The (pressed, label) of each button of the base switch. */
+    function switchButtons(markup: string) {
+      return [...markup.matchAll(/<button[^>]*aria-pressed="(\w+)"[^>]*>([^<]+)</g)].map((m) =>
+        m.slice(1),
+      )
+    }
+
+    it('offers both bases when Branch is available, Branch being the one chosen', () => {
+      const base = { kind: 'branch', ref: 'origin/main', commit: 'abcdef0123456789' } as const
+      const both = directoryDiff(
+        { base, available_bases: ['branch', 'head'], branch_unavailable: null },
+        files,
+      )
+
+      const markup = renderView(true, 'diff', both)
+
+      expect(switchButtons(markup)).toEqual([
+        ['true', 'Branch'],
+        ['false', 'Uncommitted'],
+      ])
+      expect(markup).not.toContain('not offered')
+    })
+
+    it('offers only Uncommitted, with the reason Branch is not, when there is no Default branch', () => {
+      const only = directoryDiff(
+        { available_bases: ['head'], branch_unavailable: 'the repository has no Default branch' },
+        files,
+      )
+
+      const markup = renderView(true, 'diff', only)
+
+      expect(switchButtons(markup)).toEqual([['true', 'Uncommitted']])
+      expect(markup).toContain('the repository has no Default branch')
+    })
+
+    it('has a Refresh button, also when there is no diff', () => {
+      expect(renderView(true, 'diff', directoryDiff({}, files))).toContain('>Refresh<')
+      const none = directoryDiff(
+        { base: null, available_bases: [], branch_unavailable: null, reason: 'x' },
+        [],
+      )
+      expect(renderView(true, 'diff', none)).toContain('>Refresh<')
     })
 
     it('shows the reason when no diff can be produced, without an error state', () => {

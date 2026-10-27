@@ -14,6 +14,7 @@ import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
+  SESSION_DIFF_KEY_ROOT,
   TEMPLATE_WORKFLOWS_KEY_ROOT,
   projectKeys,
   sessionKeys,
@@ -107,6 +108,12 @@ export function queryKeysForEvent(
   // On the Workflow page `openSession` is the selected unit's current
   // session: its Step diff follows it (a `workflow-change` of the open
   // Workflow reaches the diffs through its detail key).
+  // The session's Directory diff (spec #298, every base): the files it lists
+  // change when the session works, so it follows the events the session's
+  // own detail does. Only the one on screen is read again.
+  if (touchesOpenSession && openSession !== null) {
+    keys.push(sessionKeys.diffs(openSession.source, openSession.sessionId))
+  }
   if (touchesOpenSession && event.type === 'session-change' && openWorkflowId !== null) {
     keys.push(workflowKeys.diffs(openWorkflowId))
   }
@@ -179,6 +186,7 @@ export function invalidateForEvent(
     openWorkflowId,
   )) {
     if (
+      queryKey[0] === SESSION_DIFF_KEY_ROOT ||
       queryKey[0] === REPOSITORY_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
@@ -194,8 +202,9 @@ export function invalidateForEvent(
 const rereadScheduled = new WeakSet<object>()
 
 /**
- * Invalidates a Repository status (ADR 0015), a project's Stats query or a
- * template's Workflows query (milestone 7c), every query a prefix matches,
+ * Invalidates a Repository status (ADR 0015), a session's Directory diff (ADR
+ * 0030), a project's Stats query or a template's Workflows query (milestone
+ * 7c), every query a prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in
