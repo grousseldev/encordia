@@ -1559,8 +1559,9 @@ fn launch_error_response(err: terminal::LaunchError) -> Response {
 /// [`session_worktree::validate_slug`]), or a `cwd` that is neither the
 /// project's root nor one of its worktrees; `404` for an unknown project;
 /// for a new Session worktree (ADR 0029) `422` when `git` is not on
-/// `serve`'s `PATH`, the project has no repository or the repository has no
-/// Default branch, and `409` when the directory or the branch is taken,
+/// `serve`'s `PATH`, the project has no repository, its root is not a git
+/// working tree (a bare repository) or the repository has no Default branch,
+/// and `409` when the directory or the branch is taken,
 /// with nothing written; `422` when the program is not on `serve`'s `PATH`
 /// or the directory is gone, and `500` when the PTY or the process cannot be
 /// created, the Session worktree this launch just created being then removed
@@ -7713,6 +7714,29 @@ mod tests {
         assert_eq!(setup.on_disk(), before);
         assert_eq!(setup.on_disk(), before_default);
         assert!(!no_git.session_root.exists());
+    }
+
+    #[tokio::test]
+    async fn a_bare_repository_root_refuses_a_new_session_worktree_with_the_repository_status_reason()
+     {
+        let setup = session_worktree_setup().await;
+        let bare = std::fs::canonicalize(setup._temp.path())
+            .unwrap()
+            .join("bare.git");
+        git_in(
+            &setup.repo,
+            &["clone", "--quiet", "--bare", ".", bare.to_str().unwrap()],
+        );
+        // A Default branch, so that only the bare root is refused.
+        git_in(&bare, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let bare_id = setup.declare(&bare).await;
+        let branches = git_in(&bare, &["branch", "--list"]);
+
+        let (status, text) = setup.launch_for(bare_id, serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("not a git working tree"), "{text}");
+        assert!(!setup.session_root.join(bare_id.to_string()).exists());
+        assert_eq!(git_in(&bare, &["branch", "--list"]), branches);
     }
 
     #[tokio::test]

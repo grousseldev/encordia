@@ -242,7 +242,9 @@ milestones and their status: `docs/roadmap.md`.
   changes play no part and the branch tracks nothing. Before anything is
   written, in this order: `422` when `git` is not on `serve`'s `PATH`, when
   the project has no git repository (`project::has_repository`; no root
-  either) and when the repository has no Default branch, each with its own
+  either), when the root is not a git working tree (a bare repository, the
+  Repository status's own reason, so the web refuses it too) and when the
+  repository has no Default branch, each with its own
   message; `409` naming the conflict when the directory (any entry, a
   symlink included) or the branch `vibetrace/session/<slug>` already exists,
   never suffixed, nothing changed; `500` when git cannot read the Default
@@ -302,7 +304,8 @@ milestones and their status: `docs/roadmap.md`.
   (`default_branch.ref`, as of the last fetch), no new route. It is disabled
   ("(unavailable)") with the reason shown under the fields, `New Session
   worktree: <reason>`, while the status is not read yet or could not be, when
-  the root is `unavailable` (its reason: no repository, `git` missing, ...) and
+  the root is `unavailable` (its reason: no repository, `git` missing, not a
+  git working tree for a bare repository, ...) and
   when it has no Default branch; a choice made that then becomes unavailable
   (a refetch) falls back to the root. Choosing it shows an optional "Worktree
   name" field (this choice only) and launching sends `new_worktree: {}` or

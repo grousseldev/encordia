@@ -1326,7 +1326,8 @@ empty, the name is the UTC time (`20261027-101530`). It is the worktree's name, 
 the Session name. A name already taken, as a directory or as the branch, is
 refused with its message under the form, never made unique with a suffix, and
 nothing is changed. The choice is disabled, with the reason under the
-fields, when the project is not a git repository, `git` is not on the `PATH`
+fields, when the project is not a git repository, is a bare repository (not a
+git working tree), `git` is not on the `PATH`
 of `serve`, the repository has no Default branch, or the Repository status
 is not read yet; it is offered in "New session" only, not in the Run
 dialog. If the Terminal fails to start right after the worktree is made
@@ -2106,7 +2107,8 @@ answers `403`, a missing or wrong token `401`):
   nothing changed, never a suffixed name (resume: the session is a running
   or waiting step of a Workflow); `422` the program is not on `serve`'s
   `PATH`, the directory does not exist, (new Session worktree) `git` is not on
-  `serve`'s `PATH`, the project is not a git repository or the repository has
+  `serve`'s `PATH`, the project is not a git repository, its root is not a git
+  working tree (a bare repository) or the repository has
   no Default branch, each with its own message and nothing created, or
   (resume) the session has no recorded
   working directory or no project; `500` the PTY or process could not be
