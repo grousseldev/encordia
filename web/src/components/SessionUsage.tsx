@@ -1,18 +1,17 @@
 // What a session used so far, summed over its agents (cost, time elapsed,
 // tokens, LLM calls, agents): `SessionUsage`, which the Terminal control
-// screen's "Usage" section (`SessionUsagePanel`) and the Workflow step
-// panel's Usage tab (spec #153) both render. It reads the session detail
-// query, which `live.ts` refreshes on every `session-change` naming the
-// session; while `running`, the elapsed time also ticks every second. The
-// main agent's "Context window" gauge is not part of `SessionUsage`: the
-// Terminal's section shows it right after (`MainContextGauge`), the step
+// screen's Usage tab (`TerminalSessionPanel`) and the Workflow step panel's
+// Usage tab (spec #153) both render. It reads the session detail query,
+// which `live.ts` refreshes on every `session-change` naming the session;
+// while `running`, the elapsed time also ticks every second. The main
+// agent's "Context window" gauge is not part of `SessionUsage`: the
+// Terminal's Usage tab shows it right after (`MainContextGauge`), the step
 // panel in its Overview tab (spec #283).
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { formatDuration, formatTokens } from '../lib/format'
 import { sessionUsage } from '../lib/sessionUsage'
 import { useSessionDetail } from '../lib/useSessionDetail'
-import { MainContextGauge } from './ContextGauge'
 import { CostText } from './CostText'
 
 export interface SessionUsageProps {
@@ -55,16 +54,6 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
       <UsageField label="LLM calls" value={`${used.llmCalls}`} />
       <UsageField label="Agents" value={`${used.agents}`} />
     </dl>
-  )
-}
-
-export function SessionUsagePanel(props: SessionUsageProps) {
-  return (
-    <details open className="shrink-0 border-b border-neutral-200 px-4 py-3 text-sm">
-      <summary className="cursor-pointer font-medium">Usage</summary>
-      <SessionUsage {...props} />
-      <MainContextGauge source={props.source} sessionId={props.sessionId} />
-    </details>
   )
 }
 

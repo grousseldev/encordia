@@ -1,8 +1,8 @@
 // The control screen's sessions (spec #72): a link to the session page of
 // the Terminal's current session, where its Agent graph lives, and the
 // Terminal's previous sessions (after a `/clear`), most recent first.
-// Nothing while the Terminal has neither (its "Usage" section says it waits
-// for the session).
+// Nothing while the Terminal has neither (its Usage tab says it waits for
+// the session).
 
 import { Link } from 'react-router'
 import { sessionPath } from '../lib/format'

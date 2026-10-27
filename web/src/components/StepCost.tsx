@@ -15,7 +15,7 @@ import { KIND_SERIES } from '../lib/costSeries'
 import { formatCacheHitRate, formatCostPart, formatDurationMs, formatTokens } from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
-import { UsageField } from './SessionUsagePanel'
+import { UsageField } from './SessionUsage'
 
 /** An item of a repeated step, with the figures it has (`null` until it
  * first starts: it then has no row). */

@@ -2,7 +2,8 @@
 // (project link, Source, working directory, state, Close), the Source's own
 // interface in xterm on the left and a side panel on the right: the link to
 // the current session's page (where its Agent graph lives) and the previous
-// sessions, then the live "Usage" of the current session. A Terminal that
+// sessions, then the current session's tabs (`?tab=`): its live "Usage"
+// (the default) and its "Diff", the Directory diff (spec #298). A Terminal that
 // runs a Workflow step (spec #109) puts its step at the top of the panel:
 // the link back to the step, the session's deliverable in full (as the
 // server computes it) and "Step done". The panel's width is the user's to
@@ -15,7 +16,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { ResizablePanel } from '../components/ResizablePanel'
-import { SessionUsagePanel } from '../components/SessionUsagePanel'
+import { TerminalSessionPanel } from '../components/TerminalSessionPanel'
 import { StepTerminalPanel } from '../components/StepTerminalPanel'
 import { TerminalSessions } from '../components/TerminalSessions'
 import { TerminalView } from '../components/TerminalView'
@@ -23,11 +24,14 @@ import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
 import { completeStep } from '../lib/stepDone'
 import { sourceLabel, terminalStateLabel } from '../lib/terminal'
+import { terminalPanelTab } from '../lib/terminalPanelTab'
 import { useDeliverablePreview } from '../lib/useDeliverablePreview'
+import { useTabParam } from '../lib/useTabParam'
 
 export function TerminalPage() {
   const { terminalId = '' } = useParams<{ terminalId: string }>()
   const navigate = useNavigate()
+  const [tab, selectTab] = useTabParam(terminalPanelTab, 'usage')
 
   const { data, isPending, isError } = useQuery({
     queryKey: terminalKeys.detail(terminalId),
@@ -92,10 +96,12 @@ export function TerminalPage() {
             currentSession={terminal.current_session}
             previousSessions={terminal.previous_sessions}
           />
-          <SessionUsagePanel
+          <TerminalSessionPanel
             source={terminal.source}
             sessionId={terminal.current_session}
             running={terminal.state === 'running'}
+            tab={tab}
+            onSelectTab={selectTab}
           />
         </ResizablePanel>
       </div>

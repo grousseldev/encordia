@@ -539,7 +539,7 @@ milestones and their status: `docs/roadmap.md`.
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the
-  "Context window" gauge for the main agent in the Terminal's Usage section
+  "Context window" gauge for the main agent in the Terminal's Usage tab
   and in the Overview tab of a workflow step or item (`MainContextGauge`,
   spec #283) and for the selected agent in its detail panel. Every cost the
   API gives (session and project rows, `total_cost`, `agent_costs`) is a
@@ -1191,6 +1191,17 @@ milestones and their status: `docs/roadmap.md`.
   tab's), so no read happens while another tab is displayed. A diff with no
   change says "No changes against <ref> (<7-character sha>)." naming the base
   used (`DiffFiles`' `empty`).
+  The Terminal control screen (`/terminals/{id}`) shows the same Directory
+  diff beside the terminal: under the session links, its panel has the tabs
+  "Usage" (the default: the Usage fields and the "Context window" gauge, as
+  before) and "Diff" (`TerminalSessionPanel`,
+  `web/src/lib/terminalPanelTab.ts`, `?tab=usage|diff`, an unknown value is
+  Usage). Diff is the Directory diff of the Terminal's current session,
+  through the session's route and `useDirectoryDiff` (same switch, Refresh,
+  focus and `live.ts` refetch: `openSessionOnScreen` names that session),
+  read only while the tab is displayed; "Waiting for session…" while the
+  Terminal names no session, and "The diff shows once the session is
+  indexed." while the Archive does not hold it yet (the route's `404`).
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

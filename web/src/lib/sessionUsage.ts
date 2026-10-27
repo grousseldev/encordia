@@ -1,5 +1,5 @@
 // What a session used, summed over its agents (main agent and subagents):
-// the figures the Terminal control screen's "Usage" section shows, and the
+// the figures the Terminal control screen's Usage tab shows, and the
 // session's time range the session summary shares.
 
 import type { Agent } from '../bindings/Agent'
