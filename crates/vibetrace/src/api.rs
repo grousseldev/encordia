@@ -1566,8 +1566,10 @@ fn launch_error_response(err: terminal::LaunchError) -> Response {
 /// `serve`'s `PATH`, the project has no repository or the repository has no
 /// Default branch, and `409` when the directory or the branch is taken,
 /// with nothing written; `422` when the program is not on `serve`'s `PATH`
-/// or the directory is gone; `500` when the PTY or the process cannot be
-/// created; else `201` with the Terminal's id (and, for a new Session
+/// or the directory is gone, and `500` when the PTY or the process cannot be
+/// created, the Session worktree this launch just created being then removed
+/// with its branch (a failed removal is logged, the error stays the answer);
+/// else `201` with the Terminal's id (and, for a new Session
 /// worktree, the `cwd` it runs in). The first session of a Claude Code or
 /// OpenCode launch, the id it was given, is recorded as a Launched session
 /// by the Terminal itself ([`crate::terminal`]).
@@ -1641,7 +1643,12 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             }),
         )
             .into_response(),
-        (Err(err), _) => launch_error_response(err),
+        (Err(err), in_new_worktree) => {
+            if in_new_worktree {
+                discard_session_worktree(&state, &project, cwd).await;
+            }
+            launch_error_response(err)
+        }
     }
 }
 
@@ -1687,6 +1694,25 @@ async fn create_session_worktree(
             session_worktree::Refusal::Failed(err) => internal_error(err),
         })
     })
+}
+
+/// Removes the Session worktree `dir` that [`create_session_worktree`] just
+/// made for a Terminal that did not start ([`session_worktree::discard`]),
+/// in `spawn_blocking`. Never fails: a removal that does not work is logged.
+async fn discard_session_worktree(
+    state: &AppState,
+    project: &archive::ProjectSummary,
+    dir: PathBuf,
+) {
+    let Some(root) = project.root.clone().map(PathBuf::from) else {
+        return;
+    };
+    let git = state.workflows.git().clone();
+    let _ = run_blocking(move || {
+        session_worktree::discard(&git, &root, &dir);
+        Ok(())
+    })
+    .await;
 }
 
 /// Why the session `(source, session_id)` must not be resumed from the
@@ -7446,6 +7472,15 @@ mod tests {
     }
 
     async fn session_worktree_setup_with(git: crate::git::Git) -> SessionWorktreeSetup {
+        session_worktree_setup_running(git, "/bin/cat").await
+    }
+
+    /// As [`session_worktree_setup_with`], the `omp` Terminals running
+    /// `omp_program`.
+    async fn session_worktree_setup_running(
+        git: crate::git::Git,
+        omp_program: &str,
+    ) -> SessionWorktreeSetup {
         let (temp, path) = temp_archive();
         let repo = repository_at(&temp, "repo");
         git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -7457,7 +7492,7 @@ mod tests {
         let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
         let terminals = Terminals::start(
             TerminalConfig {
-                omp_program: "/bin/cat".to_string(),
+                omp_program: omp_program.to_string(),
                 ..terminal_config()
             },
             state.writer.clone(),
@@ -7703,6 +7738,81 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT, "{directory_only}");
 
         assert_eq!(setup.on_disk(), before);
+    }
+
+    /// The paths git registers as worktrees of `repo`.
+    fn registered_worktrees(repo: &Path) -> String {
+        git_in(repo, &["worktree", "list", "--porcelain"])
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_fails_to_start_leaves_no_session_worktree_and_answers_its_own_error() {
+        let setup = session_worktree_setup_running(
+            crate::git::Git::new(std::env::var_os("PATH")),
+            "/nonexistent/omp",
+        )
+        .await;
+        let before = setup.on_disk();
+        let registered = registered_worktrees(&setup.repo);
+
+        let (status, text) = setup.launch(serde_json::json!({ "name": "doomed" })).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("/nonexistent/omp"), "{text}");
+        assert!(!setup.worktree_dir("doomed").exists());
+        assert_eq!(registered_worktrees(&setup.repo), registered);
+        assert_eq!(setup.on_disk(), before);
+        assert!(!git_in(&setup.repo, &["branch", "--list"]).contains("doomed"));
+        // The name is free again.
+        let (status, _) = setup.launch(serde_json::json!({ "name": "doomed" })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn a_taken_name_is_never_cleaned_up_when_the_terminal_would_not_start_either() {
+        let setup = session_worktree_setup_running(
+            crate::git::Git::new(std::env::var_os("PATH")),
+            "/nonexistent/omp",
+        )
+        .await;
+        let dir = setup.worktree_dir("mine");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        git_in(
+            &setup.repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "vibetrace/session/mine",
+                dir.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        std::fs::write(dir.join("work.txt"), "unsaved\n").unwrap();
+        let before = setup.on_disk();
+        let registered = registered_worktrees(&setup.repo);
+
+        let (status, text) = setup.launch(serde_json::json!({ "name": "mine" })).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert_eq!(setup.on_disk(), before);
+        assert_eq!(registered_worktrees(&setup.repo), registered);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work.txt")).unwrap(),
+            "unsaved\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_that_started_leaves_its_session_worktree_and_branch_in_place() {
+        let setup = session_worktree_setup().await;
+
+        let (status, text) = setup.launch(serde_json::json!({ "name": "kept" })).await;
+
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        assert!(setup.worktree_dir("kept").is_dir());
+        assert!(registered_worktrees(&setup.repo).contains("session-worktrees"));
+        assert!(git_in(&setup.repo, &["branch", "--list"]).contains("vibetrace/session/kept"));
     }
 
     #[tokio::test]

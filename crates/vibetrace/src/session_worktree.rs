@@ -118,3 +118,28 @@ pub fn create(
         .map_err(Refusal::Failed)?;
     Ok(dir)
 }
+
+/// Removes the Session worktree `dir`, as [`create`] returned it, and its
+/// branch: only for a launch whose Terminal failed to start right after
+/// [`create`], so that it leaves nothing behind. Nothing else removes a
+/// Session worktree. A removal that fails is logged, never returned: the
+/// launch's own error is the answer. Runs `git`: call it off the async
+/// runtime.
+pub fn discard(git: &Git, root: &Path, dir: &Path) {
+    if let Err(err) = git.remove_worktree_force(root, dir) {
+        tracing::warn!(
+            "cannot remove the Session worktree {}: {err:#}",
+            dir.display()
+        );
+    }
+    if let Some(slug) = dir.file_name().and_then(|name| name.to_str()) {
+        let branch = format!("{BRANCH_PREFIX}{slug}");
+        if let Err(err) = git.delete_branch_force(root, &branch) {
+            tracing::warn!("cannot delete the Session worktree branch {branch}: {err:#}");
+        }
+    }
+    // The project's directory, once it holds no Session worktree.
+    if let Some(project_dir) = dir.parent() {
+        let _ = std::fs::remove_dir(project_dir);
+    }
+}
