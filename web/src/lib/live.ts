@@ -72,6 +72,8 @@ export type LiveEvent =
  * screen are read) on every `session-change` and, for that project's
  * templates, on a `workflow-change`; a `terminal-change` moves neither, and
  * `resync` and `reconnect` touch both.
+ * The open session's Directory diff (spec #298, every base, a prefix) is
+ * touched whenever its detail is.
  */
 export function queryKeysForEvent(
   event: LiveEvent,
@@ -104,16 +106,14 @@ export function queryKeysForEvent(
         event.change.session_id === openSession.sessionId))
   if (touchesOpenSession && openSession !== null) {
     keys.push(sessionKeys.detail(openSession.source, openSession.sessionId))
+    // The session's Directory diff (spec #298, every base): the files it
+    // lists change when the session works, so it follows the events the
+    // session's own detail does. Only the one on screen is read again.
+    keys.push(sessionKeys.diffs(openSession.source, openSession.sessionId))
   }
   // On the Workflow page `openSession` is the selected unit's current
   // session: its Step diff follows it (a `workflow-change` of the open
   // Workflow reaches the diffs through its detail key).
-  // The session's Directory diff (spec #298, every base): the files it lists
-  // change when the session works, so it follows the events the session's
-  // own detail does. Only the one on screen is read again.
-  if (touchesOpenSession && openSession !== null) {
-    keys.push(sessionKeys.diffs(openSession.source, openSession.sessionId))
-  }
   if (touchesOpenSession && event.type === 'session-change' && openWorkflowId !== null) {
     keys.push(workflowKeys.diffs(openWorkflowId))
   }
