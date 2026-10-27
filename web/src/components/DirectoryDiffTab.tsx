@@ -19,14 +19,22 @@ const BASE_LABELS: Record<DirectoryDiffBase, string> = {
   head: 'Uncommitted',
 }
 
-export function DirectoryDiffTab({ diff }: { diff: LoadedDirectoryDiff }) {
+export function DirectoryDiffTab({
+  diff,
+  missing = 'This session no longer exists.',
+}: {
+  diff: LoadedDirectoryDiff
+  /** What stands in when the Archive does not hold the session: on the
+   * session page it is gone, beside a Terminal it is not indexed yet. */
+  missing?: string
+}) {
   switch (diff.status) {
     case 'loading':
       return <p className="mt-4 text-neutral-500">Loading the diff…</p>
     case 'error':
       return <p className="mt-4 text-red-600">Could not load the diff. Retrying…</p>
     case 'missing':
-      return <p className="mt-4 text-neutral-500">This session no longer exists.</p>
+      return <p className="mt-4 text-neutral-500">{missing}</p>
     case 'ready':
       return <ReadyDirectoryDiff {...diff} />
   }

@@ -20,7 +20,7 @@ import { contextCurve, curveAgents } from '../lib/contextCurve'
 import { formatTokens } from '../lib/format'
 import { mainAgent } from '../lib/mainAgent'
 import { useSessionDetail } from '../lib/useSessionDetail'
-import { UsageField } from './SessionUsagePanel'
+import { UsageField } from './SessionUsage'
 
 export interface ContextCurveProps {
   source: string
