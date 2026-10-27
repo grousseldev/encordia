@@ -10,6 +10,7 @@ mod prices;
 mod project;
 mod repository;
 mod security;
+mod session_worktree;
 mod template;
 mod terminal;
 mod token;
@@ -489,10 +490,11 @@ async fn run_serve(
     let db_path = resolve_db_path(db)?;
     // Held until the process ends: no other `serve` may use this Archive.
     let _archive_lock = lock_archive(&db_path)?;
-    let worktree_root = dirs::data_dir()
+    let vibetrace_dir = dirs::data_dir()
         .context("no standard data directory on this system")?
-        .join("vibetrace")
-        .join("worktrees");
+        .join("vibetrace");
+    let worktree_root = vibetrace_dir.join("worktrees");
+    let session_worktree_root = vibetrace_dir.join("session-worktrees");
     let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
@@ -593,7 +595,7 @@ async fn run_serve(
         workflows: workflows::Workflows::start(
             workflows::WorkflowConfig {
                 max_parallel_items: max_parallel_items as usize,
-                ..workflows::WorkflowConfig::new(worktree_root)
+                ..workflows::WorkflowConfig::new(worktree_root, session_worktree_root)
             },
             db_path,
             request_tx,

@@ -164,6 +164,12 @@ pub struct WorkflowConfig {
     /// `<data dir>/vibetrace/worktrees` in `serve`: an item's worktree is
     /// `<worktree_root>/<workflow id>/<item id>`.
     pub worktree_root: PathBuf,
+    /// `<data dir>/vibetrace/session-worktrees` in `serve` (ADR 0029): a
+    /// Session worktree is `<session_worktree_root>/<project id>/<slug>`.
+    /// Distinct from `worktree_root`, so that the list of a project's
+    /// worktrees keeps Session worktrees and never takes one for an Item
+    /// worktree.
+    pub session_worktree_root: PathBuf,
     /// How many items of parallel steps may be `running` or waiting for the
     /// user at once, all Workflows together (`serve --max-parallel-items`).
     pub max_parallel_items: usize,
@@ -171,8 +177,8 @@ pub struct WorkflowConfig {
 
 impl WorkflowConfig {
     /// The real programs (`claude`, `omp`) and `git`, item worktrees under
-    /// `worktree_root`.
-    pub fn new(worktree_root: PathBuf) -> WorkflowConfig {
+    /// `worktree_root` and Session worktrees under `session_worktree_root`.
+    pub fn new(worktree_root: PathBuf, session_worktree_root: PathBuf) -> WorkflowConfig {
         WorkflowConfig {
             claude_program: "claude".to_string(),
             omp_program: "omp".to_string(),
@@ -181,6 +187,7 @@ impl WorkflowConfig {
             kill_grace: KILL_GRACE,
             git: Git::new(std::env::var_os("PATH")),
             worktree_root,
+            session_worktree_root,
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
         }
     }
@@ -200,6 +207,7 @@ impl WorkflowConfig {
             kill_grace: Duration::from_millis(200),
             git: Git::new(None),
             worktree_root: PathBuf::from("/nonexistent/worktrees"),
+            session_worktree_root: PathBuf::from("/nonexistent/session-worktrees"),
             max_parallel_items: DEFAULT_MAX_PARALLEL_ITEMS,
         }
     }
@@ -515,6 +523,8 @@ pub struct Workflows {
     /// The directory item worktrees are created under, for the API's
     /// directory list.
     worktree_root: PathBuf,
+    /// The directory Session worktrees are created under.
+    session_worktree_root: PathBuf,
     _quit: Arc<Quit>,
 }
 
@@ -546,6 +556,7 @@ impl Workflows {
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let git = config.git.clone();
         let worktree_root = config.worktree_root.clone();
+        let session_worktree_root = config.session_worktree_root.clone();
         let manager = Manager {
             config,
             db_path,
@@ -579,6 +590,7 @@ impl Workflows {
             changes,
             git,
             worktree_root,
+            session_worktree_root,
         }
     }
 
@@ -586,6 +598,11 @@ impl Workflows {
     /// runs in one of them.
     pub fn worktree_root(&self) -> &Path {
         &self.worktree_root
+    }
+
+    /// The directory Session worktrees are created under (ADR 0029).
+    pub fn session_worktree_root(&self) -> &Path {
+        &self.session_worktree_root
     }
 
     /// The `git` of the engine (the `PATH` `serve` was started with), for
