@@ -72,7 +72,9 @@ pub fn timestamp_slug(now: DateTime<Utc>) -> String {
 
 /// Creates the Session worktree `slug` of the project `project_id` rooted
 /// at `root`: its directory. In this order, a refusal is: `git` is not on
-/// the `PATH`, the project has no root or no git repository, the
+/// the `PATH`, the project has no root or no git repository, the root is
+/// not a git working tree (a bare repository: the reason its Repository
+/// status gives, so the web, which reads that status, refuses it too), the
 /// repository has no Default branch (`origin/HEAD`, `origin/main`,
 /// `origin/master`, as of the last fetch; nothing is fetched), then the
 /// directory or the branch is taken. Every refusal happens before anything
@@ -98,6 +100,12 @@ pub fn create(
     if !project::has_repository(root) {
         return Err(Refusal::Unprocessable(format!(
             "the project {} has no git repository: a Session worktree needs one",
+            root.display()
+        )));
+    }
+    if !git.is_work_tree(root).map_err(Refusal::Failed)? {
+        return Err(Refusal::Unprocessable(format!(
+            "the project {} is not a git working tree (a bare repository): a Session worktree needs one",
             root.display()
         )));
     }
