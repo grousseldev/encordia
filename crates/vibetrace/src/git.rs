@@ -291,11 +291,20 @@ impl Git {
         self.diff(dir, base, &end)
     }
 
-    /// [`Git::is_work_tree`] for the Repository status (ADR 0015): like
-    /// every read of it, run with `--no-optional-locks`.
+    /// [`Git::is_work_tree`] for the Repository status (ADR 0015) and the
+    /// Directory diff (ADR 0030): like every read of them, run with
+    /// `--no-optional-locks`. A directory outside git and a bare repository
+    /// are both `false`, not an error. The question is asked with
+    /// `LC_ALL=C`, so that git's "not a git repository" is recognised
+    /// whatever the user's language.
     pub fn read_is_work_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<bool> {
-        let output = self.run_read(dir, &["rev-parse", "--is-inside-work-tree"], budget)?;
-        Ok(output.trim() == "true")
+        let env = [("LC_ALL", OsStr::new("C"))];
+        let args = ["rev-parse", "--is-inside-work-tree"];
+        match self.run_read_with(dir, &args, &env, budget) {
+            Ok(output) => Ok(output.trim() == "true"),
+            Err(err) if err.to_string().contains("not a git repository") => Ok(false),
+            Err(err) => Err(err),
+        }
     }
 
     /// The output of `git status --porcelain=v2 --branch -z
@@ -310,20 +319,6 @@ impl Git {
             "--untracked-files=normal",
         ];
         self.run_read(dir, &args, budget)
-    }
-
-    /// Whether `dir` is inside a git working tree, for the Directory diff:
-    /// a directory outside git and a bare repository are both `false`, not
-    /// an error. The question is asked with `LC_ALL=C`, so that git's
-    /// "not a git repository" is recognised whatever the user's language.
-    pub fn read_in_work_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<bool> {
-        let env = [("LC_ALL", OsStr::new("C"))];
-        let args = ["rev-parse", "--is-inside-work-tree"];
-        match self.run_read_with(dir, &args, &env, budget) {
-            Ok(output) => Ok(output.trim() == "true"),
-            Err(err) if err.to_string().contains("not a git repository") => Ok(false),
-            Err(err) => Err(err),
-        }
     }
 
     /// The root of the working tree `dir` is in, as git writes it (a

@@ -128,7 +128,8 @@ milestones and their status: `docs/roadmap.md`.
   <path> does not exist`; `no git repository` (root only: no git command is
   run, so a plain directory nested in a repository never shows the outer
   one); `git was not found on the PATH`; `not a git working tree` (a bare
-  repository); git's own message (`git <args>: <stderr>`); `git timed out
+  repository, or a worktree whose directory is no longer in git); git's own
+  message (`git <args>: <stderr>`); `git timed out
   after 5 s`. An unavailable directory has `files: []` and every field but
   `name`, `path`, `state` and `reason` null. `upstream.gone` is true for an
   upstream ref that no longer exists (its counts null); an unborn `HEAD` has
