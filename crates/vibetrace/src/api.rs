@@ -34,7 +34,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
-use vibetrace_core::diff::{self, DiffOverlap, DiffState, FileDiff, StepDiff};
+use vibetrace_core::diff::{self, DiffOverlap, DiffState, DirectoryDiffBase, FileDiff, StepDiff};
 use vibetrace_core::execution::{
     self, ConflictResolutionState, StepStatus, StopReason, WaitingFor, WorkflowStatus,
 };
@@ -4143,12 +4143,13 @@ async fn session_diff(
     Path((source, session_id)): Path<(String, String)>,
     Query(query): Query<SessionDiffQuery>,
 ) -> Response {
-    match query.base.as_deref() {
-        None | Some("branch" | "head") => {}
+    let base = match query.base.as_deref() {
+        None | Some("branch") => DirectoryDiffBase::Branch,
+        Some("head") => DirectoryDiffBase::Head,
         Some(_) => {
             return (StatusCode::BAD_REQUEST, "base must be `branch` or `head`").into_response();
         }
-    }
+    };
     let Some(adapter) = crate::adapter_named(&source) else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
@@ -4162,7 +4163,7 @@ async fn session_diff(
         };
         let cwd = target.cwd.filter(|cwd| !cwd.is_empty());
         Ok(Some(match cwd {
-            Some(cwd) => directory_diff::read(&git, std::path::Path::new(&cwd)),
+            Some(cwd) => directory_diff::read(&git, std::path::Path::new(&cwd), base),
             None => directory_diff::unavailable(String::new(), "the session recorded no directory"),
         }))
     })
@@ -6434,26 +6435,187 @@ mod tests {
         );
     }
 
+    /// The paths of a Directory diff's files, in order.
+    fn diff_paths(body: &Value) -> Vec<&str> {
+        body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect()
+    }
+
     #[tokio::test]
-    async fn a_directory_diff_names_only_the_uncommitted_base_until_the_branch_base_exists_and_defaults_to_it()
+    async fn the_branch_base_of_a_directory_diff_holds_the_commits_ahead_of_the_default_branch_and_the_uncommitted_files_and_is_the_default()
      {
         let (temp, path) = temp_archive();
         let repo = repository_at(&temp, "app");
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let fork_point = git_in(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("committed.txt"), "committed\n").unwrap();
+        git_in(&repo, &["add", "committed.txt"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "ahead"]);
+        std::fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
         insert_session_in(&path, "s1", Some(&repo));
         let router = router(state_with_git_at(&path));
 
         let (status, by_default) = request(&router, "/api/sessions/omp/s1/diff").await;
         let (_, branch) = request(&router, "/api/sessions/omp/s1/diff?base=branch").await;
+        let (_, head) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
 
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{by_default}");
         assert_eq!(by_default, branch);
-        assert_eq!(by_default["base"]["kind"], "head");
+        assert_eq!(
+            branch["base"],
+            serde_json::json!({"kind": "branch", "ref": "origin/main", "commit": fork_point.trim()})
+        );
+        assert_eq!(
+            branch["available_bases"],
+            serde_json::json!(["branch", "head"])
+        );
+        assert_eq!(branch["branch_unavailable"], Value::Null);
+        assert_eq!(diff_paths(&branch), ["committed.txt", "untracked.txt"]);
+        assert_eq!(head["base"]["kind"], "head");
+        assert_eq!(
+            head["available_bases"],
+            serde_json::json!(["branch", "head"])
+        );
+        assert_eq!(head["branch_unavailable"], Value::Null);
+        assert_eq!(diff_paths(&head), ["untracked.txt"]);
+    }
+
+    #[tokio::test]
+    async fn the_branch_base_is_the_merge_base_not_the_tip_of_a_default_branch_that_moved_on() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let fork_point = git_in(&repo, &["rev-parse", "HEAD"]);
+        git_in(&repo, &["checkout", "--quiet", "-b", "feature"]);
+        std::fs::write(repo.join("feature.txt"), "feature\n").unwrap();
+        git_in(&repo, &["add", "feature.txt"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "feature"]);
+        git_in(
+            &repo,
+            &["checkout", "--quiet", "-b", "moved-on", fork_point.trim()],
+        );
+        std::fs::write(repo.join("main-only.txt"), "main\n").unwrap();
+        git_in(&repo, &["add", "main-only.txt"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "main moved"]);
+        git_in(&repo, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+        git_in(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        git_in(&repo, &["checkout", "--quiet", "feature"]);
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (status, body) = request(&router, "/api/sessions/omp/s1/diff?base=branch").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["base"],
+            serde_json::json!({"kind": "branch", "ref": "origin/trunk", "commit": fork_point.trim()})
+        );
+        assert_eq!(diff_paths(&body), ["feature.txt"]);
+    }
+
+    #[tokio::test]
+    async fn without_a_default_branch_only_the_uncommitted_base_is_offered_and_branch_falls_back_to_it_with_the_reason()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+        let head = git_in(&repo, &["rev-parse", "HEAD"]);
+
+        let (status, by_default) = request(&router, "/api/sessions/omp/s1/diff").await;
+        let (_, head_base) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(status, StatusCode::OK, "{by_default}");
+        assert_eq!(by_default, head_base);
+        assert_eq!(
+            by_default["base"],
+            serde_json::json!({"kind": "head", "ref": "HEAD", "commit": head.trim()})
+        );
         assert_eq!(by_default["available_bases"], serde_json::json!(["head"]));
         assert_eq!(
             by_default["branch_unavailable"],
-            "the Branch base is not available yet"
+            "the repository has no Default branch"
         );
-        assert_eq!(by_default["files"], serde_json::json!([]));
+        assert_eq!(by_default["reason"], Value::Null);
+        assert_eq!(diff_paths(&by_default), ["untracked.txt"]);
+    }
+
+    #[tokio::test]
+    async fn a_head_with_no_merge_base_with_the_default_branch_offers_only_the_uncommitted_base_with_the_reason()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(&repo, &["checkout", "--quiet", "--orphan", "unrelated"]);
+        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+        git_in(&repo, &["add", "other.txt"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "unrelated root"]);
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (status, body) = request(&router, "/api/sessions/omp/s1/diff?base=branch").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["base"]["kind"], "head");
+        assert_eq!(body["available_bases"], serde_json::json!(["head"]));
+        assert_eq!(
+            body["branch_unavailable"],
+            "HEAD shares no commit with origin/main"
+        );
+        assert_eq!(body["reason"], Value::Null);
+        assert_eq!(diff_paths(&body), Vec::<&str>::new());
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_whose_merge_base_runs_over_the_budget_gives_the_timeout() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        insert_session_in(&path, "s1", Some(&repo));
+        // A git that is the real one except for `merge-base`, which hangs.
+        let real = String::from_utf8(
+            std::process::Command::new("which")
+                .arg("git")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *merge-base*) sleep 30;; esac\nexec {} \"$@\"\n",
+                real.trim()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()))
+            .with_read_budget(std::time::Duration::from_millis(1500));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        assert_eq!(
+            directory_diff_reason(&router, "s1").await,
+            "git timed out after 5 s"
+        );
     }
 
     #[tokio::test]

@@ -364,6 +364,20 @@ impl Git {
         Ok(tree.trim().to_string())
     }
 
+    /// The best common ancestor of `HEAD` and `other` (a full ref name);
+    /// `None` when they share no commit. Call it with a `HEAD` that has a
+    /// commit.
+    pub fn read_merge_base(
+        &self,
+        dir: &Path,
+        other: &str,
+        budget: &ReadBudget,
+    ) -> Result<Option<String>> {
+        let args = ["merge-base", "HEAD", other];
+        let output = self.probe_read(dir, &args, budget)?;
+        Ok(output.map(|sha| sha.trim().to_string()))
+    }
+
     /// [`Git::diff`] under `budget`, for the Directory diff.
     pub fn read_diff(
         &self,
