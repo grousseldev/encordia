@@ -1100,6 +1100,39 @@ milestones and their status: `docs/roadmap.md`.
   `+?` mark, Rework cost, Elapsed, Active and Waiting time, then the causes
   that have some time; "not recorded" for a `null` Rework cost); it has no
   Stats view and no series, and refetches on `workflow-change` as before.
+  The Directory diff of a session (ADR 0030, spec #298, ticket #307) is the
+  changes of the whole git working tree its `cwd` is in, as they are now:
+  `GET /api/sessions/{source}/{session_id}/diff?base=branch|head` answers
+  `200` with a `DirectoryDiff` `{directory, base: {kind: "branch" | "head",
+  ref, commit: string | null} | null, available_bases: ("branch" |
+  "head")[], branch_unavailable, reason, files, additions, deletions}`
+  (`files` are the `FileDiff`s of the Step diff, parsed by the same
+  `vibetrace_core::diff::parse`, paths relative to the working tree's root;
+  `directory` is that root, or the session's `cwd` when there is no diff).
+  The `cwd` is the one of the session's row in the Archive (no re-parse):
+  `base` is a closed enumeration and nothing in the request names a path or
+  a ref (`400` for another `base`, `404` for an unknown Source name or a
+  session not archived; an unknown query parameter is ignored). This ticket
+  offers the Uncommitted base only: `base=branch` (the default when `base`
+  is absent) answers the diff against `HEAD` (`base.kind` `head`,
+  `ref` `HEAD`, `commit` the sha of `HEAD`, `null` for an unborn `HEAD`,
+  which has the empty tree), `available_bases` `["head"]` and
+  `branch_unavailable` "the Branch base is not available yet". It is
+  computed on each read, in `spawn_blocking` (`directory_diff::read`): the
+  directory's root (`rev-parse --show-toplevel`), `HEAD`, the tree
+  `Git::read_snapshot_tree` writes (the Step diff's `snapshot_tree`: a
+  temporary index outside the repository, untracked files that are not
+  ignored included, only objects written) and `Git::read_diff` (the Step
+  diff's fixed `git diff`), never stored and never written to the Archive.
+  Every command runs `git --no-optional-locks` under one 5 s budget shared
+  by all of them (`run_read`'s: git and what it started are killed at
+  expiry). When no diff can be produced the route still answers `200`:
+  `base` is `null`, `available_bases` `[]`, `files` `[]` and `reason` one
+  of `directory <path> does not exist`, `git was not found on the PATH`,
+  `not a git working tree` (outside git, or a bare repository), `git timed
+  out after 5 s`, git's own message, or `the session recorded no
+  directory`. The user's index, `HEAD`, refs and files are unchanged by a
+  read. Same token, `Origin` and `Host` guard as every `/api` route.
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):
