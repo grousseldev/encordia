@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { sessionRow } from '../test-data'
+import type { RepositoryStatus } from '../bindings/RepositoryStatus'
+import { repositoryStatus, sessionRow } from '../test-data'
 import { ModelHint, NewSessionForm } from './NewSessionForm'
 
 const sessions = [
@@ -8,12 +9,21 @@ const sessions = [
   sessionRow({ source: 'omp', main_agent_model: 'gpt-5' }),
 ]
 
-function render(error: string | null = null) {
+const repositoryWithDefaultBranch = {
+  statuses: [repositoryStatus({ default_branch: { ref: 'origin/main', ahead: 0, behind: 0 } })],
+  error: null,
+}
+
+function render(
+  error: string | null = null,
+  repository: { statuses: RepositoryStatus[] | null; error: string | null } = repositoryWithDefaultBranch,
+) {
   return renderToStaticMarkup(
     <NewSessionForm
       root="/Users/demo/code/my-app"
       worktrees={[{ name: 'feat-x', path: '/Users/demo/code/my-app-feat-x' }]}
       sessions={sessions}
+      repository={repository}
       error={error}
       pending={false}
       onSubmit={() => {}}
@@ -78,5 +88,37 @@ describe('NewSessionForm', () => {
 
   it('shows no provider/model hint while the first Source is selected', () => {
     expect(render()).not.toContain('provider/model')
+  })
+
+  it('offers a new Session worktree, from the Default branch, after the existing directories', () => {
+    const markup = render()
+
+    expect(markup).toContain('New Session worktree')
+    expect(markup).toContain('origin/main')
+    expect(markup).not.toMatch(/<option[^>]*value="new-session-worktree"[^>]*disabled/)
+    expect(markup.indexOf('value="/Users/demo/code/my-app-feat-x"')).toBeLessThan(
+      markup.indexOf('value="new-session-worktree"'),
+    )
+  })
+
+  it('disables the choice and states why when the root has no Default branch', () => {
+    const markup = render(null, { statuses: [repositoryStatus({ default_branch: null })], error: null })
+
+    expect(markup).toMatch(/<option[^>]*value="new-session-worktree"[^>]*disabled/)
+    expect(markup).toContain('no Default branch')
+  })
+
+  it('disables the choice with the root’s reason when there is no repository', () => {
+    const markup = render(null, {
+      statuses: [repositoryStatus({ state: 'unavailable', reason: 'no git repository' })],
+      error: null,
+    })
+
+    expect(markup).toMatch(/<option[^>]*value="new-session-worktree"[^>]*disabled/)
+    expect(markup).toContain('no git repository')
+  })
+
+  it('shows the worktree name field only once the choice is selected', () => {
+    expect(render()).not.toContain('aria-label="Worktree name"')
   })
 })

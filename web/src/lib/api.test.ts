@@ -194,13 +194,25 @@ describe('launchTerminal', () => {
     expect(result).toEqual({ ok: true, terminalId: 'abc' })
   })
 
-  it.each([400, 422])("returns the server's message on a %i", async (status) => {
+  it.each([400, 409, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('invalid model', { status }))
 
     expect(await launchTerminal(request)).toEqual({
       ok: false,
       message: 'invalid model',
     })
+  })
+
+  it('posts a new Session worktree request in place of a cwd', async () => {
+    const stub = stubFetch(Response.json({ terminal_id: 'abc', cwd: '/x' }, { status: 201 }))
+    const worktreeRequest = {
+      project_id: 12,
+      source: 'omp' as const,
+      new_worktree: { name: 'fix-login' },
+    }
+
+    expect(await launchTerminal(worktreeRequest)).toEqual({ ok: true, terminalId: 'abc' })
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual(worktreeRequest)
   })
 
   it('fails on any other status', async () => {
