@@ -89,7 +89,7 @@ _Avoid_: event, notification (those name the mechanism: file-system events, SSE)
 ### Projects and launching
 
 **Project**:
-The git repository a session ran in, worktrees counted with their main repository, or the session's working directory when it ran outside git. A user can also declare a project before it has any session.
+The git repository a session ran in, worktrees counted with their main repository, or the session's working directory when it ran outside git. A user can also declare a project before it has any session. Its worktrees are the ones its repository registers, whether or not a session ran in them.
 _Avoid_: repo, workspace, folder
 
 **Terminal**:
@@ -190,6 +190,10 @@ _Avoid_: concurrent step, fan-out, batch
 The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
 _Avoid_: sandbox, copy, checkout, clone
 
+**Session worktree**:
+The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it: the user does.
+_Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it)
+
 **Conflict resolution**:
 vibetrace resuming in the background the session of an autonomous item of a parallel step whose merge conflicted, with a fixed instruction: merge into its branch the commit the workflow's directory was at when the merge conflicted, resolve the conflicts and commit; vibetrace then merges the item again. One per conflict, with no new gate and no new deliverable. Its LLM calls count in the Rework cost.
 _Avoid_: auto-merge, rebase, fix-up, auto-fix, retry (Retry is something else)
@@ -197,6 +201,10 @@ _Avoid_: auto-merge, rebase, fix-up, auto-fix, retry (Retry is something else)
 **Step diff**:
 The changes a step or an item left in its working directory between its diff base and its end (or now, while it works), frozen when it ends.
 _Avoid_: patch, changeset, changes, delta
+
+**Directory diff**:
+The changes of a git working directory as it is now, between a base (the merge-base with the Default branch, or `HEAD`) and the directory's tree, Uncommitted files included; shown for a session's directory. Read on demand, never archived. It says what the directory holds, not what the session changed: a Workflow or another session working there is mixed in.
+_Avoid_: session diff (it is not the session's own work), branch diff (it holds Uncommitted files too), patch
 
 **Diff base**:
 The git tree of a unit's working directory, uncommitted changes included, recorded when it first starts and taken again only when its work is thrown away (a parallel item's renewed worktree).
