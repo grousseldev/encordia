@@ -1490,23 +1490,19 @@ struct ResumedSession {
     session_id: String,
 }
 
-/// Answer of `POST /api/terminals`.
+/// Answer of `POST /api/terminals`: the Terminal's id and, for a launch in a
+/// new Session worktree only, the directory it runs in.
 #[derive(Debug, Serialize)]
 struct LaunchedTerminal {
     terminal_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
 }
 
-/// Answer of a launch in a new Session worktree: where the Terminal runs.
-#[derive(Debug, Serialize)]
-struct LaunchedInNewWorktree {
-    terminal_id: String,
-    cwd: String,
-}
-
-/// Where a launch runs once its request is checked.
+/// Where a launch runs once its request is checked: the `cwd` asked for, or
+/// a new Session worktree of this validated slug.
 enum Place {
     Cwd(String),
-    /// A new Session worktree of this slug.
     NewWorktree(String),
 }
 
@@ -1605,19 +1601,21 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
             }
             Err(response) => return *response,
         };
-    let (cwd, in_new_worktree) = match place {
-        Place::Cwd(cwd) => (
-            allowed_cwd(&project, sessions, &cwd, state.workflows.worktree_root()).await,
-            false,
-        ),
-        Place::NewWorktree(slug) => (
-            create_session_worktree(&state, body.project_id, &project, slug).await,
-            true,
-        ),
-    };
-    let cwd = match cwd {
-        Ok(cwd) => cwd,
-        Err(response) => return *response,
+    // The Session worktree this launch creates, if any: the one to remove
+    // when the Terminal does not start.
+    let (cwd, created) = match place {
+        Place::Cwd(cwd) => {
+            match allowed_cwd(&project, sessions, &cwd, state.workflows.worktree_root()).await {
+                Ok(cwd) => (cwd, None),
+                Err(response) => return *response,
+            }
+        }
+        Place::NewWorktree(slug) => {
+            match create_session_worktree(&state, body.project_id, &project, slug).await {
+                Ok(dir) => (dir.clone(), Some(dir)),
+                Err(response) => return *response,
+            }
+        }
     };
 
     let launched = state
@@ -1625,27 +1623,26 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         .launch(terminal::LaunchRequest {
             project_id: body.project_id,
             source,
-            cwd: cwd.clone(),
+            cwd,
             model,
             name,
             step: None,
         })
         .await;
-    match (launched, in_new_worktree) {
-        (Ok(terminal_id), false) => {
-            (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
-        }
-        (Ok(terminal_id), true) => (
+    match launched {
+        Ok(terminal_id) => (
             StatusCode::CREATED,
-            Json(LaunchedInNewWorktree {
+            Json(LaunchedTerminal {
                 terminal_id,
-                cwd: cwd.to_string_lossy().into_owned(),
+                cwd: created
+                    .as_ref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
             }),
         )
             .into_response(),
-        (Err(err), in_new_worktree) => {
-            if in_new_worktree {
-                discard_session_worktree(&state, &project, cwd).await;
+        Err(err) => {
+            if let Some(dir) = created {
+                discard_session_worktree(&state, &project, dir).await;
             }
             launch_error_response(err)
         }
@@ -1869,6 +1866,7 @@ async fn resume_terminal(state: AppState, body: ResumeBody) -> Response {
         status,
         Json(LaunchedTerminal {
             terminal_id: resumed.terminal_id,
+            cwd: None,
         }),
     )
         .into_response()
@@ -3695,8 +3693,16 @@ async fn reopen_unit(
         Ok((id, _)) => id,
         Err(response) => return *response,
     };
-    let opened =
-        |status, terminal_id| (status, Json(LaunchedTerminal { terminal_id })).into_response();
+    let opened = |status, terminal_id| {
+        (
+            status,
+            Json(LaunchedTerminal {
+                terminal_id,
+                cwd: None,
+            }),
+        )
+            .into_response()
+    };
     match state.workflows.reopen(id, step_id, item_id).await {
         Ok(workflows::ReopenOutcome::Opened(terminal_id)) => {
             opened(StatusCode::CREATED, terminal_id)
@@ -3760,9 +3766,14 @@ async fn takeover_unit(
         Err(response) => return *response,
     };
     match state.workflows.takeover(id, step_id, item_id).await {
-        Ok(workflows::TakeoverOutcome::Opened(terminal_id)) => {
-            (StatusCode::CREATED, Json(LaunchedTerminal { terminal_id })).into_response()
-        }
+        Ok(workflows::TakeoverOutcome::Opened(terminal_id)) => (
+            StatusCode::CREATED,
+            Json(LaunchedTerminal {
+                terminal_id,
+                cwd: None,
+            }),
+        )
+            .into_response(),
         Ok(workflows::TakeoverOutcome::Refused(message)) => {
             (StatusCode::CONFLICT, message).into_response()
         }
