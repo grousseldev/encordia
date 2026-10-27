@@ -267,11 +267,10 @@ impl Git {
         let has_head = self
             .run(dir, &["rev-parse", "--verify", "--quiet", "HEAD"])
             .is_ok();
-        if has_head {
-            self.run_with(dir, &["read-tree", "HEAD"], &env)?;
+        let mut tree = String::new();
+        for args in snapshot_tree_steps(has_head) {
+            tree = self.run_with(dir, args, &env)?;
         }
-        self.run_with(dir, &["add", "-A"], &env)?;
-        let tree = self.run_with(dir, &["write-tree"], &env)?;
         Ok(tree.trim().to_string())
     }
 
@@ -346,16 +345,20 @@ impl Git {
 
     /// [`Git::snapshot_tree`] under `budget`, every command run with
     /// `--no-optional-locks` (ADR 0030): the Directory diff's tree. Only
-    /// objects are written.
-    pub fn read_snapshot_tree(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
+    /// objects are written. `has_head`: `HEAD` has a commit, as the caller
+    /// has just read.
+    pub fn read_snapshot_tree(
+        &self,
+        dir: &Path,
+        has_head: bool,
+        budget: &ReadBudget,
+    ) -> Result<String> {
         let index = TemporaryIndex::new(&std::env::temp_dir());
         let env = [("GIT_INDEX_FILE", index.path().as_os_str())];
-        let head = ["rev-parse", "--verify", "--quiet", "HEAD"];
-        if self.probe_read(dir, &head, budget)?.is_some() {
-            self.run_read_with(dir, &["read-tree", "HEAD"], &env, budget)?;
+        let mut tree = String::new();
+        for args in snapshot_tree_steps(has_head) {
+            tree = self.run_read_with(dir, args, &env, budget)?;
         }
-        self.run_read_with(dir, &["add", "-A"], &env, budget)?;
-        let tree = self.run_read_with(dir, &["write-tree"], &env, budget)?;
         Ok(tree.trim().to_string())
     }
 
@@ -642,6 +645,19 @@ impl Drop for TemporaryIndex {
 fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("{} is not valid UTF-8", path.display()))
+}
+
+/// The commands of [`Git::snapshot_tree`], run with a temporary index: from
+/// `HEAD` (or an empty index when it is unborn), the work tree added, the
+/// tree written. The last one prints the tree's sha.
+fn snapshot_tree_steps(has_head: bool) -> Vec<&'static [&'static str]> {
+    let mut steps: Vec<&'static [&'static str]> = Vec::new();
+    if has_head {
+        steps.push(&["read-tree", "HEAD"]);
+    }
+    steps.push(&["add", "-A"]);
+    steps.push(&["write-tree"]);
+    steps
 }
 
 /// The arguments of [`Git::diff`]: one fixed command, whatever the user's

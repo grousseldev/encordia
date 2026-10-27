@@ -112,7 +112,7 @@ fn read_against(git: &Git, cwd: &Path, requested: DirectoryDiffBase) -> Result<D
         Some(commit) => commit.clone(),
         None => git.read_empty_tree(root_path, &budget)?,
     };
-    let tree = git.read_snapshot_tree(root_path, &budget)?;
+    let tree = git.read_snapshot_tree(root_path, head.is_some(), &budget)?;
     let text = git.read_diff(root_path, &base_tree, &tree, &budget)?;
     let files = diff::parse(&text);
     Ok(DirectoryDiff {
