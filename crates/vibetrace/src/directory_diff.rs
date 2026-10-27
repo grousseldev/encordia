@@ -80,7 +80,7 @@ fn read_against(git: &Git, cwd: &Path, requested: DirectoryDiffBase) -> Result<D
     }
     // One budget for every git command of the read.
     let budget = git.read_budget();
-    if !git.read_in_work_tree(cwd, &budget)? {
+    if !git.read_is_work_tree(cwd, &budget)? {
         bail!("not a git working tree");
     }
     let root = git.read_toplevel(cwd, &budget)?;
