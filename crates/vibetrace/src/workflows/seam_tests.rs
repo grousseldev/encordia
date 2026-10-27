@@ -404,7 +404,6 @@ impl Setup {
             kill_grace,
             git: Git::new(Some(git_bin.clone().into_os_string())),
             worktree_root: worktrees.clone(),
-            session_worktree_root: temp_root.join("session-worktrees"),
             max_parallel_items,
         };
         let terminal_config = TerminalConfig {
@@ -446,6 +445,7 @@ impl Setup {
             terminals: terminals.clone(),
             workflows: workflows.clone(),
             sources: std::sync::Arc::new(indexed.to_vec()),
+            session_worktree_root: std::sync::Arc::new(temp_root.join("session-worktrees")),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
