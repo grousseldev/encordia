@@ -24,7 +24,7 @@ import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
 /** The first element of every `sessionKeys.diff` key. */
-export const SESSION_DIFF_KEY_ROOT = 'session-diff'
+export const DIRECTORY_DIFF_KEY_ROOT = 'directory-diff'
 
 export const sessionKeys = {
   list: () => ['sessions'] as const,
@@ -38,9 +38,9 @@ export const sessionKeys = {
    * so the detail key's prefix never reaches it: git runs only while the tab
    * is on screen. */
   diff: (source: string, sessionId: string, base: DirectoryDiffBase) =>
-    [SESSION_DIFF_KEY_ROOT, source, sessionId, base] as const,
+    [DIRECTORY_DIFF_KEY_ROOT, source, sessionId, base] as const,
   /** Every base of a session's Directory diff: what `live.ts` invalidates. */
-  diffs: (source: string, sessionId: string) => [SESSION_DIFF_KEY_ROOT, source, sessionId] as const,
+  diffs: (source: string, sessionId: string) => [DIRECTORY_DIFF_KEY_ROOT, source, sessionId] as const,
 }
 
 /** The first element of every `projectKeys.repository` key: what

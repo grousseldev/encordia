@@ -1156,7 +1156,7 @@ milestones and their status: `docs/roadmap.md`.
   (`DirectoryDiffTab`), for every session whatever its Source or Workflow.
   The tab reads the route above (`fetchDirectoryDiff`, the default base)
   with `useDirectoryDiff`, whose query (`sessionKeys.diff`, its own key root
-  `session-diff`, so the session detail key's prefix never reaches it) is
+  `directory-diff`, so the session detail key's prefix never reaches it) is
   enabled only while the tab is displayed: no request is made otherwise.
   Its header gives the directory (the working tree's root), the base (`Against
   <ref> (<7-character sha>)`, `no commit yet` for an unborn `HEAD`) and says

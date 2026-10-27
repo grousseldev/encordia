@@ -185,7 +185,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
             "/api/sessions/{source}/{session_id}/diff",
-            get(session_diff),
+            get(directory_diff),
         )
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -4126,7 +4126,7 @@ async fn session_detail(
 
 /// Query of `GET /api/sessions/{source}/{session_id}/diff`.
 #[derive(Debug, Deserialize)]
-struct SessionDiffQuery {
+struct DirectoryDiffQuery {
     base: Option<String>,
 }
 
@@ -4138,10 +4138,10 @@ struct SessionDiffQuery {
 /// `200` whatever git says (a directory with no diff gives a reason); `400`
 /// for another `base`; `404` for an unknown Source name or a session not
 /// archived. Reads the Archive and the repository, writes nothing.
-async fn session_diff(
+async fn directory_diff(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
-    Query(query): Query<SessionDiffQuery>,
+    Query(query): Query<DirectoryDiffQuery>,
 ) -> Response {
     let base = match query.base.as_deref() {
         None | Some("branch") => DirectoryDiffBase::Branch,
