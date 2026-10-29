@@ -1,7 +1,8 @@
 // The `/projects/{projectId}/templates/{name}` route (milestone 5, spec
 // #87): a template's header (project link, name, description, file path in
 // the repository), then two tabs (milestone 7c, spec #214, `?tab=`): "Steps"
-// (the default), its step graph with a side panel for the step
+// (the default), its step graph under an amber notice of the Template
+// warnings it has (milestone 6i, spec #314), with a side panel for the step
 // `?step=<id>` selects, or, for an invalid template, its error list, and
 // "Workflows", the charts of its Workflows (`TemplateWorkflowsTab`, kept
 // live by `live.ts`). A `404` shows "template not found". The template is
@@ -14,6 +15,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
+import { TemplateWarnings } from '../components/TemplateWarnings'
 import { Tabs } from '../components/Tabs'
 import { TemplateWorkflowsTab } from '../components/TemplateWorkflowsTab'
 import {
@@ -202,12 +204,15 @@ export function TemplatePage() {
           <TemplateErrors errors={detail.errors} />
         </main>
       ) : (
-        <TemplateGraphView
-          graphKey={`${projectId}/${detail.name}`}
-          steps={detail.steps}
-          selectedStepId={selectedStepId}
-          onSelectStep={selectStep}
-        />
+        <>
+          <TemplateWarnings warnings={detail.warnings} />
+          <TemplateGraphView
+            graphKey={`${projectId}/${detail.name}`}
+            steps={detail.steps}
+            selectedStepId={selectedStepId}
+            onSelectStep={selectStep}
+          />
+        </>
       )}
     </div>
   )

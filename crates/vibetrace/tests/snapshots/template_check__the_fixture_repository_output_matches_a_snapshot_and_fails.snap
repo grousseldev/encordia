@@ -79,4 +79,5 @@ unsupported-version (templates/.vibetrace/workflows/unsupported-version.yaml)
   line 1: unsupported version: found the number 2, only version 1 is supported
 valid (templates/.vibetrace/workflows/valid.yaml)
   ok (6 steps)
+  line 10: warning: step "grill": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
 18 template(s) checked, 17 invalid
