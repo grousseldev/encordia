@@ -16,6 +16,7 @@ import { useCallback } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { WorkflowGraphView } from '../components/WorkflowGraphView'
 import { WorkflowHeader } from '../components/WorkflowHeader'
+import { WorkflowInputs } from '../components/WorkflowInputs'
 import {
   cancelWorkflow,
   decideGate,
@@ -157,6 +158,7 @@ export function WorkflowPage() {
           onReset: resetCancel,
         }}
       />
+      <WorkflowInputs inputs={detail.inputs} />
       <WorkflowGraphView
         graphKey={`workflow/${detail.id}`}
         steps={detail.steps}
