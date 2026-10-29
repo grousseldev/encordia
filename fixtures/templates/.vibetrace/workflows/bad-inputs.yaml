@@ -1,0 +1,29 @@
+version: 1
+description: Every way the inputs of a workflow can be wrong
+inputs:
+  - id: branch
+    question: The branch to start from
+    hint: the main branch
+  - id: idea
+  - question: The feature to build
+  - id: Bad Id
+    question: Not an id
+  - id: input
+    question: Reserved for the Step input
+  - id: branch
+    question: Declared twice
+  - id: blank
+    question: "   "
+  - id: number
+    question: 42
+  - id: object
+    question:
+      ask: The feature to build
+  - just text
+steps:
+  - id: branch
+    source: claude-code
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: A step may share its id with an input.

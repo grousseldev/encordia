@@ -26,10 +26,23 @@ pub use items::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     pub description: Option<String>,
+    /// The Workflow inputs the template asks for at launch, in declaration
+    /// order (milestone 6i, ADR 0031).
+    pub inputs: Vec<WorkflowInput>,
     pub steps: Vec<Step>,
     /// What [`check`] reports on the template without refusing it, in line
     /// order. Always empty for [`check_frozen`].
     pub warnings: Vec<TemplateWarning>,
+}
+
+/// A text the user gives once when launching a workflow, which the
+/// template asks for with a `question`. Serialized as the API's
+/// `WorkflowInput`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct WorkflowInput {
+    pub id: String,
+    pub question: String,
 }
 
 /// One stage of a template, defaults applied. Serialized as the API's
@@ -153,7 +166,8 @@ pub struct TemplateWarning {
     pub message: String,
 }
 
-const TOP_LEVEL_KEYS: [&str; 3] = ["version", "description", "steps"];
+const TOP_LEVEL_KEYS: [&str; 4] = ["version", "description", "inputs", "steps"];
+const INPUT_KEYS: [&str; 2] = ["id", "question"];
 const STEP_KEYS: [&str; 15] = [
     "id",
     "source",
@@ -547,6 +561,7 @@ impl Checker {
             },
         };
 
+        let inputs = self.inputs(entries);
         let parsed = self.steps(entries);
         self.references(&parsed, skills);
         self.cycles(&parsed);
@@ -558,9 +573,122 @@ impl Checker {
         warnings.sort_by_key(|warning| (warning.line.is_none(), warning.line));
         Some(Template {
             description,
+            inputs,
             steps,
             warnings,
         })
+    }
+
+    /// The `inputs` list: every entry is checked, the valid ones are
+    /// kept in order. Absent means none.
+    fn inputs(&mut self, entries: &[Entry]) -> Vec<WorkflowInput> {
+        let Some(entry) = find(entries, "inputs") else {
+            return Vec::new();
+        };
+        let Node::Seq(items) = &entry.value.value else {
+            self.error(
+                line_of(&entry.value.referenced),
+                format!(
+                    "\"inputs\" must be a list of inputs, found {}",
+                    describe(&entry.value.value)
+                ),
+            );
+            return Vec::new();
+        };
+        let mut first_lines: HashMap<String, Option<u32>> = HashMap::new();
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| self.input(index + 1, item, &mut first_lines))
+            .collect()
+    }
+
+    /// One entry of `inputs`, labelled like a step. `first_lines` holds
+    /// the line of each id seen so far, for the duplicates.
+    fn input(
+        &mut self,
+        number: usize,
+        node: &Spanned<Node>,
+        first_lines: &mut HashMap<String, Option<u32>>,
+    ) -> Option<WorkflowInput> {
+        let line = line_of(&node.referenced);
+        let Node::Map(entries) = &node.value else {
+            self.error(
+                line,
+                format!(
+                    "input #{number} must be a mapping, found {}",
+                    describe(&node.value)
+                ),
+            );
+            return None;
+        };
+
+        let label = match find(entries, "id").map(|entry| &entry.value.value) {
+            Some(Node::Str(id)) => format!("input {id:?}"),
+            _ => format!("input #{number}"),
+        };
+        let scope = Scope { label, line };
+
+        for entry in entries {
+            if !INPUT_KEYS.contains(&entry.key.value.as_str()) {
+                self.error(
+                    line_of(&entry.key.referenced),
+                    format!(
+                        "{}: unknown key {:?}, expected {}",
+                        scope.label,
+                        entry.key.value,
+                        INPUT_KEYS.join(", ")
+                    ),
+                );
+            }
+        }
+
+        let id = self
+            .required_text(entries, "id", &scope)
+            .filter(|id| self.check_id(id, entries, &scope))
+            .filter(|id| self.check_input_id(id, entries, first_lines, &scope));
+        let question = self.required_text(entries, "question", &scope);
+        Some(WorkflowInput {
+            id: id?,
+            question: question?,
+        })
+    }
+
+    /// Reports the reserved id `input` (it keeps meaning the Step input)
+    /// and an id an earlier entry already declared.
+    fn check_input_id(
+        &mut self,
+        id: &str,
+        entries: &[Entry],
+        first_lines: &mut HashMap<String, Option<u32>>,
+        scope: &Scope,
+    ) -> bool {
+        if id == "input" {
+            let line = find(entries, "id").and_then(|entry| line_of(&entry.value.referenced));
+            self.error(
+                line,
+                format!(
+                    "{}: the id \"input\" is reserved for the Step input ({{{{input}}}})",
+                    scope.label
+                ),
+            );
+            return false;
+        }
+        match first_lines.get(id) {
+            Some(Some(first)) => self.error(
+                scope.line,
+                format!(
+                    "{}: duplicate input id, already used at line {first}",
+                    scope.label
+                ),
+            ),
+            Some(None) => self.error(scope.line, format!("{}: duplicate input id", scope.label)),
+            None => {
+                first_lines.insert(id.to_string(), scope.line);
+                return true;
+            }
+        }
+        false
     }
 
     fn steps(&mut self, entries: &[Entry]) -> Vec<Parsed> {
@@ -2197,6 +2325,142 @@ steps:
     fn a_frozen_template_never_has_warnings() {
         let text = step_with_prompt("do", "    input: The idea\n");
         assert!(check_frozen(&text).unwrap().warnings.is_empty());
+    }
+
+    /// A template with the `inputs` text (the lines after `inputs:`, which
+    /// starts at line 3) and one valid step `a` after it.
+    fn with_inputs(inputs: &str) -> String {
+        format!(
+            "version: 1\ninputs:\n{inputs}steps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n"
+        )
+    }
+
+    /// The errors of `text` for `check` and for `check_frozen`: the
+    /// structure rules of `inputs` apply to both.
+    fn inputs_errors_of_both(text: &str) -> Vec<String> {
+        let checked = messages(&errors_of(text));
+        let frozen = messages(&check_frozen(text).unwrap_err());
+        assert_eq!(checked, frozen);
+        checked
+    }
+
+    #[test]
+    fn declared_inputs_are_kept_in_order_by_check_and_check_frozen() {
+        let text = with_inputs(
+            "  - id: idea\n    question: The feature to build\n  - id: branch\n    question: The branch to start from\n",
+        );
+        let expected = vec![
+            WorkflowInput {
+                id: "idea".to_string(),
+                question: "The feature to build".to_string(),
+            },
+            WorkflowInput {
+                id: "branch".to_string(),
+                question: "The branch to start from".to_string(),
+            },
+        ];
+
+        assert_eq!(check(&text, &HashSet::new()).unwrap().inputs, expected);
+        assert_eq!(check_frozen(&text).unwrap().inputs, expected);
+    }
+
+    #[test]
+    fn no_inputs_key_and_an_empty_list_are_valid_and_declare_nothing() {
+        let none = template_of(&[step("a", "")]);
+        let empty = "version: 1\ninputs: []\nsteps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n";
+
+        for text in [none.as_str(), empty] {
+            assert!(check(text, &HashSet::new()).unwrap().inputs.is_empty());
+            assert!(check_frozen(text).unwrap().inputs.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_input_and_a_step_may_share_an_id() {
+        let text = with_inputs("  - id: a\n    question: Q\n");
+
+        let template = check(&text, &HashSet::new()).unwrap();
+        assert_eq!(template.inputs[0].id, "a");
+        assert_eq!(template.steps[0].id, "a");
+    }
+
+    #[test]
+    fn an_input_with_an_unknown_or_missing_key_is_reported_on_its_line() {
+        let text = with_inputs(
+            "  - id: branch\n    question: Q\n    hint: x\n  - id: idea\n  - question: Q\n",
+        );
+
+        assert_eq!(
+            inputs_errors_of_both(&text),
+            vec![
+                "5: input \"branch\": unknown key \"hint\", expected id, question",
+                "6: input \"idea\": missing required key \"question\"",
+                "7: input #3: missing required key \"id\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_malformed_or_reserved_input_id_is_reported_on_the_id_line() {
+        let text = with_inputs(
+            "  - id: Bad Id\n    question: Q\n  - id: input\n    question: Q\n  - id: -x\n    question: Q\n",
+        );
+
+        assert_eq!(
+            inputs_errors_of_both(&text),
+            vec![
+                format!("3: input \"Bad Id\": malformed id \"Bad Id\", {ID_RULE}"),
+                "5: input \"input\": the id \"input\" is reserved for the Step input ({{input}})"
+                    .to_string(),
+                format!("7: input \"-x\": malformed id \"-x\", {ID_RULE}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_input_id_is_reported_on_the_second_entry() {
+        let text = with_inputs(
+            "  - id: branch\n    question: Q\n  - id: idea\n    question: Q\n  - id: branch\n    question: Q\n",
+        );
+
+        assert_eq!(
+            inputs_errors_of_both(&text),
+            vec!["7: input \"branch\": duplicate input id, already used at line 3"]
+        );
+    }
+
+    #[test]
+    fn a_blank_or_non_text_question_is_reported_on_its_line() {
+        let text = with_inputs(
+            "  - id: a\n    question: \"  \"\n  - id: b\n    question: 42\n  - id: c\n    question:\n      ask: x\n",
+        );
+
+        assert_eq!(
+            inputs_errors_of_both(&text),
+            vec![
+                "4: input \"a\": \"question\" must not be empty",
+                "6: input \"b\": \"question\" must be a string, found the number 42 (quote it to use it as text)",
+                "9: input \"c\": \"question\" must be a string, found a mapping",
+            ]
+        );
+    }
+
+    #[test]
+    fn inputs_that_is_not_a_list_and_an_entry_that_is_not_a_mapping_are_errors() {
+        let not_a_list = "version: 1\ninputs: branch\nsteps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n";
+        assert_eq!(
+            inputs_errors_of_both(not_a_list),
+            vec!["2: \"inputs\" must be a list of inputs, found the string \"branch\""]
+        );
+
+        let entry = with_inputs("  - just text\n  - [a]\n");
+        assert_eq!(
+            inputs_errors_of_both(&entry),
+            vec![
+                "3: input #1 must be a mapping, found the string \"just text\"",
+                "4: input #2 must be a mapping, found a list",
+            ]
+        );
     }
 
     const TEMPLATE_REFERENCE: &str =
