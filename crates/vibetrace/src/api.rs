@@ -41,7 +41,9 @@ use vibetrace_core::execution::{
 };
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::stats::{self, CallsStats};
-use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError, TemplateWarning};
+use vibetrace_core::workflow::{
+    self, Item, Step, Template, TemplateError, TemplateWarning, WorkflowInput,
+};
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
@@ -1082,6 +1084,9 @@ struct TemplateDetail {
     description: Option<String>,
     steps: Option<Vec<Step>>,
     errors: Vec<TemplateError>,
+    /// The Workflow inputs the Run box asks, in declaration order; `[]`
+    /// for an invalid template and for one that declares none.
+    inputs: Vec<WorkflowInput>,
     /// `[]` for an invalid template and for a frozen one.
     warnings: Vec<TemplateWarning>,
     in_repository: bool,
@@ -1094,15 +1099,21 @@ impl TemplateDetail {
         result: Result<Template, Vec<TemplateError>>,
         in_repository: bool,
     ) -> Self {
-        let (steps, errors, warnings) = match result {
-            Ok(template) => (Some(template.steps), Vec::new(), template.warnings),
-            Err(errors) => (None, errors, Vec::new()),
+        let (steps, inputs, errors, warnings) = match result {
+            Ok(template) => (
+                Some(template.steps),
+                template.inputs,
+                Vec::new(),
+                template.warnings,
+            ),
+            Err(errors) => (None, Vec::new(), errors, Vec::new()),
         };
         TemplateDetail {
             name,
             description,
             steps,
             errors,
+            inputs,
             warnings,
             in_repository,
         }
@@ -6844,6 +6855,7 @@ mod tests {
                 "name": "a",
                 "description": "Two steps",
                 "errors": [],
+                "inputs": [],
                 "warnings": [{
                     "line": 21,
                     "message": "step \"two\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt",
@@ -6917,6 +6929,7 @@ mod tests {
                 "description": "Gone",
                 "in_repository": false,
                 "errors": [],
+                "inputs": [],
                 "warnings": [],
                 "steps": [{
                     "id": "last", "source": "omp", "model": "m", "effort": "low",
@@ -6940,6 +6953,51 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["steps"][0]["input"], "Q");
         assert_eq!(body["warnings"], serde_json::json!([]));
+    }
+
+    const WITH_INPUTS_STEP: &str = "  - id: build\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build {{idea}} from {{branch}}.\n";
+
+    #[tokio::test]
+    async fn a_template_detail_lists_its_workflow_inputs_in_declaration_order() {
+        let (temp, path) = temp_archive();
+        let text = format!(
+            "version: 1\ninputs:\n  - id: idea\n    question: The feature to build\n  - id: branch\n    question: The branch to start from\nsteps:\n{WITH_INPUTS_STEP}"
+        );
+        let (router, id, _) = templates_project(&temp, &path, &[("w.yaml", &text)]).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/w")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["inputs"],
+            serde_json::json!([
+                {"id": "idea", "question": "The feature to build"},
+                {"id": "branch", "question": "The branch to start from"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deleted_template_detail_lists_the_inputs_of_its_newest_workflows_frozen_text() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        let old = format!(
+            "version: 1\ninputs:\n  - id: old\n    question: Old question\nsteps:\n{WITH_INPUTS_STEP}"
+        );
+        let newest = format!(
+            "version: 1\ninputs:\n  - id: branch\n    question: The branch to start from\nsteps:\n{WITH_INPUTS_STEP}"
+        );
+        insert_frozen_workflow(&path, id, "gone", &old, "2026-09-20T09:00:00Z");
+        insert_frozen_workflow(&path, id, "gone", &newest, "2026-09-21T09:00:00Z");
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/gone")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["in_repository"], false);
+        assert_eq!(
+            body["inputs"],
+            serde_json::json!([{"id": "branch", "question": "The branch to start from"}])
+        );
     }
 
     #[tokio::test]
