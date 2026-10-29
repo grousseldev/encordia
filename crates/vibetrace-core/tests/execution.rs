@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::diff::DiffOverlap;
 use vibetrace_core::execution::{
-    ConflictResolutionState, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal,
-    StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, UnitWindow, WaitingFor,
-    WorkflowStatus, build_prompt, can_retry, can_take_over, conflict_resolution_state, deliverable,
-    diff_overlaps, item_order, marked_reply_count, other_active_item, ready_items,
+    ConflictResolutionState, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction,
+    RetryRefusal, StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, UnitWindow,
+    WaitingFor, WorkflowStatus, build_prompt, can_retry, can_take_over, conflict_resolution_state,
+    deliverable, diff_overlaps, item_order, marked_reply_count, other_active_item, ready_items,
     repeated_deliverable, repeated_step_status, resume_action, retry_refusal, startable_steps,
     takeover_refusal, unit_state, waiting_for, workflow_status,
 };
@@ -238,16 +238,7 @@ fn paths(paths: &[&str]) -> Vec<String> {
 #[test]
 fn prompt_without_skills_nor_deliverable_description() {
     let step = last_step("deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(
-        &step,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
-    ));
+    insta::assert_snapshot!(build_prompt(&step, &PromptContext::default()));
 }
 
 #[test]
@@ -259,29 +250,17 @@ fn prompt_with_skills() {
     ]);
     insta::assert_snapshot!(build_prompt(
         &step,
-        &skills,
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            ..PromptContext::default()
+        }
     ));
 }
 
 #[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(
-        &step,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
-    ));
+    insta::assert_snapshot!(build_prompt(&step, &PromptContext::default()));
 }
 
 #[test]
@@ -293,13 +272,10 @@ fn prompt_with_several_deliverables_in_the_given_order() {
     ];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -312,13 +288,11 @@ fn prompt_with_everything() {
     let deliverables = [previous("tickets", "- ticket 1")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &skills,
-        &deliverables,
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            deliverables: deliverables.to_vec(),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -336,16 +310,7 @@ fn prompt_of_an_interactive_step_announces_the_deliverable_tags() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
-    insta::assert_snapshot!(build_prompt(
-        &step,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
-    ));
+    insta::assert_snapshot!(build_prompt(&step, &PromptContext::default()));
 }
 
 #[test]
@@ -357,13 +322,11 @@ fn prompt_of_an_interactive_step_with_everything() {
     let deliverables = [previous("tickets", "- ticket 1")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &skills,
-        &deliverables,
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            deliverables: deliverables.to_vec(),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1033,13 +996,11 @@ fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
     let deliverables = [previous("spec", "The spec.")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        true,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            upstream: true,
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1048,13 +1009,10 @@ fn prompt_of_an_interactive_step_repeated_over_says_the_items_block_goes_inside_
     let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &[],
-        true,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            upstream: true,
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1072,13 +1030,12 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
     };
     insta::assert_snapshot!(build_prompt(
         &step,
-        &skills,
-        &deliverables,
-        false,
-        Some(&item),
-        None,
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            deliverables: deliverables.to_vec(),
+            item: Some(item.clone()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1093,13 +1050,12 @@ fn prompt_of_an_item_of_a_parallel_step_has_the_worktree_instruction_just_before
     };
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        Some(&item),
-        None,
-        Some("vibetrace/7/t2"),
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            item: Some(item.clone()),
+            branch: Some("vibetrace/7/t2".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1138,13 +1094,13 @@ fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
     let skills = paths(&[".agents/skills/tdd/SKILL.md"]);
     insta::assert_snapshot!(build_prompt(
         &step,
-        &skills,
-        &[],
-        false,
-        None,
-        Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            input: Some(
+                "Add a dark mode.\n\n## Not a heading of ours\n  indented, kept".to_string()
+            ),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1159,13 +1115,12 @@ fn input_section_comes_before_the_previous_deliverables_and_the_item() {
     };
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        Some(&item),
-        Some("Be quick."),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            item: Some(item.clone()),
+            input: Some("Be quick.".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1175,13 +1130,12 @@ fn input_section_comes_after_the_items_format_of_an_upstream_step() {
     let deliverables = [previous("spec", "The spec.")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        true,
-        None,
-        Some("Small tickets."),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            upstream: true,
+            input: Some("Small tickets.".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1194,13 +1148,11 @@ fn input_section_of_an_interactive_step_comes_after_its_notes() {
     let step = steps_of(&text).pop().unwrap();
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &[],
-        true,
-        None,
-        Some("Add a dark mode."),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            upstream: true,
+            input: Some("Add a dark mode.".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1213,13 +1165,11 @@ fn every_placeholder_is_replaced_and_no_input_section_is_added() {
     let deliverables = [previous("tickets", "- t1")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        None,
-        Some("a dark mode"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            input: Some("a dark mode".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1231,13 +1181,10 @@ fn spaced_placeholders_are_replaced_and_other_names_are_left_as_written() {
     );
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        Some("a dark mode"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            input: Some("a dark mode".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1246,13 +1193,10 @@ fn the_inserted_text_is_not_scanned_again() {
     let step = step_asking_for_input("Idea: {{input}} and {{input}}.", "deliverables_from: []");
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        Some("use {{input}} literally"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            input: Some("use {{input}} literally".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1261,13 +1205,10 @@ fn the_text_of_the_input_section_is_not_scanned_either() {
     let step = step_asking_for_input("Refine the idea.", "deliverables_from: []");
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        Some("use {{input}} literally"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            input: Some("use {{input}} literally".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1282,13 +1223,12 @@ fn a_placeholder_in_a_previous_deliverable_or_an_item_prompt_is_not_replaced() {
     };
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        Some(&item),
-        Some("a dark mode"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            item: Some(item.clone()),
+            input: Some("a dark mode".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
@@ -1298,29 +1238,18 @@ fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
     let deliverables = [previous("tickets", "Echo {{input}}.")];
     insta::assert_snapshot!(build_prompt(
         &step,
-        &[],
-        &deliverables,
-        false,
-        None,
-        Some("a dark mode"),
-        None,
-        &BTreeMap::new()
+        &PromptContext {
+            deliverables: deliverables.to_vec(),
+            input: Some("a dark mode".to_string()),
+            ..PromptContext::default()
+        }
     ));
 }
 
 #[test]
 fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
     let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(
-        &step,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &BTreeMap::new()
-    ));
+    insta::assert_snapshot!(build_prompt(&step, &PromptContext::default()));
 }
 
 fn texts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1352,7 +1281,13 @@ fn several_workflow_inputs_are_replaced_and_one_used_twice_each_time() {
         "deliverables_from: []",
     );
     let inputs = texts(&[("branch", "release/2"), ("idea", "a dark mode")]);
-    let built = build_prompt(&step, &[], &[], false, None, None, None, &inputs);
+    let built = build_prompt(
+        &step,
+        &PromptContext {
+            workflow_inputs: inputs.clone(),
+            ..PromptContext::default()
+        },
+    );
     assert_eq!(
         own_prompt(&built),
         "Start from release/2 to build a dark mode.\nAgain release/2 and a dark mode."
@@ -1368,13 +1303,11 @@ fn a_workflow_input_text_holding_a_placeholder_is_inserted_as_written() {
     let inputs = texts(&[("branch", "{{idea}} and {{input}}"), ("idea", "{{branch}}")]);
     let built = build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        Some("{{branch}}"),
-        None,
-        &inputs,
+        &PromptContext {
+            input: Some("{{branch}}".to_string()),
+            workflow_inputs: inputs.clone(),
+            ..PromptContext::default()
+        },
     );
     assert_eq!(
         own_prompt(&built),
@@ -1391,13 +1324,11 @@ fn workflow_inputs_and_the_step_input_share_one_prompt_without_an_input_section(
     let inputs = texts(&[("branch", "main"), ("idea", "a dark mode")]);
     let built = build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        Some("be quick"),
-        None,
-        &inputs,
+        &PromptContext {
+            input: Some("be quick".to_string()),
+            workflow_inputs: inputs.clone(),
+            ..PromptContext::default()
+        },
     );
     assert_eq!(
         own_prompt(&built),
@@ -1413,13 +1344,10 @@ fn a_workflow_input_adds_no_section_and_the_input_section_depends_on_input_alone
     let without_step_input = step_with_prompt("Start from {{branch}}.", "deliverables_from: []");
     let built = build_prompt(
         &without_step_input,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &inputs,
+        &PromptContext {
+            workflow_inputs: inputs.clone(),
+            ..PromptContext::default()
+        },
     );
     assert!(!built.contains("## Input"));
     assert!(own_prompt(&built).starts_with("Start from main."));
@@ -1431,13 +1359,11 @@ fn a_workflow_input_adds_no_section_and_the_input_section_depends_on_input_alone
     );
     let built = build_prompt(
         &with_step_input,
-        &[],
-        &[],
-        false,
-        None,
-        Some("be quick"),
-        None,
-        &inputs,
+        &PromptContext {
+            input: Some("be quick".to_string()),
+            workflow_inputs: inputs.clone(),
+            ..PromptContext::default()
+        },
     );
     assert!(own_prompt(&built).starts_with("Start from main."));
     assert!(built.contains("\n\n## Input\n\nbe quick"));
@@ -1458,13 +1384,13 @@ fn only_the_step_prompt_is_substituted() {
     let skills = paths(&[".agents/skills/{{branch}}/SKILL.md"]);
     let built = build_prompt(
         &step,
-        &skills,
-        &deliverables,
-        false,
-        Some(&item),
-        None,
-        None,
-        &texts(&[("branch", "main")]),
+        &PromptContext {
+            skill_paths: skills.to_vec(),
+            deliverables: deliverables.to_vec(),
+            item: Some(item.clone()),
+            workflow_inputs: texts(&[("branch", "main")]),
+            ..PromptContext::default()
+        },
     );
     assert!(built.starts_with("Start from main.\n"));
     assert!(built.contains("Report on {{branch}}."));
@@ -1482,13 +1408,10 @@ fn a_placeholder_with_no_text_is_left_as_written() {
     );
     let built = build_prompt(
         &step,
-        &[],
-        &[],
-        false,
-        None,
-        None,
-        None,
-        &texts(&[("idea", "a dark mode")]),
+        &PromptContext {
+            workflow_inputs: texts(&[("idea", "a dark mode")]),
+            ..PromptContext::default()
+        },
     );
     assert_eq!(
         own_prompt(&built),
