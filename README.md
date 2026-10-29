@@ -186,7 +186,8 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
    ![A template's planned step graph](docs/images/template.png)
 
    "Run" (on that page or on the project's Overview tab) asks for a name, the
-   directory and the input some steps ask for, then opens the Workflow page.
+   directory, the **Workflow inputs** the template declares (once each), and
+   the input some steps ask for, then opens the Workflow page.
    Autonomous steps run on their own; a step with a gate waits for you to read
    its deliverable and **Approve** it, or **Refuse** it with a comment that
    resumes its session; an interactive step opens a terminal and ends when you
@@ -345,6 +346,36 @@ the cases that pass the check but are refused at launch) is in
 which the `vibetrace-template` skill (same directory) uses to write or review
 a template; copy that directory into another repository to take it along.
 
+**Workflow inputs.** A template can declare, at its top level, what it asks
+the user once at launch (ADR 0031): the branch to start from, the feature to
+build, the issue to fix.
+
+```yaml
+inputs:
+  - id: branch
+    question: The branch to start from
+  - id: idea
+    question: The feature to build
+```
+
+Each entry has exactly an `id` (`a-z`, `0-9` and `-`, not starting with `-`,
+unique, never `input`) and a `question` (a non-empty text). The Run box asks
+each question, in this order, before the steps' own inputs, and every text is
+required. A `{{branch}}` in the `prompt` of any step (as many times as you
+like, `{{ branch }}` with spaces too) is replaced by the text the user gave,
+in all the steps that write it, and only in `prompt`: `deliverable`, the items'
+prompts and the skills are never substituted. vibetrace does not interpret a
+text (a `branch` is text handed to the agents, never a checkout), a text that
+itself holds `{{branch}}` is inserted as typed, and the texts are frozen with
+the Workflow, so a Retry or a Resume after a restart reuses them. `template
+check` refuses a `{{name}}` in a prompt that names no input (a typo such as
+`{{brnach}}`) and an input no prompt uses; anything between braces that is not
+an identifier (`{{ x y }}`, JSON) stays text. The **step input** (`input:` on
+a step) still works but is deprecated: `template check` prints a `warning:`
+line under the template, and its page shows an amber notice, without ever
+refusing anything; declare the question in `inputs` and write its `{{id}}` in
+the prompt instead.
+
 **`vibetrace template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
 
@@ -362,7 +393,8 @@ cargo run -- template check --project ~/code/my-app draft.yaml
 ```
 
 It prints, on stdout, one block per template in name order (its name and
-path, then `ok` with its step count, or its errors one per line, `line <n>:
+path, then `ok` with its step count, then one `warning:` line for each
+deprecated use, or its errors one per line, `line <n>:
 <message>`, or the message alone when it has no line), then a summary line.
 This repository's reference template:
 
@@ -372,20 +404,32 @@ feature-impl (/Users/me/code/vibetrace/.vibetrace/workflows/feature-impl.yaml)
 1 template(s) checked, 0 invalid
 ```
 
+and a valid template that still uses a step `input`
+(`fixtures/templates/.vibetrace/workflows/valid.yaml`), whose warning does not
+make it invalid:
+
+```text
+valid (fixtures/templates/.vibetrace/workflows/valid.yaml)
+  ok (6 steps)
+  line 10: warning: step "grill": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
+1 template(s) checked, 0 invalid
+```
+
 and a template with errors (`fixtures/templates/.vibetrace/workflows/unknown-keys.yaml`):
 
 ```text
 unknown-keys (fixtures/templates/.vibetrace/workflows/unknown-keys.yaml)
-  line 2: unknown key "descripton" at the top level, expected version, description, steps
-  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
-  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, deliverable, permissions, deliverables_from
+  line 2: unknown key "descripton" at the top level, expected version, description, inputs, steps
+  line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
+  line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
   line 12: step "second": missing required key "model"
   line 12: step "second": missing required key "interactive"
   line 16: step #3: missing required key "id"
 1 template(s) checked, 1 invalid
 ```
 
-The exit status is `0` when every checked template is valid, so the command
+The exit status is `0` when every checked template is valid (warnings do not
+count), so the command
 fits a CI job. It is non-zero (with a message on stderr) when any template is
 invalid, when `<file>` does not exist, when no template is found (the message
 names the directory searched: a wrong path in CI is not a green build), and
@@ -668,10 +712,13 @@ a skill of a `pending` step is gone. A launch error changes nothing.
 It opens a form: an optional **Workflow name** (left empty, it becomes
 `<template> <YYYY-MM-DD HH:MM>` in the local time of `serve`; names need not
 be unique), the working directory, the project's root or one of its
-worktrees, and one required multi-line field per step that declares an
+worktrees, then one required multi-line field per **Workflow input** the
+template declares, in its order, labelled with its question, then one required
+multi-line field per step that declares an
 `input`, in the template's order, labelled with the step's question (no
 field for a template whose steps ask for nothing). Submitting records the
-Workflow in the Archive, with the template's text and the input texts
+Workflow in the Archive, with the template's text and the input texts (the
+Workflow inputs included)
 **frozen** as they were (editing the file later changes nothing for that
 Workflow; a different text means a new Workflow), starts every step whose
 `needs` are done and opens the Workflow's page. A refusal (a blank text,
@@ -745,10 +792,12 @@ non-interactive run (the tool answers that it needs approval and no
 interactive UI is available, and the run goes on without the command), so a
 step that must run commands needs `permissions: all`.
 
-**The prompt** of a step is, in this order: the step's `prompt`, in which
-every `{{input}}` is replaced by the step's input when it has one (nothing
-else is substituted: not a deliverable, an item's prompt or the text itself,
-and any other `{{name}}` stays as written); for each skill, the line
+**The prompt** of a step is, in this order: the step's `prompt`, in which,
+in one pass, every `{{input}}` is replaced by the step's input when it has one
+and every `{{<id>}}` by the text of that Workflow input (nothing else is
+substituted: not a deliverable, an item's prompt or the text itself, a text
+inserted is never read again, and any other `{{name}}` stays as written; a
+Workflow input adds no section of its own); for each skill, the line
 ``Read and follow the skill at `<path>`.`` (the
 path of its `SKILL.md`, relative to the repository root, looked up in
 `.agents/skills/` then `.claude/skills/` of the project's root once, when
@@ -766,7 +815,7 @@ the step receives any, `## Deliverables of previous steps` with one
 holding that step's deliverable; for an item of a parallel step, the
 worktree instruction (its own worktree and branch, commit all its work, no
 branch switch, no push, vibetrace merges it); for an item of a repeated step, a last
-`## Item <id>` section with the item's prompt. The frozen input is in every
+`## Item <id>` section with the item's prompt. The frozen texts are in every
 prompt built for the step: its first run, each item, a Retry, a Resume that
 runs a killed step again and the Terminal an interactive step opens on its
 prompt (after a `serve` restart too).
@@ -1024,6 +1073,11 @@ found". Templates are read from disk at each request: nothing is
 archived, and the page does not refresh by itself (reload it after editing
 a file).
 
+The Steps tab also lists the Workflow inputs the template declares (id and
+question; for a template whose file is gone, those of its newest Workflow's
+frozen template) and, above the steps, an amber notice with one line per
+warning (its line number and the deprecated step `input` it is about).
+
 **Running and following Workflows in the UI.** A valid template's page has a
 "Run" button (name and directory form, see Workflows above), and so does its
 row in the project page's "Templates" section, where the same form opens in
@@ -1039,6 +1093,12 @@ and a "Cancel workflow" button next to them (alone once it failed) that asks
 for confirmation first (see Cancel above; a refusal shows in the
 confirmation); a cancelled Workflow shows "cancelled <date>" instead, and
 "failed before: <steps>" naming the steps (or items) that had failed.
+
+Under the header, an **Inputs** section shows each Workflow input the Workflow
+was launched with: its question and the text given, as plain text, never as
+Markdown (nothing for a template without inputs or a Workflow launched before
+they existed); a step's panel still shows only the step's own input.
+
 A repeated step is one node, with its `× <step>` badge, until its items are
 frozen; it is then replaced by one node per item (`implement · t42`) with
 the item's status, linked by the items' `needs` (items without `needs` are
@@ -1611,7 +1671,8 @@ answers `403`, a missing or wrong token `401`):
       "name": "feature",
       "description": "Develop one feature from idea to PR (the /feature workflow)",
       "step_count": 9,
-      "errors": []
+      "errors": [],
+      "warnings": []
     },
     {
       "name": "hotfix",
@@ -1620,7 +1681,8 @@ answers `403`, a missing or wrong token `401`):
       "errors": [
         { "line": 12, "message": "step \"second\": missing required key \"model\"" },
         { "line": null, "message": "missing required key \"steps\"" }
-      ]
+      ],
+      "warnings": []
     }
   ]
   ```
@@ -1659,16 +1721,23 @@ answers `403`, a missing or wrong token `401`):
         "deliverables_from": ["preflight"]
       }
     ],
-    "errors": []
+    "errors": [],
+    "warnings": [],
+    "inputs": [{ "id": "branch", "question": "The branch to start from" }]
   }
   ```
 
   `source` is `claude-code` or `omp`, `effort` is `low`, `medium`, `high`,
   `xhigh` or `max`.
 
-  The answer also carries `in_repository`. A name that has Workflows of the
+  A template's `warnings` (`[{line, message}]`, the shape of `errors`) are
+  what `template check` prints as `warning:` lines: one per step that still
+  declares the deprecated `input`; they are `[]` for an invalid template and
+  for a frozen one, and never refuse anything. `inputs` (`[{id, question}]`)
+  lists the Workflow inputs the template declares. The answer also carries
+  `in_repository`. A name that has Workflows of the
   project but no file any more answers `200` with `in_repository: false` and
-  the `description`, `steps` and `errors` of its newest Workflow's frozen
+  the `description`, `inputs`, `steps` and `errors` of its newest Workflow's frozen
   template; a name with neither a file nor a Workflow is `404`.
 - `GET /api/projects/{project_id}/templates/{name}/workflows`: the Workflows
   of the template `name` in launch order, whatever their directory (a
@@ -1694,21 +1763,26 @@ answers `403`, a missing or wrong token `401`):
   unknown id; a hidden project is served.
 - `POST /api/projects/{project_id}/workflows` (JSON, like the other writes):
   runs a template of the project's repository as a Workflow, body
-  `{"template": "feature", "name"?: "…", "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}`, answer `201`
+  `{"template": "feature", "name"?: "…", "workflow_inputs"?: {"<input id>": "…"}, "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}`, answer `201`
   `{"id": 7}`. `name` follows the Session name rule (at most 100
   characters, no control character); empty or absent, it becomes
   `<template> <YYYY-MM-DD HH:MM>` in `serve`'s local time. `cwd` must be the
   project's root or one of its `worktrees` (as for `POST /api/terminals`).
   The template is read and frozen at that moment, and the paths of its
   steps' skills resolved; the first steps are started before the answer,
-  the rest go on by themselves. `inputs` maps the id of each step that
-  declares an `input` to the text the user gives it (absent means `{}`); it
-  is checked once the template is valid, and the texts are stored as given
+  the rest go on by themselves. `workflow_inputs` maps the id of each Workflow
+  input the template declares to the text the user gives it (absent means
+  `{}`) and `inputs` maps the id of each step that
+  declares an `input` to the text the user gives it (absent means `{}`); both
+  are checked once the template is valid, and the texts are stored as given
   (only the blank check trims). Answers: `400` invalid name, a `cwd`
-  outside the project, or `inputs` that do not match the template (a step
-  that declares `input` without a text or with a blank one, a text for a
-  step that declares none, a key that names no step; the body lists every
-  problem, one per line, and nothing is created); `404` unknown project, `none`, or a template not in
+  outside the project, or texts that do not match the template (a Workflow
+  input or a step input without a text or with a blank one, a text for an id
+  the template does not declare, a key that names no step; the body lists every
+  problem, one per line, the Workflow inputs first in the template's order
+  (`workflow input "<id>" needs a text`), then the unknown ones (`no workflow
+  input "<id>" in the template`), then the step inputs, and nothing is
+  created); `404` unknown project, `none`, or a template not in
   the project's listing; `422` the directory is gone, the template is
   invalid (the body lists its errors, one per line with its line number),
   a step runs on a Source this `serve` does
@@ -1756,7 +1830,10 @@ answers `403`, a missing or wrong token `401`):
   Terminal is closed), `null` otherwise; `can_retry` tells whether the step
   can be retried (it is `failed` and its Workflow is neither stopped nor cancelled).
   `input` is the text the user gave the step at launch, `null` for a step
-  that declares no `input` (the question itself is `step.input`).
+  that declares no `input` (the question itself is `step.input`). `inputs` is
+  the Workflow inputs it was launched with, `[{id, question, text}]` in the
+  frozen template's order (`[]` for a template without inputs and for a
+  Workflow launched before they existed).
 
   A step that repeats over another (`for_each`) also carries `items`:
   `null` until the items are frozen (and for a step that does not repeat),
@@ -2064,7 +2141,7 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
-6. Running workflows and the repository, in seven features, all in this version: 6a autonomous
+6. Running workflows and the repository, in nine features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
@@ -2073,7 +2150,9 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    6e the diff of each step and item, read from git, in a Diff tab; 6f the
    repository status of a project's directories on its page, read from git
    and never written; 6g cancelling a workflow for good: closed, nothing of
-   it can run again (done).
+   it can run again; 6h the merge conflict of a parallel item resolved once
+   by the item's own session, then merged again; 6i several inputs asked once
+   at launch and substituted by `{{id}}` in the steps' prompts (done).
 7. Workflow cost, time and context statistics, in three features, all in this
    version: 7a the cost of each LLM call at the price of its date, the step
    cost by model and by token kind and the cache hit rate in a step's Usage

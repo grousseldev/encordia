@@ -251,7 +251,7 @@ steps:                                       # required
     effort: high                             # required
     interactive: true                        # required
     skills: [grilling]                       # optional, default []
-    input: The lint warnings to fix          # optional, default none
+    input: The lint warnings to fix          # deprecated, prefer `inputs`; optional, default none
     prompt: |                                # required
       Agree with the user on which of these warnings to fix: {{input}}
       Only the warnings of {{linter}} count.

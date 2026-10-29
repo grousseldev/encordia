@@ -32,7 +32,12 @@ Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
 good, nothing of it can run again. The merge conflict of a parallel item
 (milestone 6h, ADR 0028, spec #285) is resolved once, in the background, by
 the item's own session in its worktree, then merged again (a Conflict
-resolution). OpenCode is a third Source (milestone 9a,
+resolution). A Template can also declare **Workflow inputs** (milestone 6i,
+ADR 0031, spec #314): top-level `inputs` (`id`, `question`), asked once in the
+Run box before the Step inputs, required, frozen with the Workflow (Archive
+schema v16) and substituted for `{{<id>}}` in the `prompt` of every step, in
+one pass, never interpreted by vibetrace; the Step input is deprecated and
+reported by a Template warning. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
@@ -327,15 +332,15 @@ Template, use the `vibetrace-template` skill
   the engine opens one for an interactive step or item, Reopen terminal and
   Take over). The two read-only Template
   routes `GET /api/projects/{id}/templates` (`[{name, description,
-  step_count, errors}]`, invalid ones included, `[]` when none) and
-  `GET /api/projects/{id}/templates/{name}` (`{name, description, steps,
-  errors, in_repository}`, `200` even when invalid; `404` for an unknown
+  step_count, errors, warnings}]`, invalid ones included, `[]` when none) and
+  `GET /api/projects/{id}/templates/{name}` (`{name, description, inputs,
+  steps, errors, warnings, in_repository}`, `200` even when invalid; `404` for an unknown
   project, `none` or a name with neither a file nor a Workflow of the project)
   read `.vibetrace/workflows/` from the project root at
   each request (no cache, no Archive table, no SSE event). A name with no
   file but with Workflows (grouped by `workflows.template_name` within the
   project, whatever the `cwd`) answers `200` with `in_repository: false`:
-  `description`, `steps` and `errors` come from the newest Workflow's frozen
+  `description`, `inputs`, `steps` and `errors` come from the newest Workflow's frozen
   template, read with `workflow::check_frozen`; the page then shows a "no
   longer in the repository" notice, that template and no Run button, and a
   launch of it is still refused (`404`: no file). The template's series
@@ -395,14 +400,15 @@ Template, use the `vibetrace-template` skill
   project and on `resync`/reconnect, a read in flight being neither
   cancelled nor doubled, as `projectKeys.repository`. `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
-  `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, cwd}`:
+  `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, workflow_inputs?, cwd}`:
   `201 {id}`; `400` for a bad name or a `cwd` that is neither the project's
   root nor one of its worktrees, and, once the template is valid, for
   `inputs` (an object from step id to text, `{}` when absent) that do not
   match the template: a step that declares `input` gets no text or a
   blank one, a text is given to a step that declares none, a key names no
   step; every problem is listed, one per line, in the template's step
-  order, and a refusal creates nothing; `404` for an unknown project,
+  order, and a refusal creates nothing (the Workflow inputs and their `400`
+  are described with Archive schema v16, below); `404` for an unknown project,
   `none` or an unlisted template; `422` for an invalid template, a
   step on a Source this `serve` does not index (`--source`), a skill that
   is gone (skill paths are resolved once, at launch) or a directory that is
@@ -1016,8 +1022,11 @@ Template, use the `vibetrace-template` skill
   `{id, question, text}`, in the frozen template's order, the question from
   the frozen template and the text from the Archive; `[]` for a template
   without inputs and for a Workflow recorded before the texts were stored,
-  which keeps working). vibetrace never acts on a text, and the engine does
-  not use the texts yet.
+  which keeps working). vibetrace never acts on a text. The engine freezes
+  the texts with the Workflow, holds them in `ActiveWorkflow.workflow_inputs` (the
+  reload from the Archive too, so Retry, Takeover and Resume after a `serve`
+  restart carry them) and hands them to `build_prompt` for every prompt it
+  builds (below).
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it
@@ -1315,19 +1324,35 @@ Template, use the `vibetrace-template` skill
   line `</deliverable>`; the last reply holding one is handed to the steps
   that come next." (an interactive step's adds "when the user ends this
   step"), then the step's `deliverable` description.
-  A step's input reaches the prompt `execution::build_prompt` builds
+  A step's input (deprecated since milestone 6i, ADR 0031: a new template
+  declares Workflow inputs, below) reaches the prompt `execution::build_prompt` builds
   (ADR 0011, spec #141): every `{{input}}` of the step's own `prompt` is
   replaced by the frozen text (`workflow::input_placeholders` defines the
   placeholder once, for the validation and the substitution) and nothing is
   added; a `prompt` with no `{{input}}` gets the text in an `## Input`
   section, the first `##` section, after the deliverable note and the items
   format and before `## Deliverables of previous steps` and `## Item <id>`.
-  Any other `{{name}}` stays as written, and nothing else is substituted
+  Any other `{{name}}` stays as written, unless it names a Workflow input
+  (below), and nothing else is substituted
   (not a deliverable, an item's prompt or the text itself). The text is in
   every prompt vibetrace builds for the step: its first run, each item's
   session, a Retry, a Resume that runs a killed step again and the Terminal
   an interactive step opens on its prompt (after a `serve` restart too); a
   refused gate, Reopen terminal and Take over send no prompt.
+  Workflow inputs reach the same prompts (milestone 6i, ADR 0031, spec #314,
+  tickets #319 and #321): `execution::build_prompt` takes the frozen texts (id
+  to text) and makes one pass over the step's own `prompt` with
+  `workflow::input_placeholders`: each `{{input}}` gets the Step input, each
+  `{{<id>}}` the text of that Workflow input, and an inserted text is never
+  read again, so a text that holds `{{branch}}` or `{{input}}` reaches the
+  agent as typed. A Workflow input adds no section (no fallback: the `## Input`
+  section still depends on `{{input}}` alone). A placeholder that names no text
+  at build time (only a template frozen before 6i can hold one) stays as
+  written. The substitution is in step `prompt`s only, never `deliverable`,
+  the items' prompts or the skills. The texts are in the same prompts as the
+  Step input: first run, each item, Retry, a Resume that runs a unit again and
+  an interactive step's Terminal opened on its prompt, after a `serve`
+  restart too.
   Every `/api` route needs the access token (`vibetrace_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
@@ -1372,8 +1397,8 @@ Template, use the `vibetrace-template` skill
   returns each `Placeholder {range, name}` (`{{`, optional spaces or tabs, a
   name that follows the id syntax, optional spaces or tabs, `}}`, one line,
   case-sensitive; `{{ x y }}`, `{{Branch}}`, JSON-like braces stay text);
-  validation and `build_prompt`'s substitution both read it, and `build_prompt`
-  still substitutes `{{input}}` only. Two rules of `check` only, never of
+  validation and `build_prompt`'s substitution both read it (`build_prompt`
+  substitutes `{{input}}` and the Workflow inputs, below). Two rules of `check` only, never of
   `check_frozen` (an archived Workflow may hold a literal `{{foo}}`): a
   placeholder in a step's `prompt` that is neither `input` nor a declared input
   id is an error on the `prompt` line, once per name (`step "<id>": "prompt"
@@ -1382,6 +1407,33 @@ Template, use the `vibetrace-template` skill
   step prompt`); a placeholder in `deliverable` is neither checked nor a use.
   The `{{input}}` without a Step input rule keeps its message and applies to
   both.
+  A Template declares its **Workflow inputs** with a top-level `inputs` list
+  (milestone 6i, spec #314, ticket #315; `Template.inputs`, `WorkflowInput
+  {id, question}`, in declaration order; the template stays `version: 1`, and
+  no `inputs` or `inputs: []` is valid). Each entry is a mapping with exactly
+  the keys `id` and `question`, both required. `check` and `check_frozen`
+  apply the structure rules, each an error on its line: an `inputs` that is
+  not a list, an entry that is not a mapping, an unknown key (`input "<id>":
+  unknown key "<key>", expected id, question`), a missing key (`input "<id>":
+  missing required key "question"`), an `id` that is not `a-z`, `0-9`, `-`
+  (not starting with `-`), a duplicate id (`duplicate input id, already used
+  at line <n>`, on the second's line), the reserved id `input` (`{{input}}`
+  keeps meaning the Step input) and a `question` that is blank or not a
+  string (an entry with no usable id is labelled by its position). Input ids
+  and step ids are separate namespaces. The placeholder rules above are
+  `check` only. `fixtures/templates/.vibetrace/workflows/bad-inputs.yaml` shows
+  every error in the `template check` snapshot.
+  The web shows Workflow inputs in three places (milestone 6i, tickets #318,
+  #322 and #323): the Run box (`RunWorkflowForm`, `workflowRun.ts`) asks each
+  one first, in the template's order, labelled with its `question`, in a
+  `textarea` with the Step inputs' required and blank handling, and sends
+  `workflow_inputs` only when the template declares inputs; the template
+  page's Steps tab lists them (`TemplateInputs`: id and question; for a
+  template whose file is gone, those of the newest Workflow's frozen
+  template); the Workflow page has an "Inputs" section under its header
+  (`WorkflowInputs`: each question with its text in a `<pre>`, never
+  Markdown, absent for `[]`). The step panel keeps showing the step's own
+  Step input only.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the
@@ -1585,7 +1637,9 @@ Template, use the `vibetrace-template` skill
   repository, so review templates like code. `deliverables_from: [<step
   id>, …]` names the steps whose deliverables the prompt gets (default the
   direct `needs`, `[]` none, only ancestors by `needs`).
-  A Step also takes `input: <question>` (ADR 0011, spec #141): a non-empty
+  A Step also takes `input: <question>` (ADR 0011, spec #141; deprecated since
+  milestone 6i, ADR 0031: it still works unchanged and a Template warning
+  reports it, a new template declares `inputs` instead): a non-empty
   string, allowed on any step (a repeated step shares its text between its
   items), asked at launch. A blank, non-string or mapping `input` is an
   error on its line, as for the other text keys, and `input` is a step key
