@@ -278,7 +278,7 @@ This repository's own templates are working examples (the links work from a copy
 
 `vibetrace template check` only validates the file and the repository's skills. These cases pass it and are refused with a `422` when the workflow is launched (or retried, or resumed), before anything changes:
 
-- **A skill the project's repository does not have.** The launch looks the skills up in `.agents/skills/` and `.claude/skills/` of the project, as `check` does, but `check` may have run against another repository (`--project`) or before the skill was removed. The session reads the skill by its path relative to the workflow's directory, so it must be there too.
+- **A skill the project's repository does not have.** The launch looks the skills up in `.agents/skills/` and `.claude/skills/` of the project, as `check` does, but `check` may have run against another repository (`--project`) or before the skill was removed. The session reads the skill by its path relative to the workflow's directory, so a workflow run in another worktree needs it there too; nothing checks this.
 - **A Source `serve` does not index.** `serve --source <one>` indexes that Source only. A template with a step on another Source is refused, naming the Source and its steps. Without `--source`, every Source is indexed.
 - **A `parallel` step with no `git`.** `git` must be on the `PATH` of the shell that started `serve`.
 - **A `parallel` step in a project with no git repository.**
