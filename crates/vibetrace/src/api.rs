@@ -2019,8 +2019,42 @@ struct WorkflowDetail {
     /// When the user cancelled the Workflow (milestone 6g, ADR 0021);
     /// `null` for one that was not. `status` is then `cancelled`.
     cancelled_at: Option<DateTime<Utc>>,
+    /// The Workflow inputs the template declares, each with the text the
+    /// user gave at launch, in the frozen template's order (milestone 6i,
+    /// ADR 0031); empty for a template that declares none and for a
+    /// Workflow recorded before the texts were stored.
+    inputs: Vec<WorkflowInputText>,
     stats: WorkflowStats,
     steps: Vec<WorkflowStepRow>,
+}
+
+/// One Workflow input of a [`WorkflowDetail`]: the question the frozen
+/// template asks and the text the user gave at launch, shown as plain text.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowInputText {
+    id: String,
+    question: String,
+    text: String,
+}
+
+/// The Workflow inputs the frozen template declares that have a text, in
+/// the template's order. One without a text (a Workflow recorded before
+/// its texts were stored) is left out.
+fn workflow_input_rows(
+    declared: &[workflow::WorkflowInput],
+    texts: &BTreeMap<String, String>,
+) -> Vec<WorkflowInputText> {
+    declared
+        .iter()
+        .filter_map(|input| {
+            texts.get(&input.id).map(|text| WorkflowInputText {
+                id: input.id.clone(),
+                question: input.question.clone(),
+                text: text.clone(),
+            })
+        })
+        .collect()
 }
 
 /// One step of a [`WorkflowDetail`]: the template API's `Step`, read from
@@ -2794,6 +2828,7 @@ fn workflow_detail_json(
     figures: &WorkflowFigures,
 ) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
+    let inputs = workflow_input_rows(&view.inputs, &stored.inputs);
     let steps_figures = steps_figures(&view.steps, figures);
     Ok(WorkflowDetail {
         id: stored.id,
@@ -2806,6 +2841,7 @@ fn workflow_detail_json(
         started_at: stored.started_at,
         ended_at: stored.ended_at,
         cancelled_at: stored.cancelled_at,
+        inputs,
         stats: workflow_stats(stored, &view.steps, &steps_figures, figures),
         steps: view
             .steps
@@ -3055,6 +3091,10 @@ struct LaunchWorkflowBody {
     /// The text of each step that declares an `input`, by step id.
     #[serde(default)]
     inputs: BTreeMap<String, String>,
+    /// The text of each Workflow input the template declares, by input id
+    /// (milestone 6i, ADR 0031).
+    #[serde(default)]
+    workflow_inputs: BTreeMap<String, String>,
 }
 
 /// Answer of `POST /api/projects/{project_id}/workflows`.
@@ -3064,16 +3104,19 @@ struct LaunchedWorkflow {
 }
 
 /// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
-/// "inputs"?, "cwd"}`: records a Workflow of the project's template, frozen
-/// as it is now with the text of each step that asks for one (`inputs`,
-/// step id to text, `{}` when absent), and starts its first steps (they go
+/// "inputs"?, "workflow_inputs"?, "cwd"}`: records a Workflow of the
+/// project's template, frozen as it is now with the text of each step that
+/// asks for one (`inputs`, step id to text, `{}` when absent) and of each
+/// Workflow input the template declares (`workflow_inputs`, input id to
+/// text, `{}` when absent), and starts its first steps (they go
 /// on by themselves, see [`workflows::Workflows`]). `201` with its id.
 /// `400` for a name that is not a valid Session name, a `cwd` that is
 /// neither the project's root nor one of its worktrees, or, once every
-/// other check passed, `inputs` that do not match the template (a step
-/// that asks for an input gets no text or a blank one, a text for a step
-/// that asks for none, a key that names no step: every problem, one per
-/// line, in the template's step order); `404` for an
+/// other check passed, texts that do not match the template
+/// ([`workflows::invalid_inputs`]: every problem, one per line, the
+/// Workflow inputs first in the template's order, then the unknown
+/// Workflow input ids, then the Step inputs in the template's step order);
+/// `404` for an
 /// unknown project, `none` or a template that is not in the project's
 /// listing; `422` for a directory that is gone, an invalid template (its
 /// errors in the body), a step on a Source this `serve` does not
@@ -3140,8 +3183,8 @@ async fn launch_workflow(
     else {
         return (StatusCode::NOT_FOUND, "unknown template").into_response();
     };
-    let steps = match report.result {
-        Ok(template) => template.steps,
+    let (steps, declared_inputs) = match report.result {
+        Ok(template) => (template.steps, template.inputs),
         Err(errors) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -3189,7 +3232,12 @@ async fn launch_workflow(
         Ok(Some(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
         Err(response) => return *response,
     }
-    if let Some(message) = workflows::invalid_inputs(&steps, &body.inputs) {
+    if let Some(message) = workflows::invalid_inputs(
+        &declared_inputs,
+        &steps,
+        &body.workflow_inputs,
+        &body.inputs,
+    ) {
         return (StatusCode::BAD_REQUEST, message).into_response();
     }
 
@@ -3203,6 +3251,7 @@ async fn launch_workflow(
                 template_text,
                 name,
                 cwd: cwd.to_string_lossy().into_owned(),
+                inputs: body.workflow_inputs,
                 steps: steps
                     .iter()
                     .map(|step| archive::NewWorkflowStep {
@@ -7666,6 +7715,7 @@ mod tests {
                     template_text: String::new(),
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
+                    inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -7781,6 +7831,7 @@ mod tests {
                     template_text: String::new(),
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
+                    inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10019,6 +10070,7 @@ mod tests {
                     template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
                     name: "Calls".to_string(),
                     cwd: "/tmp".to_string(),
+                    inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10678,6 +10730,7 @@ mod tests {
                     template_text: text.to_string(),
                     name: "Series".to_string(),
                     cwd: cwd.to_string(),
+                    inputs: Default::default(),
                     steps: vec![archive::NewWorkflowStep {
                         step_id: "plan".to_string(),
                         source: "omp".to_string(),

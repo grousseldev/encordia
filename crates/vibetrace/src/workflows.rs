@@ -96,7 +96,7 @@ use vibetrace_core::execution::{
     StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::source::SourceAdapter;
-use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError};
+use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError, WorkflowInput};
 
 use crate::Source;
 use crate::archive::{
@@ -4824,12 +4824,31 @@ fn resume_worktree_gone(active: &ActiveWorkflow, stored: &StoredWorkflow) -> Opt
 }
 
 /// Why the texts a launch gives are not the ones the template asks for,
-/// one line per problem, steps in the template's order then the keys that
-/// name no step: a step that declares an `input` gets no text or a blank
-/// one (the only place a text is trimmed, to look at it), a text is given
-/// to a step that declares none. `None` when they match.
-pub fn invalid_inputs(steps: &[Step], inputs: &BTreeMap<String, String>) -> Option<String> {
+/// one line per problem: first the Workflow inputs the template declares,
+/// in its order, that get no text or a blank one (the only place a text
+/// is trimmed, to look at it), then the keys of `workflow_inputs` that name
+/// no declared input, then the steps in the template's order, a step that
+/// declares an `input` getting no text or a blank one and a text given to
+/// a step that declares none, then the keys of `inputs` that name no step.
+/// `None` when they match.
+pub fn invalid_inputs(
+    declared: &[WorkflowInput],
+    steps: &[Step],
+    workflow_inputs: &BTreeMap<String, String>,
+    inputs: &BTreeMap<String, String>,
+) -> Option<String> {
     let mut lines = Vec::new();
+    for input in declared {
+        match workflow_inputs.get(&input.id) {
+            Some(text) if !text.trim().is_empty() => {}
+            _ => lines.push(format!("workflow input {:?} needs a text", input.id)),
+        }
+    }
+    for id in workflow_inputs.keys() {
+        if !declared.iter().any(|input| &input.id == id) {
+            lines.push(format!("no workflow input {id:?} in the template"));
+        }
+    }
     for step in steps {
         let text = inputs.get(&step.id);
         match (&step.input, text) {
@@ -4858,9 +4877,12 @@ pub fn invalid_inputs(steps: &[Step], inputs: &BTreeMap<String, String>) -> Opti
 }
 
 /// A stored Workflow read through its frozen template: its steps in
-/// template order, each with its row, and its derived status.
+/// template order, each with its row, its derived status and the Workflow
+/// inputs the template declares (the questions; the texts are in the
+/// stored Workflow).
 pub struct WorkflowView {
     pub status: WorkflowStatus,
+    pub inputs: Vec<WorkflowInput>,
     pub steps: Vec<(Step, StoredWorkflowStep)>,
 }
 
@@ -4888,7 +4910,11 @@ pub fn view(stored: &StoredWorkflow) -> Result<WorkflowView> {
     let cancelled = stored.cancelled_at.is_some();
     let status =
         execution::workflow_status(&template_steps, &statuses, stored.stop_reason, cancelled);
-    Ok(WorkflowView { status, steps })
+    Ok(WorkflowView {
+        status,
+        inputs: template.inputs,
+        steps,
+    })
 }
 
 #[cfg(test)]
@@ -5007,6 +5033,7 @@ mod tests {
                 template_text: template.to_string(),
                 name: "run".to_string(),
                 cwd: "/work/app".to_string(),
+                inputs: Default::default(),
                 steps: ["plan", "build"]
                     .map(|step_id| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
