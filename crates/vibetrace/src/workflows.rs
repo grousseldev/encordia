@@ -92,8 +92,8 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local};
 use tokio::sync::{broadcast, oneshot};
 use vibetrace_core::execution::{
-    self, ItemDeliverable, PreviousDeliverable, ResumeAction, RetryRefusal, StepStatus, StopReason,
-    StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
+    self, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction, RetryRefusal,
+    StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
 };
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError, WorkflowInput};
@@ -2153,40 +2153,34 @@ impl Manager {
     fn unit_prompt(&self, workflow_id: i64, unit: &Unit) -> Option<(Step, PathBuf, String)> {
         let active = self.active.get(&workflow_id)?;
         let step = active.step(unit)?.clone();
-        let item = active.item(unit);
-        let skill_paths = active
-            .skill_paths
-            .get(&unit.step_id)
-            .cloned()
-            .unwrap_or_default();
-        let previous: Vec<PreviousDeliverable> = step
-            .deliverables_from
-            .iter()
-            .map(|id| PreviousDeliverable {
-                step_id: id.clone(),
-                text: active
-                    .deliverables
-                    .get(&Unit::step(id))
-                    .cloned()
-                    .unwrap_or_default(),
-            })
-            .collect();
-        let upstream = active.is_upstream(&step.id);
-        let input = active.inputs.get(&step.id).map(String::as_str);
-        let branch = active
-            .worktrees
-            .get(unit)
-            .map(|worktree| worktree.branch.as_str());
-        let prompt = execution::build_prompt(
-            &step,
-            &skill_paths,
-            &previous,
-            upstream,
-            item,
-            input,
-            branch,
-            &active.workflow_inputs,
-        );
+        let context = PromptContext {
+            skill_paths: active
+                .skill_paths
+                .get(&unit.step_id)
+                .cloned()
+                .unwrap_or_default(),
+            deliverables: step
+                .deliverables_from
+                .iter()
+                .map(|id| PreviousDeliverable {
+                    step_id: id.clone(),
+                    text: active
+                        .deliverables
+                        .get(&Unit::step(id))
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            upstream: active.is_upstream(&step.id),
+            item: active.item(unit).cloned(),
+            input: active.inputs.get(&step.id).cloned(),
+            branch: active
+                .worktrees
+                .get(unit)
+                .map(|worktree| worktree.branch.clone()),
+            workflow_inputs: active.workflow_inputs.clone(),
+        };
+        let prompt = execution::build_prompt(&step, &context);
         Some((step, active.cwd_of(unit), prompt))
     }
 

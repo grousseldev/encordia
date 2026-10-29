@@ -368,14 +368,35 @@ pub struct PreviousDeliverable {
     pub text: String,
 }
 
+/// What a step's prompt is built from besides the step itself (see
+/// [`build_prompt`]). `Default` is a step that runs once, with no skill, no
+/// earlier deliverable and no input.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptContext {
+    /// The paths of the step's skills' `SKILL.md`, relative to the
+    /// repository root, in the step's order.
+    pub skill_paths: Vec<String>,
+    /// The deliverables of previous steps, in the order they are given.
+    pub deliverables: Vec<PreviousDeliverable>,
+    /// Whether another step repeats over this one.
+    pub upstream: bool,
+    /// The item the session runs, for a repeated step.
+    pub item: Option<Item>,
+    /// The step's Step input text (ADR 0011).
+    pub input: Option<String>,
+    /// The branch of the item's own worktree (ADR 0013).
+    pub branch: Option<String>,
+    /// The Workflow input texts, by input id (ADR 0031).
+    pub workflow_inputs: BTreeMap<String, String>,
+}
+
 /// The prompt a step's session gets, in this order: the step's `prompt`
 /// verbatim, in one pass every `{{input}}` of it replaced by the step's
 /// `input` text and every `{{<id>}}` by the text of the Workflow input of
-/// that id (`workflow_inputs`, id to text; ADR 0011 and 0031): the inserted
-/// texts are not scanned again, and a placeholder naming no text, like
-/// anything else between braces, stays as written; one line per skill telling to read and follow it
-/// (`skill_paths`: the paths of their `SKILL.md`, relative to the
-/// repository root, in the step's order); a note to give the session's
+/// that id (`workflow_inputs`; ADR 0011 and 0031): the inserted texts are
+/// not scanned again, and a placeholder naming no text, like anything else
+/// between braces, stays as written; one line per skill telling to read
+/// and follow it (`skill_paths`); a note to give the session's
 /// deliverable in one reply, between a line `<deliverable>` and a line
 /// `</deliverable>`, the last reply holding one being handed on (for an
 /// interactive step: the last one when the user ends the step), then the
@@ -387,17 +408,17 @@ pub struct PreviousDeliverable {
 /// per step, in the order given; for an `item`, a last `## Item <id>`
 /// section with the item's prompt verbatim, preceded, when the item runs in
 /// its own worktree (`branch`, ADR 0013), by the worktree instruction.
-#[allow(clippy::too_many_arguments)]
-pub fn build_prompt(
-    step: &Step,
-    skill_paths: &[String],
-    deliverables: &[PreviousDeliverable],
-    upstream: bool,
-    item: Option<&Item>,
-    input: Option<&str>,
-    branch: Option<&str>,
-    workflow_inputs: &BTreeMap<String, String>,
-) -> String {
+pub fn build_prompt(step: &Step, context: &PromptContext) -> String {
+    let PromptContext {
+        skill_paths,
+        deliverables,
+        upstream,
+        item,
+        input,
+        branch,
+        workflow_inputs,
+    } = context;
+    let input = input.as_deref();
     let placeholders = placeholders(&step.prompt);
     let uses_input = placeholders
         .iter()
@@ -441,7 +462,7 @@ pub fn build_prompt(
         prompt.push_str(description);
     }
 
-    if upstream {
+    if *upstream {
         end_paragraph(&mut prompt);
         prompt.push_str(ITEMS_FORMAT_INSTRUCTION);
         end_paragraph(&mut prompt);
