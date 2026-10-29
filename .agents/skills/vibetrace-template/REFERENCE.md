@@ -320,7 +320,7 @@ Nothing checks that a model exists, that a model name suits its Source, or that 
 - [ ] `opencode` steps: `model` is `provider/model` with no `#`; `permissions` is `default` or `all` (`default` when interactive).
 - [ ] `permissions: all` only where commands must run unattended.
 - [ ] `{{input}}` only in a step that has `input`.
-- [ ] `deliverables_from` names ancestors only; each step that needs a result has a `deliverable` that says what it is.
+- [ ] `deliverables_from` names ancestors only; each step whose deliverable a later step needs has a `deliverable` that says what it is.
 - [ ] No prompt repeats what vibetrace adds by itself.
 - [ ] Every skill listed exists in the repository.
 - [ ] `vibetrace template check` (`cargo run -- template check` in the vibetrace repository) says `ok` for the file. Run it again after every fix until it does.
