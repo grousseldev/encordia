@@ -15,6 +15,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { RunWorkflowForm } from '../components/RunWorkflowForm'
 import { TemplateErrors } from '../components/TemplateErrors'
 import { TemplateGraphView } from '../components/TemplateGraphView'
+import { TemplateInputs } from '../components/TemplateInputs'
 import { TemplateWarnings } from '../components/TemplateWarnings'
 import { Tabs } from '../components/Tabs'
 import { TemplateWorkflowsTab } from '../components/TemplateWorkflowsTab'
@@ -206,6 +207,7 @@ export function TemplatePage() {
       ) : (
         <>
           <TemplateWarnings warnings={detail.warnings} />
+          <TemplateInputs inputs={detail.inputs} />
           <TemplateGraphView
             graphKey={`${projectId}/${detail.name}`}
             steps={detail.steps}

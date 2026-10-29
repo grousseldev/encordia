@@ -31,6 +31,7 @@ describe('runTemplate', () => {
     name: 'feature',
     description: null,
     errors: [],
+    inputs: [],
     warnings: [],
     in_repository: true,
   }

@@ -2,6 +2,7 @@
 import type { Step } from "./Step";
 import type { TemplateError } from "./TemplateError";
 import type { TemplateWarning } from "./TemplateWarning";
+import type { WorkflowInput } from "./WorkflowInput";
 
 /**
  * Body of `GET /api/projects/{project_id}/templates/{name}`: the
@@ -10,6 +11,11 @@ import type { TemplateWarning } from "./TemplateWarning";
  * the rest then comes from its newest Workflow's frozen text.
  */
 export type TemplateDetail = { name: string, description: string | null, steps: Array<Step> | null, errors: Array<TemplateError>, 
+/**
+ * The Workflow inputs the Run box asks, in declaration order; `[]`
+ * for an invalid template and for one that declares none.
+ */
+inputs: Array<WorkflowInput>, 
 /**
  * `[]` for an invalid template and for a frozen one.
  */
