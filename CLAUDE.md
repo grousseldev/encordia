@@ -1327,7 +1327,7 @@ Template, use the `vibetrace-template` skill
   A step's input (deprecated since milestone 6i, ADR 0031: a new template
   declares Workflow inputs, below) reaches the prompt `execution::build_prompt` builds
   (ADR 0011, spec #141): every `{{input}}` of the step's own `prompt` is
-  replaced by the frozen text (`workflow::input_placeholders` defines the
+  replaced by the frozen text (`workflow::placeholders` defines the
   placeholder once, for the validation and the substitution) and nothing is
   added; a `prompt` with no `{{input}}` gets the text in an `## Input`
   section, the first `##` section, after the deliverable note and the items
@@ -1342,7 +1342,7 @@ Template, use the `vibetrace-template` skill
   Workflow inputs reach the same prompts (milestone 6i, ADR 0031, spec #314,
   tickets #319 and #321): `execution::build_prompt` takes the frozen texts (id
   to text) and makes one pass over the step's own `prompt` with
-  `workflow::input_placeholders`: each `{{input}}` gets the Step input, each
+  `workflow::placeholders`: each `{{input}}` gets the Step input, each
   `{{<id>}}` the text of that Workflow input, and an inserted text is never
   read again, so a text that holds `{{branch}}` or `{{input}}` reaches the
   agent as typed. A Workflow input adds no section (no fallback: the `## Input`
@@ -1393,7 +1393,7 @@ Template, use the `vibetrace-template` skill
   shows an amber notice above the steps (`TemplateWarnings`); the Overview
   and the Run box show none.
   Placeholders by name (milestone 6i, spec #314, ticket #316):
-  `workflow::input_placeholders` is the one search of `{{name}}` in a text and
+  `workflow::placeholders` is the one search of `{{name}}` in a text and
   returns each `Placeholder {range, name}` (`{{`, optional spaces or tabs, a
   name that follows the id syntax, optional spaces or tabs, `}}`, one line,
   case-sensitive; `{{ x y }}`, `{{Branch}}`, JSON-like braces stay text);

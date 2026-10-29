@@ -200,7 +200,7 @@ pub struct Placeholder {
 /// anything else between braces is plain text. The validation and the
 /// prompt's substitution both read the placeholders here, so they cannot
 /// diverge.
-pub fn input_placeholders(text: &str) -> Vec<Placeholder> {
+pub fn placeholders(text: &str) -> Vec<Placeholder> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find("{{") {
@@ -224,7 +224,7 @@ pub fn input_placeholders(text: &str) -> Vec<Placeholder> {
 fn placeholder_at(rest: &str) -> Option<(usize, String)> {
     let after_open = rest.trim_start_matches([' ', '\t']);
     let name_length = after_open
-        .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        .find(|c: char| !is_id_char(c))
         .unwrap_or(after_open.len());
     let name = &after_open[..name_length];
     if !is_valid_id(name) {
@@ -243,11 +243,12 @@ pub const ID_RULE: &str = "use a-z, 0-9 and \"-\", not starting with \"-\"";
 /// Whether `id` follows the step id rule ([`ID_RULE`]): one or more of
 /// `a-z`, `0-9` and `-`, not starting with `-`.
 pub fn is_valid_id(id: &str) -> bool {
-    !id.starts_with('-')
-        && !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !id.starts_with('-') && !id.is_empty() && id.chars().all(is_id_char)
+}
+
+/// A character the id rule allows: `a-z`, `0-9` or `-`.
+fn is_id_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
 }
 
 /// Validates a template's text. A template with any error is invalid as a
@@ -888,7 +889,7 @@ impl Checker {
         if let Some(prompt) = &prompt {
             let line = find(entries, "prompt").and_then(|e| line_of(&e.value.referenced));
             let mut seen: Vec<String> = Vec::new();
-            for placeholder in input_placeholders(prompt) {
+            for placeholder in placeholders(prompt) {
                 if seen.contains(&placeholder.name) {
                     continue;
                 }
