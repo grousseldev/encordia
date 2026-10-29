@@ -303,7 +303,8 @@ Nothing checks that a model exists, that a model name suits its Source, or that 
 | `malformed id "Fix_1"` | Use `a-z`, `0-9` and `-`, not starting with `-`. |
 | `must be a string, found the number 12 (quote it to use it as text)` | Quote it: `"12"`. |
 | `unknown source "claude"` | Use `claude-code`, `omp` or `opencode`. |
-| `"model" must be "provider/model" for an OpenCode step` | Write `anthropic/claude-sonnet-5-5`, with no `#`. |
+| `"model" must be "provider/model" for an OpenCode step` | Write `anthropic/claude-sonnet-5-5`. |
+| `"model" must not contain "#" for an OpenCode step` | Remove `#…`: the variant comes from `effort`. |
 | `OpenCode has no "edits" permissions, use default or all` | Use `default` or `all`. |
 | `an interactive OpenCode step only takes permissions "default"` | Remove `permissions`, or make the step autonomous. |
 | `skill "x" not found in .agents/skills/ or .claude/skills/` | Create the skill, or fix its name. |
