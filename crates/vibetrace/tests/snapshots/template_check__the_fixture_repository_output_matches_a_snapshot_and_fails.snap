@@ -24,10 +24,12 @@ bad-inputs (templates/.vibetrace/workflows/bad-inputs.yaml)
   line 9: input "Bad Id": malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
   line 11: input "input": the id "input" is reserved for the Step input ({{input}})
   line 13: input "branch": duplicate input id, already used at line 4
+  line 15: input "blank" is used by no step prompt
   line 16: input "blank": "question" must not be empty
   line 18: input "number": "question" must be a string, found the number 42 (quote it to use it as text)
   line 21: input "object": "question" must be a string, found a mapping
   line 22: input #10 must be a mapping, found the string "just text"
+  line 30: step "branch": "prompt" uses {{brnach}}, which names no input
 bad-parallel (templates/.vibetrace/workflows/bad-parallel.yaml)
   line 14: step "alone": "parallel" is only allowed on a step with "for_each"
   line 22: step "repeated": "parallel" must be true or false, found the string "maybe"

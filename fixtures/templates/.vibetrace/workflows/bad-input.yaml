@@ -35,4 +35,4 @@ steps:
     effort: low
     interactive: false
     prompt: |
-      Text with {{name}} and {{Input}} and {{in put}} stays plain.
+      Text with {{ x y }} and {{Input}} and {{in put}} stays plain.

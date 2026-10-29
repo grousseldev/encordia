@@ -27,7 +27,7 @@ NEVER:
 - Write `permissions: edits` or a `#` in `model` on an `opencode` step, or `permissions: all` on an interactive `opencode` step.
 - Use `permissions: all` out of habit: it lets the step run any command with nobody to approve it.
 - Invent a model name. Nothing checks that a model exists: a wrong name only fails when the step runs.
-- Use another `{{name}}` than `{{input}}` or the id of a declared input expecting a substitution: any other `{{name}}` is plain text.
+- Write a `{{name}}` that is neither `{{input}}` nor the id of a declared input: `check` refuses it, and it would never be substituted.
 
 ## Keys
 
@@ -76,7 +76,14 @@ Optional list of the **Workflow inputs** the template asks for when the workflow
 
 An entry that is not a mapping, an unknown key, a missing key, a malformed, duplicate or reserved `id`, and a blank or non-string `question` are each an error on their line, and so is an `inputs` that is not a list. vibetrace never interprets a text: `branch` is text handed to the agents, never a checkout.
 
-Each `{{id}}` in the `prompt` of a step is replaced by the text given for that input, as often as it appears (inner spaces and tabs are accepted: `{{ id }}`). Only a `prompt` is substituted, never a `deliverable`, an item's `prompt` or a skill.
+Each `{{id}}` in the `prompt` of a step is replaced by the text given for that input, as often as it appears (inner spaces and tabs are accepted: `{{ id }}`). Only a `prompt` is substituted, never a `deliverable`, an item's `prompt` or a skill, and there is no fallback section: a text that no `prompt` places is never sent. The substitution is one pass: a text that itself holds `{{branch}}` or `{{input}}` is inserted as written.
+
+A placeholder is `{{`, optional spaces or tabs, a name that follows the id syntax (`a-z`, `0-9` and `-`, not starting with `-`), optional spaces or tabs, `}}`, case-sensitive, on one line. Anything else between braces (`{{ x y }}`, `{{Branch}}`, JSON, quoted mustache) is plain text. `vibetrace template check` refuses, in a new template:
+
+- a placeholder in a step's `prompt` that is neither `input` nor the id of a declared input, as an error on the `prompt` line (`"prompt" uses {{brnach}}, which names no input`): a typo never reaches an agent;
+- a declared input that no step's `prompt` uses, as an error on its entry's line (`input "branch" is used by no step prompt`), so the user is never asked a question whose answer goes nowhere. A placeholder in a `deliverable` is neither checked nor a use.
+
+These two rules apply to `check` only, never to a template frozen with an archived Workflow, which may hold a literal `{{foo}}` and stays readable, retried and resumed.
 
 ### `steps`
 
@@ -118,7 +125,7 @@ A non-empty string: the question asked to the user when the workflow is launched
 - `{{input}}` in the step's own `prompt` is replaced by the answer. The placeholder is `{{`, optional spaces or tabs, `input`, optional spaces or tabs, `}}`, case-sensitive, on one line.
 - A `prompt` that has no `{{input}}` gets the answer in an `## Input` section instead.
 - `{{input}}` in the `prompt` of a step **without** `input` is an error on the `prompt` line, so a placeholder is never sent unfilled.
-- Any other `{{name}}` (`{{Input}}`, `{{spec}}`, `{input}`) is plain text and is sent as written. Nothing else is ever substituted: not a deliverable, not an item.
+- Any other `{{name}}` that is not an id (`{{Input}}`, `{{ x y }}`, `{input}`) is plain text and is sent as written. A `{{name}}` that follows the id syntax and is neither `input` nor a declared input is an error (see `inputs`). Nothing else is ever substituted: not a deliverable, not an item.
 - A blank, non-string or mapping `input` is an error.
 
 ### `prompt`
@@ -204,7 +211,7 @@ vibetrace builds the final prompt of each session from yours. Do not repeat any 
 5. **`## Item <id>`**, last, for each session of a repeated step: the item's own `prompt`, verbatim. The step's `prompt` is the common part.
 6. **The worktree instruction**, just before `## Item <id>`, for an item of a `parallel` step: the item works in its own git worktree, on its own branch, must commit all its work, must not switch branches and must not push; vibetrace merges the branch.
 
-Besides, each skill in `skills` gets one line naming its `SKILL.md` (see `skills`).
+Besides, each skill in `skills` gets one line naming its `SKILL.md` (see `skills`). A Workflow input adds no section of its own: it exists only where you write its `{{id}}` in a `prompt`.
 
 ## Writing `prompt` and `deliverable`
 
@@ -314,6 +321,8 @@ Nothing checks that a model exists, that a model name suits its Source, or that 
 | `"parallel" is only allowed on a step with "for_each"` | Add `for_each`, or remove `parallel`. |
 | `"for_each" names "b", which is itself repeated` | Add a step that needs `b` and lists the items; repeat over that one. |
 | `"prompt" uses {{input}} but the step has no "input"` | Add `input: <question>`, or remove the placeholder. |
+| `"prompt" uses {{brnach}}, which names no input` | A typo, or an input to declare: fix the name, add an entry to `inputs`, or reword the text so it holds no `{{id}}`-shaped word. |
+| `input "branch" is used by no step prompt` | Write `{{branch}}` in the `prompt` of a step that needs it, or remove the entry from `inputs`. A placeholder in a `deliverable` does not count. |
 | `"deliverables_from" names "x", which is not a step this step depends on` | Add `x` to `needs` (or to a step it needs), or remove it. |
 | `"deliverables_from" lists "x" twice` / `"needs" lists "x" twice` | Remove the duplicate. |
 | `"needs" names "x", which is not a step` | Fix the id: it is another step of the same template. |
@@ -337,7 +346,7 @@ Nothing checks that a model exists, that a model name suits its Source, or that 
 - [ ] No `gate: true` on an interactive step; `parallel` only with `for_each`; `for_each` names a step that runs once.
 - [ ] `opencode` steps: `model` is `provider/model` with no `#`; `permissions` is `default` or `all` (`default` when interactive).
 - [ ] `permissions: all` only where commands must run unattended.
-- [ ] `{{input}}` only in a step that has `input`.
+- [ ] `{{input}}` only in a step that has `input`; every other `{{name}}` is the id of a declared input, and every declared input is used by some step's `prompt`.
 - [ ] `deliverables_from` names ancestors only; each step whose deliverable a later step needs has a `deliverable` that says what it is.
 - [ ] No prompt repeats what vibetrace adds by itself.
 - [ ] Every skill listed exists in the repository.

@@ -394,15 +394,18 @@ pub fn build_prompt(
     input: Option<&str>,
     branch: Option<&str>,
 ) -> String {
-    let placeholders = input_placeholders(&step.prompt);
+    let placeholders: Vec<_> = input_placeholders(&step.prompt)
+        .into_iter()
+        .filter(|placeholder| placeholder.name == "input")
+        .collect();
     let mut prompt = match input {
         Some(text) if !placeholders.is_empty() => {
             let mut replaced = String::new();
             let mut from = 0;
             for placeholder in &placeholders {
-                replaced.push_str(&step.prompt[from..placeholder.start]);
+                replaced.push_str(&step.prompt[from..placeholder.range.start]);
                 replaced.push_str(text);
-                from = placeholder.end;
+                from = placeholder.range.end;
             }
             replaced.push_str(&step.prompt[from..]);
             replaced

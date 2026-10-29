@@ -1347,6 +1347,21 @@ Template, use the `vibetrace-template` skill
   for an invalid and a frozen template), and the template page's Steps tab
   shows an amber notice above the steps (`TemplateWarnings`); the Overview
   and the Run box show none.
+  Placeholders by name (milestone 6i, spec #314, ticket #316):
+  `workflow::input_placeholders` is the one search of `{{name}}` in a text and
+  returns each `Placeholder {range, name}` (`{{`, optional spaces or tabs, a
+  name that follows the id syntax, optional spaces or tabs, `}}`, one line,
+  case-sensitive; `{{ x y }}`, `{{Branch}}`, JSON-like braces stay text);
+  validation and `build_prompt`'s substitution both read it, and `build_prompt`
+  still substitutes `{{input}}` only. Two rules of `check` only, never of
+  `check_frozen` (an archived Workflow may hold a literal `{{foo}}`): a
+  placeholder in a step's `prompt` that is neither `input` nor a declared input
+  id is an error on the `prompt` line, once per name (`step "<id>": "prompt"
+  uses {{<name>}}, which names no input`), and a declared input that no step's
+  `prompt` uses is an error on its entry's line (`input "<id>" is used by no
+  step prompt`); a placeholder in `deliverable` is neither checked nor a use.
+  The `{{input}}` without a Step input rule keeps its message and applies to
+  both.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the
