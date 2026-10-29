@@ -26,4 +26,7 @@ steps:
     model: model-small
     effort: low
     interactive: false
-    prompt: A step may share its id with an input.
+    prompt: >-
+      A step may share its id with an input: {{branch}}, {{ idea }}, {{number}}
+      and {{object}}, but not {{brnach}}.
+    deliverable: A placeholder here, {{ghost}}, is never checked.

@@ -186,19 +186,31 @@ const STEP_KEYS: [&str; 15] = [
     "deliverables_from",
 ];
 
-/// Where `text` holds the `{{input}}` placeholder (ADR 0011), as byte
-/// ranges in order: `{{`, optional spaces or tabs, `input`, optional spaces
-/// or tabs, `}}`. Case-sensitive, never across a line break; any other
-/// `{{name}}` is plain text. The validation and the prompt's substitution
-/// both read the placeholder here, so they cannot diverge.
-pub fn input_placeholders(text: &str) -> Vec<Range<usize>> {
+/// One `{{name}}` placeholder of a text (ADR 0011 and 0031): where it is,
+/// as a byte range, and the name it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placeholder {
+    pub range: Range<usize>,
+    pub name: String,
+}
+
+/// Where `text` holds a placeholder, in order: `{{`, optional spaces or
+/// tabs, a name that follows the id syntax ([`is_valid_id`]), optional
+/// spaces or tabs, `}}`. Case-sensitive, never across a line break;
+/// anything else between braces is plain text. The validation and the
+/// prompt's substitution both read the placeholders here, so they cannot
+/// diverge.
+pub fn input_placeholders(text: &str) -> Vec<Placeholder> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(offset) = text[from..].find("{{") {
         let start = from + offset;
-        match placeholder_length(&text[start + 2..]) {
-            Some(length) => {
-                found.push(start..start + 2 + length);
+        match placeholder_at(&text[start + 2..]) {
+            Some((length, name)) => {
+                found.push(Placeholder {
+                    range: start..start + 2 + length,
+                    name,
+                });
                 from = start + 2 + length;
             }
             None => from = start + 1,
@@ -207,15 +219,21 @@ pub fn input_placeholders(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// The length of what follows a `{{` up to the end of its `}}`, when it
-/// completes the `{{input}}` placeholder.
-fn placeholder_length(rest: &str) -> Option<usize> {
-    let after_close = rest
-        .trim_start_matches([' ', '\t'])
-        .strip_prefix("input")?
+/// The length of what follows a `{{` up to the end of its `}}` and the
+/// name it holds, when it completes a placeholder.
+fn placeholder_at(rest: &str) -> Option<(usize, String)> {
+    let after_open = rest.trim_start_matches([' ', '\t']);
+    let name_length = after_open
+        .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        .unwrap_or(after_open.len());
+    let name = &after_open[..name_length];
+    if !is_valid_id(name) {
+        return None;
+    }
+    let after_close = after_open[name_length..]
         .trim_start_matches([' ', '\t'])
         .strip_prefix("}}")?;
-    Some(rest.len() - after_close.len())
+    Some((rest.len() - after_close.len(), name.to_string()))
 }
 
 /// The step id rule, as error messages state it. Template names follow it
@@ -261,6 +279,7 @@ fn check_against(
 
     let mut checker = Checker {
         warns: skills.is_some(),
+        names_checked: skills.is_some(),
         ..Checker::default()
     };
     let template = checker.template(&root, skills);
@@ -482,6 +501,15 @@ struct Checker {
     /// [`check_frozen`].
     warns: bool,
     warnings: Vec<TemplateWarning>,
+    /// Whether a placeholder naming no input and an input no prompt uses
+    /// are errors: for [`check`], not for [`check_frozen`] (an archived
+    /// Workflow may hold a literal `{{foo}}`).
+    names_checked: bool,
+    /// The ids the template declares in `inputs`, with the line of their
+    /// entry.
+    declared: HashMap<String, Option<u32>>,
+    /// The names the `prompt`s of the steps use as placeholders.
+    used: HashSet<String>,
 }
 
 impl Checker {
@@ -563,6 +591,7 @@ impl Checker {
 
         let inputs = self.inputs(entries);
         let parsed = self.steps(entries);
+        self.unused_inputs();
         self.references(&parsed, skills);
         self.cycles(&parsed);
         let steps = parsed
@@ -596,11 +625,13 @@ impl Checker {
             return Vec::new();
         };
         let mut first_lines: HashMap<String, Option<u32>> = HashMap::new();
-        items
+        let kept = items
             .iter()
             .enumerate()
             .filter_map(|(index, item)| self.input(index + 1, item, &mut first_lines))
-            .collect()
+            .collect();
+        self.declared = first_lines;
+        kept
     }
 
     /// One entry of `inputs`, labelled like a step. `first_lines` holds
@@ -689,6 +720,25 @@ impl Checker {
             }
         }
         false
+    }
+
+    /// Reports each declared input that no step's `prompt` uses, on its
+    /// entry's line: the user would be asked a question whose answer goes
+    /// nowhere. A placeholder in a `deliverable` is no use.
+    fn unused_inputs(&mut self) {
+        if !self.names_checked {
+            return;
+        }
+        let mut unused: Vec<(String, Option<u32>)> = self
+            .declared
+            .iter()
+            .filter(|(id, _)| !self.used.contains(*id))
+            .map(|(id, line)| (id.clone(), *line))
+            .collect();
+        unused.sort_by_key(|(_, line)| *line);
+        for (id, line) in unused {
+            self.error(line, format!("input {id:?} is used by no step prompt"));
+        }
     }
 
     fn steps(&mut self, entries: &[Entry]) -> Vec<Parsed> {
@@ -826,18 +876,35 @@ impl Checker {
         };
 
         // A placeholder nobody fills would reach the session as written.
-        if let Some(prompt) = &prompt
-            && find(entries, "input").is_none()
-            && !input_placeholders(prompt).is_empty()
-        {
+        if let Some(prompt) = &prompt {
             let line = find(entries, "prompt").and_then(|e| line_of(&e.value.referenced));
-            self.error(
-                line,
-                format!(
-                    "{}: \"prompt\" uses {{{{input}}}} but the step has no \"input\"",
-                    scope.label
-                ),
-            );
+            let mut seen: Vec<String> = Vec::new();
+            for placeholder in input_placeholders(prompt) {
+                if seen.contains(&placeholder.name) {
+                    continue;
+                }
+                seen.push(placeholder.name.clone());
+                self.used.insert(placeholder.name.clone());
+                if placeholder.name == "input" {
+                    if find(entries, "input").is_none() {
+                        self.error(
+                            line,
+                            format!(
+                                "{}: \"prompt\" uses {{{{input}}}} but the step has no \"input\"",
+                                scope.label
+                            ),
+                        );
+                    }
+                } else if self.names_checked && !self.declared.contains_key(&placeholder.name) {
+                    self.error(
+                        line,
+                        format!(
+                            "{}: \"prompt\" uses {{{{{}}}}}, which names no input",
+                            scope.label, placeholder.name
+                        ),
+                    );
+                }
+            }
         }
 
         let for_each_line = find(entries, "for_each").and_then(|e| line_of(&e.value.referenced));
@@ -2259,9 +2326,8 @@ steps:
         }
         for prompt in [
             "{{Input}}",
-            "{{inputs}}",
             "{{in put}}",
-            "{{name}}",
+            "{{ x y }}",
             "{input}",
             "{{\\ninput}}",
         ] {
@@ -2328,10 +2394,23 @@ steps:
     }
 
     /// A template with the `inputs` text (the lines after `inputs:`, which
-    /// starts at line 3) and one valid step `a` after it.
+    /// starts at line 3) and one valid step `a` after it, whose `prompt`
+    /// uses every well-formed id the text declares (the unused-input rule
+    /// is no business of the structure tests).
     fn with_inputs(inputs: &str) -> String {
+        let used: Vec<String> = inputs
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- id: "))
+            .filter(|id| is_valid_id(id) && *id != "input")
+            .map(|id| format!("{{{{{id}}}}}"))
+            .collect();
+        let prompt = if used.is_empty() {
+            "do".to_string()
+        } else {
+            format!("\"{}\"", used.join(" "))
+        };
         format!(
-            "version: 1\ninputs:\n{inputs}steps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: do\n"
+            "version: 1\ninputs:\n{inputs}steps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: {prompt}\n"
         )
     }
 
@@ -2461,6 +2540,130 @@ steps:
                 "4: input #2 must be a mapping, found a list",
             ]
         );
+    }
+
+    /// A template with the inputs `ids` (each asked as "Q") and one step
+    /// `a` whose `prompt` is `prompt` (a YAML scalar) and whose
+    /// `deliverable` is `deliverable`. Lines: `inputs:` is 2, the first
+    /// entry 3 and 4, and so on two lines per input.
+    fn with_placeholders(ids: &[&str], prompt: &str, deliverable: &str) -> String {
+        let inputs: String = ids
+            .iter()
+            .map(|id| format!("  - id: {id}\n    question: Q\n"))
+            .collect();
+        format!(
+            "version: 1\ninputs:\n{inputs}steps:\n  - id: a\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: {prompt}\n    deliverable: {deliverable}\n"
+        )
+    }
+
+    #[test]
+    fn a_placeholder_naming_no_input_is_an_error_of_check_on_the_prompt_line_only() {
+        // `inputs:` 2, `branch` 3-4, `steps:` 5, `- id: a` 6, `prompt:` 11.
+        let text = with_placeholders(&["branch"], "\"{{branch}} {{brnach}} {{brnach}}\"", "d");
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["11: step \"a\": \"prompt\" uses {{brnach}}, which names no input"]
+        );
+        assert!(check_frozen(&text).is_ok());
+    }
+
+    #[test]
+    fn every_unknown_placeholder_of_a_prompt_is_named_once_in_order() {
+        let text = with_placeholders(&["x"], "\"{{x}} {{zeta}} {{alpha}} {{zeta}}\"", "d");
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec![
+                "11: step \"a\": \"prompt\" uses {{zeta}}, which names no input",
+                "11: step \"a\": \"prompt\" uses {{alpha}}, which names no input",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_declared_input_no_prompt_uses_is_an_error_of_check_on_its_line_only() {
+        // `idea` is declared at line 5.
+        let text = with_placeholders(&["branch", "idea"], "\"on {{branch}}\"", "d");
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["5: input \"idea\" is used by no step prompt"]
+        );
+        assert!(check_frozen(&text).is_ok());
+    }
+
+    #[test]
+    fn a_placeholder_in_a_deliverable_is_neither_checked_nor_a_use() {
+        let text = with_placeholders(&["branch"], "do", "\"{{branch}} and {{ghost}}\"");
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec!["3: input \"branch\" is used by no step prompt"]
+        );
+        assert!(check_frozen(&text).is_ok());
+    }
+
+    #[test]
+    fn one_prompt_may_use_several_inputs_and_one_input_several_times_with_inner_spaces() {
+        let text = with_placeholders(
+            &["branch", "idea"],
+            "\"{{ branch }} {{\\tidea\\t}} {{branch}}\"",
+            "d",
+        );
+
+        assert!(check(&text, &HashSet::new()).is_ok());
+    }
+
+    #[test]
+    fn an_input_used_by_any_step_is_used() {
+        // Only the first of the two steps uses it.
+        let text = format!(
+            "version: 1\ninputs:\n  - id: branch\n    question: Q\nsteps:\n{}{}",
+            step("a", ""),
+            step("b", "")
+        )
+        .replacen("prompt: do", "prompt: \"{{branch}}\"", 1);
+
+        assert!(check(&text, &HashSet::new()).is_ok());
+    }
+
+    #[test]
+    fn braces_that_are_not_an_id_stay_text() {
+        for prompt in [
+            "{{ x y }}",
+            "{{x y}}",
+            "{{\\\"a\\\": 1}}",
+            "{\\\"a\\\": {\\\"b\\\": 1}}",
+            "{{Branch}}",
+            "{{-x}}",
+            "{{}}",
+            "{{ }}",
+            "{{\\nx}}",
+        ] {
+            let text = step_with_prompt(&format!("\"go {prompt}\""), "");
+            assert!(check(&text, &HashSet::new()).is_ok(), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_placeholder_naming_input_keeps_its_own_message_next_to_unknown_names() {
+        let text = step_with_prompt("\"{{input}} {{typo}}\"", "");
+
+        assert_eq!(
+            messages(&errors_of(&text)),
+            vec![
+                "8: step \"a\": \"prompt\" uses {{input}} but the step has no \"input\"",
+                "8: step \"a\": \"prompt\" uses {{typo}}, which names no input",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_frozen_template_keeps_its_literal_placeholders_readable() {
+        let text = step_with_prompt("\"Write {{foo}} literally.\"", "");
+
+        assert!(check_frozen(&text).is_ok());
     }
 
     const TEMPLATE_REFERENCE: &str =
