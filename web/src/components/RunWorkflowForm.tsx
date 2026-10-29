@@ -1,16 +1,19 @@
 // The template page's "Run" form (milestone 6, spec #97; step inputs, spec
-// #141): an optional Workflow name (its placeholder shows the name the server
-// generates when it is left empty), the working directory, the project root
-// or one of its worktrees, never a free path, as the "New session" form
-// offers, and one multi-line field per step that declares an `input`, in the
-// template's step order, labelled with the step's question. The request
-// itself belongs to the page around it (`TemplatePage`); the server's
-// refusal, a plain-text message that can span several lines (an invalid
-// template lists its errors, a bad input its problems), is shown under the
-// form. No rule is checked here: the texts go as typed.
+// #141; Workflow inputs, spec #314): an optional Workflow name (its
+// placeholder shows the name the server generates when it is left empty), the
+// working directory, the project root or one of its worktrees, never a free
+// path, as the "New session" form offers, one multi-line field per Workflow
+// input the template declares, in its order, labelled with its question, then
+// one per step that declares an `input`, in the template's step order,
+// labelled with the step's question. The request itself belongs to the page
+// around it (`TemplatePage`); the server's refusal, a plain-text message that
+// can span several lines (an invalid template lists its errors, bad inputs
+// their problems), is shown under the form. No rule is checked here: the
+// texts go as typed.
 
 import { useState, type FormEvent } from 'react'
 import type { Step } from '../bindings/Step'
+import type { WorkflowInput } from '../bindings/WorkflowInput'
 import type { Worktree } from '../bindings/Worktree'
 import { defaultWorkflowName } from '../lib/format'
 import { workflowRun, type WorkflowRun } from '../lib/workflowRun'
@@ -21,6 +24,8 @@ export interface RunWorkflowFormProps {
   /** The project's root: the default working directory. */
   root: string
   worktrees: Worktree[]
+  /** The Workflow inputs the template declares, in order: each gets a field. */
+  inputs: WorkflowInput[]
   /** The template's steps, in order: each one with an `input` gets a field. */
   steps: Step[]
   /** The time the placeholder's generated name is computed from. */
@@ -39,6 +44,7 @@ export function RunWorkflowForm({
   templateName,
   root,
   worktrees,
+  inputs,
   steps,
   now,
   error,
@@ -48,11 +54,12 @@ export function RunWorkflowForm({
 }: RunWorkflowFormProps) {
   const [cwd, setCwd] = useState(root)
   const [name, setName] = useState('')
+  const [inputTexts, setInputTexts] = useState<Record<string, string>>({})
   const [texts, setTexts] = useState<Record<string, string>>({})
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    onSubmit(workflowRun(cwd, name, steps, texts))
+    onSubmit(workflowRun(cwd, name, inputs, inputTexts, steps, texts))
   }
 
   return (
@@ -80,6 +87,17 @@ export function RunWorkflowForm({
           />
         </label>
       </div>
+      {inputs.map((input) => (
+        <label key={input.id} className="mt-3 flex flex-col gap-1 text-sm">
+          {input.question}
+          <textarea
+            value={inputTexts[input.id] ?? ''}
+            onChange={(event) => setInputTexts({ ...inputTexts, [input.id]: event.target.value })}
+            rows={3}
+            className={`${FIELD} w-full`}
+          />
+        </label>
+      ))}
       {steps.map(
         (step) =>
           step.input !== null && (
