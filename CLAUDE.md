@@ -40,7 +40,9 @@ shown with their subagents, Timeline, costs and Stats like the others), and
 run as the Source of a workflow step, autonomous as `opencode run --standalone`
 or interactive as `opencode mini --standalone`. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
-milestones and their status: `docs/roadmap.md`.
+milestones and their status: `docs/roadmap.md`. To write or edit a workflow
+Template, use the `vibetrace-template` skill
+(`.agents/skills/vibetrace-template/`, its format reference is `REFERENCE.md`).
 
 ## Conventions
 - Talk to the maintainer in French. Code, comments, commit messages and README stay in English.

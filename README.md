@@ -326,139 +326,24 @@ stopping at any moment never leaves the Archive half-written.
 ## Templates
 
 A **Template** describes a **Workflow**: the ordered **Steps** of a team's
-agent workflow, each with its Source, model, effort, skills, prompt and
-**Deliverable**, and the steps it needs. It lives in your repository, next
-to the code it is reviewed with: `.vibetrace/workflows/<name>.yaml` at the
-repository root. The file name without `.yaml` is the template's name (`a-z`,
-`0-9` and `-`, not starting with `-`), a repository may hold several, only
-`*.yaml` files directly in that directory count (`.yml` and subdirectories
-are ignored). This repository's own `/feature` workflow, split in two
-templates, is the reference case: `.vibetrace/workflows/feature-spec.yaml`
-(idea to spec issue) and `.vibetrace/workflows/feature-impl.yaml` (spec to PR).
-A third one, `.vibetrace/workflows/improvement.yaml`, runs a lighter loop for
-small changes (a quick grill, a short spec issue, one implementation step,
-review, PR and cleanup). A fourth one, `.vibetrace/workflows/bugfix.yaml`,
-fixes a bug from the report to a PR (a diagnosis with the maintainer, an
-issue, a fix with a mandatory regression test, review, PR and cleanup).
-Both of them run on OpenCode, so `opencode` must be on `serve`'s `PATH` and
-`serve` must index OpenCode (the default; with `--source omp` or
-`--source claude-code` a launch answers `422`).
+agent workflow, each with its Source (`claude-code`, `omp` or `opencode`),
+model, effort, skills, prompt and **Deliverable**, and the steps it needs. It
+lives in your repository, next to the code it is reviewed with:
+`.vibetrace/workflows/<name>.yaml` at the repository root. The file name
+without `.yaml` is the template's name; only `*.yaml` files directly in that
+directory count. This repository's own templates are the reference cases:
+`feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR),
+`improvement.yaml` (a lighter loop for small changes) and `bugfix.yaml` (a bug
+report to a PR).
 
-```yaml
-version: 1                      # required, only 1 is supported
-description: Develop one feature from idea to PR   # optional
-steps:                          # required, not empty, in the order you want them shown
-  - id: grill                   # a-z, 0-9 and "-", not starting with "-", unique
-    source: claude-code         # claude-code | omp
-    model: claude-opus-5-5      # free text, never checked against a model list
-    effort: high                # low | medium | high | xhigh | max
-    skills: [grilling]          # optional: skills the repository has
-    interactive: true           # required: waits for the user, or runs alone
-    # no `gate` here: an interactive step has none, ending it approves it
-    input: The feature idea to refine   # optional: asked when the workflow is launched, see below
-    prompt: |                   # required: the step's initial prompt
-      Grill the maintainer on this feature idea: {{input}}
-    deliverable: |              # optional: what the step hands over to the next ones
-      Every decision taken: milestone, scope, test seams…
-  - id: spec
-    needs: [grill]              # optional: the steps that must finish first
-    source: claude-code
-    model: claude-opus-5-5
-    effort: high
-    interactive: false
-    gate: true                  # optional, false by default: the user approves the deliverable (autonomous steps only)
-    prompt: Write the spec as a GitHub issue.
-    deliverable: The spec issue number.
-  - id: tickets
-    needs: [spec]
-    source: omp
-    model: claude-sonnet-5-5
-    effort: medium
-    interactive: false
-    prompt: Split the spec into tickets.
-    deliverable: One line per ticket.
-  - id: branch
-    needs: [spec]               # like `tickets`: the two are parallel
-    source: omp
-    model: claude-sonnet-5-5
-    effort: low
-    interactive: false
-    prompt: Create the feature branch.
-  - id: implement
-    needs: [branch]
-    deliverables_from: [spec, tickets, branch]   # optional: whose deliverables the prompt gets
-    permissions: edits          # optional: default | edits | all
-    for_each: tickets           # optional: once per item of that step's deliverable; implies a need on that step
-    parallel: true              # optional: the items run at the same time, each in its own git worktree (needs for_each)
-    source: claude-code
-    model: claude-sonnet-5-5
-    effort: high
-    interactive: false
-    prompt: Implement one ticket.
-```
-
-Steps that do not need each other are parallel: parallelism follows from
-`needs`, it is never declared. `source` is written like the CLI's
-`--source`. A skill is a directory holding a `SKILL.md` in
-`.agents/skills/<name>/` or `.claude/skills/<name>/` of the repository.
-
-Two optional fields matter when the template is run (see Workflows below).
-`permissions` is `default` (the default), `edits` or `all`: how freely the
-step's session may act with nobody to answer its permission prompts.
-On a step with `source: opencode` the `model` is written `provider/model`
-(the provider is what precedes the first `/`; no `#`, the variant comes from
-`effort`), and `permissions` is `default` or `all`: `edits` is an error, as OpenCode has
-nothing equivalent, and an interactive OpenCode step takes `default` only. An
-interactive OpenCode step opens `opencode mini` in a step Terminal; it, and a
-Takeover or a Reopen terminal of an OpenCode step, approve tool calls by hand
-(`mini` has no `--auto`).
-
-`deliverables_from` lists the steps whose **Deliverables** the step's prompt
-receives: absent means the steps in its own `needs`, `[]` means none, and
-every entry must be a step this one depends on, directly or through other
-`needs` (so a late step, a review say, can also get the spec from the
-start of the chain), without duplicate.
-
-`for_each: <step>` implies the dependency on that step: it does not have to
-be listed in `needs` (it may be), and it counts as a direct need everywhere,
-so a step that repeats over `tickets` gets its deliverable by default and a
-cycle through it is reported.
-
-`parallel: true|false` (ADR 0013; `false` when absent) is allowed only on a
-step with `for_each`, interactive ones included: the items of that step
-then run at the same time, each in its own git worktree (see Parallel steps
-below). On any other step, whatever its value, it is an error on the
-`parallel` line, and so is a value that is not a boolean. This repository's
-`feature-impl.yaml` marks its `implement` step `parallel: true`.
-
-`input: <question>` makes the step ask the user for a text when the Workflow
-is launched (ADR 0011). It is a non-empty string, allowed on any step (a
-repeated step shares its text between its items). Where the step's `prompt`
-holds `{{input}}` (inner spaces or tabs allowed, case-sensitive, on one
-line), the text replaces it; any other `{{name}}` is plain text. A
-`{{input}}` in the `prompt` of a step that has no `input` is an error on
-the `prompt` line, so a placeholder is never sent unfilled.
-
-**Strict validation.** Unlike session files, which vibetrace reads
-tolerantly (their formats are not stable), a template is written by the team
-that runs it, so a silently ignored typo would run a step with the wrong
-model, skills or order (ADR 0007). Everything else is an error, reported
-with its line: an unknown key (`skils`, `need`), a missing required key
-(`version`, `steps`, and per step `id`, `source`, `model`, `effort`,
-`interactive`, `prompt`), a value of the wrong type or an empty string (an
-unquoted number is not text: write `id: "12"`, since YAML would read
-`model: 0x10` as 16), an
-unknown `source` or `effort` (the message lists the accepted values), a
-malformed or duplicate step id or template name, a duplicate entry in
-`needs` or `skills`, a `needs` or `for_each` naming no step, a `for_each` naming a
-step that itself has a `for_each` (add a step that needs it and lists the
-items), an empty `input` or one that is not a string (a list, a mapping),
-a `{{input}}` in the prompt of a step that has no `input`, a `parallel` on a
-step with no `for_each` (or one that is not a boolean), a `gate: true` on an `interactive` step
-(ending an interactive step approves it, so it has no gate), a dependency
-cycle (the steps in it are named), a skill the repository does not have, an
-unsupported `version` (reported alone) and a YAML syntax error. Nothing
-checks that a model exists.
+A template is written by the team that runs it, so it is validated strictly
+(ADR 0007): a typo, a missing key or a forbidden combination is an error
+reported with its line, never silently ignored. The complete format (every
+key, the cross-field rules, what vibetrace adds to each prompt by itself, and
+the cases that pass the check but are refused at launch) is in
+[`.agents/skills/vibetrace-template/REFERENCE.md`](.agents/skills/vibetrace-template/REFERENCE.md),
+which the `vibetrace-template` skill (same directory) uses to write or review
+a template; copy that directory into another repository to take it along.
 
 **`vibetrace template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
