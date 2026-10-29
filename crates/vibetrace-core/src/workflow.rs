@@ -2114,4 +2114,49 @@ steps:
             vec!["9: step \"a\": \"input\" must not be empty"]
         );
     }
+
+    const TEMPLATE_REFERENCE: &str =
+        include_str!("../../../.agents/skills/vibetrace-template/REFERENCE.md");
+
+    /// The first `yaml` block of the reference: its annotated example.
+    fn reference_example() -> &'static str {
+        let after_fence = TEMPLATE_REFERENCE
+            .split_once("```yaml\n")
+            .expect("the reference holds a yaml block")
+            .1;
+        after_fence
+            .split_once("\n```")
+            .expect("the yaml block is closed")
+            .0
+    }
+
+    #[test]
+    fn the_template_reference_example_is_valid_and_names_every_key() {
+        let example = reference_example();
+        let skills: HashSet<String> = check_frozen(example)
+            .unwrap_or_else(|errors| panic!("the example is not valid: {errors:?}"))
+            .steps
+            .iter()
+            .flat_map(|step| step.skills.clone())
+            .collect();
+        let template = check(example, &skills)
+            .unwrap_or_else(|errors| panic!("the example is not valid: {errors:?}"));
+
+        for (name, source) in SOURCES {
+            assert!(
+                template.steps.iter().any(|step| step.source == source),
+                "no step of the example runs on {name}"
+            );
+        }
+        for key in TOP_LEVEL_KEYS.into_iter().chain(STEP_KEYS) {
+            assert!(
+                TEMPLATE_REFERENCE.contains(&format!("`{key}`")),
+                "the reference never names the key `{key}`"
+            );
+            assert!(
+                example.contains(&format!("{key}:")),
+                "the example never uses the key `{key}`"
+            );
+        }
+    }
 }
