@@ -10,10 +10,12 @@ describe('workflowRun', () => {
   ]
 
   it('sends what was typed under the id of the step that asked, exactly as typed', () => {
-    const run = workflowRun('/work/app', ' my run ', [], {}, steps, {
-      grill: '  dark mode\n\n',
-      ship: '',
-    })
+    const run = workflowRun(
+      '/work/app',
+      ' my run ',
+      { inputs: [], texts: {} },
+      { steps, texts: { grill: '  dark mode\n\n', ship: '' } },
+    )
 
     expect(run).toEqual({
       cwd: '/work/app',
@@ -23,7 +25,12 @@ describe('workflowRun', () => {
   })
 
   it('leaves `inputs` out when no step asks, so the launch is unchanged', () => {
-    const run = workflowRun('/work/app', '', [], {}, [templateStep({ id: 'plan' })], {})
+    const run = workflowRun(
+      '/work/app',
+      '',
+      { inputs: [], texts: {} },
+      { steps: [templateStep({ id: 'plan' })], texts: {} },
+    )
 
     expect(run).toEqual({ cwd: '/work/app' })
   })
@@ -37,10 +44,8 @@ describe('workflowRun', () => {
     const run = workflowRun(
       '/work/app',
       '',
-      inputs,
-      { branch: ' main\n', idea: 'dark mode' },
-      steps,
-      { grill: 'x', ship: 'y' },
+      { inputs, texts: { branch: ' main\n', idea: 'dark mode' } },
+      { steps, texts: { grill: 'x', ship: 'y' } },
     )
 
     expect(run).toEqual({
@@ -54,10 +59,8 @@ describe('workflowRun', () => {
     const run = workflowRun(
       '/work/app',
       '',
-      [{ id: 'branch', question: 'The branch?' }],
-      {},
-      [templateStep({ id: 'plan' })],
-      {},
+      { inputs: [{ id: 'branch', question: 'The branch?' }], texts: {} },
+      { steps: [templateStep({ id: 'plan' })], texts: {} },
     )
 
     expect(run).toEqual({ cwd: '/work/app', workflowInputs: { branch: '' } })

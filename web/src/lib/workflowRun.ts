@@ -19,6 +19,20 @@ export interface WorkflowRun {
   inputs?: Record<string, string>
 }
 
+/** The Workflow inputs the template declares and the texts typed for them,
+ * by input id. */
+export interface WorkflowInputTexts {
+  inputs: WorkflowInput[]
+  texts: Record<string, string>
+}
+
+/** The template's steps and the texts typed for those that ask an `input`,
+ * by step id. */
+export interface StepInputTexts {
+  steps: Step[]
+  texts: Record<string, string>
+}
+
 /** The launch the form's fields make: the name trimmed and left out when
  * empty, the texts of the Workflow inputs (only when the template declares
  * some) and of the steps that ask for one kept exactly as typed (a field
@@ -26,21 +40,21 @@ export interface WorkflowRun {
 export function workflowRun(
   cwd: string,
   name: string,
-  inputs: WorkflowInput[],
-  inputTexts: Record<string, string>,
-  steps: Step[],
-  texts: Record<string, string>,
+  workflowInputs: WorkflowInputTexts,
+  stepInputs: StepInputTexts,
 ): WorkflowRun {
   const run: WorkflowRun = { cwd }
   if (name.trim() !== '') run.name = name.trim()
-  if (inputs.length > 0) {
+  if (workflowInputs.inputs.length > 0) {
     run.workflowInputs = Object.fromEntries(
-      inputs.map((input) => [input.id, inputTexts[input.id] ?? '']),
+      workflowInputs.inputs.map((input) => [input.id, workflowInputs.texts[input.id] ?? '']),
     )
   }
-  const asking = steps.filter((step) => step.input !== null)
+  const asking = stepInputs.steps.filter((step) => step.input !== null)
   if (asking.length > 0) {
-    run.inputs = Object.fromEntries(asking.map((step) => [step.id, texts[step.id] ?? '']))
+    run.inputs = Object.fromEntries(
+      asking.map((step) => [step.id, stepInputs.texts[step.id] ?? '']),
+    )
   }
   return run
 }
