@@ -521,6 +521,31 @@ impl Checker {
         }
     }
 
+    /// Records `id` in `seen` (with its `line`) on its first use and says
+    /// so; a later use is a `duplicate <kind> id` error on its own line,
+    /// naming the first one's line when it has one.
+    fn first_use(
+        &mut self,
+        kind: &str,
+        id: &str,
+        line: Option<u32>,
+        label: &str,
+        seen: &mut HashMap<String, Option<u32>>,
+    ) -> bool {
+        match seen.get(id) {
+            Some(Some(first)) => self.error(
+                line,
+                format!("{label}: duplicate {kind} id, already used at line {first}"),
+            ),
+            Some(None) => self.error(line, format!("{label}: duplicate {kind} id")),
+            None => {
+                seen.insert(id.to_string(), line);
+                return true;
+            }
+        }
+        false
+    }
+
     fn template(
         &mut self,
         root: &Spanned<Node>,
@@ -703,21 +728,7 @@ impl Checker {
             );
             return false;
         }
-        match first_lines.get(id) {
-            Some(Some(first)) => self.error(
-                scope.line,
-                format!(
-                    "{}: duplicate input id, already used at line {first}",
-                    scope.label
-                ),
-            ),
-            Some(None) => self.error(scope.line, format!("{}: duplicate input id", scope.label)),
-            None => {
-                first_lines.insert(id.to_string(), scope.line);
-                return true;
-            }
-        }
-        false
+        self.first_use("input", id, scope.line, &scope.label, first_lines)
     }
 
     /// Reports each declared input that no step's `prompt` uses, on its
@@ -1271,21 +1282,7 @@ impl Checker {
         let mut ids: HashMap<String, Option<u32>> = HashMap::new();
         for parsed in steps {
             let Some(id) = &parsed.id else { continue };
-            match ids.get(id) {
-                Some(Some(first)) => self.error(
-                    parsed.line,
-                    format!(
-                        "{}: duplicate step id, already used at line {first}",
-                        parsed.label
-                    ),
-                ),
-                Some(None) => {
-                    self.error(parsed.line, format!("{}: duplicate step id", parsed.label))
-                }
-                None => {
-                    ids.insert(id.clone(), parsed.line);
-                }
-            }
+            self.first_use("step", id, parsed.line, &parsed.label, &mut ids);
         }
 
         // The `needs` of the steps that parsed, for the ancestors of a
