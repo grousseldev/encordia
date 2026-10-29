@@ -15,9 +15,7 @@ use serde::Serialize;
 
 use crate::diff::DiffOverlap;
 use crate::model::{Session, TimelineEntry};
-use crate::workflow::{
-    ITEMS_FORMAT_INSTRUCTION, Item, Step, input_placeholders, worktree_instruction,
-};
+use crate::workflow::{ITEMS_FORMAT_INSTRUCTION, Item, Step, placeholders, worktree_instruction};
 
 /// Where one step of a Workflow stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -400,7 +398,7 @@ pub fn build_prompt(
     branch: Option<&str>,
     workflow_inputs: &HashMap<String, String>,
 ) -> String {
-    let placeholders = input_placeholders(&step.prompt);
+    let placeholders = placeholders(&step.prompt);
     let uses_input = placeholders
         .iter()
         .any(|placeholder| placeholder.name == "input");
