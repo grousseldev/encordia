@@ -8,7 +8,7 @@
 //! Step statuses are passed as a slice in the same order as the steps
 //! (the template's order, which is how the Archive stores them).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -396,7 +396,7 @@ pub fn build_prompt(
     item: Option<&Item>,
     input: Option<&str>,
     branch: Option<&str>,
-    workflow_inputs: &HashMap<String, String>,
+    workflow_inputs: &BTreeMap<String, String>,
 ) -> String {
     let placeholders = placeholders(&step.prompt);
     let uses_input = placeholders
