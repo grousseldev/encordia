@@ -3056,7 +3056,7 @@ fn seed_workflow(
             template_text: template_of(&steps),
             name: name.to_string(),
             cwd: "/tmp".to_string(),
-            inputs: Default::default(),
+            workflow_inputs: Default::default(),
             steps: statuses
                 .iter()
                 .map(|(id, _)| archive::NewWorkflowStep {
@@ -3352,7 +3352,7 @@ impl Setup {
                 template_text: template_of(steps),
                 name: "seeded".to_string(),
                 cwd: "/tmp".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: ids
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -8061,7 +8061,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 template_text: template_of(&steps),
                 name: failed_source.to_string(),
                 cwd: "/tmp".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: [(failed_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -8737,7 +8737,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 template_text: template_of(&steps),
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: ["draft", "last"]
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -9165,7 +9165,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 template_text: template_of(&steps),
                 name: stopped_source.to_string(),
                 cwd: "/tmp".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: [(stopped_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -9650,7 +9650,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 template_text: template_of(&steps),
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: vec![archive::NewWorkflowStep {
                     step_id: "talk".to_string(),
                     source: "omp".to_string(),
@@ -9859,7 +9859,7 @@ fn left_behind_with_inputs(
             template_text: flow_with_inputs(&steps),
             name: "left behind".to_string(),
             cwd: "/tmp".to_string(),
-            inputs: stored
+            workflow_inputs: stored
                 .iter()
                 .map(|(id, text)| (id.to_string(), text.to_string()))
                 .collect(),
@@ -11788,7 +11788,7 @@ fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64)
             template_text: template_of(&steps),
             name: "left resolving".to_string(),
             cwd: root.display().to_string(),
-            inputs: Default::default(),
+            workflow_inputs: Default::default(),
             steps: ["tickets", "implement"]
                 .map(|step_id| archive::NewWorkflowStep {
                     step_id: step_id.to_string(),
@@ -13976,7 +13976,7 @@ fn seed_running_step_in_repo(
             template_text: template_of(&[step_with("work", "omp", "do it", "")]),
             name: "left behind".to_string(),
             cwd: root.display().to_string(),
-            inputs: Default::default(),
+            workflow_inputs: Default::default(),
             steps: vec![archive::NewWorkflowStep {
                 step_id: "work".to_string(),
                 source: "omp".to_string(),

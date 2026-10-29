@@ -2828,7 +2828,7 @@ fn workflow_detail_json(
     figures: &WorkflowFigures,
 ) -> anyhow::Result<WorkflowDetail> {
     let view = workflows::view(stored)?;
-    let inputs = workflow_input_rows(&view.inputs, &stored.inputs);
+    let inputs = workflow_input_rows(&view.workflow_inputs, &stored.workflow_inputs);
     let steps_figures = steps_figures(&view.steps, figures);
     Ok(WorkflowDetail {
         id: stored.id,
@@ -3251,7 +3251,7 @@ async fn launch_workflow(
                 template_text,
                 name,
                 cwd: cwd.to_string_lossy().into_owned(),
-                inputs: body.workflow_inputs,
+                workflow_inputs: body.workflow_inputs,
                 steps: steps
                     .iter()
                     .map(|step| archive::NewWorkflowStep {
@@ -7715,7 +7715,7 @@ mod tests {
                     template_text: String::new(),
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
-                    inputs: Default::default(),
+                    workflow_inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -7831,7 +7831,7 @@ mod tests {
                     template_text: String::new(),
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
-                    inputs: Default::default(),
+                    workflow_inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10070,7 +10070,7 @@ mod tests {
                     template_text: "version: 1\ndescription: Calls\nsteps:\n  - id: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    gate: true\n    prompt: Plan.\n  - id: build\n    needs: [plan]\n    for_each: plan\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n".to_string(),
                     name: "Calls".to_string(),
                     cwd: "/tmp".to_string(),
-                    inputs: Default::default(),
+                    workflow_inputs: Default::default(),
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10730,7 +10730,7 @@ mod tests {
                     template_text: text.to_string(),
                     name: "Series".to_string(),
                     cwd: cwd.to_string(),
-                    inputs: Default::default(),
+                    workflow_inputs: Default::default(),
                     steps: vec![archive::NewWorkflowStep {
                         step_id: "plan".to_string(),
                         source: "omp".to_string(),

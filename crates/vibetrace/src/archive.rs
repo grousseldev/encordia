@@ -1735,7 +1735,7 @@ pub struct NewWorkflow {
     /// The texts of the Workflow inputs the template asks for, by input
     /// id, written with the Workflow and never again; empty when the
     /// template declares none (the column stays NULL).
-    pub inputs: BTreeMap<String, String>,
+    pub workflow_inputs: BTreeMap<String, String>,
     pub steps: Vec<NewWorkflowStep>,
 }
 
@@ -1761,10 +1761,13 @@ pub fn create_workflow(
     let tx = conn
         .transaction()
         .context("starting the workflow transaction")?;
-    let inputs = if workflow.inputs.is_empty() {
+    let inputs = if workflow.workflow_inputs.is_empty() {
         None
     } else {
-        Some(serde_json::to_string(&workflow.inputs).context("encoding the workflow inputs")?)
+        Some(
+            serde_json::to_string(&workflow.workflow_inputs)
+                .context("encoding the workflow inputs")?,
+        )
     };
     tx.execute(
         "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs)
@@ -3727,7 +3730,7 @@ mod reads {
         /// input id, frozen with the Workflow (milestone 6i, ADR 0031);
         /// empty for a template that declares none and for a Workflow
         /// recorded before schema v16.
-        pub inputs: BTreeMap<String, String>,
+        pub workflow_inputs: BTreeMap<String, String>,
         /// One per step of the template, in the order they were recorded.
         pub steps: Vec<StoredWorkflowStep>,
     }
@@ -3989,7 +3992,7 @@ mod reads {
                 ended_at: parse_timestamp(ended.as_deref())?,
                 stop_reason,
                 cancelled_at: parse_timestamp(cancelled.as_deref())?,
-                inputs: match inputs {
+                workflow_inputs: match inputs {
                     None => BTreeMap::new(),
                     Some(text) => serde_json::from_str(&text).with_context(|| {
                         format!("workflow {id} has the workflow inputs {text:?}")
@@ -7483,7 +7486,7 @@ mod tests {
             template_text: "version: 1\nsteps: []\n".to_string(),
             name: name.to_string(),
             cwd: "/work/app".to_string(),
-            inputs: Default::default(),
+            workflow_inputs: Default::default(),
             steps: step_ids
                 .iter()
                 .map(|id| NewWorkflowStep {
@@ -9812,7 +9815,7 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         let stored = read_workflow(&conn, 1).unwrap().unwrap();
         assert_eq!(stored.name, "a run");
-        assert!(stored.inputs.is_empty());
+        assert!(stored.workflow_inputs.is_empty());
         assert_eq!(stored.steps[0].input.as_deref(), Some("an idea"));
         let raw: Option<String> = conn
             .query_row("SELECT inputs FROM workflows WHERE id = 1", [], |row| {
@@ -9828,7 +9831,7 @@ mod tests {
         let project = add_project(&conn, "/work/app");
         let text = "  Add a dark mode\n\"quoted\" {{branch}}\n";
         let mut with = new_workflow(project, "with", &["spec"]);
-        with.inputs = [
+        with.workflow_inputs = [
             ("idea".to_string(), text.to_string()),
             ("branch".to_string(), "main".to_string()),
         ]
@@ -9840,14 +9843,17 @@ mod tests {
         let without_id = create_workflow(&mut conn, &without, at).unwrap();
 
         let stored = read_workflow(&conn, with_id).unwrap().unwrap();
-        assert_eq!(stored.inputs.get("idea").map(String::as_str), Some(text));
         assert_eq!(
-            stored.inputs.get("branch").map(String::as_str),
+            stored.workflow_inputs.get("idea").map(String::as_str),
+            Some(text)
+        );
+        assert_eq!(
+            stored.workflow_inputs.get("branch").map(String::as_str),
             Some("main")
         );
-        assert_eq!(stored.inputs.len(), 2);
+        assert_eq!(stored.workflow_inputs.len(), 2);
         let stored = read_workflow(&conn, without_id).unwrap().unwrap();
-        assert!(stored.inputs.is_empty());
+        assert!(stored.workflow_inputs.is_empty());
         let raw: Option<String> = conn
             .query_row(
                 "SELECT inputs FROM workflows WHERE id = ?1",

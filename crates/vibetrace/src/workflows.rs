@@ -1503,7 +1503,7 @@ impl Manager {
             .iter()
             .filter_map(|step| Some((step.step_id.clone(), step.input.clone()?)))
             .collect();
-        let workflow_inputs = launch.workflow.inputs.clone();
+        let workflow_inputs = launch.workflow.workflow_inputs.clone();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
             workflow: launch.workflow,
             reply,
@@ -3592,7 +3592,7 @@ impl Manager {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
-            workflow_inputs: stored.inputs.clone(),
+            workflow_inputs: stored.workflow_inputs.clone(),
             inputs: view
                 .steps
                 .iter()
@@ -4883,7 +4883,7 @@ pub fn invalid_inputs(
 /// stored Workflow).
 pub struct WorkflowView {
     pub status: WorkflowStatus,
-    pub inputs: Vec<WorkflowInput>,
+    pub workflow_inputs: Vec<WorkflowInput>,
     pub steps: Vec<(Step, StoredWorkflowStep)>,
 }
 
@@ -4913,7 +4913,7 @@ pub fn view(stored: &StoredWorkflow) -> Result<WorkflowView> {
         execution::workflow_status(&template_steps, &statuses, stored.stop_reason, cancelled);
     Ok(WorkflowView {
         status,
-        inputs: template.inputs,
+        workflow_inputs: template.inputs,
         steps,
     })
 }
@@ -5034,7 +5034,7 @@ mod tests {
                 template_text: template.to_string(),
                 name: "run".to_string(),
                 cwd: "/work/app".to_string(),
-                inputs: Default::default(),
+                workflow_inputs: Default::default(),
                 steps: ["plan", "build"]
                     .map(|step_id| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
