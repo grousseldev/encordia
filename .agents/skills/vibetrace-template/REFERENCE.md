@@ -92,7 +92,7 @@ One of `low`, `medium`, `high`, `xhigh`, `max`. Required on every step, `opencod
 
 ### `interactive`
 
-`true` or `false`, required. An autonomous step (`false`) runs alone on its prompt and ends when the agent ends. An interactive step (`true`) opens a Terminal with the Source's own interface on the prompt, and ends when the user says "Step done". Use `true` for work that needs a conversation (a grill, a diagnosis), `false` for the rest.
+`true` or `false`, required. An autonomous step (`false`) runs alone on its prompt and ends when its Source's process exits. An interactive step (`true`) opens a Terminal with the Source's own interface on the prompt, and ends when the user says "Step done". Use `true` for work that needs a conversation (a grill, a diagnosis), `false` for the rest.
 
 - An interactive step has no `gate`: ending it approves it. `gate: true` on it is an error on the `gate` line. (`gate: false` is accepted, and useless.)
 - With `source: opencode`, an interactive step takes `permissions: default` only.
