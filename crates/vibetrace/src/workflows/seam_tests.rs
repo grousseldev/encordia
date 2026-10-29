@@ -9695,6 +9695,283 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
         .await;
 }
 
+// --- Workflow inputs (milestone 6i, spec #314, ticket #321): the frozen
+// texts reach every prompt a session gets.
+
+/// The Workflow inputs of the tests below: a one-line text, and a text that
+/// itself holds placeholders and several lines.
+const BRANCH: &str = "feat/dark-mode";
+const FEATURE: &str = "A dark mode, {{branch}} first\n\n- tables too\n  - {{input}} ";
+
+/// The template declaring the Workflow inputs `branch` and `idea` over
+/// `steps`.
+fn flow_with_inputs(steps: &[String]) -> String {
+    format!(
+        "version: 1\ninputs:\n  - id: branch\n    question: The branch to start from\n  - id: idea\n    question: The feature to build\nsteps:\n{}",
+        steps.concat()
+    )
+}
+
+impl Setup {
+    /// Writes the template `flow` declaring `branch` and `idea` over
+    /// `steps` and launches it with those two Workflow inputs.
+    async fn run_with_workflow_inputs(&self, steps: &[String]) -> i64 {
+        self.write_template("flow", &flow_with_inputs(steps));
+        self.launch_ok(json!({ "workflow_inputs": { "branch": BRANCH, "idea": FEATURE } }))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn an_autonomous_step_gets_the_workflow_inputs_in_place_of_its_placeholders_in_one_pass() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run_with_workflow_inputs(&[
+                step_with(
+                    "plan",
+                    source,
+                    "Build {{idea}} from {{ branch }}, then {{branch}} again.",
+                    "",
+                ),
+                step_with(
+                    "second",
+                    source,
+                    "Review {{idea}}.",
+                    "needs: [plan]\ndeliverables_from: []",
+                ),
+            ])
+            .await;
+
+        let detail = setup.finished(id).await;
+
+        assert_eq!(detail["status"], "done", "{source}: {detail:#}");
+        // The texts are inserted as written, never scanned again (the
+        // `{{branch}}` and `{{input}}` they hold stay), and no section is
+        // added for a Workflow input.
+        let plan = deliverable(&detail, "plan");
+        assert!(
+            echoed_prompt(&plan).starts_with(&format!(
+                "Build {FEATURE} from {BRANCH}, then {BRANCH} again.\n\nGive this session's deliverable"
+            )),
+            "{source}: {plan}"
+        );
+        assert!(!plan.contains("## Input"), "{source}: {plan}");
+        let second = deliverable(&detail, "second");
+        assert!(
+            echoed_prompt(&second).starts_with(&format!("Review {FEATURE}.\n\n")),
+            "{source}: {second}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_item_of_a_repeated_step_gets_the_workflow_inputs_in_the_steps_prompt_and_not_in_its_own_section()
+ {
+    let setup = Setup::faked().await;
+    let block = items_block(&[("t1", &[], "do {{branch}} t1"), ("t2", &[], "do t2")]);
+    let marker = setup.reply_marker("items", &block);
+    let id = setup
+        .run_with_workflow_inputs(&[
+            step_with(
+                "tickets",
+                "omp",
+                &format!("{marker} Split {{{{idea}}}}"),
+                "",
+            ),
+            step_with(
+                "implement",
+                "omp",
+                "Work on {{branch}}",
+                "for_each: tickets",
+            ),
+        ])
+        .await;
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    for item in ["t1", "t2"] {
+        let text = item_row(&detail, "implement", item)["deliverable"]
+            .as_str()
+            .unwrap();
+        assert!(
+            echoed_prompt(text).starts_with(&format!("Work on {BRANCH}\n\n")),
+            "{item}: {text}"
+        );
+    }
+    // An item's own prompt is not substituted.
+    let t1 = item_row(&detail, "implement", "t1")["deliverable"]
+        .as_str()
+        .unwrap();
+    assert!(
+        t1.ends_with("\n\n## Item t1\n\ndo {{branch}} t1\nend"),
+        "{t1}"
+    );
+}
+
+#[tokio::test]
+async fn an_interactive_steps_terminal_opens_on_a_prompt_that_holds_the_workflow_inputs() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run_with_workflow_inputs(&[tui_step(
+                "talk",
+                source,
+                "Talk about {{idea}} on {{branch}}.",
+                "",
+            )])
+            .await;
+
+        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let replies = setup.replies(source, &session_id(&detail, "talk"), 1).await;
+        let reply = replies.last().unwrap();
+
+        assert!(
+            echoed_prompt(reply).starts_with(&format!("Talk about {FEATURE} on {BRANCH}.\n\n")),
+            "{source}: {reply}"
+        );
+        assert!(!reply.contains("## Input"), "{source}: {reply}");
+    }
+}
+
+/// What a previous `serve` left: the template with the Workflow inputs
+/// `branch` and `idea` and one step, `work`, in `status`, the Workflow
+/// inputs' texts in the Archive being `stored`.
+fn left_behind_with_inputs(
+    conn: &mut rusqlite::Connection,
+    project_id: i64,
+    status: vibetrace_core::execution::StepStatus,
+    stored: &[(&str, &str)],
+) -> i64 {
+    let steps = [step_with(
+        "work",
+        "omp",
+        "Build {{idea}} on {{branch}} and {{foo}}.",
+        "",
+    )];
+    let now = "2026-09-20T09:00:00Z".parse().unwrap();
+    let id = archive::create_workflow(
+        conn,
+        &archive::NewWorkflow {
+            project_id,
+            template_name: "flow".to_string(),
+            template_text: flow_with_inputs(&steps),
+            name: "left behind".to_string(),
+            cwd: "/tmp".to_string(),
+            inputs: stored
+                .iter()
+                .map(|(id, text)| (id.to_string(), text.to_string()))
+                .collect(),
+            steps: vec![archive::NewWorkflowStep {
+                step_id: "work".to_string(),
+                source: "omp".to_string(),
+                input: None,
+            }],
+        },
+        now,
+    )
+    .unwrap();
+    let failed = status == vibetrace_core::execution::StepStatus::Failed;
+    archive::update_workflow_step(
+        conn,
+        &archive::StepUpdate {
+            workflow_id: id,
+            step_id: "work".to_string(),
+            status,
+            session_id: None,
+            deliverable: None,
+            failure: failed.then(|| "boom".to_string()),
+            workflow_ends: failed,
+            taken_over: false,
+            retried: false,
+            item: None,
+            diff: archive::DiffUpdate::default(),
+            freeze: Vec::new(),
+            state: None,
+            clears_warning: false,
+        },
+        now,
+    )
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_retry_after_a_serve_restart_runs_the_step_again_on_the_texts_the_archive_kept() {
+    use vibetrace_core::execution::StepStatus::Failed;
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project_id| {
+        id = left_behind_with_inputs(
+            conn,
+            project_id,
+            Failed,
+            &[("branch", BRANCH), ("idea", FEATURE)],
+        );
+    })
+    .await;
+
+    let (status, body) = setup.retry(id, "work").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    // `{{foo}}` names no text: it stays as written.
+    assert!(
+        echoed_prompt(&deliverable(&done, "work"))
+            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n\n")),
+        "{done:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_resume_after_a_serve_restart_runs_the_killed_step_again_on_the_texts_the_archive_kept() {
+    use vibetrace_core::execution::StepStatus::Running;
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project_id| {
+        id = left_behind_with_inputs(
+            conn,
+            project_id,
+            Running,
+            &[("branch", BRANCH), ("idea", FEATURE)],
+        );
+    })
+    .await;
+    setup.stopped(id).await;
+
+    let (status, body) = setup.resume(id).await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert!(
+        echoed_prompt(&deliverable(&done, "work"))
+            .starts_with(&format!("Build {FEATURE} on {BRANCH} and {{{{foo}}}}.\n\n")),
+        "{done:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_stored_without_texts_runs_its_prompt_as_written() {
+    use vibetrace_core::execution::StepStatus::Failed;
+    let mut id = 0;
+    let setup = Setup::faked_after(|conn, project_id| {
+        id = left_behind_with_inputs(conn, project_id, Failed, &[]);
+    })
+    .await;
+
+    let (status, body) = setup.retry(id, "work").await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    assert!(
+        echoed_prompt(&deliverable(&done, "work"))
+            .starts_with("Build {{idea}} on {{branch}} and {{foo}}.\n\n"),
+        "{done:#}"
+    );
+}
+
 // --- Parallel steps need git (ticket #167, spec #138): the launch, Retry and
 // Resume checks.
 
