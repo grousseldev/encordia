@@ -2154,7 +2154,11 @@ steps:
                 "the reference never names the key `{key}`"
             );
             assert!(
-                example.contains(&format!("{key}:")),
+                example.lines().any(|line| {
+                    let line = line.trim_start();
+                    let line = line.strip_prefix("- ").unwrap_or(line);
+                    line.starts_with(&format!("{key}:"))
+                }),
                 "the example never uses the key `{key}`"
             );
         }
