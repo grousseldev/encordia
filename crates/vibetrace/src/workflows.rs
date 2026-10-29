@@ -2180,6 +2180,7 @@ impl Manager {
             item,
             input,
             branch,
+            &HashMap::new(),
         );
         Some((step, active.cwd_of(unit), prompt))
     }

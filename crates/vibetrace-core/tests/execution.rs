@@ -5,7 +5,7 @@
 //! Prompt wording is fixed by insta snapshots: first run or intended
 //! change, `cargo insta review` to accept them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::diff::DiffOverlap;
@@ -238,7 +238,16 @@ fn paths(paths: &[&str]) -> Vec<String> {
 #[test]
 fn prompt_without_skills_nor_deliverable_description() {
     let step = last_step("deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
 }
 
 #[test]
@@ -248,13 +257,31 @@ fn prompt_with_skills() {
         ".agents/skills/grilling/SKILL.md",
         ".claude/skills/tdd/SKILL.md",
     ]);
-    insta::assert_snapshot!(build_prompt(&step, &skills, &[], false, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &skills,
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
 }
 
 #[test]
 fn prompt_with_a_deliverable_description() {
     let step = last_step("deliverable: The list of commits made.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
 }
 
 #[test]
@@ -271,7 +298,8 @@ fn prompt_with_several_deliverables_in_the_given_order() {
         false,
         None,
         None,
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -289,7 +317,8 @@ fn prompt_with_everything() {
         false,
         None,
         None,
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -307,7 +336,16 @@ fn prompt_of_an_interactive_step_announces_the_deliverable_tags() {
     let step =
         last_interactive_step("deliverable: The list of commits made.\ndeliverables_from: []");
     assert!(step.interactive);
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
 }
 
 #[test]
@@ -324,7 +362,8 @@ fn prompt_of_an_interactive_step_with_everything() {
         false,
         None,
         None,
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -999,14 +1038,24 @@ fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
         true,
         None,
         None,
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
 #[test]
 fn prompt_of_an_interactive_step_repeated_over_says_the_items_block_goes_inside_the_deliverable() {
     let step = last_interactive_step("deliverable: One item per ticket.\ndeliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], true, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        true,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
 }
 
 #[test]
@@ -1028,7 +1077,8 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
         false,
         Some(&item),
         None,
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1048,7 +1098,8 @@ fn prompt_of_an_item_of_a_parallel_step_has_the_worktree_instruction_just_before
         false,
         Some(&item),
         None,
-        Some("vibetrace/7/t2")
+        Some("vibetrace/7/t2"),
+        &HashMap::new()
     ));
 }
 
@@ -1092,7 +1143,8 @@ fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
         false,
         None,
         Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1112,7 +1164,8 @@ fn input_section_comes_before_the_previous_deliverables_and_the_item() {
         false,
         Some(&item),
         Some("Be quick."),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1127,7 +1180,8 @@ fn input_section_comes_after_the_items_format_of_an_upstream_step() {
         true,
         None,
         Some("Small tickets."),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1145,7 +1199,8 @@ fn input_section_of_an_interactive_step_comes_after_its_notes() {
         true,
         None,
         Some("Add a dark mode."),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1163,7 +1218,8 @@ fn every_placeholder_is_replaced_and_no_input_section_is_added() {
         false,
         None,
         Some("a dark mode"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1180,7 +1236,8 @@ fn spaced_placeholders_are_replaced_and_other_names_are_left_as_written() {
         false,
         None,
         Some("a dark mode"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1194,7 +1251,8 @@ fn the_inserted_text_is_not_scanned_again() {
         false,
         None,
         Some("use {{input}} literally"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1208,7 +1266,8 @@ fn the_text_of_the_input_section_is_not_scanned_either() {
         false,
         None,
         Some("use {{input}} literally"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1228,7 +1287,8 @@ fn a_placeholder_in_a_previous_deliverable_or_an_item_prompt_is_not_replaced() {
         false,
         Some(&item),
         Some("a dark mode"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
@@ -1243,14 +1303,197 @@ fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
         false,
         None,
         Some("a dark mode"),
-        None
+        None,
+        &HashMap::new()
     ));
 }
 
 #[test]
 fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
     let step = step_asking_for_input("Idea: {{input}}.", "deliverables_from: []");
-    insta::assert_snapshot!(build_prompt(&step, &[], &[], false, None, None, None));
+    insta::assert_snapshot!(build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &HashMap::new()
+    ));
+}
+
+fn texts(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(id, text)| (id.to_string(), text.to_string()))
+        .collect()
+}
+
+fn step_with_prompt(prompt: &str, extra: &str) -> Step {
+    let mut step = last_step(extra);
+    step.prompt = prompt.to_string();
+    step
+}
+
+/// The step's own prompt as the session reads it: everything before the
+/// deliverable note vibetrace adds.
+fn own_prompt(built: &str) -> &str {
+    built
+        .split("\n\nGive this session's deliverable")
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn several_workflow_inputs_are_replaced_and_one_used_twice_each_time() {
+    let step = step_with_prompt(
+        "Start from {{branch}} to build {{idea}}.\nAgain {{ branch }} and {{\tidea\t}}.",
+        "deliverables_from: []",
+    );
+    let inputs = texts(&[("branch", "release/2"), ("idea", "a dark mode")]);
+    let built = build_prompt(&step, &[], &[], false, None, None, None, &inputs);
+    assert_eq!(
+        own_prompt(&built),
+        "Start from release/2 to build a dark mode.\nAgain release/2 and a dark mode."
+    );
+}
+
+#[test]
+fn a_workflow_input_text_holding_a_placeholder_is_inserted_as_written() {
+    let step = step_with_prompt(
+        "Branch {{branch}}, idea {{idea}}, input {{input}}.",
+        "input: The feature idea\ndeliverables_from: []",
+    );
+    let inputs = texts(&[("branch", "{{idea}} and {{input}}"), ("idea", "{{branch}}")]);
+    let built = build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        Some("{{branch}}"),
+        None,
+        &inputs,
+    );
+    assert_eq!(
+        own_prompt(&built),
+        "Branch {{idea}} and {{input}}, idea {{branch}}, input {{branch}}."
+    );
+}
+
+#[test]
+fn workflow_inputs_and_the_step_input_share_one_prompt_without_an_input_section() {
+    let step = step_with_prompt(
+        "Build {{idea}} on {{branch}}, noting {{input}}.",
+        "input: Any constraint\ndeliverables_from: []",
+    );
+    let inputs = texts(&[("branch", "main"), ("idea", "a dark mode")]);
+    let built = build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        Some("be quick"),
+        None,
+        &inputs,
+    );
+    assert_eq!(
+        own_prompt(&built),
+        "Build a dark mode on main, noting be quick."
+    );
+    assert!(!built.contains("## Input"));
+}
+
+#[test]
+fn a_workflow_input_adds_no_section_and_the_input_section_depends_on_input_alone() {
+    let inputs = texts(&[("branch", "main")]);
+
+    let without_step_input = step_with_prompt("Start from {{branch}}.", "deliverables_from: []");
+    let built = build_prompt(
+        &without_step_input,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &inputs,
+    );
+    assert!(!built.contains("## Input"));
+    assert!(own_prompt(&built).starts_with("Start from main."));
+
+    // A prompt using {{branch}} but not {{input}} still gets the section.
+    let with_step_input = step_with_prompt(
+        "Start from {{branch}}.",
+        "input: Any constraint\ndeliverables_from: []",
+    );
+    let built = build_prompt(
+        &with_step_input,
+        &[],
+        &[],
+        false,
+        None,
+        Some("be quick"),
+        None,
+        &inputs,
+    );
+    assert!(own_prompt(&built).starts_with("Start from main."));
+    assert!(built.contains("\n\n## Input\n\nbe quick"));
+}
+
+#[test]
+fn only_the_step_prompt_is_substituted() {
+    let step = step_with_prompt(
+        "Start from {{branch}}.",
+        "deliverable: Report on {{branch}}.\nskills: [tdd]\ndeliverables_from: [tickets]",
+    );
+    let deliverables = [previous("tickets", "Echo {{branch}}.")];
+    let item = Item {
+        id: "t1".to_string(),
+        needs: Vec::new(),
+        prompt: "Item says {{branch}}.".to_string(),
+    };
+    let skills = paths(&[".agents/skills/{{branch}}/SKILL.md"]);
+    let built = build_prompt(
+        &step,
+        &skills,
+        &deliverables,
+        false,
+        Some(&item),
+        None,
+        None,
+        &texts(&[("branch", "main")]),
+    );
+    assert!(built.starts_with("Start from main.\n"));
+    assert!(built.contains("Report on {{branch}}."));
+    assert!(built.contains("`.agents/skills/{{branch}}/SKILL.md`"));
+    assert!(built.contains("Echo {{branch}}."));
+    assert!(built.contains("Item says {{branch}}."));
+    assert_eq!(built.matches("{{branch}}").count(), 4);
+}
+
+#[test]
+fn a_placeholder_with_no_text_is_left_as_written() {
+    let step = step_with_prompt(
+        "Start from {{branch}} for {{idea}} ({{ other }}).",
+        "deliverables_from: []",
+    );
+    let built = build_prompt(
+        &step,
+        &[],
+        &[],
+        false,
+        None,
+        None,
+        None,
+        &texts(&[("idea", "a dark mode")]),
+    );
+    assert_eq!(
+        own_prompt(&built),
+        "Start from {{branch}} for a dark mode ({{ other }})."
+    );
 }
 
 fn replies(texts: &[&str]) -> Vec<String> {

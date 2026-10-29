@@ -8,6 +8,8 @@
 //! Step statuses are passed as a slice in the same order as the steps
 //! (the template's order, which is how the Archive stores them).
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -369,9 +371,11 @@ pub struct PreviousDeliverable {
 }
 
 /// The prompt a step's session gets, in this order: the step's `prompt`
-/// verbatim, every `{{input}}` of it replaced by the step's `input` text in
-/// one pass (the text is not scanned again; nothing else is, ADR 0011);
-/// one line per skill telling to read and follow it
+/// verbatim, in one pass every `{{input}}` of it replaced by the step's
+/// `input` text and every `{{<id>}}` by the text of the Workflow input of
+/// that id (`workflow_inputs`, id to text; ADR 0011 and 0031): the inserted
+/// texts are not scanned again, and a placeholder naming no text, like
+/// anything else between braces, stays as written; one line per skill telling to read and follow it
 /// (`skill_paths`: the paths of their `SKILL.md`, relative to the
 /// repository root, in the step's order); a note to give the session's
 /// deliverable in one reply, between a line `<deliverable>` and a line
@@ -380,11 +384,12 @@ pub struct PreviousDeliverable {
 /// step's `deliverable` description; for a step another step repeats over
 /// (`upstream`), the items format instruction and that the items block goes
 /// inside the deliverable; when `input` holds a text and the `prompt` has no
-/// `{{input}}`, an `## Input` section
+/// `{{input}}`, an `## Input` section (a Workflow input adds none)
 /// with the text verbatim; the deliverables of previous steps, one heading
 /// per step, in the order given; for an `item`, a last `## Item <id>`
 /// section with the item's prompt verbatim, preceded, when the item runs in
 /// its own worktree (`branch`, ADR 0013), by the worktree instruction.
+#[allow(clippy::too_many_arguments)]
 pub fn build_prompt(
     step: &Step,
     skill_paths: &[String],
@@ -393,25 +398,27 @@ pub fn build_prompt(
     item: Option<&Item>,
     input: Option<&str>,
     branch: Option<&str>,
+    workflow_inputs: &HashMap<String, String>,
 ) -> String {
-    let placeholders: Vec<_> = input_placeholders(&step.prompt)
-        .into_iter()
-        .filter(|placeholder| placeholder.name == "input")
-        .collect();
-    let mut prompt = match input {
-        Some(text) if !placeholders.is_empty() => {
-            let mut replaced = String::new();
-            let mut from = 0;
-            for placeholder in &placeholders {
-                replaced.push_str(&step.prompt[from..placeholder.range.start]);
-                replaced.push_str(text);
-                from = placeholder.range.end;
-            }
-            replaced.push_str(&step.prompt[from..]);
-            replaced
+    let placeholders = input_placeholders(&step.prompt);
+    let uses_input = placeholders
+        .iter()
+        .any(|placeholder| placeholder.name == "input");
+    let mut prompt = String::new();
+    let mut from = 0;
+    for placeholder in &placeholders {
+        let text = if placeholder.name == "input" {
+            input
+        } else {
+            workflow_inputs.get(&placeholder.name).map(String::as_str)
+        };
+        if let Some(text) = text {
+            prompt.push_str(&step.prompt[from..placeholder.range.start]);
+            prompt.push_str(text);
+            from = placeholder.range.end;
         }
-        _ => step.prompt.clone(),
-    };
+    }
+    prompt.push_str(&step.prompt[from..]);
 
     if !skill_paths.is_empty() {
         end_paragraph(&mut prompt);
@@ -444,7 +451,7 @@ pub fn build_prompt(
     }
 
     if let Some(text) = input
-        && placeholders.is_empty()
+        && !uses_input
     {
         end_paragraph(&mut prompt);
         prompt.push_str("## Input\n\n");
