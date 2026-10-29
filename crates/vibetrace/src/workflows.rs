@@ -873,6 +873,9 @@ struct ActiveWorkflow {
     /// The text the user gave each step that declares an `input`, frozen
     /// with the Workflow, by step id.
     inputs: HashMap<String, String>,
+    /// The text the user gave each Workflow input the template declares
+    /// (ADR 0031), frozen with the Workflow, by input id.
+    workflow_inputs: HashMap<String, String>,
     cwd: PathBuf,
     steps: Vec<Step>,
     /// One per step, in the same order. The status of a repeated step is
@@ -1500,6 +1503,12 @@ impl Manager {
             .iter()
             .filter_map(|step| Some((step.step_id.clone(), step.input.clone()?)))
             .collect();
+        let workflow_inputs = launch
+            .workflow
+            .inputs
+            .iter()
+            .map(|(id, text)| (id.clone(), text.clone()))
+            .collect();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
             workflow: launch.workflow,
             reply,
@@ -1512,6 +1521,7 @@ impl Manager {
                 name,
                 skill_paths: launch.skill_paths,
                 inputs,
+                workflow_inputs,
                 cwd,
                 statuses: vec![StepStatus::Pending; template.steps.len()],
                 steps: template.steps,
@@ -2180,7 +2190,7 @@ impl Manager {
             item,
             input,
             branch,
-            &HashMap::new(),
+            &active.workflow_inputs,
         );
         Some((step, active.cwd_of(unit), prompt))
     }
@@ -3593,6 +3603,11 @@ impl Manager {
             project_id: stored.project_id,
             name: stored.name.clone(),
             skill_paths: HashMap::new(),
+            workflow_inputs: stored
+                .inputs
+                .iter()
+                .map(|(id, text)| (id.clone(), text.clone()))
+                .collect(),
             inputs: view
                 .steps
                 .iter()
