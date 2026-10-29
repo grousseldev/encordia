@@ -5,7 +5,7 @@
 //! Prompt wording is fixed by insta snapshots: first run or intended
 //! change, `cargo insta review` to accept them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::diff::DiffOverlap;
@@ -246,7 +246,7 @@ fn prompt_without_skills_nor_deliverable_description() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -265,7 +265,7 @@ fn prompt_with_skills() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -280,7 +280,7 @@ fn prompt_with_a_deliverable_description() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -299,7 +299,7 @@ fn prompt_with_several_deliverables_in_the_given_order() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -318,7 +318,7 @@ fn prompt_with_everything() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -344,7 +344,7 @@ fn prompt_of_an_interactive_step_announces_the_deliverable_tags() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -363,7 +363,7 @@ fn prompt_of_an_interactive_step_with_everything() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1039,7 +1039,7 @@ fn prompt_of_a_step_another_step_repeats_over_gets_the_items_format() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1054,7 +1054,7 @@ fn prompt_of_an_interactive_step_repeated_over_says_the_items_block_goes_inside_
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1078,7 +1078,7 @@ fn prompt_of_an_item_ends_with_its_own_section_verbatim() {
         Some(&item),
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1099,7 +1099,7 @@ fn prompt_of_an_item_of_a_parallel_step_has_the_worktree_instruction_just_before
         Some(&item),
         None,
         Some("vibetrace/7/t2"),
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1144,7 +1144,7 @@ fn input_without_a_placeholder_is_the_first_section_after_the_step_notes() {
         None,
         Some("Add a dark mode.\n\n## Not a heading of ours\n  indented, kept"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1165,7 +1165,7 @@ fn input_section_comes_before_the_previous_deliverables_and_the_item() {
         Some(&item),
         Some("Be quick."),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1181,7 +1181,7 @@ fn input_section_comes_after_the_items_format_of_an_upstream_step() {
         None,
         Some("Small tickets."),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1200,7 +1200,7 @@ fn input_section_of_an_interactive_step_comes_after_its_notes() {
         None,
         Some("Add a dark mode."),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1219,7 +1219,7 @@ fn every_placeholder_is_replaced_and_no_input_section_is_added() {
         None,
         Some("a dark mode"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1237,7 +1237,7 @@ fn spaced_placeholders_are_replaced_and_other_names_are_left_as_written() {
         None,
         Some("a dark mode"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1252,7 +1252,7 @@ fn the_inserted_text_is_not_scanned_again() {
         None,
         Some("use {{input}} literally"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1267,7 +1267,7 @@ fn the_text_of_the_input_section_is_not_scanned_either() {
         None,
         Some("use {{input}} literally"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1288,7 +1288,7 @@ fn a_placeholder_in_a_previous_deliverable_or_an_item_prompt_is_not_replaced() {
         Some(&item),
         Some("a dark mode"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1304,7 +1304,7 @@ fn a_placeholder_in_a_previous_deliverable_does_not_stop_the_input_section() {
         None,
         Some("a dark mode"),
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
@@ -1319,11 +1319,11 @@ fn without_a_text_the_prompt_is_unchanged_even_with_a_placeholder() {
         None,
         None,
         None,
-        &HashMap::new()
+        &BTreeMap::new()
     ));
 }
 
-fn texts(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+fn texts(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
         .map(|(id, text)| (id.to_string(), text.to_string()))
