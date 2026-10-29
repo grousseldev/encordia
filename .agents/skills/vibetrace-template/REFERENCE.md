@@ -283,9 +283,8 @@ This repository's own templates are working examples (the links work from a copy
 - **A `parallel` step with no `git`.** `git` must be on the `PATH` of the shell that started `serve`.
 - **A `parallel` step in a project with no git repository.**
 - **A `parallel` step in a directory that is not a git working tree** (the workflow's directory, or a bare repository). vibetrace never falls back to running the items one at a time.
-- **`opencode` not on `serve`'s `PATH`**, for a template with an `opencode` step. The same goes for `claude` and `omp` and their Sources.
 
-Nothing checks that a model exists, that a model name suits its Source, or that an `effort` suits a model: a wrong name fails when the step runs, not at launch.
+Nothing checks that a model exists, that a model name suits its Source, or that an `effort` suits a model: a wrong name fails when the step runs, not at launch. A Source's program (`claude`, `omp`, `opencode`) missing from `serve`'s `PATH` is not checked at launch either: the step fails when it runs, with `program … not found on PATH`.
 
 ## Common errors
 
