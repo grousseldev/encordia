@@ -1009,9 +1009,9 @@ Template, use the `vibetrace-template` skill
   `inputs`, nullable text, a JSON object from Workflow input id to the text
   the user gave at launch, `NULL` for every migrated Workflow and for one
   whose template declares no input. Written once, in the `CreateWorkflow`
-  transaction (`archive::NewWorkflow.inputs`), never again; user data:
+  transaction (`archive::NewWorkflow.workflow_inputs`), never again; user data:
   indexing and `rebuild_derived` never read, rebuild or delete it.
-  `StoredWorkflow.inputs` reads it back (empty for `NULL`). The launch route
+  `StoredWorkflow.workflow_inputs` reads it back (empty for `NULL`). The launch route
   takes `workflow_inputs` (`{id: text}`, `{}` when absent) next to `inputs`:
   `workflows::invalid_inputs` checks both once the template is valid and its
   `400` lists every problem, one per line, the Workflow inputs first, in the
