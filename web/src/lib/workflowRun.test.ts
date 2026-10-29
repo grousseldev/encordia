@@ -27,7 +27,13 @@ describe('workflowRun', () => {
 })
 
 describe('runTemplate', () => {
-  const detail = { name: 'feature', description: null, errors: [], in_repository: true }
+  const detail = {
+    name: 'feature',
+    description: null,
+    errors: [],
+    warnings: [],
+    in_repository: true,
+  }
 
   it('loads until the detail answers, and gives the steps of a valid template', () => {
     const steps = [templateStep({ id: 'grill', input: 'What feature?' })]

@@ -1335,6 +1335,18 @@ Template, use the `vibetrace-template` skill
   `cargo test` checks every template of this repository's
   `.vibetrace/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
   `improvement.yaml`, `bugfix.yaml`).
+  A Template warning (milestone 6i, spec #314, ticket #317; `TemplateWarning
+  {line, message}`, `Template.warnings` in line order) is what `check` reports
+  on a valid template without refusing it, never `check_frozen` and never an
+  invalid template: one per step that declares the deprecated Step `input`, on
+  its `input` line (`step "<id>": "input" is deprecated: declare it in
+  "inputs" and use {{<id>}} in the prompt`). `template check` prints each under
+  its template's `ok (<n> steps)` line as `  line <n>: warning: <message>`; the
+  summary line and the exit status do not change (a template with warnings
+  only exits `0`). `TemplateRow` and `TemplateDetail` carry `warnings` (`[]`
+  for an invalid and a frozen template), and the template page's Steps tab
+  shows an amber notice above the steps (`TemplateWarnings`); the Overview
+  and the Run box show none.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the

@@ -27,6 +27,9 @@ pub use items::{
 pub struct Template {
     pub description: Option<String>,
     pub steps: Vec<Step>,
+    /// What [`check`] reports on the template without refusing it, in line
+    /// order. Always empty for [`check_frozen`].
+    pub warnings: Vec<TemplateWarning>,
 }
 
 /// One stage of a template, defaults applied. Serialized as the API's
@@ -141,6 +144,15 @@ pub struct TemplateError {
     pub message: String,
 }
 
+/// What `check` reports on a valid template without refusing it (a
+/// Template warning): the same shape as a [`TemplateError`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct TemplateWarning {
+    pub line: Option<u32>,
+    pub message: String,
+}
+
 const TOP_LEVEL_KEYS: [&str; 3] = ["version", "description", "steps"];
 const STEP_KEYS: [&str; 15] = [
     "id",
@@ -233,7 +245,10 @@ fn check_against(
         Err(err) => return Err(vec![invalid_yaml(&err)]),
     };
 
-    let mut checker = Checker::default();
+    let mut checker = Checker {
+        warns: skills.is_some(),
+        ..Checker::default()
+    };
     let template = checker.template(&root, skills);
     let mut errors = checker.errors;
     match template {
@@ -449,11 +464,21 @@ struct Parsed {
 #[derive(Default)]
 struct Checker {
     errors: Vec<TemplateError>,
+    /// Whether Template warnings are recorded: for [`check`], not for
+    /// [`check_frozen`].
+    warns: bool,
+    warnings: Vec<TemplateWarning>,
 }
 
 impl Checker {
     fn error(&mut self, line: Option<u32>, message: String) {
         self.errors.push(TemplateError { line, message });
+    }
+
+    fn warning(&mut self, line: Option<u32>, message: String) {
+        if self.warns {
+            self.warnings.push(TemplateWarning { line, message });
+        }
     }
 
     fn template(
@@ -529,7 +554,13 @@ impl Checker {
             .into_iter()
             .filter_map(|parsed| parsed.step.map(|(step, _)| step))
             .collect();
-        Some(Template { description, steps })
+        let mut warnings = std::mem::take(&mut self.warnings);
+        warnings.sort_by_key(|warning| (warning.line.is_none(), warning.line));
+        Some(Template {
+            description,
+            steps,
+            warnings,
+        })
     }
 
     fn steps(&mut self, entries: &[Entry]) -> Vec<Parsed> {
@@ -635,6 +666,17 @@ impl Checker {
         let for_each = self.optional_text(entries, "for_each", &scope);
         let parallel = self.parallel(entries, &scope);
         let input = self.optional_text(entries, "input", &scope);
+        // The Step input is deprecated (spec #314): reported, never refused.
+        if matches!(input, Some(Some(_))) {
+            let line = find(entries, "input").and_then(|e| line_of(&e.value.referenced));
+            self.warning(
+                line,
+                format!(
+                    "{}: \"input\" is deprecated: declare it in \"inputs\" and use {{{{<id>}}}} in the prompt",
+                    scope.label
+                ),
+            );
+        }
         let deliverable = self.optional_text(entries, "deliverable", &scope);
         let permissions = self.choice(
             entries,
@@ -2113,6 +2155,48 @@ steps:
             messages(&errors_of(&text)),
             vec!["9: step \"a\": \"input\" must not be empty"]
         );
+    }
+
+    #[test]
+    fn a_step_input_is_a_template_warning_on_its_input_line_in_line_order() {
+        let text = template_of(&[
+            step("first", "input: The idea"),
+            step("quiet", ""),
+            step("second", "input: The branch"),
+        ]);
+
+        let template = check(&text, &HashSet::new()).unwrap();
+
+        let warnings: Vec<(Option<u32>, &str)> = template
+            .warnings
+            .iter()
+            .map(|warning| (warning.line, warning.message.as_str()))
+            .collect();
+        assert_eq!(
+            warnings,
+            vec![
+                (
+                    Some(4),
+                    "step \"first\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt"
+                ),
+                (
+                    Some(17),
+                    "step \"second\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_template_without_a_step_input_has_no_warning() {
+        let template = check(&template_of(&[step("a", "")]), &HashSet::new()).unwrap();
+        assert!(template.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_frozen_template_never_has_warnings() {
+        let text = step_with_prompt("do", "    input: The idea\n");
+        assert!(check_frozen(&text).unwrap().warnings.is_empty());
     }
 
     const TEMPLATE_REFERENCE: &str =

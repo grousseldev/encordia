@@ -193,7 +193,8 @@ fn check_file(path: &Path, skills: &HashSet<String>) -> TemplateReport {
 }
 
 /// One block per template: its name and path, then `ok` with its step
-/// count or its errors, one per line; then the summary line.
+/// count and its warnings, or its errors, one per line; then the summary
+/// line.
 fn render(reports: &[TemplateReport]) -> String {
     let mut out = String::new();
     for report in reports {
@@ -203,6 +204,14 @@ fn render(reports: &[TemplateReport]) -> String {
                 let count = template.steps.len();
                 let noun = if count == 1 { "step" } else { "steps" };
                 out.push_str(&format!("  ok ({count} {noun})\n"));
+                for warning in &template.warnings {
+                    match warning.line {
+                        Some(line) => {
+                            out.push_str(&format!("  line {line}: warning: {}\n", warning.message))
+                        }
+                        None => out.push_str(&format!("  warning: {}\n", warning.message)),
+                    }
+                }
             }
             Err(errors) => {
                 for error in errors {

@@ -43,7 +43,7 @@ NEVER:
 | `model` | string | yes | none | free text | Not empty. Never checked against a list. `opencode`: `provider/model`, no `#`. |
 | `effort` | string | yes | none | `low`, `medium`, `high`, `xhigh`, `max` | Required even for `opencode`. |
 | `interactive` | boolean | yes | none | `true`, `false` | `true`: the user works with the agent in a Terminal. |
-| `input` | string | no | none | any non-empty text | The question asked when the workflow is launched. |
+| `input` | string | no | none | any non-empty text | Deprecated, use top-level `inputs`. The question asked when the workflow is launched. |
 | `prompt` | string | yes | none | any non-empty text | `{{input}}` only with `input`. |
 | `skills` | list of strings | no | `[]` | names of existing skills | No empty or duplicate entry. |
 | `needs` | list of strings | no | `[]` | ids of other steps | No duplicate, no unknown id, no cycle. |
@@ -98,6 +98,8 @@ One of `low`, `medium`, `high`, `xhigh`, `max`. Required on every step, `opencod
 - With `source: opencode`, an interactive step takes `permissions: default` only.
 
 ### `input`
+
+**Deprecated**: declare the question in the top-level `inputs` list instead and write its `{{id}}` in the `prompt`. `vibetrace template check` prints a `warning:` line, with its line number, for each step that still has an `input`, and the template page shows the same warnings. A warning never makes the template invalid: the step keeps working as described here, and a launch, a Retry and a Resume are unchanged.
 
 A non-empty string: the question asked to the user when the workflow is launched. The answer is frozen with the workflow. Allowed on any step; a repeated step shares its text between its items.
 

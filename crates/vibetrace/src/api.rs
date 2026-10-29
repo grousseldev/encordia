@@ -41,7 +41,7 @@ use vibetrace_core::execution::{
 };
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::stats::{self, CallsStats};
-use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError};
+use vibetrace_core::workflow::{self, Item, Step, Template, TemplateError, TemplateWarning};
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
@@ -1046,6 +1046,8 @@ struct TemplateRow {
     description: Option<String>,
     step_count: Option<u32>,
     errors: Vec<TemplateError>,
+    /// `[]` for an invalid template.
+    warnings: Vec<TemplateWarning>,
 }
 
 impl From<&TemplateReport> for TemplateRow {
@@ -1059,6 +1061,12 @@ impl From<&TemplateReport> for TemplateRow {
                 .ok()
                 .map(|template| template.steps.len() as u32),
             errors: report.result.as_ref().err().cloned().unwrap_or_default(),
+            warnings: report
+                .result
+                .as_ref()
+                .ok()
+                .map(|template| template.warnings.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -1074,6 +1082,8 @@ struct TemplateDetail {
     description: Option<String>,
     steps: Option<Vec<Step>>,
     errors: Vec<TemplateError>,
+    /// `[]` for an invalid template and for a frozen one.
+    warnings: Vec<TemplateWarning>,
     in_repository: bool,
 }
 
@@ -1084,15 +1094,16 @@ impl TemplateDetail {
         result: Result<Template, Vec<TemplateError>>,
         in_repository: bool,
     ) -> Self {
-        let (steps, errors) = match result {
-            Ok(template) => (Some(template.steps), Vec::new()),
-            Err(errors) => (None, errors),
+        let (steps, errors, warnings) = match result {
+            Ok(template) => (Some(template.steps), Vec::new(), template.warnings),
+            Err(errors) => (None, errors, Vec::new()),
         };
         TemplateDetail {
             name,
             description,
             steps,
             errors,
+            warnings,
             in_repository,
         }
     }
@@ -6767,6 +6778,10 @@ mod tests {
             rows[0],
             serde_json::json!({
                 "name": "a", "description": "Two steps", "step_count": 2, "errors": [],
+                "warnings": [{
+                    "line": 21,
+                    "message": "step \"two\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt",
+                }],
             })
         );
         // Invalid: no step count, its description still read, its errors
@@ -6775,6 +6790,7 @@ mod tests {
         assert_eq!(rows[1]["step_count"], Value::Null);
         let errors = rows[1]["errors"].as_array().unwrap();
         assert!(!errors.is_empty(), "{}", rows[1]);
+        assert_eq!(rows[1]["warnings"], serde_json::json!([]));
         assert!(
             errors
                 .iter()
@@ -6791,7 +6807,7 @@ mod tests {
         assert_eq!(
             rows[2],
             serde_json::json!({
-                "name": "c", "description": null, "step_count": 1, "errors": [],
+                "name": "c", "description": null, "step_count": 1, "errors": [], "warnings": [],
             })
         );
     }
@@ -6828,6 +6844,10 @@ mod tests {
                 "name": "a",
                 "description": "Two steps",
                 "errors": [],
+                "warnings": [{
+                    "line": 21,
+                    "message": "step \"two\": \"input\" is deprecated: declare it in \"inputs\" and use {{<id>}} in the prompt",
+                }],
                 "in_repository": true,
                 "steps": [
                     {
@@ -6861,6 +6881,7 @@ mod tests {
         assert_eq!(body["description"], "Broken one");
         assert_eq!(body["steps"], Value::Null);
         assert!(!body["errors"].as_array().unwrap().is_empty(), "{body}");
+        assert_eq!(body["warnings"], serde_json::json!([]));
     }
 
     /// Records a Workflow of `project` that froze `text` as template `name`.
@@ -6896,6 +6917,7 @@ mod tests {
                 "description": "Gone",
                 "in_repository": false,
                 "errors": [],
+                "warnings": [],
                 "steps": [{
                     "id": "last", "source": "omp", "model": "m", "effort": "low",
                     "interactive": false, "gate": false, "skills": [], "needs": [],
@@ -6904,6 +6926,20 @@ mod tests {
                 }],
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_frozen_template_detail_has_no_warning_even_with_a_step_input() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = templates_project(&temp, &path, &TEMPLATE_FILES).await;
+        let frozen = "version: 1\nsteps:\n  - id: ask\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    input: Q\n    prompt: Go.\n";
+        insert_frozen_workflow(&path, id, "gone", frozen, "2026-09-21T09:00:00Z");
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/templates/gone")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["steps"][0]["input"], "Q");
+        assert_eq!(body["warnings"], serde_json::json!([]));
     }
 
     #[tokio::test]

@@ -61,6 +61,7 @@ export function templateRow(overrides: Partial<TemplateRow> = {}): TemplateRow {
     description: null,
     step_count: 3,
     errors: [],
+    warnings: [],
     ...overrides,
   }
 }
