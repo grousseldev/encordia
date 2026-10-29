@@ -3,6 +3,9 @@
 # `number`: `serde_json` sends plain JSON numbers, which `JSON.parse` turns
 # into `number`, not `bigint` (ts-rs's default). Token counts stay far below
 # 2^53, so `number` is exact. See spec #46.
+# `force` makes this path win over a `TS_RS_EXPORT_DIR` already in the
+# environment (a `serve` started from another checkout exports its own, and
+# every worktree's `cargo test` would then write into that checkout).
 [env]
-TS_RS_EXPORT_DIR = { value = "web/src/bindings", relative = true }
+TS_RS_EXPORT_DIR = { value = "web/src/bindings", relative = true, force = true }
 TS_RS_LARGE_INT = "number"
