@@ -27,16 +27,17 @@ NEVER:
 - Write `permissions: edits` or a `#` in `model` on an `opencode` step, or `permissions: all` on an interactive `opencode` step.
 - Use `permissions: all` out of habit: it lets the step run any command with nobody to approve it.
 - Invent a model name. Nothing checks that a model exists: a wrong name only fails when the step runs.
-- Use another `{{name}}` than `{{input}}` expecting a substitution: any other `{{name}}` is plain text.
+- Use another `{{name}}` than `{{input}}` or the id of a declared input expecting a substitution: any other `{{name}}` is plain text.
 
 ## Keys
 
-3 top-level keys, then 15 step keys. "Required" means the template is invalid without it.
+4 top-level keys, then 15 step keys. "Required" means the template is invalid without it.
 
 | Key | Type | Required | Default | Accepted values | Constraints |
 |---|---|---|---|---|---|
 | `version` | integer | yes | none | `1` | Any other value is the only error reported. |
 | `description` | string | no | none | any text | One line is enough. |
+| `inputs` | list of inputs | no | `[]` | entries with `id` and `question` | Each `id` unique among the inputs and never `input`; each `question` a non-empty string. |
 | `steps` | list of steps | yes | none | at least one step | Order is the order shown, not an execution order. |
 | `id` | string | yes | none | `a-z`, `0-9`, `-` | Not starting with `-`, unique in the template. |
 | `source` | string | yes | none | `claude-code`, `omp`, `opencode` | Which agent program runs the step. |
@@ -65,6 +66,17 @@ The integer `1`. A template with another version reports that one error and noth
 ### `description`
 
 Optional string, shown in the UI. It tells what the workflow is for and when to use another one.
+
+### `inputs`
+
+Optional list of the **Workflow inputs** the template asks for when the workflow is launched, `[]` by default (and `inputs: []` is valid). The Run box asks each question once, in this order, before any step's `input`; every text is required and non-blank, and is frozen with the workflow. Each entry is a mapping with exactly these two keys, both required:
+
+- `id`: `a-z`, `0-9` and `-`, not starting with `-`, unique among the inputs. Input ids and step ids are separate namespaces: an input and a step may share an id. The id `input` is reserved (it keeps meaning the step `input`) and is an error.
+- `question`: a non-empty string, shown as the label of the field.
+
+An entry that is not a mapping, an unknown key, a missing key, a malformed, duplicate or reserved `id`, and a blank or non-string `question` are each an error on their line, and so is an `inputs` that is not a list. vibetrace never interprets a text: `branch` is text handed to the agents, never a checkout.
+
+Each `{{id}}` in the `prompt` of a step is replaced by the text given for that input, as often as it appears (inner spaces and tabs are accepted: `{{ id }}`). Only a `prompt` is substituted, never a `deliverable`, an item's `prompt` or a skill.
 
 ### `steps`
 
@@ -222,6 +234,9 @@ A fictional workflow. It uses every key, and the three Sources. Every key line s
 ```yaml
 version: 1                                   # required
 description: Fix a batch of lint warnings, one item per warning   # optional, default none
+inputs:                                      # optional, default []
+  - id: linter                               # required
+    question: The linter whose warnings to fix   # required
 steps:                                       # required
   - id: plan                                 # required
     source: claude-code                      # required
@@ -232,6 +247,7 @@ steps:                                       # required
     input: The lint warnings to fix          # optional, default none
     prompt: |                                # required
       Agree with the user on which of these warnings to fix: {{input}}
+      Only the warnings of {{linter}} count.
       Read the lint configuration first. Group the warnings so that two groups
       never touch the same lines.
     deliverable: |                           # optional, default none

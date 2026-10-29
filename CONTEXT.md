@@ -119,7 +119,7 @@ _Avoid_: dirty file, change, pending change
 ### Workflows
 
 **Template**:
-A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, and the input it asks for at launch, if any.
+A YAML file versioned in a project's repository that describes the steps of a workflow: for each step its Source, model, effort, skills, prompt and deliverable, the steps it needs, whether it is interactive or gated, the input it asks for at launch, if any, and the inputs it asks for at launch.
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
@@ -159,8 +159,12 @@ A Reply in which the session gives its deliverable, between a line `<deliverable
 _Avoid_: deliverable message, tagged message, final answer
 
 **Step input**:
-The text the user gives, when launching a workflow, for a step whose template asks for it; frozen with the workflow, it replaces `{{input}}` in the step's prompt, or is added to the prompt in its own section when the prompt has no `{{input}}`.
+The text the user gives, when launching a workflow, for a step whose template asks for it, as opposed to a Workflow input, shared by every step; frozen with the workflow, it replaces `{{input}}` in the step's prompt, or is added to the prompt in its own section when the prompt has no `{{input}}`. Deprecated: new templates use Workflow inputs.
 _Avoid_: parameter, argument, variable, prompt (the prompt is the whole text the step's session receives)
+
+**Workflow input**:
+A text the user gives once when launching a workflow, for an input the template declares; frozen with the workflow, it replaces every `{{<id>}}` in the steps' prompts. Required, never interpreted by vibetrace.
+_Avoid_: parameter, variable, argument, template input (the text belongs to the workflow, the template only asks for it), global input
 
 **Interactive step**:
 A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in vibetrace, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.
@@ -222,9 +226,13 @@ _Avoid_: restart, unpause, continue
 The user closing a workflow for good. A workflow that is running or waiting is stopped first. No step of it can run again, and Resume, Retry and Takeover are refused. Its cost and time still count. It cannot be undone.
 _Avoid_: abort, abandon, close, archive, discard, kill, delete. It is not a stop, which can be resumed.
 
+**Template warning**:
+What vibetrace reports on a valid template without refusing it, with its line: in 6i, a step that uses the deprecated Step input. It never fails `template check`, a launch, a Retry or a Resume.
+_Avoid_: lint, notice, deprecation error, Step warning (that one is on a step of a workflow that ran, kept in the Archive)
+
 **Step warning**:
 What vibetrace reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
-_Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 alerts)
+_Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 alerts), Template warning (that one is on a template, before any run)
 
 ### Workflow statistics
 

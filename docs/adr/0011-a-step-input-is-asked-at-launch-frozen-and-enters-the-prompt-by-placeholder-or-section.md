@@ -23,3 +23,5 @@ The frozen text is in every prompt vibetrace builds for the step, so Retry and R
 - A typo such as `{{inptu}}` is not reported.
 - A richer template language will need a new ADR.
 - The Archive moves to schema v7.
+
+Amended by [ADR 0031](0031-workflow-inputs-are-declared-by-the-template-asked-once-at-launch-and-substituted-by-placeholder-only.md): a template may also declare Workflow inputs at its top level, shared by every step (its considered options "`inputs` at the template level" and "several variables" no longer hold for them), and a `{{identifier}}` that names no input is an error of `check` (the last consequence, the unreported typo, no longer holds). The step `input` keeps working unchanged, and is deprecated.
