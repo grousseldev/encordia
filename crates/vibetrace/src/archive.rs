@@ -2,7 +2,7 @@
 //! versioning, the pure byte-level line storage the raw layer relies on,
 //! and indexing one Source's sessions into it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -89,6 +89,7 @@ const MIGRATIONS: [&str; 15] = [
     MIGRATION_V13_SQL,
     MIGRATION_V14_SQL,
     MIGRATION_V15_SQL,
+    MIGRATION_V16_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -568,6 +569,15 @@ ALTER TABLE workflow_items ADD COLUMN warning TEXT;
 const MIGRATION_V15_SQL: &str = "
 ALTER TABLE workflow_items ADD COLUMN conflict_commit TEXT;
 ALTER TABLE workflow_items ADD COLUMN conflict_files TEXT;
+";
+
+/// The v15 -> v16 step (spec #314, ticket #320, ADR 0031): `workflows`
+/// gains `inputs`, the texts of the Workflow inputs the user gave at launch
+/// (a JSON object from input id to text, nullable text, NULL for a Workflow
+/// whose template declares none and for every migrated one). User data:
+/// indexing and `rebuild_derived` never read, rebuild or delete it.
+const MIGRATION_V16_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN inputs TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1722,6 +1732,10 @@ pub struct NewWorkflow {
     pub template_text: String,
     pub name: String,
     pub cwd: String,
+    /// The texts of the Workflow inputs the template asks for, by input
+    /// id, written with the Workflow and never again; empty when the
+    /// template declares none (the column stays NULL).
+    pub inputs: BTreeMap<String, String>,
     pub steps: Vec<NewWorkflowStep>,
 }
 
@@ -1747,16 +1761,22 @@ pub fn create_workflow(
     let tx = conn
         .transaction()
         .context("starting the workflow transaction")?;
+    let inputs = if workflow.inputs.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&workflow.inputs).context("encoding the workflow inputs")?)
+    };
     tx.execute(
-        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             workflow.project_id,
             workflow.template_name,
             workflow.template_text,
             workflow.name,
             workflow.cwd,
-            started_at.to_rfc3339()
+            started_at.to_rfc3339(),
+            inputs
         ],
     )
     .context("recording the workflow")?;
@@ -3703,6 +3723,11 @@ mod reads {
         /// When the user cancelled the Workflow; `None` for one that was
         /// not.
         pub cancelled_at: Option<DateTime<Utc>>,
+        /// The texts of the Workflow inputs the user gave at launch, by
+        /// input id, frozen with the Workflow (milestone 6i, ADR 0031);
+        /// empty for a template that declares none and for a Workflow
+        /// recorded before schema v16.
+        pub inputs: BTreeMap<String, String>,
         /// One per step of the template, in the order they were recorded.
         pub steps: Vec<StoredWorkflowStep>,
     }
@@ -3907,7 +3932,7 @@ mod reads {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
-                        started_at, ended_at, stop_reason, cancelled_at
+                        started_at, ended_at, stop_reason, cancelled_at, inputs
                  FROM workflows WHERE {condition} ORDER BY id DESC"
             ))
             .context("preparing the workflows read")?;
@@ -3924,6 +3949,7 @@ mod reads {
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })
             .context("reading the workflows")?
@@ -3942,6 +3968,7 @@ mod reads {
             ended,
             reason,
             cancelled,
+            inputs,
         ) in rows
         {
             let stop_reason = match reason {
@@ -3962,6 +3989,12 @@ mod reads {
                 ended_at: parse_timestamp(ended.as_deref())?,
                 stop_reason,
                 cancelled_at: parse_timestamp(cancelled.as_deref())?,
+                inputs: match inputs {
+                    None => BTreeMap::new(),
+                    Some(text) => serde_json::from_str(&text).with_context(|| {
+                        format!("workflow {id} has the workflow inputs {text:?}")
+                    })?,
+                },
                 steps: read_workflow_steps(conn, id)?,
             });
         }
@@ -7450,6 +7483,7 @@ mod tests {
             template_text: "version: 1\nsteps: []\n".to_string(),
             name: name.to_string(),
             cwd: "/work/app".to_string(),
+            inputs: Default::default(),
             steps: step_ids
                 .iter()
                 .map(|id| NewWorkflowStep {
@@ -9048,6 +9082,7 @@ mod tests {
                  ALTER TABLE workflow_items DROP COLUMN warning;
                  ALTER TABLE workflow_items DROP COLUMN conflict_commit;
                  ALTER TABLE workflow_items DROP COLUMN conflict_files;
+                 ALTER TABLE workflows DROP COLUMN inputs;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -9741,6 +9776,86 @@ mod tests {
         assert_eq!(t1.conflict, None);
         assert_eq!(t2.prompt, "Do the second.");
         assert_eq!(t2.conflict, None);
+    }
+
+    // --- Schema v16 (spec #314, ticket #320, ADR 0031): `workflows.inputs`.
+
+    #[test]
+    fn opening_the_previous_archive_adds_a_null_inputs_column_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..15] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status, input)
+                 VALUES (1, 'build', 'omp', 'running', 'an idea');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 15).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(stored.name, "a run");
+        assert!(stored.inputs.is_empty());
+        assert_eq!(stored.steps[0].input.as_deref(), Some("an idea"));
+        let raw: Option<String> = conn
+            .query_row("SELECT inputs FROM workflows WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, None);
+    }
+
+    #[test]
+    fn the_workflow_inputs_written_at_creation_are_read_back_verbatim_and_none_stay_null() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let text = "  Add a dark mode\n\"quoted\" {{branch}}\n";
+        let mut with = new_workflow(project, "with", &["spec"]);
+        with.inputs = [
+            ("idea".to_string(), text.to_string()),
+            ("branch".to_string(), "main".to_string()),
+        ]
+        .into();
+        let without = new_workflow(project, "without", &["spec"]);
+        let at = "2026-09-20T09:00:00Z".parse().unwrap();
+
+        let with_id = create_workflow(&mut conn, &with, at).unwrap();
+        let without_id = create_workflow(&mut conn, &without, at).unwrap();
+
+        let stored = read_workflow(&conn, with_id).unwrap().unwrap();
+        assert_eq!(stored.inputs.get("idea").map(String::as_str), Some(text));
+        assert_eq!(
+            stored.inputs.get("branch").map(String::as_str),
+            Some("main")
+        );
+        assert_eq!(stored.inputs.len(), 2);
+        let stored = read_workflow(&conn, without_id).unwrap().unwrap();
+        assert!(stored.inputs.is_empty());
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT inputs FROM workflows WHERE id = ?1",
+                [without_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, None);
     }
 
     #[test]

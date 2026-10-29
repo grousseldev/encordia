@@ -998,6 +998,26 @@ Template, use the `vibetrace-template` skill
   resolve: its item fails, most often with `conflict resolution did not
   merge <sha>` (worktree and branch kept, the Workflow's directory
   untouched), a reason that does not name the permissions.
+  Archive schema v16 (one migration from v15 in one transaction, every row
+  kept; milestone 6i, ADR 0031, spec #314, ticket #320): `workflows` gains
+  `inputs`, nullable text, a JSON object from Workflow input id to the text
+  the user gave at launch, `NULL` for every migrated Workflow and for one
+  whose template declares no input. Written once, in the `CreateWorkflow`
+  transaction (`archive::NewWorkflow.inputs`), never again; user data:
+  indexing and `rebuild_derived` never read, rebuild or delete it.
+  `StoredWorkflow.inputs` reads it back (empty for `NULL`). The launch route
+  takes `workflow_inputs` (`{id: text}`, `{}` when absent) next to `inputs`:
+  `workflows::invalid_inputs` checks both once the template is valid and its
+  `400` lists every problem, one per line, the Workflow inputs first, in the
+  template's order (`workflow input "<id>" needs a text`: absent or blank
+  after trimming), then `no workflow input "<id>" in the template` for each
+  unknown key, then the Step input problems as before; a refusal creates
+  nothing. `GET /api/workflows/{id}` carries `inputs` (`WorkflowInputText`:
+  `{id, question, text}`, in the frozen template's order, the question from
+  the frozen template and the text from the Archive; `[]` for a template
+  without inputs and for a Workflow recorded before the texts were stored,
+  which keeps working). vibetrace never acts on a text, and the engine does
+  not use the texts yet.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

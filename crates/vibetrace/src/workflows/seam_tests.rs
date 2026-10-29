@@ -928,6 +928,137 @@ async fn an_invalid_template_answers_422_whatever_the_inputs_hold() {
     assert_eq!(setup.workflows().await, json!([]));
 }
 
+// --- Workflow inputs (milestone 6i, spec #314, ticket #320): the texts of
+// the template's `inputs`, given at launch and frozen with the Workflow.
+
+/// A template that asks for the Workflow inputs `branch` and `idea`, and
+/// whose step `a` also asks for a Step input.
+fn workflow_inputs_template() -> String {
+    format!(
+        "version: 1\ninputs:\n  - id: branch\n    question: The branch to start from\n  - id: idea\n    question: The feature to build\nsteps:\n{}{}",
+        step("a", "input: The audience"),
+        step_with("b", "omp", "Build {{idea}} from {{branch}}.", "")
+    )
+}
+
+#[tokio::test]
+async fn a_workflow_launched_with_workflow_inputs_shows_each_question_with_its_text_in_the_templates_order()
+ {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &workflow_inputs_template());
+    let idea = "  Add a dark mode\n\n- tables too  \n";
+
+    let id = setup
+        .launch_ok(json!({
+            "workflow_inputs": { "idea": idea, "branch": "main" },
+            "inputs": { "a": "Maintainers" },
+        }))
+        .await;
+
+    let detail = setup.detail(id).await;
+    assert_eq!(
+        detail["inputs"],
+        json!([
+            { "id": "branch", "question": "The branch to start from", "text": "main" },
+            { "id": "idea", "question": "The feature to build", "text": idea },
+        ])
+    );
+    // The Step input is untouched, on its own row.
+    assert_eq!(row(&detail, "a")["input"], "Maintainers");
+}
+
+#[tokio::test]
+async fn a_launch_that_only_sends_inputs_still_launches_a_template_without_workflow_inputs() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &asking_template());
+
+    let id = setup
+        .launch_ok(json!({ "inputs": { "a": "idea", "c": "Maintainers" } }))
+        .await;
+    let empty = setup
+        .launch_ok(json!({
+            "workflow_inputs": {},
+            "inputs": { "a": "idea", "c": "Maintainers" },
+        }))
+        .await;
+
+    assert_eq!(setup.detail(id).await["inputs"], json!([]));
+    assert_eq!(setup.detail(empty).await["inputs"], json!([]));
+}
+
+#[tokio::test]
+async fn a_launch_whose_workflow_inputs_are_wrong_lists_every_problem_in_order_and_creates_nothing()
+{
+    let setup = Setup::new().await;
+    setup.write_template("flow", &workflow_inputs_template());
+
+    // Missing `branch`, blank `idea`, an unknown id and a missing Step input.
+    let (status, text) = setup
+        .launch(json!({ "workflow_inputs": { "idea": " \n", "zzz": "x", "aaa": "y" } }))
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let position = |needle: &str| lines.iter().position(|line| line.contains(needle));
+    let branch = position("workflow input \"branch\" needs a text");
+    let idea = position("workflow input \"idea\" needs a text");
+    let aaa = position("no workflow input \"aaa\" in the template");
+    let zzz = position("no workflow input \"zzz\" in the template");
+    let step_a = position("step \"a\"");
+    assert!(
+        branch.is_some() && idea.is_some() && aaa.is_some() && zzz.is_some() && step_a.is_some(),
+        "{text}"
+    );
+    assert!(
+        branch < idea && idea < aaa && aaa < zzz && zzz < step_a,
+        "{text}"
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_workflow_input_missing_from_a_launch_is_refused_even_when_the_step_inputs_are_fine() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &workflow_inputs_template());
+
+    let (status, text) = setup
+        .launch(json!({
+            "workflow_inputs": { "branch": "main" },
+            "inputs": { "a": "Maintainers" },
+        }))
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert!(
+        text.contains("workflow input \"idea\" needs a text"),
+        "{text}"
+    );
+    assert!(!text.contains("\"branch\""), "{text}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_workflow_launched_before_its_inputs_were_stored_shows_none_and_still_loads() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", &workflow_inputs_template());
+    let id = setup
+        .launch_ok(json!({
+            "workflow_inputs": { "branch": "main", "idea": "x" },
+            "inputs": { "a": "Maintainers" },
+        }))
+        .await;
+    // What a Workflow of an earlier schema holds.
+    rusqlite::Connection::open(&setup.db_path)
+        .unwrap()
+        .execute("UPDATE workflows SET inputs = NULL WHERE id = ?1", [id])
+        .unwrap();
+
+    let detail = setup.detail(id).await;
+
+    assert_eq!(detail["inputs"], json!([]));
+    assert_eq!(detail["steps"].as_array().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn a_template_with_for_each_steps_launches_with_the_items_of_each_still_unknown() {
     let setup = Setup::new().await;
@@ -2925,6 +3056,7 @@ fn seed_workflow(
             template_text: template_of(&steps),
             name: name.to_string(),
             cwd: "/tmp".to_string(),
+            inputs: Default::default(),
             steps: statuses
                 .iter()
                 .map(|(id, _)| archive::NewWorkflowStep {
@@ -3220,6 +3352,7 @@ impl Setup {
                 template_text: template_of(steps),
                 name: "seeded".to_string(),
                 cwd: "/tmp".to_string(),
+                inputs: Default::default(),
                 steps: ids
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -7928,6 +8061,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 template_text: template_of(&steps),
                 name: failed_source.to_string(),
                 cwd: "/tmp".to_string(),
+                inputs: Default::default(),
                 steps: [(failed_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -8603,6 +8737,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 template_text: template_of(&steps),
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
+                inputs: Default::default(),
                 steps: ["draft", "last"]
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -9030,6 +9165,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 template_text: template_of(&steps),
                 name: stopped_source.to_string(),
                 cwd: "/tmp".to_string(),
+                inputs: Default::default(),
                 steps: [(stopped_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -9514,6 +9650,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 template_text: template_of(&steps),
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
+                inputs: Default::default(),
                 steps: vec![archive::NewWorkflowStep {
                     step_id: "talk".to_string(),
                     source: "omp".to_string(),
@@ -11374,6 +11511,7 @@ fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64)
             template_text: template_of(&steps),
             name: "left resolving".to_string(),
             cwd: root.display().to_string(),
+            inputs: Default::default(),
             steps: ["tickets", "implement"]
                 .map(|step_id| archive::NewWorkflowStep {
                     step_id: step_id.to_string(),
@@ -13561,6 +13699,7 @@ fn seed_running_step_in_repo(
             template_text: template_of(&[step_with("work", "omp", "do it", "")]),
             name: "left behind".to_string(),
             cwd: root.display().to_string(),
+            inputs: Default::default(),
             steps: vec![archive::NewWorkflowStep {
                 step_id: "work".to_string(),
                 source: "omp".to_string(),
