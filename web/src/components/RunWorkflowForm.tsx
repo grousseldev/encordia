@@ -59,7 +59,7 @@ export function RunWorkflowForm({
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    onSubmit(workflowRun(cwd, name, inputs, inputTexts, steps, texts))
+    onSubmit(workflowRun(cwd, name, { inputs, texts: inputTexts }, { steps, texts }))
   }
 
   return (
@@ -88,28 +88,22 @@ export function RunWorkflowForm({
         </label>
       </div>
       {inputs.map((input) => (
-        <label key={input.id} className="mt-3 flex flex-col gap-1 text-sm">
-          {input.question}
-          <textarea
-            value={inputTexts[input.id] ?? ''}
-            onChange={(event) => setInputTexts({ ...inputTexts, [input.id]: event.target.value })}
-            rows={3}
-            className={`${FIELD} w-full`}
-          />
-        </label>
+        <InputField
+          key={input.id}
+          question={input.question}
+          value={inputTexts[input.id] ?? ''}
+          onChange={(value) => setInputTexts({ ...inputTexts, [input.id]: value })}
+        />
       ))}
       {steps.map(
         (step) =>
           step.input !== null && (
-            <label key={step.id} className="mt-3 flex flex-col gap-1 text-sm">
-              {step.input}
-              <textarea
-                value={texts[step.id] ?? ''}
-                onChange={(event) => setTexts({ ...texts, [step.id]: event.target.value })}
-                rows={3}
-                className={`${FIELD} w-full`}
-              />
-            </label>
+            <InputField
+              key={step.id}
+              question={step.input}
+              value={texts[step.id] ?? ''}
+              onChange={(value) => setTexts({ ...texts, [step.id]: value })}
+            />
           ),
       )}
       <div className="mt-3 flex gap-2">
@@ -134,5 +128,29 @@ export function RunWorkflowForm({
         </pre>
       )}
     </form>
+  )
+}
+
+/** One multi-line text field labelled with its question: a Workflow input's
+ * or a step's `input`. */
+function InputField({
+  question,
+  value,
+  onChange,
+}: {
+  question: string
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <label className="mt-3 flex flex-col gap-1 text-sm">
+      {question}
+      <textarea
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        rows={3}
+        className={`${FIELD} w-full`}
+      />
+    </label>
   )
 }
