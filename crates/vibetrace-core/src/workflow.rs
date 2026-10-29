@@ -278,8 +278,7 @@ fn check_against(
     };
 
     let mut checker = Checker {
-        warns: skills.is_some(),
-        names_checked: skills.is_some(),
+        strict: skills.is_some(),
         ..Checker::default()
     };
     let template = checker.template(&root, skills);
@@ -497,14 +496,13 @@ struct Parsed {
 #[derive(Default)]
 struct Checker {
     errors: Vec<TemplateError>,
-    /// Whether Template warnings are recorded: for [`check`], not for
-    /// [`check_frozen`].
-    warns: bool,
+    /// Whether the template is checked as the repository holds it
+    /// ([`check`]) rather than frozen ([`check_frozen`]): only then are
+    /// Template warnings recorded and are a placeholder naming no input and
+    /// an input no prompt uses errors (an archived Workflow may hold a
+    /// literal `{{foo}}`).
+    strict: bool,
     warnings: Vec<TemplateWarning>,
-    /// Whether a placeholder naming no input and an input no prompt uses
-    /// are errors: for [`check`], not for [`check_frozen`] (an archived
-    /// Workflow may hold a literal `{{foo}}`).
-    names_checked: bool,
     /// The ids the template declares in `inputs`, with the line of their
     /// entry.
     declared: HashMap<String, Option<u32>>,
@@ -518,7 +516,7 @@ impl Checker {
     }
 
     fn warning(&mut self, line: Option<u32>, message: String) {
-        if self.warns {
+        if self.strict {
             self.warnings.push(TemplateWarning { line, message });
         }
     }
@@ -726,7 +724,7 @@ impl Checker {
     /// entry's line: the user would be asked a question whose answer goes
     /// nowhere. A placeholder in a `deliverable` is no use.
     fn unused_inputs(&mut self) {
-        if !self.names_checked {
+        if !self.strict {
             return;
         }
         let mut unused: Vec<(String, Option<u32>)> = self
@@ -895,7 +893,7 @@ impl Checker {
                             ),
                         );
                     }
-                } else if self.names_checked && !self.declared.contains_key(&placeholder.name) {
+                } else if self.strict && !self.declared.contains_key(&placeholder.name) {
                     self.error(
                         line,
                         format!(
