@@ -58,6 +58,7 @@ export function RunWorkflowDialog({
           templateName={templateName}
           root={root}
           worktrees={worktrees}
+          inputs={template.inputs}
           steps={template.steps}
           error={error}
           pending={pending}

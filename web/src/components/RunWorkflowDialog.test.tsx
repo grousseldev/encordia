@@ -6,7 +6,7 @@ import { templateStep } from '../test-data'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 
 function render(error: string | null = null, steps: Step[] = []) {
-  return renderTemplate({ state: 'ready', steps }, error)
+  return renderTemplate({ state: 'ready', inputs: [], steps }, error)
 }
 
 function renderTemplate(template: RunTemplate, error: string | null = null) {
@@ -79,5 +79,16 @@ describe('RunWorkflowDialog', () => {
     expect(markup).toContain('This template is gone.')
     expect(markup).not.toContain('Loading the template')
     expect(markup).not.toContain('aria-label="Workflow name"')
+  })
+
+  it('asks the Workflow inputs of the template it read', () => {
+    const markup = renderTemplate({
+      state: 'ready',
+      inputs: [{ id: 'branch', question: 'The branch to start from' }],
+      steps: [],
+    })
+
+    expect(markup).toContain('The branch to start from')
+    expect(markup.match(/<textarea/g)).toHaveLength(1)
   })
 })

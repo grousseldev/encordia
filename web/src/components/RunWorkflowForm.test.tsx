@@ -1,15 +1,17 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Step } from '../bindings/Step'
+import type { WorkflowInput } from '../bindings/WorkflowInput'
 import { templateStep } from '../test-data'
 import { RunWorkflowForm } from './RunWorkflowForm'
 
-function render(error: string | null = null, steps: Step[] = []) {
+function render(error: string | null = null, steps: Step[] = [], inputs: WorkflowInput[] = []) {
   return renderToStaticMarkup(
     <RunWorkflowForm
       templateName="feature"
       root="/Users/demo/code/my-app"
       worktrees={[{ name: 'feat-x', path: '/Users/demo/code/my-app-feat-x' }]}
+      inputs={inputs}
       steps={steps}
       now={new Date(2026, 0, 5, 9, 7)}
       error={error}
@@ -80,5 +82,38 @@ describe('RunWorkflowForm', () => {
     const markup = render(null, [templateStep({ id: 'grill' }), templateStep({ id: 'plan' })])
 
     expect(markup).not.toContain('<textarea')
+  })
+
+  it("asks each Workflow input's question first, in the template's order, then the step inputs", () => {
+    const markup = render(
+      null,
+      [templateStep({ id: 'grill', input: 'What feature do you want?' })],
+      [
+        { id: 'branch', question: 'The <i>branch</i> to start from' },
+        { id: 'idea', question: 'The feature to build' },
+      ],
+    )
+
+    expect(markup.match(/<textarea/g)).toHaveLength(3)
+    const order = [
+      'aria-label="Workflow name"',
+      'The &lt;i&gt;branch&lt;/i&gt; to start from',
+      'The feature to build',
+      'What feature do you want?',
+      '>Run<',
+    ].map((text) => markup.indexOf(text))
+    expect(order.every((at) => at >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
+  it('has a field for a Workflow input when no step asks for one', () => {
+    const markup = render(
+      null,
+      [templateStep({ id: 'plan' })],
+      [{ id: 'branch', question: 'Which branch?' }],
+    )
+
+    expect(markup.match(/<textarea/g)).toHaveLength(1)
+    expect(markup).toContain('Which branch?')
   })
 })

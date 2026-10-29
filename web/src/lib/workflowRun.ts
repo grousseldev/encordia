@@ -4,6 +4,7 @@
 
 import type { Step } from '../bindings/Step'
 import type { TemplateError } from '../bindings/TemplateError'
+import type { WorkflowInput } from '../bindings/WorkflowInput'
 import type { TemplateDetailResult } from './api'
 
 /** What the user chose: the launch body minus the template and the
@@ -11,21 +12,32 @@ import type { TemplateDetailResult } from './api'
 export interface WorkflowRun {
   name?: string
   cwd: string
+  /** Workflow input id to the text typed for it; absent when the template
+   * declares no input. */
+  workflowInputs?: Record<string, string>
   /** Step id to the text typed for its `input`; absent when no step asks. */
   inputs?: Record<string, string>
 }
 
 /** The launch the form's fields make: the name trimmed and left out when
- * empty, the texts of the steps that ask for one kept exactly as typed (a
- * field never touched is an empty text, which the server refuses). */
+ * empty, the texts of the Workflow inputs (only when the template declares
+ * some) and of the steps that ask for one kept exactly as typed (a field
+ * never touched is an empty text, which the server refuses). */
 export function workflowRun(
   cwd: string,
   name: string,
+  inputs: WorkflowInput[],
+  inputTexts: Record<string, string>,
   steps: Step[],
   texts: Record<string, string>,
 ): WorkflowRun {
   const run: WorkflowRun = { cwd }
   if (name.trim() !== '') run.name = name.trim()
+  if (inputs.length > 0) {
+    run.workflowInputs = Object.fromEntries(
+      inputs.map((input) => [input.id, inputTexts[input.id] ?? '']),
+    )
+  }
   const asking = steps.filter((step) => step.input !== null)
   if (asking.length > 0) {
     run.inputs = Object.fromEntries(asking.map((step) => [step.id, texts[step.id] ?? '']))
@@ -33,11 +45,11 @@ export function workflowRun(
   return run
 }
 
-/** The template the "Run" modal launches, as its detail read: its steps
- * (the form asks each one's input), or why the form cannot open. */
+/** The template the "Run" modal launches, as its detail read: its Workflow
+ * inputs and steps (the form asks each one's question), or why the form cannot open. */
 export type RunTemplate =
   | { state: 'loading' }
-  | { state: 'ready'; steps: Step[] }
+  | { state: 'ready'; inputs: WorkflowInput[]; steps: Step[] }
   | { state: 'invalid'; errors: TemplateError[] }
   | { state: 'unavailable'; message: string }
 
@@ -54,5 +66,5 @@ export function runTemplate(data: TemplateDetailResult | undefined, failed: bool
     return { state: 'unavailable', message: 'This template is no longer in the project.' }
   }
   if (data.detail.steps === null) return { state: 'invalid', errors: data.detail.errors }
-  return { state: 'ready', steps: data.detail.steps }
+  return { state: 'ready', inputs: data.detail.inputs, steps: data.detail.steps }
 }

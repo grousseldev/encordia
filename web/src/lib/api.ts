@@ -547,6 +547,9 @@ export interface LaunchWorkflowRequest {
   template: string
   cwd: string
   name?: string
+  /** Workflow input id to the text the user typed for it, exactly as typed;
+   * left out when the template declares no input. */
+  workflowInputs?: Record<string, string>
   /** Step id to the text the user typed for that step's `input`, exactly as
    * typed; left out when no step asks for one. */
   inputs?: Record<string, string>
@@ -567,13 +570,14 @@ export async function launchWorkflow({
   template,
   cwd,
   name,
+  workflowInputs,
   inputs,
 }: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
   const url = `/api/projects/${projectId}/workflows`
   const response = await apiFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ template, cwd, name, inputs }),
+    body: JSON.stringify({ template, cwd, name, workflow_inputs: workflowInputs, inputs }),
   })
   if ([400, 404, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }

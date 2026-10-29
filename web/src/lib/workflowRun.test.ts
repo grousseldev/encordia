@@ -10,7 +10,10 @@ describe('workflowRun', () => {
   ]
 
   it('sends what was typed under the id of the step that asked, exactly as typed', () => {
-    const run = workflowRun('/work/app', ' my run ', steps, { grill: '  dark mode\n\n', ship: '' })
+    const run = workflowRun('/work/app', ' my run ', [], {}, steps, {
+      grill: '  dark mode\n\n',
+      ship: '',
+    })
 
     expect(run).toEqual({
       cwd: '/work/app',
@@ -20,9 +23,44 @@ describe('workflowRun', () => {
   })
 
   it('leaves `inputs` out when no step asks, so the launch is unchanged', () => {
-    const run = workflowRun('/work/app', '', [templateStep({ id: 'plan' })], {})
+    const run = workflowRun('/work/app', '', [], {}, [templateStep({ id: 'plan' })], {})
 
     expect(run).toEqual({ cwd: '/work/app' })
+  })
+
+  it('sends the Workflow inputs under their ids, exactly as typed, next to the step inputs', () => {
+    const inputs = [
+      { id: 'branch', question: 'The branch to start from' },
+      { id: 'idea', question: 'The feature to build' },
+    ]
+
+    const run = workflowRun(
+      '/work/app',
+      '',
+      inputs,
+      { branch: ' main\n', idea: 'dark mode' },
+      steps,
+      { grill: 'x', ship: 'y' },
+    )
+
+    expect(run).toEqual({
+      cwd: '/work/app',
+      workflowInputs: { branch: ' main\n', idea: 'dark mode' },
+      inputs: { grill: 'x', ship: 'y' },
+    })
+  })
+
+  it('sends an input never touched as an empty text, which the server refuses', () => {
+    const run = workflowRun(
+      '/work/app',
+      '',
+      [{ id: 'branch', question: 'The branch?' }],
+      {},
+      [templateStep({ id: 'plan' })],
+      {},
+    )
+
+    expect(run).toEqual({ cwd: '/work/app', workflowInputs: { branch: '' } })
   })
 })
 
@@ -35,6 +73,7 @@ describe('runTemplate', () => {
     warnings: [],
     in_repository: true,
   }
+  const inputs = [{ id: 'branch', question: 'The branch?' }]
 
   it('loads until the detail answers, and gives the steps of a valid template', () => {
     const steps = [templateStep({ id: 'grill', input: 'What feature?' })]
@@ -42,6 +81,17 @@ describe('runTemplate', () => {
     expect(runTemplate(undefined, false)).toEqual({ state: 'loading' })
     expect(runTemplate({ found: true, detail: { ...detail, steps } }, false)).toEqual({
       state: 'ready',
+      inputs: [],
+      steps,
+    })
+  })
+
+  it('gives the inputs the template declares, with its steps', () => {
+    const steps = [templateStep({ id: 'plan' })]
+
+    expect(runTemplate({ found: true, detail: { ...detail, inputs, steps } }, false)).toEqual({
+      state: 'ready',
+      inputs,
       steps,
     })
   })
@@ -70,6 +120,7 @@ describe('runTemplate', () => {
 
     expect(runTemplate({ found: true, detail: { ...detail, steps } }, true)).toEqual({
       state: 'ready',
+      inputs: [],
       steps,
     })
   })

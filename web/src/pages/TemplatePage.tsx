@@ -167,6 +167,7 @@ export function TemplatePage() {
           templateName={detail.name}
           root={projectRoot}
           worktrees={runnableProject.worktrees}
+          inputs={detail.inputs}
           steps={detail.steps}
           error={runError}
           pending={run.isPending}
@@ -177,6 +178,7 @@ export function TemplatePage() {
                 template: detail.name,
                 cwd: choice.cwd,
                 name: choice.name,
+                workflowInputs: choice.workflowInputs,
                 inputs: choice.inputs,
               })
             }
