@@ -192,11 +192,23 @@ _Avoid_: concurrent step, fan-out, batch
 
 **Item worktree**:
 The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
-_Avoid_: sandbox, copy, checkout, clone
+_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and vibetrace never removes it)
 
 **Session worktree**:
 The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it once its session runs: the user does. The one exception is a launch whose Terminal fails to start right after the worktree was made: vibetrace then removes that worktree and its branch, so a failed launch leaves nothing.
-_Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it)
+_Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it; a Workflow worktree is another thing too: it has no branch of vibetrace's and belongs to a workflow)
+
+**Workflow worktree**:
+The git worktree vibetrace creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. vibetrace never merges or removes it, except to undo its own creation when the launch fails right after it. The Item worktrees of its parallel steps start from it and are merged into it.
+_Avoid_: sandbox, copy, checkout, clone, isolated directory (an Item worktree and a Session worktree are other things)
+
+**Start point**:
+The ref and commit a Workflow worktree starts from, chosen in the Run box: the Default branch or a Clean branch.
+_Avoid_: base branch (confused with Diff base and Default branch), source branch, parent branch
+
+**Clean branch**:
+A local branch whose upstream exists, that is neither ahead of nor behind that upstream as of the last fetch, and whose checked-out directory, if any, has no Uncommitted file.
+_Avoid_: up-to-date branch, synced branch, dirty/clean worktree
 
 **Conflict resolution**:
 vibetrace resuming in the background the session of an autonomous item of a parallel step whose merge conflicted, with a fixed instruction: merge into its branch the commit the workflow's directory was at when the merge conflicted, resolve the conflicts and commit; vibetrace then merges the item again. One per conflict, with no new gate and no new deliverable. Its LLM calls count in the Rework cost.
