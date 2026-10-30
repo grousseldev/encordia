@@ -18,6 +18,7 @@ mod token;
 mod watch;
 mod workflow_worktree;
 mod workflows;
+mod worktree;
 mod writer;
 
 use std::fs;

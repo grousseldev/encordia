@@ -12,7 +12,7 @@ use vibetrace_core::repository::StartPoint;
 
 use crate::git::Git;
 use crate::repository;
-use crate::session_worktree::{self, Refusal as SharedRefusal};
+use crate::worktree::{self, Refusal as SharedRefusal};
 
 /// Why a Workflow worktree was not created.
 #[derive(Debug)]
@@ -43,7 +43,7 @@ pub fn slug(now: DateTime<Utc>) -> anyhow::Result<String> {
         .map_err(|err| anyhow::anyhow!("cannot read random bytes: {err}"))?;
     Ok(format!(
         "{}-{:02x}{:02x}",
-        session_worktree::timestamp_slug(now),
+        worktree::timestamp_slug(now),
         bytes[0],
         bytes[1]
     ))
@@ -51,7 +51,7 @@ pub fn slug(now: DateTime<Utc>) -> anyhow::Result<String> {
 
 /// Creates the Workflow worktree `slug` of the project `project_id` rooted
 /// at `root`, detached at the commit of the Start point `from`. In this
-/// order, a refusal is: one of [`session_worktree::require_work_tree`]'s,
+/// order, a refusal is: one of [`worktree::require_work_tree`]'s,
 /// the Start points are read again (the route's own listing) and `from` is
 /// none of them, it is one that is not clean (with its reason), then the
 /// directory is taken (any entry, a symlink included). Every refusal
@@ -65,8 +65,8 @@ pub fn create(
     from: &str,
     slug: &str,
 ) -> Result<WorkflowWorktree, Refusal> {
-    let root = session_worktree::require_work_tree(git, root, "a Workflow worktree")
-        .map_err(Refusal::Shared)?;
+    let root =
+        worktree::require_work_tree(git, root, "a Workflow worktree").map_err(Refusal::Shared)?;
     let start = repository::read_start_points(git, root)
         .map_err(|err| Refusal::Shared(SharedRefusal::Failed(err)))?
         .into_iter()
@@ -81,22 +81,12 @@ pub fn create(
         ))));
     }
 
-    let project_dir = workflow_worktree_root.join(project_id.to_string());
-    let dir = project_dir.join(slug);
-    if dir.symlink_metadata().is_ok() {
-        return Err(Refusal::Shared(SharedRefusal::Conflict(format!(
-            "the directory {} already exists",
-            dir.display()
-        ))));
-    }
-
-    std::fs::create_dir_all(&project_dir)
-        .map_err(|err| Refusal::Shared(SharedRefusal::Failed(anyhow::Error::new(err))))?;
-    if let Err(err) = git.add_worktree_detached(root, &dir, &start.commit) {
-        // The project's directory, if it holds no other Workflow worktree.
-        let _ = std::fs::remove_dir(&project_dir);
-        return Err(Refusal::Shared(SharedRefusal::Failed(err)));
-    }
+    let dir =
+        worktree::free_dir(workflow_worktree_root, project_id, slug).map_err(Refusal::Shared)?;
+    worktree::add(&dir, || {
+        git.add_worktree_detached(root, &dir, &start.commit)
+    })
+    .map_err(Refusal::Shared)?;
     Ok(WorkflowWorktree { dir, start })
 }
 
@@ -113,10 +103,7 @@ pub fn discard(git: &Git, root: &Path, worktree: &WorkflowWorktree) {
             worktree.dir.display()
         );
     }
-    // The project's directory, once it holds no Workflow worktree.
-    if let Some(project_dir) = worktree.dir.parent() {
-        let _ = std::fs::remove_dir(project_dir);
-    }
+    worktree::remove_empty_project_dir(&worktree.dir);
 }
 
 #[cfg(test)]
