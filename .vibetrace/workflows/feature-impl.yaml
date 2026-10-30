@@ -50,7 +50,7 @@ steps:
     interactive: false
     permissions: all
     prompt: |
-      Create the feature branch from an up-to-date main:
+      Create the feature branch from the current HEAD:
       git switch -c feat/<spec-number>-<slug>, the spec number being the one
       the tickets deliverable gives.
     deliverable: The branch name and the spec issue number.

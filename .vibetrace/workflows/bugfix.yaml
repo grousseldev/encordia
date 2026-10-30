@@ -85,7 +85,7 @@ steps:
     interactive: false
     permissions: all
     prompt: |
-      Create the bugfix branch from an up-to-date main:
+      Create the bugfix branch from the current HEAD:
       git switch -c fix/<issue-number>-<slug>, the issue number being the one
       the issue deliverable gives and the slug a few lowercase words
       describing the bug, joined by hyphens.
@@ -164,13 +164,19 @@ steps:
     prompt: |
       Bring the repository back to its nominal state once the PR is merged.
       Check the merge with gh pr view first; if the PR is not merged yet,
-      tell the maintainer and wait. Then git switch main, git pull
-      --ff-only and git fetch --prune. Delete the local branch with git
-      branch -d; if git refuses because the PR was squashed or rebased,
-      ask before git branch -D. Delete the remote branch only if GitHub kept
-      it, and only after asking. Check that the issue is closed; close it
-      only after asking. End with git status: clean, on main and up to date
-      with origin/main.
+      tell the maintainer and wait. Then bring the repository back, by where
+      you are: run git rev-parse --git-dir and git rev-parse
+      --git-common-dir. If they are the same (the repository's own
+      directory), git switch main, git pull --ff-only and git fetch
+      --prune. If they differ (a linked worktree, such as a Workflow
+      worktree), never git switch main (main is checked out elsewhere):
+      git switch --detach, then git fetch --prune. Then delete the local
+      branch with git branch -d; if git refuses because the PR was squashed
+      or rebased, ask before git branch -D. Delete the remote branch only
+      if GitHub kept it, and only after asking. Check that the issue is
+      closed; close it only after asking. End with git status: clean, and
+      on main and up to date with origin/main in the repository's own
+      directory, or detached in a linked worktree.
     deliverable: |
       What was cleaned (local and remote branch, issue) and the final git
       status.
