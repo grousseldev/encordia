@@ -3406,10 +3406,7 @@ async fn launch_workflow(
     let (cwd, start) = match &created {
         Some(worktree) => (
             worktree.dir.clone(),
-            Some(archive::WorkflowStart {
-                reference: worktree.start.reference.clone(),
-                commit: worktree.start.commit.clone(),
-            }),
+            Some(archive::WorkflowStart::from(&worktree.start)),
         ),
         None => (cwd, None),
     };
