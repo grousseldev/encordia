@@ -2,7 +2,8 @@
 // #141; Workflow inputs, spec #314): an optional Workflow name (its
 // placeholder shows the name the server generates when it is left empty), the
 // working directory, the project root or one of its worktrees, never a free
-// path, as the "New session" form offers, one multi-line field per Workflow
+// path, as the "New session" form offers, or a new Workflow worktree
+// (milestone 6j, ADR 0032) with its "Start from" select, one multi-line field per Workflow
 // input the template declares, in its order, labelled with its question, then
 // one per step that declares an `input`, in the template's step order,
 // labelled with the step's question. The request itself belongs to the page
@@ -17,7 +18,13 @@ import type { WorkflowInput } from '../bindings/WorkflowInput'
 import type { Worktree } from '../bindings/Worktree'
 import { defaultWorkflowName } from '../lib/format'
 import { workflowRun, type WorkflowRun } from '../lib/workflowRun'
+import {
+  NEW_WORKFLOW_WORKTREE,
+  workflowWorktreeChoice,
+  type WorkflowWorktreeReads,
+} from '../lib/workflowWorktree'
 import { CwdSelect } from './CwdSelect'
+import { StartFromSelect } from './StartFromSelect'
 
 export interface RunWorkflowFormProps {
   templateName: string
@@ -28,6 +35,9 @@ export interface RunWorkflowFormProps {
   inputs: WorkflowInput[]
   /** The template's steps, in order: each one with an `input` gets a field. */
   steps: Step[]
+  /** What the page has read of the project's repository and Start points:
+   * where a new Workflow worktree starts, or why it is not offered. */
+  worktreeReads: WorkflowWorktreeReads
   /** The time the placeholder's generated name is computed from. */
   now?: Date
   /** The server's message for the last launch it refused, if any. */
@@ -46,6 +56,7 @@ export function RunWorkflowForm({
   worktrees,
   inputs,
   steps,
+  worktreeReads,
   now,
   error,
   pending,
@@ -53,13 +64,22 @@ export function RunWorkflowForm({
   onCancel,
 }: RunWorkflowFormProps) {
   const [cwd, setCwd] = useState(root)
+  const [chosenFrom, setChosenFrom] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [inputTexts, setInputTexts] = useState<Record<string, string>>({})
   const [texts, setTexts] = useState<Record<string, string>>({})
 
+  const choice = workflowWorktreeChoice(worktreeReads, chosenFrom)
+  // A choice that became unavailable (a refetch) is no longer the one made.
+  const place = cwd === NEW_WORKFLOW_WORKTREE && !choice.available ? root : cwd
+
   function submit(event: FormEvent) {
     event.preventDefault()
-    onSubmit(workflowRun(cwd, name, { inputs, texts: inputTexts }, { steps, texts }))
+    const where =
+      place === NEW_WORKFLOW_WORKTREE && choice.available
+        ? { newWorktree: { from: choice.from } }
+        : { cwd: place }
+    onSubmit(workflowRun(where, name, { inputs, texts: inputTexts }, { steps, texts }))
   }
 
   return (
@@ -81,12 +101,27 @@ export function RunWorkflowForm({
           <CwdSelect
             root={root}
             worktrees={worktrees}
-            value={cwd}
+            value={place}
             onChange={setCwd}
             className={FIELD}
-          />
+          >
+            <option value={NEW_WORKFLOW_WORKTREE} disabled={!choice.available}>
+              {choice.available ? 'New Workflow worktree' : 'New Workflow worktree (unavailable)'}
+            </option>
+          </CwdSelect>
         </label>
+        {place === NEW_WORKFLOW_WORKTREE && choice.available && (
+          <StartFromSelect
+            startPoints={choice.startPoints}
+            value={choice.from}
+            onChange={setChosenFrom}
+            className={FIELD}
+          />
+        )}
       </div>
+      {!choice.available && (
+        <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
+      )}
       {inputs.map((input) => (
         <InputField
           key={input.id}

@@ -84,6 +84,7 @@ describe('queryKeysForEvent', () => {
       ['projects'],
       ['projects', '12'],
       ['project-repository', 12],
+      ['project-start-points', 12],
       ['project-stats', 12],
       ['template-workflows'],
     ])
@@ -107,6 +108,28 @@ describe('queryKeysForEvent', () => {
     expect(workflow(12)).toContainEqual(projectKeys.repository(12))
     expect(terminal(13)).not.toContainEqual(projectKeys.repository(12))
     expect(workflow(13)).not.toContainEqual(projectKeys.repository(12))
+  })
+
+  it("touches the open project's Start points like its Repository status: on a session-change, and on a terminal-change or workflow-change of that project only", () => {
+    const startPoints = projectKeys.startPoints(12)
+    const keys = (event: Parameters<typeof queryKeysForEvent>[0]) =>
+      queryKeysForEvent(event, null, '12')
+
+    expect(keys({ type: 'session-change', change: change() })).toContainEqual(startPoints)
+    expect(keys({ type: 'resync' })).toContainEqual(startPoints)
+    expect(keys({ type: 'reconnect' })).toContainEqual(startPoints)
+    expect(
+      keys({ type: 'terminal-change', change: terminalChange({ project_id: 12 }) }),
+    ).toContainEqual(startPoints)
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 12 }) }),
+    ).toContainEqual(startPoints)
+    expect(
+      keys({ type: 'terminal-change', change: terminalChange({ project_id: 13 }) }),
+    ).not.toContainEqual(startPoints)
+    expect(
+      keys({ type: 'workflow-change', change: workflowChange({ project_id: 13 }) }),
+    ).not.toContainEqual(startPoints)
   })
 
   it("touches the open project's Stats on a session-change and a workflow-change of that project, not on a Terminal change nor another project's", () => {
@@ -157,6 +180,7 @@ describe('queryKeysForEvent', () => {
       ['workflows'],
       ['projects', '12'],
       ['project-repository', 12],
+      ['project-start-points', 12],
       ['project-stats', 12],
       ['template-workflows'],
     ])
@@ -231,6 +255,7 @@ describe('queryKeysForEvent', () => {
       ['directory-diff', 'omp', 's1'],
       ['projects', '12'],
       ['project-repository', 12],
+      ['project-start-points', 12],
       ['project-stats', 12],
       ['template-workflows', 12],
     ])
@@ -504,6 +529,11 @@ describe('openProjectFromPath', () => {
 
   it('reads none from the "No project" page path', () => {
     expect(openProjectFromPath('/projects/none')).toBe('none')
+  })
+
+  it("reads the project of a template page, whose Run box reads the project's Start points", () => {
+    expect(openProjectFromPath('/projects/12/templates/feature-impl')).toBe('12')
+    expect(openProjectFromPath('/projects/12/templates/my%20template')).toBe('12')
   })
 
   it('resolves the project list, the session routes and an unrelated path to no open project', () => {
@@ -877,5 +907,56 @@ describe("the open session's Directory diff", () => {
       expect(reads()).toBe(3)
       unsubscribe()
     })
+  })
+})
+
+describe("the open project's Start points", () => {
+  const event: LiveEvent = { type: 'session-change', change: change() }
+
+  /** An observer on the project's Start points, each read held until released. */
+  function watch() {
+    let reads = 0
+    const releases: (() => void)[] = []
+    const queryClient = new QueryClient()
+    const observer = new QueryObserver(queryClient, {
+      queryKey: projectKeys.startPoints(12),
+      queryFn: () => {
+        reads += 1
+        return new Promise<string[]>((resolve) => releases.push(() => resolve([])))
+      },
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    const release = async () => {
+      releases.splice(0).forEach((resolve) => resolve())
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    return { queryClient, reads: () => reads, release, unsubscribe }
+  }
+
+  it('reads again once on an event', async () => {
+    const { queryClient, reads, release, unsubscribe } = watch()
+    await release()
+    expect(reads()).toBe(1)
+
+    invalidateForEvent(queryClient, event, null, '12')
+    await release()
+
+    expect(reads()).toBe(2)
+    unsubscribe()
+  })
+
+  it('neither cancels nor doubles a read in flight: a burst of events costs one read after it', async () => {
+    const { queryClient, reads, release, unsubscribe } = watch()
+    await release()
+
+    invalidateForEvent(queryClient, event, null, '12')
+    invalidateForEvent(queryClient, event, null, '12')
+    invalidateForEvent(queryClient, event, null, '12')
+    expect(reads()).toBe(2)
+    await release()
+    await release()
+
+    expect(reads()).toBe(3)
+    unsubscribe()
   })
 })

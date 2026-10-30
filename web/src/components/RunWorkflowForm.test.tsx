@@ -2,10 +2,23 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Step } from '../bindings/Step'
 import type { WorkflowInput } from '../bindings/WorkflowInput'
-import { templateStep } from '../test-data'
+import type { WorkflowWorktreeReads } from '../lib/workflowWorktree'
+import { repositoryStatus, startPoint, templateStep } from '../test-data'
 import { RunWorkflowForm } from './RunWorkflowForm'
 
-function render(error: string | null = null, steps: Step[] = [], inputs: WorkflowInput[] = []) {
+const readyToStart: WorkflowWorktreeReads = {
+  statuses: [repositoryStatus()],
+  repositoryError: null,
+  startPoints: [startPoint({ ref: 'origin/main' })],
+  startPointsError: null,
+}
+
+function render(
+  error: string | null = null,
+  steps: Step[] = [],
+  inputs: WorkflowInput[] = [],
+  reads: WorkflowWorktreeReads = readyToStart,
+) {
   return renderToStaticMarkup(
     <RunWorkflowForm
       templateName="feature"
@@ -13,6 +26,7 @@ function render(error: string | null = null, steps: Step[] = [], inputs: Workflo
       worktrees={[{ name: 'feat-x', path: '/Users/demo/code/my-app-feat-x' }]}
       inputs={inputs}
       steps={steps}
+      worktreeReads={reads}
       now={new Date(2026, 0, 5, 9, 7)}
       error={error}
       pending={false}
@@ -115,5 +129,42 @@ describe('RunWorkflowForm', () => {
 
     expect(markup.match(/<textarea/g)).toHaveLength(1)
     expect(markup).toContain('Which branch?')
+  })
+
+  it('offers a new Workflow worktree after the existing directories', () => {
+    const markup = render()
+
+    expect(markup).toContain('New Workflow worktree')
+    expect(markup).not.toMatch(/<option[^>]*value="new-workflow-worktree"[^>]*disabled/)
+    expect(markup.indexOf('value="/Users/demo/code/my-app-feat-x"')).toBeLessThan(
+      markup.indexOf('value="new-workflow-worktree"'),
+    )
+  })
+
+  it('shows "Start from" only once the choice is selected', () => {
+    expect(render()).not.toContain('Start from')
+  })
+
+  const startPointsFailure = 'Could not read the start points: git timed out after 5 s'
+  const unavailable = (reason: string) => ({
+    statuses: [repositoryStatus({ state: 'unavailable', reason })],
+    startPoints: [],
+  })
+
+  it.each([
+    [
+      'no start point is clean',
+      { startPoints: [startPoint({ clean: false, reason: 'no upstream' })] },
+    ],
+    ['no git repository', unavailable('no git repository')],
+    ['git was not found on the PATH', unavailable('git was not found on the PATH')],
+    ['not a git working tree', unavailable('not a git working tree')],
+    [startPointsFailure, { startPoints: null, startPointsError: startPointsFailure }],
+  ])('disables the choice and states why: %s', (reason, overrides) => {
+    const markup = render(null, [], [], { ...readyToStart, ...overrides })
+
+    expect(markup).toMatch(/<option[^>]*value="new-workflow-worktree"[^>]*disabled/)
+    expect(markup).toContain('New Workflow worktree (unavailable)')
+    expect(markup).toContain(`New Workflow worktree: ${reason}`)
   })
 })

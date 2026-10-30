@@ -9,6 +9,7 @@
 
 import type { Worktree } from '../bindings/Worktree'
 import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
+import type { WorkflowWorktreeReads } from '../lib/workflowWorktree'
 import { Dialog } from './Dialog'
 import { RunWorkflowForm } from './RunWorkflowForm'
 import { TemplateErrors } from './TemplateErrors'
@@ -18,6 +19,8 @@ export interface RunWorkflowDialogProps {
   /** The project's root: the default working directory. */
   root: string
   worktrees: Worktree[]
+  /** What the page has read for a new Workflow worktree. */
+  worktreeReads: WorkflowWorktreeReads
   /** The template's steps, or why the form cannot open. */
   template: RunTemplate
   /** The server's message for the last launch it refused, if any. */
@@ -32,6 +35,7 @@ export function RunWorkflowDialog({
   templateName,
   root,
   worktrees,
+  worktreeReads,
   template,
   error,
   pending,
@@ -60,6 +64,7 @@ export function RunWorkflowDialog({
           worktrees={worktrees}
           inputs={template.inputs}
           steps={template.steps}
+          worktreeReads={worktreeReads}
           error={error}
           pending={pending}
           onSubmit={onSubmit}

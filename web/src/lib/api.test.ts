@@ -10,6 +10,7 @@ import {
   fetchRepository,
   fetchSessionDetail,
   fetchSessions,
+  fetchStartPoints,
   fetchTerminals,
   fetchWorkflow,
   fetchWorkflows,
@@ -105,6 +106,27 @@ describe('fetchRepository', () => {
 
     await expect(fetchRepository(12)).rejects.toThrow(
       'GET /api/projects/12/repository failed: 500 (internal server error)',
+    )
+  })
+})
+
+describe('fetchStartPoints', () => {
+  it('reads the start points of the project from its route', async () => {
+    const points = [
+      { ref: 'origin/main', commit: 'a'.repeat(40), clean: true, reason: null },
+      { ref: 'feat-x', commit: 'b'.repeat(40), clean: false, reason: 'no upstream' },
+    ]
+    const stub = stubFetch(Response.json(points))
+
+    expect(await fetchStartPoints(12)).toEqual(points)
+    expect(stub.mock.calls[0][0]).toBe('/api/projects/12/start-points')
+  })
+
+  it('rejects with the route error and the message git gave', async () => {
+    stubFetch(new Response('git timed out after 5 s', { status: 500 }))
+
+    await expect(fetchStartPoints(12)).rejects.toThrow(
+      'GET /api/projects/12/start-points failed: 500 (git timed out after 5 s)',
     )
   })
 })
@@ -339,7 +361,23 @@ describe('launchWorkflow', () => {
     })
   })
 
-  it.each([400, 404, 422])("returns the server's message on a %i", async (status) => {
+  it('sends `new_worktree: {from}` and no `cwd` for a new Workflow worktree, and returns the id', async () => {
+    const stub = stubFetch(Response.json({ id: 7, cwd: '/data/workflow-worktrees/12/x' }, { status: 201 }))
+
+    const result = await launchWorkflow({
+      projectId: 12,
+      template: 'feature',
+      newWorktree: { from: 'origin/main' },
+    })
+
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({
+      template: 'feature',
+      new_worktree: { from: 'origin/main' },
+    })
+    expect(result).toEqual({ ok: true, workflowId: 7 })
+  })
+
+  it.each([400, 404, 409, 422])("returns the server's message on a %i", async (status) => {
     stubFetch(new Response('template "feature" is invalid\n  line 4: bad key', { status }))
 
     expect(await launchWorkflow(request)).toEqual({

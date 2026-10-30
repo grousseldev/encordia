@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Step } from '../bindings/Step'
 import type { RunTemplate } from '../lib/workflowRun'
-import { templateStep } from '../test-data'
+import { repositoryStatus, startPoint, templateStep } from '../test-data'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 
 function render(error: string | null = null, steps: Step[] = []) {
@@ -15,6 +15,12 @@ function renderTemplate(template: RunTemplate, error: string | null = null) {
       templateName="feature"
       root="/work/app"
       worktrees={[]}
+      worktreeReads={{
+        statuses: [repositoryStatus()],
+        repositoryError: null,
+        startPoints: [startPoint()],
+        startPointsError: null,
+      }}
       template={template}
       error={error}
       pending={false}

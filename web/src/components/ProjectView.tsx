@@ -11,6 +11,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { StartPoint } from '../bindings/StartPoint'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
@@ -49,6 +50,9 @@ export interface RunState {
   /** The template whose "Run" modal is open and its steps as read so
    * far, `null` when no modal is open. */
   open: { name: string; template: RunTemplate } | null
+  /** The project's Start points for a new Workflow worktree, `null` until
+   * read, or why they could not be (read only while the modal is open). */
+  startPoints: { points: StartPoint[] | null; error: string | null }
   /** The server's message for the last launch it refused, if any. */
   error: string | null
   /** A launch is on its way. */
@@ -217,6 +221,12 @@ export function ProjectView({
               templateName={runOpen.name}
               root={project.root}
               worktrees={detail.worktrees}
+              worktreeReads={{
+                statuses: repository.statuses,
+                repositoryError: repository.error,
+                startPoints: run.startPoints.points,
+                startPointsError: run.startPoints.error,
+              }}
               template={runOpen.template}
               error={run.error}
               pending={run.pending}

@@ -38,6 +38,7 @@ function render(
         launch={{ error: null, pending: false, onSubmit: () => {}, onReset: () => {} }}
         run={{
           open: null,
+          startPoints: { points: null, error: null },
           error: null,
           pending: false,
           onOpen: () => {},

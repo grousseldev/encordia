@@ -11,7 +11,7 @@ describe('workflowRun', () => {
 
   it('sends what was typed under the id of the step that asked, exactly as typed', () => {
     const run = workflowRun(
-      '/work/app',
+      { cwd: '/work/app' },
       ' my run ',
       { inputs: [], texts: {} },
       { steps, texts: { grill: '  dark mode\n\n', ship: '' } },
@@ -26,7 +26,7 @@ describe('workflowRun', () => {
 
   it('leaves `inputs` out when no step asks, so the launch is unchanged', () => {
     const run = workflowRun(
-      '/work/app',
+      { cwd: '/work/app' },
       '',
       { inputs: [], texts: {} },
       { steps: [templateStep({ id: 'plan' })], texts: {} },
@@ -42,7 +42,7 @@ describe('workflowRun', () => {
     ]
 
     const run = workflowRun(
-      '/work/app',
+      { cwd: '/work/app' },
       '',
       { inputs, texts: { branch: ' main\n', idea: 'dark mode' } },
       { steps, texts: { grill: 'x', ship: 'y' } },
@@ -57,13 +57,29 @@ describe('workflowRun', () => {
 
   it('sends an input never touched as an empty text, which the server refuses', () => {
     const run = workflowRun(
-      '/work/app',
+      { cwd: '/work/app' },
       '',
       { inputs: [{ id: 'branch', question: 'The branch?' }], texts: {} },
       { steps: [templateStep({ id: 'plan' })], texts: {} },
     )
 
     expect(run).toEqual({ cwd: '/work/app', workflowInputs: { branch: '' } })
+  })
+
+  it('sends the Start point as `newWorktree` and no `cwd` for a new Workflow worktree', () => {
+    const run = workflowRun(
+      { newWorktree: { from: 'origin/main' } },
+      ' my run ',
+      { inputs: [{ id: 'idea', question: 'The feature' }], texts: { idea: 'dark mode' } },
+      { steps: [], texts: {} },
+    )
+
+    expect(run).toEqual({
+      newWorktree: { from: 'origin/main' },
+      name: 'my run',
+      workflowInputs: { idea: 'dark mode' },
+    })
+    expect(run).not.toHaveProperty('cwd')
   })
 })
 
