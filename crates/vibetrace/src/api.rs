@@ -55,6 +55,7 @@ use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
 use crate::workflow_worktree;
 use crate::workflows::{self, Workflows};
+use crate::worktree;
 use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
@@ -1667,7 +1668,7 @@ async fn launch_terminal(state: AppState, body: LaunchBody) -> Response {
         LaunchTarget::NewWorktree(worktree) => {
             match session_worktree::validate_slug(worktree.name.as_deref().unwrap_or("")) {
                 Ok(slug) => Place::NewWorktree(
-                    slug.unwrap_or_else(|| session_worktree::timestamp_slug(chrono::Utc::now())),
+                    slug.unwrap_or_else(|| worktree::timestamp_slug(chrono::Utc::now())),
                 ),
                 Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
             }
@@ -1755,13 +1756,11 @@ async fn create_session_worktree(
     .await?;
     created.map_err(|refusal| {
         Box::new(match refusal {
-            session_worktree::Refusal::Unprocessable(message) => {
+            worktree::Refusal::Unprocessable(message) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
             }
-            session_worktree::Refusal::Conflict(message) => {
-                (StatusCode::CONFLICT, message).into_response()
-            }
-            session_worktree::Refusal::Failed(err) => internal_error(err),
+            worktree::Refusal::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
+            worktree::Refusal::Failed(err) => internal_error(err),
         })
     })
 }
@@ -3480,13 +3479,13 @@ async fn create_workflow_worktree(
             workflow_worktree::Refusal::UnknownStart(message) => {
                 (StatusCode::BAD_REQUEST, message).into_response()
             }
-            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Unprocessable(
-                message,
-            )) => (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
-            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Conflict(message)) => {
+            workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message)) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+            }
+            workflow_worktree::Refusal::Shared(worktree::Refusal::Conflict(message)) => {
                 (StatusCode::CONFLICT, message).into_response()
             }
-            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Failed(err)) => {
+            workflow_worktree::Refusal::Shared(worktree::Refusal::Failed(err)) => {
                 internal_error(err)
             }
         })
