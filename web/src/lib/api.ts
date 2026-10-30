@@ -576,15 +576,16 @@ export async function fetchStepDiff(
   return { found: true, diff: (await response.json()) as StepDiff }
 }
 
-/** What a launch needs: the project and template to run, where it runs
- * (`cwd`, the project's root or one of its worktrees, or `newWorktree`, a
- * new Workflow worktree started from a Start point: exactly one of them) and
+/** Where a Workflow runs: `cwd`, the project's root or one of its worktrees,
+ * or `newWorktree`, a new Workflow worktree (milestone 6j, ADR 0032) started
+ * from a Start point's `ref`. */
+export type WorkflowPlace = { cwd: string } | { newWorktree: { from: string } }
+
+/** What a launch needs: the project and template to run, where it runs and
  * an optional name (the server generates one when it is absent). */
-export interface LaunchWorkflowRequest {
+export type LaunchWorkflowRequest = {
   projectId: number
   template: string
-  cwd?: string
-  newWorktree?: { from: string }
   name?: string
   /** Workflow input id to the text the user typed for it, exactly as typed;
    * left out when the template declares no input. */
@@ -592,7 +593,7 @@ export interface LaunchWorkflowRequest {
   /** Step id to the text the user typed for that step's `input`, exactly as
    * typed; left out when no step asks for one. */
   inputs?: Record<string, string>
-}
+} & WorkflowPlace
 
 /** A `400` (name, directory, step inputs or a Start point that is not
  * listed), `404` (project or template), `409` (a Start point that is no longer
@@ -606,23 +607,16 @@ export type LaunchWorkflowResult = { ok: true; workflowId: number } | { ok: fals
 
 /** `POST /api/projects/{project_id}/workflows`: `201` gives the new
  * Workflow's id. */
-export async function launchWorkflow({
-  projectId,
-  template,
-  cwd,
-  newWorktree,
-  name,
-  workflowInputs,
-  inputs,
-}: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
+export async function launchWorkflow(request: LaunchWorkflowRequest): Promise<LaunchWorkflowResult> {
+  const { projectId, template, name, workflowInputs, inputs } = request
+  const place = 'cwd' in request ? { cwd: request.cwd } : { new_worktree: request.newWorktree }
   const url = `/api/projects/${projectId}/workflows`
   const response = await apiFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       template,
-      cwd,
-      new_worktree: newWorktree,
+      ...place,
       name,
       workflow_inputs: workflowInputs,
       inputs,

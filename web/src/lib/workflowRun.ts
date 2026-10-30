@@ -5,24 +5,18 @@
 import type { Step } from '../bindings/Step'
 import type { TemplateError } from '../bindings/TemplateError'
 import type { WorkflowInput } from '../bindings/WorkflowInput'
-import type { TemplateDetailResult } from './api'
+import type { TemplateDetailResult, WorkflowPlace } from './api'
 
 /** What the user chose: the launch body minus the template and the
  * project, which the page knows. */
-export interface WorkflowRun {
+export type WorkflowRun = {
   name?: string
-  /** The project's root or one of its worktrees; absent for a new Workflow
-   * worktree. */
-  cwd?: string
-  /** A new Workflow worktree (milestone 6j, ADR 0032) started from this
-   * Start point's `ref`; absent when `cwd` is given. */
-  newWorktree?: { from: string }
   /** Workflow input id to the text typed for it; absent when the template
    * declares no input. */
   workflowInputs?: Record<string, string>
   /** Step id to the text typed for its `input`; absent when no step asks. */
   inputs?: Record<string, string>
-}
+} & WorkflowPlace
 
 /** The Workflow inputs the template declares and the texts typed for them,
  * by input id. */
@@ -37,10 +31,6 @@ export interface StepInputTexts {
   steps: Step[]
   texts: Record<string, string>
 }
-
-/** Where the Workflow runs: a directory of the project, or a new Workflow
- * worktree started from a Start point. */
-export type WorkflowPlace = { cwd: string } | { newWorktree: { from: string } }
 
 /** The launch the form's fields make: the name trimmed and left out when
  * empty, the texts of the Workflow inputs (only when the template declares
