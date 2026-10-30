@@ -135,6 +135,9 @@ impl Server {
             session_worktree_root: std::sync::Arc::new(std::path::PathBuf::from(
                 "/nonexistent/session-worktrees",
             )),
+            workflow_worktree_root: std::sync::Arc::new(std::path::PathBuf::from(
+                "/nonexistent/workflow-worktrees",
+            )),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));
