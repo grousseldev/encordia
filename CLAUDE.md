@@ -1146,8 +1146,8 @@ Template, use the `vibetrace-template` skill
   while the worktree is on the dev branch that branch cannot be checked out at
   the root; the first build in a fresh worktree starts from scratch (no
   `target/`, `node_modules`, local settings); `--max-parallel-items` stays
-  global, the items of several isolated Workflows share its places; nothing
-  stops two Workflows from sharing an existing directory.
+  global, the items of Workflows in several Workflow worktrees share its
+  places; nothing stops two Workflows from sharing an existing directory.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it

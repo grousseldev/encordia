@@ -16699,7 +16699,7 @@ impl Setup {
 
     /// `POST /api/projects/{project}/workflows` of `flow` with exactly
     /// `body`'s members besides the template.
-    async fn launch_isolated_in(&self, project: &str, body: Value) -> (StatusCode, String) {
+    async fn launch_flow_in(&self, project: &str, body: Value) -> (StatusCode, String) {
         let mut full = json!({ "template": "flow" });
         for (key, value) in body.as_object().unwrap() {
             full[key] = value.clone();
@@ -16714,7 +16714,7 @@ impl Setup {
 
     /// Launches `flow` in a new Workflow worktree started from `from`.
     async fn launch_from(&self, from: &str) -> (StatusCode, String) {
-        self.launch_isolated_in(
+        self.launch_flow_in(
             &self.project_id.to_string(),
             json!({ "new_worktree": { "from": from } }),
         )
@@ -16835,12 +16835,12 @@ async fn a_launch_with_both_a_cwd_and_a_new_worktree_or_with_neither_is_422_and_
     let project = setup.project_id.to_string();
 
     let (both, both_text) = setup
-        .launch_isolated_in(
+        .launch_flow_in(
             &project,
             json!({ "cwd": setup.repo.to_str().unwrap(), "new_worktree": { "from": "origin/main" } }),
         )
         .await;
-    let (neither, neither_text) = setup.launch_isolated_in(&project, json!({})).await;
+    let (neither, neither_text) = setup.launch_flow_in(&project, json!({})).await;
 
     assert_eq!(both, StatusCode::UNPROCESSABLE_ENTITY, "{both_text}");
     assert_eq!(neither, StatusCode::UNPROCESSABLE_ENTITY, "{neither_text}");
@@ -16872,21 +16872,17 @@ async fn a_new_workflow_worktree_is_refused_with_422_without_git_without_a_repos
         .id;
     let body = json!({ "new_worktree": { "from": "origin/main" } });
 
-    let (status, text) = setup
-        .launch_isolated_in(&plain.to_string(), body.clone())
-        .await;
+    let (status, text) = setup.launch_flow_in(&plain.to_string(), body.clone()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("no git repository"), "{text}");
 
-    let (status, text) = setup
-        .launch_isolated_in(&bare.to_string(), body.clone())
-        .await;
+    let (status, text) = setup.launch_flow_in(&bare.to_string(), body.clone()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("not a git working tree"), "{text}");
 
     setup.take_git_off_the_path();
     let (status, text) = setup
-        .launch_isolated_in(&setup.project_id.to_string(), body)
+        .launch_flow_in(&setup.project_id.to_string(), body)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
     assert!(text.contains("`git` was not found"), "{text}");
