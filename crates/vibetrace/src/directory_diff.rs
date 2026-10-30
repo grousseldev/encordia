@@ -67,7 +67,7 @@ fn branch_base(
             "the repository has no Default branch".to_string(),
         ));
     };
-    let reference = full.strip_prefix("refs/remotes/").unwrap_or(&full);
+    let reference = vibetrace_core::repository::short_remote_ref(&full);
     Ok(match git.read_merge_base(root, &full, budget)? {
         Some(commit) => BranchBase::Found {
             reference: reference.to_string(),
