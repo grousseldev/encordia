@@ -10241,11 +10241,28 @@ impl Setup {
     /// step with `repeated_extra` lines after its prompt, once per item,
     /// then `review`. The Workflow is named `parallel run`.
     async fn run_parallel_items(&self, block: &str, repeated_extra: &str) -> i64 {
+        self.write_parallel_items_template(block, repeated_extra, "");
+        self.launch_ok(json!({ "name": "parallel run" })).await
+    }
+
+    /// Writes the template [`Setup::run_parallel_items`] launches;
+    /// `tickets_extra` is added to the prompt of its first step.
+    fn write_parallel_items_template(
+        &self,
+        block: &str,
+        repeated_extra: &str,
+        tickets_extra: &str,
+    ) {
         let marker = self.reply_marker("items", block);
         self.write_template(
             "flow",
             &template_of(&[
-                step_with("tickets", "omp", &format!("do tickets {marker}"), ""),
+                step_with(
+                    "tickets",
+                    "omp",
+                    &format!("do tickets {marker} {tickets_extra}"),
+                    "",
+                ),
                 step_with(
                     "implement",
                     "omp",
@@ -10255,7 +10272,6 @@ impl Setup {
                 step_with("review", "claude-code", "do review", "needs: [implement]"),
             ]),
         );
-        self.launch_ok(json!({ "name": "parallel run" })).await
     }
 
     /// A path no one wrote yet: a fake whose prompt has
@@ -11029,9 +11045,17 @@ impl Setup {
     /// and the Workflow directory's `HEAD` once `t1` and `t4` are merged:
     /// what the resolution is told to merge. `t2` still runs.
     async fn run_conflicting_items(&self, t2_markers: &str, repeated_extra: &str) -> (i64, String) {
+        let block = self.conflicting_block(t2_markers);
+        let id = self.run_parallel_items(&block, repeated_extra).await;
+        let head = self.wait_for_conflicting_items_merged(id, &self.repo).await;
+        (id, head)
+    }
+
+    /// The items block of [`Setup::run_conflicting_items`].
+    fn conflicting_block(&self, t2_markers: &str) -> String {
         let release = self.release_path("go");
         let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
-        let block = items_block(&[
+        items_block(&[
             ("t1", &[], "do t1 FAKE_COMMIT=README:one"),
             (
                 "t2",
@@ -11040,15 +11064,18 @@ impl Setup {
             ),
             ("t3", &["t2"], "do t3"),
             ("t4", &[], "do t4"),
-        ]);
-        let id = self.run_parallel_items(&block, repeated_extra).await;
+        ])
+    }
+
+    /// Waits until `t1` and `t4` of workflow `id` are merged and returns the
+    /// `HEAD` of `dir`, the Workflow's directory.
+    async fn wait_for_conflicting_items_merged(&self, id: i64, dir: &Path) -> String {
         self.wait_for(id, "t1 and t4 to be merged", |detail| {
             maybe_item(detail, "implement", "t1")["status"] == "done"
                 && maybe_item(detail, "implement", "t4")["status"] == "done"
         })
         .await;
-        let head = self.git(&["rev-parse", "HEAD"]).trim().to_string();
-        (id, head)
+        self.git_in(dir, &["rev-parse", "HEAD"]).trim().to_string()
     }
 
     /// Lets the item held by [`Setup::run_conflicting_items`] end.
@@ -16948,4 +16975,298 @@ async fn a_launch_that_fails_to_record_the_workflow_removes_the_workflow_worktre
             .unwrap_or(0),
         0
     );
+}
+
+// --- A Workflow in a Workflow worktree for the rest of its life (milestone
+// 6j, ADR 0032, spec #328, ticket #333): the root is never touched.
+
+impl Setup {
+    /// Launches `flow` in a new Workflow worktree started from `from`:
+    /// its id and its directory.
+    async fn launch_from_ok(&self, from: &str) -> (i64, PathBuf) {
+        let (status, text) = self.launch_from(from).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let answer = json_of(&text);
+        (
+            answer["id"].as_i64().unwrap(),
+            PathBuf::from(answer["cwd"].as_str().unwrap()),
+        )
+    }
+
+    /// The subjects of the merge commits `dir`'s `HEAD` follows, oldest first.
+    fn merge_subjects_in(&self, dir: &Path) -> Vec<String> {
+        self.git_in(
+            dir,
+            &[
+                "log",
+                "--merges",
+                "--first-parent",
+                "--format=%s",
+                "--reverse",
+            ],
+        )
+        .lines()
+        .map(str::to_string)
+        .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_items_of_a_parallel_step_in_a_workflow_worktree_start_from_its_head_and_are_merged_into_it()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let release = setup.release_path("go");
+    let wait = format!("FAKE_WAIT_UNTIL={}", release.display());
+    // The first step commits `base.txt` in the Workflow worktree: the items
+    // start from a `HEAD` that neither the root nor `origin/main` has.
+    let block = items_block(&[
+        ("t1", &[], &format!("do t1 {wait} FAKE_COMMIT=a.txt:one")),
+        ("t2", &[], &format!("do t2 {wait} FAKE_COMMIT=b.txt:two")),
+        (
+            "t3",
+            &["t1", "t2"],
+            "do t3 FAKE_COMMIT=c.txt:three FAKE_LIST_FILES",
+        ),
+        // The step after the repeated one takes the markers of the last item
+        // echoed in its deliverable for its own: this one has none.
+        ("t4", &["t3"], "do t4"),
+    ]);
+    setup.write_parallel_items_template(&block, "", "FAKE_COMMIT=base.txt:base");
+    let before = setup.root_state();
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+
+    let running = setup
+        .wait_for(id, "t1 and t2 to run", |detail| {
+            maybe_item(detail, "implement", "t1")["status"] == "running"
+                && maybe_item(detail, "implement", "t2")["status"] == "running"
+        })
+        .await;
+
+    // Each item has its own worktree, under the Item worktree root, not in
+    // the Workflow worktree, on its own branch, and started from the
+    // Workflow worktree's `HEAD`.
+    let item_dir = |item: &str| setup.worktrees.join(id.to_string()).join(item);
+    let workflow_head = setup
+        .git_in(&dir, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    for item in ["t1", "t2"] {
+        let worktree = item_dir(item);
+        assert!(!worktree.starts_with(&dir), "{}", worktree.display());
+        assert_eq!(
+            item_row(&running, "implement", item)["worktree"],
+            worktree.to_str().unwrap()
+        );
+        assert_eq!(
+            setup.branch_of_worktree(worktree.to_str().unwrap()),
+            Some(format!("vibetrace/{id}/{item}"))
+        );
+        setup.git_in(
+            &worktree,
+            &["merge-base", "--is-ancestor", &workflow_head, "HEAD"],
+        );
+        assert!(worktree.join("base.txt").is_file());
+    }
+    // The items' branches are the only change in the repository meanwhile.
+    let meanwhile = setup.root_state();
+    assert_eq!(
+        (&meanwhile.0, &meanwhile.1, &meanwhile.2),
+        (&before.0, &before.1, &before.2)
+    );
+
+    std::fs::write(&release, "").unwrap();
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(
+        item_statuses(&detail, "implement"),
+        ["done", "done", "done", "done"]
+    );
+    // The items were merged into the Workflow worktree, t3 after the two it
+    // needed, whose files its base held.
+    let merges = setup.merge_subjects_in(&dir);
+    assert_eq!(merges.len(), 3, "{merges:?}");
+    let mut first_two = merges[..2].to_vec();
+    first_two.sort();
+    assert!(first_two[0].starts_with("Merge item t1 of step implement"));
+    assert!(first_two[1].starts_with("Merge item t2 of step implement"));
+    assert!(merges[2].starts_with("Merge item t3 of step implement"));
+    for file in ["base.txt", "a.txt", "b.txt", "c.txt"] {
+        assert!(dir.join(file).is_file(), "{file}");
+    }
+    let t3 = item_row(&detail, "implement", "t3")["deliverable"]
+        .as_str()
+        .unwrap();
+    let files = t3.rsplit("files: ").next().unwrap();
+    for file in ["README", "base.txt", "a.txt", "b.txt"] {
+        assert!(files.split_whitespace().any(|f| f == file), "{files}");
+    }
+    // Still detached: vibetrace made no branch for it, and the items'
+    // worktrees and branches are gone.
+    assert_eq!(setup.git_in(&dir, &["branch", "--show-current"]), "");
+    assert_eq!(
+        setup.worktree_paths(),
+        [setup.repo.to_str().unwrap(), dir.to_str().unwrap()]
+    );
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert!(!setup.worktrees.join(id.to_string()).join("t1").exists());
+    // The root's branch, `HEAD`, files and branches were never touched.
+    assert_eq!(setup.root_state(), before);
+    for file in ["base.txt", "a.txt", "b.txt", "c.txt"] {
+        assert!(!setup.repo.join(file).exists(), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn a_conflict_of_a_parallel_item_in_a_workflow_worktree_is_resolved_against_the_worktrees_head()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let block = setup.conflicting_block("FAKE_RESOLVE=README:merged");
+    setup.write_parallel_items_template(&block, "", "");
+    let before = setup.root_state();
+    let (id, dir) = setup.launch_from_ok("origin/main").await;
+    // `t1` and `t4` are merged into the Workflow worktree: that `HEAD` is
+    // what `t2`'s resolution is told to merge.
+    let head = setup.wait_for_conflicting_items_merged(id, &dir).await;
+    assert_ne!(head, before.1.trim());
+    setup.release_conflicting_item();
+
+    let detail = setup.finished(id).await;
+
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    let t2 = item_row(&detail, "implement", "t2");
+    assert_eq!(
+        t2["conflict_resolution"],
+        json!({"state": "resolved", "commit": head, "files": ["README"]}),
+        "{t2:#}"
+    );
+    assert_eq!(t2["merge"]["state"], "merged", "{t2:#}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("README")).unwrap(),
+        "merged\n"
+    );
+    let merges = setup.merge_subjects_in(&dir);
+    assert_eq!(merges.len(), 2, "{merges:?}");
+    assert!(merges[1].starts_with("Merge item t2 of step implement"));
+    assert_eq!(
+        std::fs::read_to_string(setup.repo.join("README")).unwrap(),
+        "readme\n"
+    );
+    assert_eq!(setup.root_state(), before);
+    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn two_workflow_worktrees_of_one_project_run_side_by_side_in_two_directories() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    let (marker, release) = setup.wait_until("only");
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with(
+            "only",
+            "omp",
+            &format!("{marker} FAKE_COMMIT=out.txt:done Work."),
+            "",
+        )]),
+    );
+    let before = setup.root_state();
+
+    let (first, first_dir) = setup.launch_from_ok("origin/main").await;
+    let (second, second_dir) = setup.launch_from_ok("origin/main").await;
+
+    // Both are running, each in its own directory.
+    setup.hanging(2).await;
+    assert_ne!(first_dir, second_dir);
+    let mut worktrees = setup.worktree_paths();
+    worktrees.sort();
+    let mut want = vec![
+        setup.repo.to_str().unwrap().to_string(),
+        first_dir.to_str().unwrap().to_string(),
+        second_dir.to_str().unwrap().to_string(),
+    ];
+    want.sort();
+    assert_eq!(worktrees, want);
+    std::fs::write(&release, "").unwrap();
+    for (id, dir, other) in [
+        (first, &first_dir, &second_dir),
+        (second, &second_dir, &first_dir),
+    ] {
+        let detail = setup.finished(id).await;
+        assert_eq!(detail["status"], "done", "{detail:#}");
+        assert_eq!(detail["cwd"], dir.to_str().unwrap());
+        let text = deliverable(&detail, "only");
+        assert!(
+            text.contains(&format!("\ncwd:{}\n", dir.display())),
+            "{text}"
+        );
+        assert!(!text.contains(other.to_str().unwrap()), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out.txt")).unwrap(),
+            "done\n"
+        );
+    }
+    assert_eq!(setup.root_state(), before);
+    assert!(!setup.repo.join("out.txt").exists());
+}
+
+#[tokio::test]
+async fn retry_takeover_and_resume_answer_422_once_the_workflow_worktree_is_gone_and_recreate_nothing()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    // A failed Workflow (Retry, Takeover) and a stopped one (Resume).
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "omp", "FAKE_EXIT_LATE do it", "")]),
+    );
+    let (failed_id, failed_dir) = setup.launch_from_ok("origin/main").await;
+    setup.finished(failed_id).await;
+    let (marker, release) = setup.wait_until("work");
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("only", "omp", &format!("{marker} Work."), "")]),
+    );
+    let (stopped_id, stopped_dir) = setup.launch_from_ok("origin/main").await;
+    setup.hanging(1).await;
+    let (status, body) = setup.stop(stopped_id).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    std::fs::write(&release, "").unwrap();
+    let before = (
+        setup.detail(failed_id).await,
+        setup.detail(stopped_id).await,
+        setup.terminal_count().await,
+    );
+    for dir in [&failed_dir, &stopped_dir] {
+        setup.git(&["worktree", "remove", "--force", dir.to_str().unwrap()]);
+    }
+
+    let refusals = [
+        setup.retry(failed_id, "only").await,
+        setup.takeover(failed_id, "only").await,
+        setup.resume(stopped_id).await,
+    ];
+
+    for ((status, body), dir) in refusals
+        .iter()
+        .zip([&failed_dir, &failed_dir, &stopped_dir])
+    {
+        assert_eq!(*status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(
+            body.contains(&format!("directory {} does not exist", dir.display())),
+            "{body}"
+        );
+        assert!(!dir.exists(), "{}", dir.display());
+    }
+    assert_eq!(
+        (
+            setup.detail(failed_id).await,
+            setup.detail(stopped_id).await,
+            setup.terminal_count().await,
+        ),
+        before
+    );
+    assert_eq!(setup.worktree_paths(), [setup.repo.to_str().unwrap()]);
 }
