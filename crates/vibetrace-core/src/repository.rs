@@ -205,6 +205,132 @@ fn read_changed(record: &str, fields: usize, files: &mut Vec<UncommittedFile>) {
     }
 }
 
+/// The `--format` of the one `git for-each-ref refs/heads/` that
+/// [`parse_local_branches`] reads: tab-separated fields, one branch per line.
+/// The worktree path comes last, so a tab in it cannot shift another field.
+pub const LOCAL_BRANCHES_FORMAT: &str =
+    "%(refname:short)%09%(objectname)%09%(upstream:short)%09%(upstream:track)%09%(worktreepath)";
+
+/// How far a local branch is from its upstream, as `%(upstream:track)` says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Track {
+    /// `[gone]`: the upstream is configured but its ref no longer exists.
+    pub gone: bool,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+/// One line of `git for-each-ref refs/heads/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBranch {
+    /// The short name, e.g. `feat/x`.
+    pub name: String,
+    pub commit: String,
+    /// The short name of the upstream, e.g. `origin/feat/x`; none for a
+    /// branch that tracks nothing.
+    pub upstream: Option<String>,
+    pub track: Track,
+    /// The directory the branch is checked out in; none when nowhere.
+    pub worktree: Option<String>,
+}
+
+/// A ref a Workflow worktree can start from: the Default branch, or a local
+/// branch with its cleanliness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct StartPoint {
+    /// The short name, e.g. `origin/main` or `feat/x`.
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    pub reference: String,
+    pub commit: String,
+    /// A **Clean branch** (the Default branch always is).
+    pub clean: bool,
+    /// Why the branch is not clean; null when it is.
+    pub reason: Option<String>,
+}
+
+/// Reads the output of `git for-each-ref --format=LOCAL_BRANCHES_FORMAT
+/// refs/heads/`. Tolerant: a line it cannot read is skipped.
+pub fn parse_local_branches(output: &str) -> Vec<LocalBranch> {
+    output.lines().filter_map(parse_local_branch).collect()
+}
+
+/// One `<name>\t<commit>\t<upstream>\t<track>\t<worktree path>` line.
+fn parse_local_branch(line: &str) -> Option<LocalBranch> {
+    let mut fields = line.splitn(5, '\t');
+    let name = fields.next().filter(|name| !name.is_empty())?;
+    let commit = fields.next().filter(|commit| !commit.is_empty())?;
+    let upstream = fields.next()?;
+    let track = parse_track(fields.next()?)?;
+    let worktree = fields.next()?;
+    Some(LocalBranch {
+        name: name.to_string(),
+        commit: commit.to_string(),
+        upstream: Some(upstream).filter(|u| !u.is_empty()).map(str::to_string),
+        track,
+        worktree: Some(worktree).filter(|w| !w.is_empty()).map(str::to_string),
+    })
+}
+
+/// `%(upstream:track)`: empty, `[gone]`, `[ahead N]`, `[behind N]` or
+/// `[ahead N, behind M]`. Anything else is `None`.
+fn parse_track(text: &str) -> Option<Track> {
+    let mut track = Track::default();
+    if text.is_empty() {
+        return Some(track);
+    }
+    let inner = text.strip_prefix('[')?.strip_suffix(']')?;
+    for part in inner.split(", ") {
+        match part.split_once(' ') {
+            None if part == "gone" => track.gone = true,
+            Some(("ahead", count)) => track.ahead = count.parse().ok()?,
+            Some(("behind", count)) => track.behind = count.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(track)
+}
+
+/// Whether `branch` is a **Clean branch**, with the reason when it is not.
+/// `uncommitted` says whether the directory it is checked out in has
+/// Uncommitted files; it is ignored for a branch checked out nowhere.
+pub fn start_point(branch: &LocalBranch, uncommitted: bool) -> StartPoint {
+    let reason = unclean_reason(branch, uncommitted);
+    StartPoint {
+        reference: branch.name.clone(),
+        commit: branch.commit.clone(),
+        clean: reason.is_none(),
+        reason,
+    }
+}
+
+/// The first of: no upstream, upstream gone, ahead and/or behind, Uncommitted
+/// files in the branch's directory.
+fn unclean_reason(branch: &LocalBranch, uncommitted: bool) -> Option<String> {
+    let Some(upstream) = &branch.upstream else {
+        return Some("no upstream".to_string());
+    };
+    let Track {
+        gone,
+        ahead,
+        behind,
+    } = branch.track;
+    if gone {
+        return Some(format!("upstream {upstream} is gone"));
+    }
+    match (ahead, behind) {
+        (0, 0) => {}
+        (n, 0) => return Some(format!("{n} ahead of {upstream}")),
+        (0, n) => return Some(format!("{n} behind {upstream}")),
+        (a, b) => return Some(format!("{a} ahead, {b} behind {upstream}")),
+    }
+    match &branch.worktree {
+        Some(dir) if uncommitted => Some(format!("uncommitted files in {dir}")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +568,189 @@ mod tests {
         assert_eq!(parse_counts("5\t3\t1\n"), None);
         assert_eq!(parse_counts("five\tthree\n"), None);
         assert_eq!(parse_counts("-1\t3\n"), None);
+    }
+
+    fn branch(upstream: Option<&str>, track: Track, worktree: Option<&str>) -> LocalBranch {
+        LocalBranch {
+            name: "feat".to_string(),
+            commit: SHA.to_string(),
+            upstream: upstream.map(str::to_string),
+            track,
+            worktree: worktree.map(str::to_string),
+        }
+    }
+
+    fn track(ahead: u32, behind: u32) -> Track {
+        Track {
+            gone: false,
+            ahead,
+            behind,
+        }
+    }
+
+    #[test]
+    fn every_track_form_and_an_empty_upstream_or_worktree_path_is_read() {
+        let output = format!(
+            "a\t{SHA}\torigin/a\t\t/repo\n\
+             b\t{SHA}\torigin/b\t[ahead 2]\t\n\
+             c\t{SHA}\torigin/c\t[behind 3]\t/repo/c\n\
+             d\t{SHA}\torigin/d\t[ahead 2, behind 3]\t\n\
+             e\t{SHA}\torigin/e\t[gone]\t\n\
+             f\t{SHA}\t\t\t\n\
+             feat/x\t{SHA}\torigin/feat/x\t\t/with space/x\n"
+        );
+
+        let branches = parse_local_branches(&output);
+
+        let read: Vec<(&str, Option<&str>, Track, Option<&str>)> = branches
+            .iter()
+            .map(|b| {
+                (
+                    b.name.as_str(),
+                    b.upstream.as_deref(),
+                    b.track,
+                    b.worktree.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("a", Some("origin/a"), track(0, 0), Some("/repo")),
+                ("b", Some("origin/b"), track(2, 0), None),
+                ("c", Some("origin/c"), track(0, 3), Some("/repo/c")),
+                ("d", Some("origin/d"), track(2, 3), None),
+                (
+                    "e",
+                    Some("origin/e"),
+                    Track {
+                        gone: true,
+                        ahead: 0,
+                        behind: 0
+                    },
+                    None
+                ),
+                ("f", None, track(0, 0), None),
+                (
+                    "feat/x",
+                    Some("origin/feat/x"),
+                    track(0, 0),
+                    Some("/with space/x")
+                ),
+            ]
+        );
+        assert!(branches.iter().all(|b| b.commit == SHA));
+    }
+
+    #[test]
+    fn a_malformed_line_is_skipped_and_the_others_are_read() {
+        let output = format!(
+            "\n\
+             no-tabs-at-all\n\
+             short\t{SHA}\torigin/short\n\
+             odd\t{SHA}\torigin/odd\t[sideways 1]\t\n\
+             \t{SHA}\torigin/nameless\t\t\n\
+             ok\t{SHA}\torigin/ok\t\t\n"
+        );
+
+        let branches = parse_local_branches(&output);
+
+        assert_eq!(
+            branches.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(),
+            ["ok"]
+        );
+        assert_eq!(parse_local_branches(""), []);
+    }
+
+    #[test]
+    fn a_branch_in_step_with_its_upstream_and_clean_directory_is_clean() {
+        let point = start_point(
+            &branch(Some("origin/feat"), track(0, 0), Some("/repo")),
+            false,
+        );
+
+        assert_eq!(
+            point,
+            StartPoint {
+                reference: "feat".to_string(),
+                commit: SHA.to_string(),
+                clean: true,
+                reason: None,
+            }
+        );
+    }
+
+    fn reason(branch: &LocalBranch, uncommitted: bool) -> Option<String> {
+        let point = start_point(branch, uncommitted);
+        assert_eq!(point.clean, point.reason.is_none());
+        point.reason
+    }
+
+    #[test]
+    fn each_way_of_not_being_clean_gives_its_reason() {
+        let r = |upstream, t, wt, dirty| reason(&branch(upstream, t, wt), dirty);
+
+        assert_eq!(
+            r(None, track(0, 0), None, false).as_deref(),
+            Some("no upstream")
+        );
+        assert_eq!(
+            r(
+                Some("origin/x"),
+                Track {
+                    gone: true,
+                    ahead: 0,
+                    behind: 0
+                },
+                None,
+                false
+            )
+            .as_deref(),
+            Some("upstream origin/x is gone")
+        );
+        assert_eq!(
+            r(Some("origin/x"), track(1, 0), None, false).as_deref(),
+            Some("1 ahead of origin/x")
+        );
+        assert_eq!(
+            r(Some("origin/x"), track(0, 2), None, false).as_deref(),
+            Some("2 behind origin/x")
+        );
+        assert_eq!(
+            r(Some("origin/x"), track(3, 2), None, false).as_deref(),
+            Some("3 ahead, 2 behind origin/x")
+        );
+        assert_eq!(
+            r(Some("origin/x"), track(0, 0), Some("/repo/wt"), true).as_deref(),
+            Some("uncommitted files in /repo/wt")
+        );
+    }
+
+    #[test]
+    fn the_reasons_are_checked_in_order_no_upstream_gone_ahead_behind_uncommitted() {
+        let r = |upstream, t, dirty| reason(&branch(upstream, t, Some("/repo")), dirty);
+        let gone = Track {
+            gone: true,
+            ahead: 4,
+            behind: 4,
+        };
+
+        assert_eq!(r(None, gone, true).as_deref(), Some("no upstream"));
+        assert_eq!(
+            r(Some("origin/x"), gone, true).as_deref(),
+            Some("upstream origin/x is gone")
+        );
+        assert_eq!(
+            r(Some("origin/x"), track(1, 1), true).as_deref(),
+            Some("1 ahead, 1 behind origin/x")
+        );
+    }
+
+    #[test]
+    fn uncommitted_files_do_not_matter_for_a_branch_checked_out_nowhere() {
+        assert_eq!(
+            reason(&branch(Some("origin/x"), track(0, 0), None), true),
+            None
+        );
     }
 }
