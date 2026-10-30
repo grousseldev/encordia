@@ -6596,6 +6596,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_untracked_nested_repository_is_listed_under_the_path_of_its_diff_entry() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        repository_at(&temp, "app/nested");
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (_, body) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(diff_paths(&body), ["nested"], "{body}");
+        assert_eq!(body["untracked"], serde_json::json!(["nested"]), "{body}");
+    }
+
+    #[tokio::test]
     async fn a_directory_diff_with_no_diff_has_no_untracked_files() {
         let (temp, path) = temp_archive();
         let physical = std::fs::canonicalize(temp.path()).unwrap();
