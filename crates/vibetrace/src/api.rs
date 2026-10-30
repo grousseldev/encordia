@@ -1982,6 +1982,30 @@ struct WorkflowRow {
     status: WorkflowStatus,
     started_at: DateTime<Utc>,
     ended_at: Option<DateTime<Utc>>,
+    /// Where the Workflow started when it runs in a Workflow worktree
+    /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
+    /// before schema v17 included.
+    start: Option<WorkflowStart>,
+}
+
+/// The Start point a Workflow worktree was created at: its ref and the
+/// commit checked out.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowStart {
+    #[serde(rename = "ref")]
+    #[ts(rename = "ref")]
+    reference: String,
+    commit: String,
+}
+
+impl From<&archive::WorkflowStart> for WorkflowStart {
+    fn from(start: &archive::WorkflowStart) -> Self {
+        WorkflowStart {
+            reference: start.reference.clone(),
+            commit: start.commit.clone(),
+        }
+    }
 }
 
 /// The figures of a whole Workflow, shown in the header of its page (spec
@@ -2019,6 +2043,10 @@ struct WorkflowDetail {
     /// When the user cancelled the Workflow (milestone 6g, ADR 0021);
     /// `null` for one that was not. `status` is then `cancelled`.
     cancelled_at: Option<DateTime<Utc>>,
+    /// Where the Workflow started when it runs in a Workflow worktree
+    /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
+    /// before schema v17 included.
+    start: Option<WorkflowStart>,
     /// The Workflow inputs the template declares, each with the text the
     /// user gave at launch, in the frozen template's order (milestone 6i,
     /// ADR 0031); empty for a template that declares none and for a
@@ -2238,6 +2266,7 @@ fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow>
         status: workflows::view(stored)?.status,
         started_at: stored.started_at,
         ended_at: stored.ended_at,
+        start: stored.start.as_ref().map(WorkflowStart::from),
     })
 }
 
@@ -2841,6 +2870,7 @@ fn workflow_detail_json(
         started_at: stored.started_at,
         ended_at: stored.ended_at,
         cancelled_at: stored.cancelled_at,
+        start: stored.start.as_ref().map(WorkflowStart::from),
         inputs,
         stats: workflow_stats(stored, &view.steps, &steps_figures, figures),
         steps: view
@@ -3251,6 +3281,7 @@ async fn launch_workflow(
                 template_text,
                 name,
                 cwd: cwd.to_string_lossy().into_owned(),
+                start: None,
                 workflow_inputs: body.workflow_inputs,
                 steps: steps
                     .iter()
@@ -7864,6 +7895,7 @@ mod tests {
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
                     workflow_inputs: Default::default(),
+                    start: None,
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -7980,6 +8012,7 @@ mod tests {
                     name: "Nightly".to_string(),
                     cwd: "/tmp".to_string(),
                     workflow_inputs: Default::default(),
+                    start: None,
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10219,6 +10252,7 @@ mod tests {
                     name: "Calls".to_string(),
                     cwd: "/tmp".to_string(),
                     workflow_inputs: Default::default(),
+                    start: None,
                     steps: ["plan", "build"]
                         .map(|step_id| archive::NewWorkflowStep {
                             step_id: step_id.to_string(),
@@ -10879,6 +10913,7 @@ mod tests {
                     name: "Series".to_string(),
                     cwd: cwd.to_string(),
                     workflow_inputs: Default::default(),
+                    start: None,
                     steps: vec![archive::NewWorkflowStep {
                         step_id: "plan".to_string(),
                         source: "omp".to_string(),
@@ -11018,6 +11053,61 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_workflow_started_in_a_workflow_worktree_shows_its_start_on_its_page_and_in_the_list()
+    {
+        let (temp, router, project_id) = template_series();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let started = archive::create_workflow(
+            &mut conn,
+            &archive::NewWorkflow {
+                project_id,
+                template_name: "flow".to_string(),
+                template_text: PLAN_ONLY.to_string(),
+                name: "Apart".to_string(),
+                cwd: "/tmp/apart".to_string(),
+                workflow_inputs: Default::default(),
+                start: Some(archive::WorkflowStart {
+                    reference: "origin/main".to_string(),
+                    commit: "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b".to_string(),
+                }),
+                steps: vec![archive::NewWorkflowStep {
+                    step_id: "plan".to_string(),
+                    source: "omp".to_string(),
+                    input: None,
+                }],
+            },
+            "2026-10-05T08:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{started}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            detail["start"],
+            serde_json::json!({
+                "ref": "origin/main",
+                "commit": "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b",
+            })
+        );
+        // A Workflow launched before has no start.
+        let (_, earlier) = request(&router, "/api/workflows/1").await;
+        assert_eq!(earlier["start"], Value::Null);
+
+        let (_, rows) = request(&router, &format!("/api/projects/{project_id}/workflows")).await;
+        for row in rows.as_array().unwrap() {
+            let expected = if row["id"] == started {
+                serde_json::json!({
+                    "ref": "origin/main",
+                    "commit": "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b",
+                })
+            } else {
+                Value::Null
+            };
+            assert_eq!(row["start"], expected, "{row}");
+        }
     }
 
     // --- The Workflow page header (spec #214, ticket #231)

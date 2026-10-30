@@ -110,6 +110,7 @@ export function workflowRow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
     status: 'running',
     started_at: '2026-01-01T10:00:00Z',
     ended_at: null,
+    start: null,
     ...overrides,
   }
 }
@@ -271,6 +272,7 @@ export function workflowDetail(overrides: Partial<WorkflowDetail> = {}): Workflo
     started_at: '2026-01-01T10:00:00Z',
     ended_at: null,
     cancelled_at: null,
+    start: null,
     inputs: [],
     stats: workflowStats(),
     steps: [workflowStepRow()],

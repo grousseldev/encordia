@@ -145,6 +145,11 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
           {'Directory '}
           <span className="font-mono text-xs">{workflow.cwd}</span>
         </span>
+        {workflow.start !== null && (
+          <span title={workflow.start.commit}>
+            {`Workflow worktree from ${workflow.start.ref} (${workflow.start.commit.slice(0, 7)})`}
+          </span>
+        )}
         <span>{`Started ${formatTimestamp(workflow.started_at)}`}</span>
         {workflow.ended_at !== null && <span>{`Ended ${formatTimestamp(workflow.ended_at)}`}</span>}
       </p>

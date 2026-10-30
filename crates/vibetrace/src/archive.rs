@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 16] = [
+const MIGRATIONS: [&str; 17] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -90,6 +90,7 @@ const MIGRATIONS: [&str; 16] = [
     MIGRATION_V14_SQL,
     MIGRATION_V15_SQL,
     MIGRATION_V16_SQL,
+    MIGRATION_V17_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -578,6 +579,17 @@ ALTER TABLE workflow_items ADD COLUMN conflict_files TEXT;
 /// indexing and `rebuild_derived` never read, rebuild or delete it.
 const MIGRATION_V16_SQL: &str = "
 ALTER TABLE workflows ADD COLUMN inputs TEXT;
+";
+
+/// The v16 -> v17 step (spec #328, ticket #331, ADR 0032): `workflows` gains
+/// `start_ref` and `start_commit`, where a Workflow launched in a Workflow
+/// worktree started (the Start point's ref and the commit checked out;
+/// nullable text, NULL for any other Workflow and for every migrated one).
+/// User data: indexing and `rebuild_derived` never read, rebuild or delete
+/// them.
+const MIGRATION_V17_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN start_ref TEXT;
+ALTER TABLE workflows ADD COLUMN start_commit TEXT;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1736,7 +1748,20 @@ pub struct NewWorkflow {
     /// id, written with the Workflow and never again; empty when the
     /// template declares none (the column stays NULL).
     pub workflow_inputs: BTreeMap<String, String>,
+    /// Where the Workflow started when it runs in a Workflow worktree,
+    /// written with the Workflow and never again; `None` otherwise (both
+    /// columns stay NULL).
+    pub start: Option<WorkflowStart>,
     pub steps: Vec<NewWorkflowStep>,
+}
+
+/// The Start point a Workflow worktree was created at (milestone 6j, ADR
+/// 0032): its ref as the Start points route names it and the commit that
+/// was checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowStart {
+    pub reference: String,
+    pub commit: String,
 }
 
 /// One step of a [`NewWorkflow`]: its id in the template, the name of the
@@ -1770,8 +1795,8 @@ pub fn create_workflow(
         )
     };
     tx.execute(
-        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, inputs, start_ref, start_commit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             workflow.project_id,
             workflow.template_name,
@@ -1779,7 +1804,9 @@ pub fn create_workflow(
             workflow.name,
             workflow.cwd,
             started_at.to_rfc3339(),
-            inputs
+            inputs,
+            workflow.start.as_ref().map(|start| &start.reference),
+            workflow.start.as_ref().map(|start| &start.commit)
         ],
     )
     .context("recording the workflow")?;
@@ -3731,6 +3758,10 @@ mod reads {
         /// empty for a template that declares none and for a Workflow
         /// recorded before schema v16.
         pub workflow_inputs: BTreeMap<String, String>,
+        /// Where the Workflow started when it runs in a Workflow worktree
+        /// (schema v17); `None` for any other Workflow and for one
+        /// recorded before.
+        pub start: Option<WorkflowStart>,
         /// One per step of the template, in the order they were recorded.
         pub steps: Vec<StoredWorkflowStep>,
     }
@@ -3935,7 +3966,8 @@ mod reads {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
-                        started_at, ended_at, stop_reason, cancelled_at, inputs
+                        started_at, ended_at, stop_reason, cancelled_at, inputs,
+                        start_ref, start_commit
                  FROM workflows WHERE {condition} ORDER BY id DESC"
             ))
             .context("preparing the workflows read")?;
@@ -3953,6 +3985,8 @@ mod reads {
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<String>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<String>>(12)?,
                 ))
             })
             .context("reading the workflows")?
@@ -3972,6 +4006,8 @@ mod reads {
             reason,
             cancelled,
             inputs,
+            start_ref,
+            start_commit,
         ) in rows
         {
             let stop_reason = match reason {
@@ -3998,6 +4034,9 @@ mod reads {
                         format!("workflow {id} has the workflow inputs {text:?}")
                     })?,
                 },
+                start: start_ref
+                    .zip(start_commit)
+                    .map(|(reference, commit)| WorkflowStart { reference, commit }),
                 steps: read_workflow_steps(conn, id)?,
             });
         }
@@ -7487,6 +7526,7 @@ mod tests {
             name: name.to_string(),
             cwd: "/work/app".to_string(),
             workflow_inputs: Default::default(),
+            start: None,
             steps: step_ids
                 .iter()
                 .map(|id| NewWorkflowStep {
@@ -9086,6 +9126,8 @@ mod tests {
                  ALTER TABLE workflow_items DROP COLUMN conflict_commit;
                  ALTER TABLE workflow_items DROP COLUMN conflict_files;
                  ALTER TABLE workflows DROP COLUMN inputs;
+                 ALTER TABLE workflows DROP COLUMN start_ref;
+                 ALTER TABLE workflows DROP COLUMN start_commit;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -9862,6 +9904,78 @@ mod tests {
             )
             .unwrap();
         assert_eq!(raw, None);
+    }
+
+    // --- Schema v17 (spec #328, ticket #331, ADR 0032): `workflows.start_ref`
+    // and `workflows.start_commit`.
+
+    #[test]
+    fn opening_the_previous_archive_adds_null_start_columns_and_keeps_every_workflow() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..16] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at, inputs)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z', '{\"idea\":\"x\"}');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status, input)
+                 VALUES (1, 'build', 'omp', 'running', 'an idea');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 16).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let stored = read_workflow(&conn, 1).unwrap().unwrap();
+        assert_eq!(stored.name, "a run");
+        assert_eq!(stored.start, None);
+        assert_eq!(
+            stored.workflow_inputs.get("idea").map(String::as_str),
+            Some("x")
+        );
+        assert_eq!(stored.steps[0].input.as_deref(), Some("an idea"));
+        let raw: (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT start_ref, start_commit FROM workflows WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(raw, (None, None));
+    }
+
+    #[test]
+    fn the_start_written_at_creation_is_read_back_and_a_workflow_without_one_has_none() {
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let mut with = new_workflow(project, "with", &["spec"]);
+        with.start = Some(WorkflowStart {
+            reference: "origin/main".to_string(),
+            commit: "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b".to_string(),
+        });
+        let without = new_workflow(project, "without", &["spec"]);
+        let at = "2026-09-20T09:00:00Z".parse().unwrap();
+
+        let with_id = create_workflow(&mut conn, &with, at).unwrap();
+        let without_id = create_workflow(&mut conn, &without, at).unwrap();
+
+        let stored = read_workflow(&conn, with_id).unwrap().unwrap();
+        assert_eq!(stored.start, with.start);
+        let stored = read_workflow(&conn, without_id).unwrap().unwrap();
+        assert_eq!(stored.start, None);
     }
 
     #[test]

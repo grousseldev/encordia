@@ -5035,6 +5035,7 @@ mod tests {
                 name: "run".to_string(),
                 cwd: "/work/app".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: ["plan", "build"]
                     .map(|step_id| archive::NewWorkflowStep {
                         step_id: step_id.to_string(),
