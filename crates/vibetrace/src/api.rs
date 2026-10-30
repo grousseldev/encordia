@@ -6554,6 +6554,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_untracked_files_of_a_directory_diff_are_listed_for_both_bases_and_never_the_ignored_ones()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+        git_in(&repo, &["add", ".gitignore"]);
+        std::fs::write(repo.join("committed.txt"), "committed\n").unwrap();
+        git_in(&repo, &["add", "committed.txt"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "ahead"]);
+        std::fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+        std::fs::write(repo.join("ignored.txt"), "ignored\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (_, branch) = request(&router, "/api/sessions/omp/s1/diff?base=branch").await;
+        let (_, head) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(branch["base"]["kind"], "branch", "{branch}");
+        assert_eq!(branch["untracked"], serde_json::json!(["untracked.txt"]));
+        assert_eq!(head["base"]["kind"], "head", "{head}");
+        assert_eq!(head["untracked"], serde_json::json!(["untracked.txt"]));
+    }
+
+    #[tokio::test]
+    async fn an_untracked_file_with_a_non_ascii_name_is_listed_as_written() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::write(repo.join("café é.txt"), "a\n").unwrap();
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let (_, body) = request(&router, "/api/sessions/omp/s1/diff?base=head").await;
+
+        assert_eq!(
+            body["untracked"],
+            serde_json::json!(["café é.txt"]),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_with_no_diff_has_no_untracked_files() {
+        let (temp, path) = temp_archive();
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let plain = physical.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        insert_session_in(&path, "plain", Some(&plain));
+        let router = router(state_with_git_at(&path));
+
+        let (_, body) = request(&router, "/api/sessions/omp/plain/diff?base=head").await;
+
+        assert_eq!(body["untracked"], serde_json::json!([]), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_directory_diff_whose_ls_files_fails_is_unavailable_with_git_s_message() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        // A git that is the real one except for `ls-files`, which fails.
+        let real = String::from_utf8(
+            std::process::Command::new("which")
+                .arg("git")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *ls-files*) echo 'fatal: ls-files broke' >&2; exit 128;; esac\nexec {} \"$@\"\n",
+                real.trim()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        let reason = directory_diff_reason(&router, "s1").await;
+
+        assert!(reason.contains("fatal: ls-files broke"), "{reason}");
+    }
+
+    #[tokio::test]
     async fn the_branch_base_is_the_merge_base_not_the_tip_of_a_default_branch_that_moved_on() {
         let (temp, path) = temp_archive();
         let repo = repository_at(&temp, "app");

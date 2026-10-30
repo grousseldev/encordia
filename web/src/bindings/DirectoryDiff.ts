@@ -29,7 +29,14 @@ branch_unavailable: string | null,
 /**
  * Why there is no diff at all.
  */
-reason: string | null, files: Array<FileDiff>, 
+reason: string | null, 
+/**
+ * The paths of the untracked files that are not ignored (`git ls-files
+ * --others --exclude-standard`), whichever base: the front files the
+ * `added` entries of `files` named here apart. Empty when there is no
+ * diff.
+ */
+untracked: Array<string>, files: Array<FileDiff>, 
 /**
  * The sum of the files' additions.
  */

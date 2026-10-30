@@ -1169,8 +1169,12 @@ Template, use the `vibetrace-template` skill
   `1` meaning no merge-base), the tree
   `Git::read_snapshot_tree` writes (the Step diff's `snapshot_tree`: a
   temporary index outside the repository, untracked files that are not
-  ignored included, only objects written) and `Git::read_diff` (the Step
-  diff's fixed `git diff`), never stored and never written to the Archive.
+  ignored included, only objects written), `Git::read_diff` (the Step
+  diff's fixed `git diff`) and `Git::read_untracked` (`git ls-files --others
+  --exclude-standard -z` at the root, spec #326: the `untracked` paths,
+  never quoted, ignored files never listed, whichever base, `[]` when there
+  is no diff; the response gains `untracked: string[]`, no new route), never
+  stored and never written to the Archive.
   Every command, the merge-base included, runs `git --no-optional-locks`
   under one 5 s budget shared by all of them (`run_read`'s: git and what
   it started are killed at
@@ -1193,9 +1197,18 @@ Template, use the `vibetrace-template` skill
   Its header gives the directory (the working tree's root), the base (`Against
   <ref> (<7-character sha>)`, `no commit yet` for an unborn `HEAD`) and says
   it holds the changes of the directory now, not only the session's, then
-  the files' count and totals and the files, drawn by the Step diff's own
-  `DiffFiles` (a file over 400 changed lines starts collapsed; binary files,
-  renames, statuses and the plain-text patch as in the Step diff tab). A
+  the tracked files' count and totals and the tracked files, drawn by the
+  Step diff's own `DiffFiles` (a file over 400 changed lines starts
+  collapsed; binary files, renames, statuses and the plain-text patch as in
+  the Step diff tab). Then an "Untracked (N)" section (spec #326), collapsed
+  on every opening of the tab (a native `<details>`, nothing remembered),
+  its count and its own `+a −d` totals always visible, the files drawn by
+  `DiffFiles` with an `untracked` badge each. `splitUntracked`
+  (`web/src/lib/untrackedFiles.ts`) does the split: a file is untracked only
+  if its status is `added` and its path is in `DirectoryDiff.untracked`, so
+  a rename to an untracked path stays tracked and an untracked binary file
+  goes to the section and still says "binary"; it gives each group's
+  totals, and the header summary counts the tracked group only. A
   response with no diff (`base` null: directory gone, outside git, `git`
   missing, ...) shows its `reason` in place of the files, never an error;
   only a failed request shows "Could not load the diff". The tab is
@@ -1221,7 +1234,9 @@ Template, use the `vibetrace-template` skill
   more read after it. Only the query on screen is read (`enabled` is the
   tab's), so no read happens while another tab is displayed. A diff with no
   change says "No changes against <ref> (<7-character sha>)." naming the base
-  used (`DiffFiles`' `empty`).
+  used (`DiffFiles`' `empty`); when only untracked files changed it says "No
+  tracked changes against <ref> (<7-character sha>)." and the Untracked
+  section follows, never "No changes" while untracked files exist.
   The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and

@@ -34,6 +34,7 @@ pub fn unavailable(directory: String, reason: impl Into<String>) -> DirectoryDif
         available_bases: Vec::new(),
         branch_unavailable: None,
         reason: Some(reason.into()),
+        untracked: Vec::new(),
         files: Vec::new(),
         additions: 0,
         deletions: 0,
@@ -120,12 +121,14 @@ fn read_against(git: &Git, cwd: &Path, requested: DirectoryDiffBase) -> Result<D
     let tree = git.read_snapshot_tree(root_path, head.is_some(), &budget)?;
     let text = git.read_diff(root_path, &base_tree, &tree, &budget)?;
     let files = diff::parse(&text);
+    let untracked = git.read_untracked(root_path, &budget)?;
     Ok(DirectoryDiff {
         directory: root,
         base: Some(used),
         available_bases,
         branch_unavailable,
         reason: None,
+        untracked,
         additions: files.iter().map(|file| file.additions).sum(),
         deletions: files.iter().map(|file| file.deletions).sum(),
         files,

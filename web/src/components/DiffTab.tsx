@@ -90,14 +90,22 @@ export function RefreshButton({
 }
 
 /** The files of a diff, one collapsible block each; `empty` (default "No
- * changes.") for none. The Step diff and the Directory diff (spec #298)
- * share it. */
-export function DiffFiles({ files, empty = 'No changes.' }: { files: FileDiff[]; empty?: string }) {
+ * changes.") for none; `badge`, when given, is written beside each path. The
+ * Step diff and the Directory diff (spec #298) share it. */
+export function DiffFiles({
+  files,
+  empty = 'No changes.',
+  badge,
+}: {
+  files: FileDiff[]
+  empty?: string
+  badge?: string
+}) {
   if (files.length === 0) return <p className="mt-2 text-neutral-500">{empty}</p>
   return (
     <div className="mt-2 space-y-2">
       {files.map((file) => (
-        <FileBlock key={`${file.old_path ?? ''}\n${file.path}`} file={file} />
+        <FileBlock key={`${file.old_path ?? ''}\n${file.path}`} file={file} badge={badge} />
       ))}
     </div>
   )
@@ -120,8 +128,8 @@ function overlapMessage({ step_id, item_id }: DiffOverlap): string {
 }
 
 /** A file's collapsible block: status glyph, path (`old → new` for a
- * rename) and `+a −d`, then its patch, or "binary". */
-function FileBlock({ file }: { file: FileDiff }) {
+ * rename), the `badge` if any and `+a −d`, then its patch, or "binary". */
+function FileBlock({ file, badge }: { file: FileDiff; badge?: string }) {
   const { glyph, color } = GLYPHS[file.status]
   const path = file.old_path === null ? file.path : `${file.old_path} → ${file.path}`
   return (
@@ -134,6 +142,11 @@ function FileBlock({ file }: { file: FileDiff }) {
           {glyph}
         </span>
         <span className="min-w-0 flex-1 break-all font-mono text-xs">{path}</span>
+        {badge !== undefined && (
+          <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium">
+            {badge}
+          </span>
+        )}
         <span className="shrink-0 font-mono text-xs">{`+${file.additions} −${file.deletions}`}</span>
       </summary>
       {file.binary ? (

@@ -376,6 +376,20 @@ impl Git {
         Ok(output.map(|sha| sha.trim().to_string()))
     }
 
+    /// The paths of the untracked files that are not ignored, relative to
+    /// `dir` (`git ls-files --others --exclude-standard -z`, so a path is
+    /// never quoted); run at the working tree's root, the whole tree is
+    /// listed.
+    pub fn read_untracked(&self, dir: &Path, budget: &ReadBudget) -> Result<Vec<String>> {
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let output = self.run_read(dir, &args, budget)?;
+        Ok(output
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
     /// [`Git::diff`] under `budget`, for the Directory diff.
     pub fn read_diff(
         &self,
