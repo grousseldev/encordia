@@ -379,14 +379,15 @@ impl Git {
     /// The paths of the untracked files that are not ignored, relative to
     /// `dir` (`git ls-files --others --exclude-standard -z`, so a path is
     /// never quoted); run at the working tree's root, the whole tree is
-    /// listed.
+    /// listed. A nested repository, which git lists as `nested/`, is named
+    /// `nested`, as its diff entry is.
     pub fn read_untracked(&self, dir: &Path, budget: &ReadBudget) -> Result<Vec<String>> {
         let args = ["ls-files", "--others", "--exclude-standard", "-z"];
         let output = self.run_read(dir, &args, budget)?;
         Ok(output
             .split('\0')
             .filter(|path| !path.is_empty())
-            .map(str::to_string)
+            .map(|path| path.strip_suffix('/').unwrap_or(path).to_string())
             .collect())
     }
 
