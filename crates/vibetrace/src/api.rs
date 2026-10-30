@@ -6662,6 +6662,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_directory_diff_whose_ls_files_runs_over_the_budget_gives_the_timeout() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        // A git that is the real one except for `ls-files`, which hangs.
+        let real = String::from_utf8(
+            std::process::Command::new("which")
+                .arg("git")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *ls-files*) sleep 30;; esac\nexec {} \"$@\"\n",
+                real.trim()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()))
+            .with_read_budget(std::time::Duration::from_millis(1500));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        assert_eq!(
+            directory_diff_reason(&router, "s1").await,
+            "git timed out after 5 s"
+        );
+    }
+
+    #[tokio::test]
     async fn the_branch_base_is_the_merge_base_not_the_tip_of_a_default_branch_that_moved_on() {
         let (temp, path) = temp_archive();
         let repo = repository_at(&temp, "app");
