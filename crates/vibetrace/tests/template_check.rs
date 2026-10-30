@@ -268,3 +268,50 @@ fn this_repository_s_templates_are_valid_against_its_own_skills() {
         stderr(&output)
     );
 }
+
+/// Spec #328, ticket #335: the repository's templates run in a Workflow
+/// worktree (a detached `HEAD` at the Start point) as well as at the root.
+/// The `branch` step branches from the current `HEAD`, never from `main`,
+/// and the cleanup step tells a linked worktree from the root.
+#[test]
+fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_worktree() {
+    let repo = fixtures_dir().join("..");
+    let skills = fs::read_dir(repo.join(".agents/skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let step_prompt = |template: &str, step: &str| -> String {
+        let path = repo
+            .join(".vibetrace/workflows")
+            .join(format!("{template}.yaml"));
+        let text = fs::read_to_string(path).unwrap();
+        let template = vibetrace_core::workflow::check(&text, &skills).unwrap();
+        template
+            .steps
+            .iter()
+            .find(|candidate| candidate.id == step)
+            .unwrap()
+            .prompt
+            .clone()
+    };
+
+    for template in ["feature-impl", "improvement", "bugfix"] {
+        let prompt = step_prompt(template, "branch");
+        assert!(prompt.contains("current HEAD"), "{template}: {prompt}");
+        assert!(!prompt.contains("main"), "{template}: {prompt}");
+    }
+    for template in ["improvement", "bugfix"] {
+        let prompt = step_prompt(template, "cleanup");
+        for needle in [
+            "git switch main",
+            "git pull --ff-only",
+            "git rev-parse --git-dir",
+            "--git-common-dir",
+            "git switch --detach",
+            "git fetch --prune",
+            "git branch -d",
+        ] {
+            assert!(prompt.contains(needle), "{template}: {needle}: {prompt}");
+        }
+    }
+}
