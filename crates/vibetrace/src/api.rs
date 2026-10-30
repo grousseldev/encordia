@@ -1754,15 +1754,20 @@ async fn create_session_worktree(
         ))
     })
     .await?;
-    created.map_err(|refusal| {
-        Box::new(match refusal {
-            worktree::Refusal::Unprocessable(message) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
-            }
-            worktree::Refusal::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
-            worktree::Refusal::Failed(err) => internal_error(err),
-        })
-    })
+    created.map_err(|refusal| Box::new(worktree_refusal_response(refusal)))
+}
+
+/// The response to a worktree vibetrace did not create: `422` for the
+/// project or the machine, `409` for what is taken or not usable, `500`
+/// for a git failure.
+fn worktree_refusal_response(refusal: worktree::Refusal) -> Response {
+    match refusal {
+        worktree::Refusal::Unprocessable(message) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
+        }
+        worktree::Refusal::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
+        worktree::Refusal::Failed(err) => internal_error(err),
+    }
 }
 
 /// Removes the Session worktree that [`create_session_worktree`] just made
@@ -3479,15 +3484,7 @@ async fn create_workflow_worktree(
             workflow_worktree::Refusal::UnknownStart(message) => {
                 (StatusCode::BAD_REQUEST, message).into_response()
             }
-            workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message)) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, message).into_response()
-            }
-            workflow_worktree::Refusal::Shared(worktree::Refusal::Conflict(message)) => {
-                (StatusCode::CONFLICT, message).into_response()
-            }
-            workflow_worktree::Refusal::Shared(worktree::Refusal::Failed(err)) => {
-                internal_error(err)
-            }
+            workflow_worktree::Refusal::Shared(refusal) => worktree_refusal_response(refusal),
         })
     })
 }
