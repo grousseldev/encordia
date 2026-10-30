@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 
 use vibetrace_core::repository::{
-    DefaultBranch, GitOperation, LOCAL_BRANCHES_FORMAT, LastCommit, parse_counts,
+    DefaultBranch, GitOperation, LOCAL_BRANCHES_FORMAT, LastCommit, parse_counts, short_remote_ref,
 };
 
 use crate::terminal::{find_program, signal_group};
@@ -476,7 +476,7 @@ impl Git {
         let (ahead, behind) = parse_counts(&output).ok_or_else(|| {
             anyhow!("git rev-list --left-right --count {range}: unexpected output")
         })?;
-        let reference = full.strip_prefix("refs/remotes/").unwrap_or(&full);
+        let reference = short_remote_ref(&full);
         Ok(Some(DefaultBranch {
             reference: reference.to_string(),
             ahead,

@@ -167,15 +167,7 @@ pub fn read_start_points(git: &Git, root: &Path) -> Result<Vec<StartPoint>> {
     if let Some(full) = git.default_branch_ref(root, &budget)?
         && let Some(commit) = git.read_ref_commit(root, &full, &budget)?
     {
-        points.push(StartPoint {
-            reference: full
-                .strip_prefix("refs/remotes/")
-                .unwrap_or(&full)
-                .to_string(),
-            commit,
-            clean: true,
-            reason: None,
-        });
+        points.push(StartPoint::default_branch(&full, commit));
     }
     let mut branches = parse_local_branches(&git.read_local_branches(root, &budget)?);
     branches.sort_by(|a, b| a.name.cmp(&b.name));

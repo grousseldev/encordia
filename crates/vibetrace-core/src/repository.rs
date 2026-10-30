@@ -292,6 +292,25 @@ fn parse_track(text: &str) -> Option<Track> {
     Some(track)
 }
 
+/// The short name of a remote-tracking ref (`refs/remotes/origin/main` is
+/// `origin/main`); any other ref is kept as it is.
+pub fn short_remote_ref(full_ref: &str) -> &str {
+    full_ref.strip_prefix("refs/remotes/").unwrap_or(full_ref)
+}
+
+impl StartPoint {
+    /// The Default branch, named by its full ref, as a Start point: always
+    /// clean, as of the last fetch.
+    pub fn default_branch(full_ref: &str, commit: String) -> StartPoint {
+        StartPoint {
+            reference: short_remote_ref(full_ref).to_string(),
+            commit,
+            clean: true,
+            reason: None,
+        }
+    }
+}
+
 /// Whether `branch` is a **Clean branch**, with the reason when it is not.
 /// `uncommitted` says whether the directory it is checked out in has
 /// Uncommitted files; it is ignored for a branch checked out nowhere.
