@@ -32,9 +32,9 @@ branch_unavailable: string | null,
 reason: string | null, 
 /**
  * The paths of the untracked files that are not ignored (`git ls-files
- * --others --exclude-standard`), whichever base: the front files the
- * `added` entries of `files` named here apart. Empty when there is no
- * diff.
+ * --others --exclude-standard`), listed for both bases: the web front
+ * moves the `added` entries of `files` named here into a separate
+ * Untracked section. Empty when there is no diff.
  */
 untracked: Array<string>, files: Array<FileDiff>, 
 /**

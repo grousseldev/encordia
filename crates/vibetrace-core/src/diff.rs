@@ -120,9 +120,9 @@ pub struct DirectoryDiff {
     /// Why there is no diff at all.
     pub reason: Option<String>,
     /// The paths of the untracked files that are not ignored (`git ls-files
-    /// --others --exclude-standard`), whichever base: the front files the
-    /// `added` entries of `files` named here apart. Empty when there is no
-    /// diff.
+    /// --others --exclude-standard`), listed for both bases: the web front
+    /// moves the `added` entries of `files` named here into a separate
+    /// Untracked section. Empty when there is no diff.
     pub untracked: Vec<String>,
     pub files: Vec<FileDiff>,
     /// The sum of the files' additions.
