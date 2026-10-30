@@ -1201,6 +1201,7 @@ async fn a_project_lists_its_workflows_newest_first_and_an_empty_list_is_empty()
             "ended_at",
             "id",
             "name",
+            "start",
             "started_at",
             "status",
             "template_name"
@@ -3057,6 +3058,7 @@ fn seed_workflow(
             name: name.to_string(),
             cwd: "/tmp".to_string(),
             workflow_inputs: Default::default(),
+            start: None,
             steps: statuses
                 .iter()
                 .map(|(id, _)| archive::NewWorkflowStep {
@@ -3353,6 +3355,7 @@ impl Setup {
                 name: "seeded".to_string(),
                 cwd: "/tmp".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: ids
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -8062,6 +8065,7 @@ async fn retry_answers_422_naming_a_source_serve_does_not_index_and_changes_noth
                 name: failed_source.to_string(),
                 cwd: "/tmp".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: [(failed_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -8738,6 +8742,7 @@ async fn resume_of_a_workflow_a_previous_serve_left_waiting_puts_the_gate_back_w
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: ["draft", "last"]
                     .iter()
                     .map(|step_id| archive::NewWorkflowStep {
@@ -9166,6 +9171,7 @@ async fn resume_answers_422_naming_a_source_serve_does_not_index_and_changes_not
                 name: stopped_source.to_string(),
                 cwd: "/tmp".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: [(stopped_source, "draft"), ("claude-code", "last")]
                     .iter()
                     .map(|(source, step_id)| archive::NewWorkflowStep {
@@ -9651,6 +9657,7 @@ async fn a_resume_after_a_serve_restart_opens_a_terminal_without_a_session_on_th
                 name: "left behind".to_string(),
                 cwd: "/tmp".to_string(),
                 workflow_inputs: Default::default(),
+                start: None,
                 steps: vec![archive::NewWorkflowStep {
                     step_id: "talk".to_string(),
                     source: "omp".to_string(),
@@ -9863,6 +9870,7 @@ fn left_behind_with_inputs(
                 .iter()
                 .map(|(id, text)| (id.to_string(), text.to_string()))
                 .collect(),
+            start: None,
             steps: vec![archive::NewWorkflowStep {
                 step_id: "work".to_string(),
                 source: "omp".to_string(),
@@ -11789,6 +11797,7 @@ fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64)
             name: "left resolving".to_string(),
             cwd: root.display().to_string(),
             workflow_inputs: Default::default(),
+            start: None,
             steps: ["tickets", "implement"]
                 .map(|step_id| archive::NewWorkflowStep {
                     step_id: step_id.to_string(),
@@ -13977,6 +13986,7 @@ fn seed_running_step_in_repo(
             name: "left behind".to_string(),
             cwd: root.display().to_string(),
             workflow_inputs: Default::default(),
+            start: None,
             steps: vec![archive::NewWorkflowStep {
                 step_id: "work".to_string(),
                 source: "omp".to_string(),

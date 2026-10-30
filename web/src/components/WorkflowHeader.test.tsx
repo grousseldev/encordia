@@ -41,6 +41,20 @@ describe('WorkflowHeader', () => {
     expect(markup).toContain(new Date('2026-01-01T10:00:00Z').toLocaleString())
   })
 
+  it('says where a Workflow worktree started, with the short sha and the full one as title', () => {
+    const commit = '1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b'
+    const markup = render(workflowDetail({ start: { ref: 'origin/main', commit } }))
+
+    expect(markup).toContain('Workflow worktree from origin/main (1a2b3c4)')
+    expect(markup).toContain(`title="${commit}"`)
+  })
+
+  it('shows no start line for a Workflow that did not start in a Workflow worktree', () => {
+    const markup = render(workflowDetail({ start: null }))
+
+    expect(markup).not.toContain('Workflow worktree from')
+  })
+
   it("links the template's page and the project page", () => {
     const markup = render(workflowDetail({ project_id: 7, template_name: 'feature' }))
 
