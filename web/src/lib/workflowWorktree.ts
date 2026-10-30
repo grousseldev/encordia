@@ -6,6 +6,7 @@
 
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { StartPoint } from '../bindings/StartPoint'
+import { availableRoot } from './sessionWorktree'
 
 /** The value of the working-directory choice that stands for a new Workflow
  * worktree: never an absolute path, so it cannot be a `cwd`. */
@@ -33,12 +34,8 @@ export function workflowWorktreeChoice(
   chosen: string | null,
 ): WorkflowWorktreeChoice {
   const { statuses, repositoryError, startPoints, startPointsError } = reads
-  if (repositoryError !== null) return { available: false, reason: repositoryError }
-  const root = statuses?.[0]
-  if (root === undefined) return { available: false, reason: 'Reading the repository…' }
-  if (root.state === 'unavailable') {
-    return { available: false, reason: root.reason ?? 'The repository is unavailable.' }
-  }
+  const found = availableRoot(statuses, repositoryError)
+  if (!found.available) return found
   if (startPointsError !== null) return { available: false, reason: startPointsError }
   if (startPoints === null) return { available: false, reason: 'Reading the start points…' }
   const clean = startPoints.filter((point) => point.clean)

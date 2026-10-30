@@ -14,18 +14,32 @@ export const NEW_SESSION_WORKTREE = 'new-session-worktree'
 export type SessionWorktreeChoice =
   { available: true; ref: string } | { available: false; reason: string }
 
-/** Whether a new Session worktree can be made, and from which ref: the root's
- * Default branch (the first status), as of the repository's last fetch. */
-export function sessionWorktreeChoice(
+/** The project's root (the first status) when a new worktree can start
+ * from it, else why not: the read's error, the read not done yet, or the
+ * root's own reason when it is unavailable (no repository, `git` missing, a
+ * bare repository, ...). Shared by the Session and Workflow worktree choices. */
+export function availableRoot(
   statuses: RepositoryStatus[] | null,
   error: string | null,
-): SessionWorktreeChoice {
+): { available: true; root: RepositoryStatus } | { available: false; reason: string } {
   if (error !== null) return { available: false, reason: error }
   const root = statuses?.[0]
   if (root === undefined) return { available: false, reason: 'Reading the repository…' }
   if (root.state === 'unavailable') {
     return { available: false, reason: root.reason ?? 'The repository is unavailable.' }
   }
+  return { available: true, root }
+}
+
+/** Whether a new Session worktree can be made, and from which ref: the root's
+ * Default branch (the first status), as of the repository's last fetch. */
+export function sessionWorktreeChoice(
+  statuses: RepositoryStatus[] | null,
+  error: string | null,
+): SessionWorktreeChoice {
+  const found = availableRoot(statuses, error)
+  if (!found.available) return found
+  const { root } = found
   if (root.default_branch === null) {
     return {
       available: false,
