@@ -205,6 +205,8 @@ struct Setup {
     git_bin: PathBuf,
     /// The directory item worktrees are created under.
     worktrees: PathBuf,
+    /// The directory Workflow worktrees are created under.
+    workflow_worktrees: PathBuf,
     /// Kept alive: the watch indexes the fakes' session files.
     _watcher: Watch,
     /// Where hanging fakes record their pids.
@@ -396,6 +398,7 @@ impl Setup {
             (MISSING_PROGRAM.to_string(), MISSING_PROGRAM.to_string())
         };
         let worktrees = temp_root.join("worktrees");
+        let workflow_worktrees = temp_root.join("workflow-worktrees");
         let config = WorkflowConfig {
             claude_program,
             omp_program,
@@ -446,6 +449,7 @@ impl Setup {
             workflows: workflows.clone(),
             sources: std::sync::Arc::new(indexed.to_vec()),
             session_worktree_root: std::sync::Arc::new(temp_root.join("session-worktrees")),
+            workflow_worktree_root: std::sync::Arc::new(workflow_worktrees.clone()),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
@@ -464,6 +468,7 @@ impl Setup {
             git_bin,
             worktrees,
             router,
+            workflow_worktrees,
             shutdown: shutdown_tx,
             serving,
             _watcher: watcher,
@@ -6135,7 +6140,7 @@ async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step(
     setup.git_init();
 
     let (status, body) = setup
-        .launch(json!({ "template": "feature-impl", "inputs": { "tickets": "123" } }))
+        .launch(json!({ "template": "feature-impl", "workflow_inputs": { "spec-issue": "123" } }))
         .await;
 
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -16622,4 +16627,325 @@ async fn the_figures_of_a_workflow_with_opencode_steps_include_them_cost_unsplit
     assert_eq!(setup.states(id, "tickets"), ["running", "gate"]);
     assert_eq!(setup.states(id, "implement/t1"), ["running"]);
     assert_eq!(setup.states(id, "implement/t2"), ["running"]);
+}
+
+// --- A Workflow in its own Workflow worktree (milestone 6j, ADR 0032, spec
+// #328, ticket #332): `new_worktree: {from}` instead of `cwd`.
+
+impl Setup {
+    /// A real repository whose `main` is pushed to a bare `origin`
+    /// (`origin/main`, the Default branch), the root then moved to a branch
+    /// `work` with a commit `origin/main` lacks. Returns `origin/main`'s
+    /// commit.
+    fn git_init_with_origin(&self) -> String {
+        self.git_init();
+        // The templates and skills the test writes are not Uncommitted files.
+        std::fs::write(
+            self.repo.join(".git/info/exclude"),
+            ".vibetrace/\n.agents/\n",
+        )
+        .unwrap();
+        self.git(&["branch", "-M", "main"]);
+        let origin = self.repo.parent().unwrap().join("origin.git");
+        let created = std::process::Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(&origin)
+            .output()
+            .unwrap();
+        assert!(created.status.success());
+        self.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        self.git(&["push", "--quiet", "-u", "origin", "main"]);
+        let main = self.git(&["rev-parse", "main"]).trim().to_string();
+        self.git(&["switch", "--quiet", "-c", "work"]);
+        std::fs::write(self.repo.join("work.txt"), "work\n").unwrap();
+        self.git(&["add", "work.txt"]);
+        self.git(&["commit", "--quiet", "-m", "work"]);
+        main
+    }
+
+    /// A local branch `name`, pushed to `origin` as its upstream, at the
+    /// commit of `origin/main`; the root stays where it is.
+    fn push_branch(&self, name: &str) {
+        self.git(&["branch", name, "origin/main"]);
+        self.git(&["push", "--quiet", "-u", "origin", name]);
+    }
+
+    /// `POST /api/projects/{project}/workflows` of `flow` with exactly
+    /// `body`'s members besides the template.
+    async fn launch_isolated_in(&self, project: &str, body: Value) -> (StatusCode, String) {
+        let mut full = json!({ "template": "flow" });
+        for (key, value) in body.as_object().unwrap() {
+            full[key] = value.clone();
+        }
+        self.send(
+            "POST",
+            &format!("/api/projects/{project}/workflows"),
+            Some(full),
+        )
+        .await
+    }
+
+    /// Launches `flow` in a new Workflow worktree started from `from`.
+    async fn launch_from(&self, from: &str) -> (StatusCode, String) {
+        self.launch_isolated_in(
+            &self.project_id.to_string(),
+            json!({ "new_worktree": { "from": from } }),
+        )
+        .await
+    }
+
+    /// What a launch must leave alone in the repository: the checked-out
+    /// branch, `HEAD`, the status and the local branches.
+    fn root_state(&self) -> (String, String, String, String) {
+        (
+            self.git(&["branch", "--show-current"]),
+            self.git(&["rev-parse", "HEAD"]),
+            self.git(&["status", "--porcelain"]),
+            self.git(&["branch", "--format=%(refname:short)"]),
+        )
+    }
+
+    /// No Workflow, no Workflow worktree directory (the project's own
+    /// included) and no worktree registered with git but the root.
+    async fn assert_no_workflow_worktree_made(&self) {
+        assert_eq!(self.workflows().await, json!([]));
+        let left: Vec<_> = std::fs::read_dir(&self.workflow_worktrees)
+            .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+            .unwrap_or_default();
+        assert_eq!(left, Vec::<PathBuf>::new());
+        assert_eq!(self.worktree_paths(), [self.repo.to_str().unwrap()]);
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_launched_in_a_new_workflow_worktree_runs_there_detached_at_the_start_point() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let before = setup.root_state();
+
+    let (status, text) = setup.launch_from("origin/main").await;
+
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let answer = json_of(&text);
+    let id = answer["id"].as_i64().unwrap();
+    let dir = PathBuf::from(answer["cwd"].as_str().unwrap());
+    // Under the root of Workflow worktrees, in a directory of the project.
+    assert_eq!(
+        dir.parent().unwrap(),
+        setup.workflow_worktrees.join(setup.project_id.to_string())
+    );
+    assert!(dir.is_dir());
+    // Detached at the commit of the start point, which the root is not at.
+    assert_eq!(setup.git_in(&dir, &["rev-parse", "HEAD"]).trim(), main);
+    assert_ne!(setup.git(&["rev-parse", "HEAD"]).trim(), main);
+    assert_eq!(setup.git_in(&dir, &["branch", "--show-current"]), "");
+    // The Workflow records where it runs and where it started, and its
+    // steps ran there.
+    let detail = setup.finished(id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(detail["cwd"], dir.to_str().unwrap());
+    assert_eq!(
+        detail["start"],
+        json!({ "ref": "origin/main", "commit": main })
+    );
+    assert!(
+        deliverable(&detail, "only").contains(&format!("\ncwd:{}\n", dir.display())),
+        "{detail:#}"
+    );
+    // The root keeps its branch, `HEAD`, files and branches: vibetrace made
+    // no branch.
+    assert_eq!(setup.root_state(), before);
+}
+
+#[tokio::test]
+async fn a_workflow_worktree_is_listed_with_the_projects_worktrees_and_accepted_as_a_cwd() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let (_, text) = setup.launch_from("origin/main").await;
+    let dir = json_of(&text)["cwd"].as_str().unwrap().to_string();
+
+    let (status, project) = setup
+        .get(&format!("/api/projects/{}", setup.project_id))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let listed: Vec<&str> = project["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|worktree| worktree["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, [dir.as_str()], "{project:#}");
+    let (status, text) = setup.launch(json!({ "cwd": dir })).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    assert_eq!(json_of(&text)["cwd"], dir.as_str());
+    assert_eq!(
+        setup.finished(json_of(&text)["id"].as_i64().unwrap()).await["start"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn a_launch_with_a_cwd_answers_the_id_and_the_cwd() {
+    let setup = Setup::faked().await;
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+
+    let (status, text) = setup.launch(json!({})).await;
+
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let answer = json_of(&text);
+    assert!(answer["id"].as_i64().is_some(), "{text}");
+    assert_eq!(answer["cwd"], setup.repo.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn a_launch_with_both_a_cwd_and_a_new_worktree_or_with_neither_is_422_and_creates_nothing() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let project = setup.project_id.to_string();
+
+    let (both, both_text) = setup
+        .launch_isolated_in(
+            &project,
+            json!({ "cwd": setup.repo.to_str().unwrap(), "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+    let (neither, neither_text) = setup.launch_isolated_in(&project, json!({})).await;
+
+    assert_eq!(both, StatusCode::UNPROCESSABLE_ENTITY, "{both_text}");
+    assert_eq!(neither, StatusCode::UNPROCESSABLE_ENTITY, "{neither_text}");
+    setup.assert_no_workflow_worktree_made().await;
+}
+
+#[tokio::test]
+async fn a_new_workflow_worktree_is_refused_with_422_without_git_without_a_repository_and_on_a_bare_root()
+ {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let (plain, _) = setup.declare_plain_project(&[step("only", "")]);
+    let bare_root = setup.repo.parent().unwrap().join("bare");
+    let created = std::process::Command::new("git")
+        .args(["init", "--bare", "--quiet"])
+        .arg(&bare_root)
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    std::fs::create_dir_all(bare_root.join(".vibetrace/workflows")).unwrap();
+    std::fs::write(
+        bare_root.join(".vibetrace/workflows/flow.yaml"),
+        template_of(&[step("only", "")]),
+    )
+    .unwrap();
+    let bare = archive::declare_project(&mut archive::open(&setup.db_path).unwrap(), &bare_root)
+        .unwrap()
+        .id;
+    let body = json!({ "new_worktree": { "from": "origin/main" } });
+
+    let (status, text) = setup
+        .launch_isolated_in(&plain.to_string(), body.clone())
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("no git repository"), "{text}");
+
+    let (status, text) = setup
+        .launch_isolated_in(&bare.to_string(), body.clone())
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("not a git working tree"), "{text}");
+
+    setup.take_git_off_the_path();
+    let (status, text) = setup
+        .launch_isolated_in(&setup.project_id.to_string(), body)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert!(text.contains("`git` was not found"), "{text}");
+
+    setup.assert_no_workflow_worktree_made().await;
+}
+
+#[tokio::test]
+async fn a_start_point_the_list_does_not_have_is_400_and_creates_nothing() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+
+    // A name the list lacks is refused, even one git could resolve.
+    for from in ["origin/nowhere", "HEAD", "refs/heads/work"] {
+        let (status, text) = setup.launch_from(from).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{from}: {text}");
+    }
+
+    setup.assert_no_workflow_worktree_made().await;
+}
+
+#[tokio::test]
+async fn a_start_point_that_is_no_longer_clean_when_the_launch_reads_it_is_409_with_its_reason() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    setup.push_branch("feat");
+    setup.push_branch("topic");
+    // `feat` is checked out in the root, `topic` nowhere.
+    setup.git(&["switch", "--quiet", "feat"]);
+    let (_, listed) = setup
+        .get(&format!("/api/projects/{}/start-points", setup.project_id))
+        .await;
+    for point in listed.as_array().unwrap() {
+        if point["ref"] == "feat" || point["ref"] == "topic" {
+            assert_eq!(point["clean"], true, "{listed:#}");
+        }
+    }
+
+    // `feat` gets an Uncommitted file after the page's last read.
+    std::fs::write(setup.repo.join("scratch.txt"), "half done\n").unwrap();
+    let (status, text) = setup.launch_from("feat").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(
+        text.contains(&format!("uncommitted files in {}", setup.repo.display())),
+        "{text}"
+    );
+
+    // `topic` moves ahead of its upstream.
+    std::fs::remove_file(setup.repo.join("scratch.txt")).unwrap();
+    setup.git(&["switch", "--quiet", "topic"]);
+    std::fs::write(setup.repo.join("topic.txt"), "topic\n").unwrap();
+    setup.git(&["add", "topic.txt"]);
+    setup.git(&["commit", "--quiet", "-m", "topic"]);
+    setup.git(&["switch", "--quiet", "work"]);
+    let (status, text) = setup.launch_from("topic").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("1 ahead of origin/topic"), "{text}");
+
+    setup.assert_no_workflow_worktree_made().await;
+}
+
+#[tokio::test]
+async fn a_launch_that_fails_to_record_the_workflow_removes_the_workflow_worktree_it_made() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    // `CreateWorkflow` cannot write the steps.
+    rusqlite::Connection::open(&setup.db_path)
+        .unwrap()
+        .execute_batch("DROP TABLE workflow_steps")
+        .unwrap();
+
+    let (status, text) = setup.launch_from("origin/main").await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    let left: Vec<_> = std::fs::read_dir(&setup.workflow_worktrees)
+        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default();
+    assert_eq!(left, Vec::<PathBuf>::new());
+    assert_eq!(setup.worktree_paths(), [setup.repo.to_str().unwrap()]);
+    assert_eq!(
+        std::fs::read_dir(setup.repo.join(".git/worktrees"))
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0
+    );
 }

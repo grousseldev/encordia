@@ -70,15 +70,51 @@ pub fn timestamp_slug(now: DateTime<Utc>) -> String {
     now.format("%Y%m%d-%H%M%S").to_string()
 }
 
+/// The checks every worktree vibetrace creates for a project starts with,
+/// `what` naming it in the messages (`a Session worktree`): the project's
+/// root, once `git` is on the `PATH`, the project has a root and a git
+/// repository, and the root is a git working tree (not a bare repository:
+/// the reason its Repository status gives, so the web, which reads that
+/// status, refuses it too). Each is `Refusal::Unprocessable` with its own
+/// message, and nothing is written. Runs `git`: call it off the async
+/// runtime.
+pub fn require_work_tree<'a>(
+    git: &Git,
+    root: Option<&'a Path>,
+    what: &str,
+) -> Result<&'a Path, Refusal> {
+    if !git.is_available() {
+        return Err(Refusal::Unprocessable(format!(
+            "`git` was not found: {what} needs it, and it must be on the PATH of the shell that started `vibetrace serve`"
+        )));
+    }
+    let Some(root) = root else {
+        return Err(Refusal::Unprocessable(format!(
+            "the project has no root directory: {what} needs a git repository"
+        )));
+    };
+    if !project::has_repository(root) {
+        return Err(Refusal::Unprocessable(format!(
+            "the project {} has no git repository: {what} needs one",
+            root.display()
+        )));
+    }
+    if !git.is_work_tree(root).map_err(Refusal::Failed)? {
+        return Err(Refusal::Unprocessable(format!(
+            "the project {} is not a git working tree (a bare repository): {what} needs one",
+            root.display()
+        )));
+    }
+    Ok(root)
+}
+
 /// Creates the Session worktree `slug` of the project `project_id` rooted
-/// at `root`: its directory. In this order, a refusal is: `git` is not on
-/// the `PATH`, the project has no root or no git repository, the root is
-/// not a git working tree (a bare repository: the reason its Repository
-/// status gives, so the web, which reads that status, refuses it too), the
-/// repository has no Default branch (`origin/HEAD`, `origin/main`,
-/// `origin/master`, as of the last fetch; nothing is fetched), then the
-/// directory or the branch is taken. Every refusal happens before anything
-/// is written. Runs `git`: call it off the async runtime.
+/// at `root`: its directory. In this order, a refusal is: one of
+/// [`require_work_tree`]'s, the repository has no Default branch
+/// (`origin/HEAD`, `origin/main`, `origin/master`, as of the last fetch;
+/// nothing is fetched), then the directory or the branch is taken. Every
+/// refusal happens before anything is written. Runs `git`: call it off the
+/// async runtime.
 pub fn create(
     git: &Git,
     root: Option<&Path>,
@@ -86,29 +122,7 @@ pub fn create(
     project_id: i64,
     slug: &str,
 ) -> Result<SessionWorktree, Refusal> {
-    if !git.is_available() {
-        return Err(Refusal::Unprocessable(
-            "`git` was not found: a Session worktree needs it, and it must be on the PATH of the shell that started `vibetrace serve`".to_string(),
-        ));
-    }
-    let Some(root) = root else {
-        return Err(Refusal::Unprocessable(
-            "the project has no root directory: a Session worktree needs a git repository"
-                .to_string(),
-        ));
-    };
-    if !project::has_repository(root) {
-        return Err(Refusal::Unprocessable(format!(
-            "the project {} has no git repository: a Session worktree needs one",
-            root.display()
-        )));
-    }
-    if !git.is_work_tree(root).map_err(Refusal::Failed)? {
-        return Err(Refusal::Unprocessable(format!(
-            "the project {} is not a git working tree (a bare repository): a Session worktree needs one",
-            root.display()
-        )));
-    }
+    let root = require_work_tree(git, root, "a Session worktree")?;
     let default_branch = git
         .default_branch_ref(root, &git.read_budget())
         .map_err(Refusal::Failed)?

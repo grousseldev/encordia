@@ -53,6 +53,7 @@ use crate::repository;
 use crate::session_worktree;
 use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
+use crate::workflow_worktree;
 use crate::workflows::{self, Workflows};
 use crate::writer::WriterRequest;
 
@@ -91,6 +92,12 @@ pub struct AppState {
     /// worktrees keeps Session worktrees and never takes one for an Item
     /// worktree.
     pub session_worktree_root: Arc<PathBuf>,
+    /// `<data dir>/vibetrace/workflow-worktrees` in `serve` (milestone 6j,
+    /// ADR 0032): a Workflow worktree is `<workflow_worktree_root>/<project
+    /// id>/<YYYYMMDD-HHMMSS>-<4 hex>`. Distinct from the Item worktrees' and
+    /// the Session worktrees' roots, so that the list of a project's
+    /// worktrees names it and never takes it for either.
+    pub workflow_worktree_root: Arc<PathBuf>,
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -3150,34 +3157,88 @@ fn invalid_template_message(name: &str, errors: &[TemplateError]) -> String {
     message
 }
 
-/// Body of `POST /api/projects/{project_id}/workflows`.
+/// Body of `POST /api/projects/{project_id}/workflows`: a body with both a
+/// `cwd` and a `new_worktree`, or with neither, is malformed (`422`, as for
+/// a missing field).
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "RawLaunchWorkflowBody")]
 struct LaunchWorkflowBody {
     template: String,
     name: Option<String>,
-    cwd: String,
+    place: WorkflowPlace,
     /// The text of each step that declares an `input`, by step id.
-    #[serde(default)]
     inputs: BTreeMap<String, String>,
     /// The text of each Workflow input the template declares, by input id
     /// (milestone 6i, ADR 0031).
+    workflow_inputs: BTreeMap<String, String>,
+}
+
+/// Where a launched Workflow runs.
+#[derive(Debug)]
+enum WorkflowPlace {
+    /// The project's root or one of its worktrees.
+    Cwd(String),
+    /// A new Workflow worktree (milestone 6j, ADR 0032).
+    NewWorktree(NewWorkflowWorktree),
+}
+
+/// A request for a new Workflow worktree.
+#[derive(Debug, Deserialize)]
+struct NewWorkflowWorktree {
+    /// The `ref` of a Start point, as `GET /api/projects/{id}/start-points`
+    /// gives it.
+    from: String,
+}
+
+/// [`LaunchWorkflowBody`] as it is on the wire.
+#[derive(Debug, Deserialize)]
+struct RawLaunchWorkflowBody {
+    template: String,
+    name: Option<String>,
+    cwd: Option<String>,
+    new_worktree: Option<NewWorkflowWorktree>,
+    #[serde(default)]
+    inputs: BTreeMap<String, String>,
     #[serde(default)]
     workflow_inputs: BTreeMap<String, String>,
 }
 
-/// Answer of `POST /api/projects/{project_id}/workflows`.
+impl TryFrom<RawLaunchWorkflowBody> for LaunchWorkflowBody {
+    type Error = &'static str;
+
+    fn try_from(raw: RawLaunchWorkflowBody) -> Result<LaunchWorkflowBody, Self::Error> {
+        let place = match (raw.cwd, raw.new_worktree) {
+            (Some(cwd), None) => WorkflowPlace::Cwd(cwd),
+            (None, Some(worktree)) => WorkflowPlace::NewWorktree(worktree),
+            _ => return Err("a launch needs exactly one of `cwd` and `new_worktree`"),
+        };
+        Ok(LaunchWorkflowBody {
+            template: raw.template,
+            name: raw.name,
+            place,
+            inputs: raw.inputs,
+            workflow_inputs: raw.workflow_inputs,
+        })
+    }
+}
+
+/// Answer of `POST /api/projects/{project_id}/workflows`: the Workflow's
+/// id and its directory (the `cwd` given, or the new Workflow worktree).
 #[derive(Debug, Serialize)]
 struct LaunchedWorkflow {
     id: i64,
+    cwd: String,
 }
 
 /// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
-/// "inputs"?, "workflow_inputs"?, "cwd"}`: records a Workflow of the
-/// project's template, frozen as it is now with the text of each step that
-/// asks for one (`inputs`, step id to text, `{}` when absent) and of each
-/// Workflow input the template declares (`workflow_inputs`, input id to
-/// text, `{}` when absent), and starts its first steps (they go
-/// on by themselves, see [`workflows::Workflows`]). `201` with its id.
+/// "inputs"?, "workflow_inputs"?, "cwd" | "new_worktree": {"from"}}`:
+/// records a Workflow of the project's template, frozen as it is now with
+/// the text of each step that asks for one (`inputs`, step id to text, `{}`
+/// when absent) and of each Workflow input the template declares
+/// (`workflow_inputs`, input id to text, `{}` when absent), and starts its
+/// first steps (they go on by themselves, see [`workflows::Workflows`]).
+/// `201` with its id and its directory. A body with both a `cwd` and a
+/// `new_worktree`, or neither, is `422`, nothing created.
 /// `400` for a name that is not a valid Session name, a `cwd` that is
 /// neither the project's root nor one of its worktrees, or, once every
 /// other check passed, texts that do not match the template
@@ -3194,6 +3255,19 @@ struct LaunchedWorkflow {
 /// working tree ([`workflows::parallel_refusal`]). The skills' paths are
 /// resolved here, once, from the project's root. An empty or absent name becomes `<template> <YYYY-MM-DD HH:MM>`
 /// in local time.
+///
+/// With a `new_worktree` (milestone 6j, ADR 0032) the checks above run
+/// first, the directory and the parallel step's on the project's root; then,
+/// all before anything is written ([`workflow_worktree::create`]): `422`
+/// when `git` is not on `serve`'s `PATH`, the project has no git repository
+/// or its root is not a git working tree, `400` when `from` is none of the
+/// Start points read now, `409` with the reason when it is not clean and
+/// `409` when the directory vibetrace chose exists, `500` for a git
+/// failure. The Workflow worktree is then created, detached at the Start
+/// point's commit under `serve`'s Workflow worktree root, and the Workflow
+/// is recorded with it as its directory and with its start. A failure
+/// between the two removes the worktree again ([`workflow_worktree::discard`]);
+/// once the Workflow is recorded nothing removes it.
 async fn launch_workflow(
     State(state): State<AppState>,
     Path(project_segment): Path<String>,
@@ -3214,16 +3288,19 @@ async fn launch_workflow(
             }
             Err(response) => return *response,
         };
-    let cwd = match allowed_cwd(
-        &project,
-        sessions,
-        &body.cwd,
-        state.workflows.worktree_root(),
-    )
-    .await
-    {
-        Ok(cwd) => cwd,
-        Err(response) => return *response,
+    // The directory the checks run on: the one asked for, or the project's
+    // root for a Workflow worktree that does not exist yet.
+    let (cwd, new_worktree) = match body.place {
+        WorkflowPlace::Cwd(cwd) => {
+            match allowed_cwd(&project, sessions, &cwd, state.workflows.worktree_root()).await {
+                Ok(cwd) => (cwd, None),
+                Err(response) => return *response,
+            }
+        }
+        WorkflowPlace::NewWorktree(worktree) => match project.root.as_deref() {
+            Some(root) => (PathBuf::from(root), Some(worktree)),
+            None => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        },
     };
     let is_dir = {
         let cwd = cwd.clone();
@@ -3290,6 +3367,7 @@ async fn launch_workflow(
         let workflows = state.workflows.clone();
         let steps = steps.clone();
         let cwd = cwd.clone();
+        let project_root = project_root.clone();
         run_blocking(move || {
             Ok(workflows.parallel_refusal(&steps, &cwd, std::path::Path::new(&project_root)))
         })
@@ -3310,6 +3388,28 @@ async fn launch_workflow(
     }
 
     let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
+    // The last refusals, and the only writes before the Workflow's own:
+    // the Workflow worktree, if one was asked for.
+    let created = match new_worktree {
+        Some(worktree) => {
+            match create_workflow_worktree(&state, project_id, &project_root, worktree.from).await {
+                Ok(created) => Some(created),
+                Err(response) => return *response,
+            }
+        }
+        None => None,
+    };
+    let (cwd, start) = match &created {
+        Some(worktree) => (
+            worktree.dir.clone(),
+            Some(archive::WorkflowStart {
+                reference: worktree.start.reference.clone(),
+                commit: worktree.start.commit.clone(),
+            }),
+        ),
+        None => (cwd, None),
+    };
+    let cwd_text = cwd.to_string_lossy().into_owned();
     let launched = state
         .workflows
         .launch(workflows::LaunchWorkflow {
@@ -3318,8 +3418,8 @@ async fn launch_workflow(
                 template_name: report.name,
                 template_text,
                 name,
-                cwd: cwd.to_string_lossy().into_owned(),
-                start: None,
+                cwd: cwd_text.clone(),
+                start,
                 workflow_inputs: body.workflow_inputs,
                 steps: steps
                     .iter()
@@ -3334,9 +3434,81 @@ async fn launch_workflow(
         })
         .await;
     match launched {
-        Ok(id) => (StatusCode::CREATED, Json(LaunchedWorkflow { id })).into_response(),
-        Err(err) => internal_error(err),
+        Ok(id) => (
+            StatusCode::CREATED,
+            Json(LaunchedWorkflow { id, cwd: cwd_text }),
+        )
+            .into_response(),
+        Err(err) => {
+            // Not recorded: the worktree this launch just made goes too.
+            if let Some(worktree) = created {
+                discard_workflow_worktree(&state, &project_root, worktree).await;
+            }
+            internal_error(err)
+        }
     }
+}
+
+/// Creates the Workflow worktree of the project `project_id` rooted at
+/// `project_root`, detached at the Start point `from`
+/// ([`workflow_worktree::create`]) in `serve`'s Workflow worktree root, in
+/// `spawn_blocking`: the worktree, or the response to send (`422`, `400`,
+/// `409`, `500`).
+async fn create_workflow_worktree(
+    state: &AppState,
+    project_id: i64,
+    project_root: &str,
+    from: String,
+) -> Result<workflow_worktree::WorkflowWorktree, Box<Response>> {
+    let root = PathBuf::from(project_root);
+    let git = state.workflows.git().clone();
+    let worktree_root = state.workflow_worktree_root.as_ref().clone();
+    let created = run_blocking(move || {
+        let slug = workflow_worktree::slug(Utc::now())?;
+        Ok(workflow_worktree::create(
+            &git,
+            Some(&root),
+            &worktree_root,
+            project_id,
+            &from,
+            &slug,
+        ))
+    })
+    .await?;
+    created.map_err(|refusal| {
+        Box::new(match refusal {
+            workflow_worktree::Refusal::UnknownStart(message) => {
+                (StatusCode::BAD_REQUEST, message).into_response()
+            }
+            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Unprocessable(
+                message,
+            )) => (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
+            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Conflict(message)) => {
+                (StatusCode::CONFLICT, message).into_response()
+            }
+            workflow_worktree::Refusal::Shared(session_worktree::Refusal::Failed(err)) => {
+                internal_error(err)
+            }
+        })
+    })
+}
+
+/// Removes the Workflow worktree that [`create_workflow_worktree`] just
+/// made for a Workflow that was not recorded
+/// ([`workflow_worktree::discard`]), in `spawn_blocking`. Never fails: a
+/// removal that does not work is logged.
+async fn discard_workflow_worktree(
+    state: &AppState,
+    project_root: &str,
+    worktree: workflow_worktree::WorkflowWorktree,
+) {
+    let root = PathBuf::from(project_root);
+    let git = state.workflows.git().clone();
+    let _ = run_blocking(move || {
+        workflow_worktree::discard(&git, &root, &worktree);
+        Ok(())
+    })
+    .await;
 }
 
 /// `GET /api/projects/{project_id}/workflows`: the project's Workflows,
@@ -4555,6 +4727,7 @@ mod tests {
             workflows,
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
+            workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
         }
     }
 
@@ -5639,6 +5812,7 @@ mod tests {
             workflows,
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
+            workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
         }
     }
 

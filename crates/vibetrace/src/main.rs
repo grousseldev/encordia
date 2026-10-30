@@ -16,6 +16,7 @@ mod template;
 mod terminal;
 mod token;
 mod watch;
+mod workflow_worktree;
 mod workflows;
 mod writer;
 
@@ -496,6 +497,7 @@ async fn run_serve(
         .join("vibetrace");
     let worktree_root = vibetrace_dir.join("worktrees");
     let session_worktree_root = vibetrace_dir.join("session-worktrees");
+    let workflow_worktree_root = vibetrace_dir.join("workflow-worktrees");
     let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
@@ -606,6 +608,7 @@ async fn run_serve(
         terminals,
         sources: Arc::new(sources),
         session_worktree_root: Arc::new(session_worktree_root),
+        workflow_worktree_root: Arc::new(workflow_worktree_root),
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

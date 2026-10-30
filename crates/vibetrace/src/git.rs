@@ -137,6 +137,15 @@ impl Git {
         Ok(())
     }
 
+    /// Creates the worktree `path` of the repository `dir` belongs to,
+    /// detached at `commit` (`--detach`): no branch is made (a Workflow
+    /// worktree's branch, if any, is the template's).
+    pub fn add_worktree_detached(&self, dir: &Path, path: &Path, commit: &str) -> Result<()> {
+        let path = path_arg(path)?;
+        self.run(dir, &["worktree", "add", "--detach", path, commit])?;
+        Ok(())
+    }
+
     /// Whether the local branch `branch` exists.
     pub fn branch_exists(&self, dir: &Path, branch: &str) -> bool {
         let reference = format!("refs/heads/{branch}");
