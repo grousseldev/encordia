@@ -1,5 +1,8 @@
 version: 1
 description: Ship a small improvement (a template, a visual tweak) from the idea to a PR, with a quick grill, a short spec and one implementation step; a bigger idea goes through feature-spec instead
+inputs:
+  - id: improvement
+    question: The improvement to make
 steps:
   - id: preflight
     source: opencode
@@ -26,9 +29,8 @@ steps:
     effort: high
     skills: [grilling]
     interactive: true
-    input: The improvement to make
     prompt: |
-      Grill the maintainer quickly on this improvement: {{input}}
+      Grill the maintainer quickly on this improvement: {{improvement}}
 
       This workflow is for small improvements (a new template, a visual
       tweak, a wording change): keep the grill short, two rounds of at most

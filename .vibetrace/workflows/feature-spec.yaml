@@ -1,5 +1,8 @@
 version: 1
 description: Turn a feature idea into a spec issue (the first steps of /feature)
+inputs:
+  - id: idea
+    question: The feature idea to refine
 steps:
   - id: preflight
     source: omp
@@ -25,9 +28,8 @@ steps:
     effort: high
     skills: [grilling]
     interactive: true
-    input: The feature idea to refine
     prompt: |
-      Grill the maintainer on this feature idea: {{input}}
+      Grill the maintainer on this feature idea: {{idea}}
 
       Read docs/besoin-fonctionnel.md,
       docs/architecture.md, docs/roadmap.md and CONTEXT.md first: the feature

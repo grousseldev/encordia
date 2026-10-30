@@ -1,5 +1,8 @@
 version: 1
 description: Fix a bug from the report to a PR, with a diagnosis, an issue, a mandatory regression test, one fix step, review, PR and cleanup; a bug that turns out to be too big goes through feature-spec instead
+inputs:
+  - id: bug
+    question: The bug to fix (a description, or an issue number)
 steps:
   - id: preflight
     source: opencode
@@ -26,11 +29,10 @@ steps:
     effort: medium
     skills: [grilling]
     interactive: true
-    input: The bug to fix (a description, or an issue number)
     prompt: |
-      Diagnose this bug with the maintainer: {{input}}
+      Diagnose this bug with the maintainer: {{bug}}
 
-      If the input is an issue number, read that issue first with gh issue
+      If the bug is an issue number, read that issue first with gh issue
       view <number> --comments (see docs/agents/issue-tracker.md). Read
       docs/roadmap.md, CONTEXT.md and the code involved. Reproduce the bug
       with the maintainer, then find its root cause. Ask at most one short

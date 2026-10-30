@@ -1,5 +1,8 @@
 version: 1
 description: Implement a specified feature, from its spec issue to a PR (the last steps of /feature; the spec comes from feature-spec)
+inputs:
+  - id: spec-issue
+    question: The number of the issue that holds the spec to implement
 steps:
   - id: preflight
     source: omp
@@ -26,11 +29,10 @@ steps:
     effort: high
     skills: [to-tickets]
     interactive: true
-    input: The number of the issue that holds the spec to implement
     prompt: |
       Split a spec issue into tickets, following the to-tickets skill. The
       spec was written by the feature-spec workflow; its issue number is
-      {{input}}: read that issue first. Each ticket must keep cargo fmt,
+      {{spec-issue}}: read that issue first. Each ticket must keep cargo fmt,
       clippy and the tests green on its own. Create the tickets as GitHub
       sub-issues of the spec when possible. Run the skill's quiz with the
       maintainer on the proposed breakdown.
