@@ -3,14 +3,16 @@
 // header names the directory and the base, offers the bases (Branch and
 // Uncommitted, or Uncommitted alone with the reason Branch is not offered)
 // and Refresh, and says the diff holds the directory's changes now, not only
-// the session's; below, the files drawn as the Step diff's (`DiffFiles`). A
-// directory with no diff shows its reason, never an error.
+// the session's; below, the tracked files drawn as the Step diff's
+// (`DiffFiles`), then the untracked ones in a collapsed section (spec #326).
+// A directory with no diff shows its reason, never an error.
 
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { DirectoryDiffBaseUsed } from '../bindings/DirectoryDiffBaseUsed'
 import { diffSummary } from '../lib/diffSummary'
 import { selectedBase, type LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
+import { splitUntracked, type FileGroup } from '../lib/untrackedFiles'
 import { DiffFiles, RefreshButton } from './DiffTab'
 
 /** Each base's label in the switch. */
@@ -71,15 +73,45 @@ function ReadyDirectoryDiff({
       {diff.base === null ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
       ) : (
-        <>
-          <p className="mt-1 text-xs text-neutral-500">
-            This holds the changes of this directory now, not only this session&apos;s.
-          </p>
-          <p className="mt-2 text-neutral-600">{diffSummary(diff)}</p>
-          <DiffFiles files={diff.files} empty={`No changes against ${baseLabel(diff.base)}.`} />
-        </>
+        <DiffBody diff={diff} base={diff.base} />
       )}
     </div>
+  )
+}
+
+/** The tracked files with the header summary, then the Untracked section. */
+function DiffBody({ diff, base }: { diff: DirectoryDiff; base: DirectoryDiffBaseUsed }) {
+  const { tracked, untracked } = splitUntracked(diff)
+  const against = baseLabel(base)
+  const empty =
+    untracked.files.length === 0
+      ? `No changes against ${against}.`
+      : `No tracked changes against ${against}.`
+  return (
+    <>
+      <p className="mt-1 text-xs text-neutral-500">
+        This holds the changes of this directory now, not only this session&apos;s.
+      </p>
+      <p className="mt-2 text-neutral-600">{diffSummary(tracked)}</p>
+      <DiffFiles files={tracked.files} empty={empty} />
+      {untracked.files.length > 0 && <UntrackedSection untracked={untracked} />}
+    </>
+  )
+}
+
+/** The untracked files, collapsed each time the tab opens (the state is not
+ * kept): the count and the totals stay visible. */
+function UntrackedSection({ untracked }: { untracked: FileGroup }) {
+  return (
+    <details className="mt-4">
+      <summary className="flex cursor-pointer items-baseline gap-2">
+        <span className="font-medium">{`Untracked (${untracked.files.length})`}</span>
+        <span className="font-mono text-xs text-neutral-600">
+          {`+${untracked.additions} −${untracked.deletions}`}
+        </span>
+      </summary>
+      <DiffFiles files={untracked.files} badge="untracked" />
+    </details>
   )
 }
 

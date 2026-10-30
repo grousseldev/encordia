@@ -386,6 +386,7 @@ export function directoryDiff(
     available_bases: ['head'],
     branch_unavailable: 'the Branch base is not available yet',
     reason: null,
+    untracked: [],
     files,
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),

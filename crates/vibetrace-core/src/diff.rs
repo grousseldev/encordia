@@ -119,6 +119,11 @@ pub struct DirectoryDiff {
     pub branch_unavailable: Option<String>,
     /// Why there is no diff at all.
     pub reason: Option<String>,
+    /// The paths of the untracked files that are not ignored (`git ls-files
+    /// --others --exclude-standard`), whichever base: the front files the
+    /// `added` entries of `files` named here apart. Empty when there is no
+    /// diff.
+    pub untracked: Vec<String>,
     pub files: Vec<FileDiff>,
     /// The sum of the files' additions.
     pub additions: u32,

@@ -1016,7 +1016,13 @@ selected agent's model, tokens, cost, and its Timeline — every Prompt,
 Reply, thinking block, Tool call (with arguments and result) and
 compaction summary, in session order, Prompts and Replies rendered as
 Markdown (GitHub flavour; raw HTML is shown as text) — links back to its
-project, and a "Resume" button. A session that ran in one of vibetrace's Terminals
+project, and a "Resume" button. Its **Diff** tab shows the changes of the
+session's whole git working tree as they are now, against the Default
+branch or `HEAD`: the tracked files first (the header counts these only),
+then a collapsed "Untracked (N)" section, with its own totals, that lists
+the untracked files that are not ignored, each marked `untracked` (with only
+untracked files changed, the tab says "No tracked changes against <base>").
+A session that ran in one of vibetrace's Terminals
 (launched, resumed, or begun there after `/clear`) is marked "launched" in
 every session list and on its page, next to the Session name if you gave
 one; that mark and name are kept even if the Source deletes the session
@@ -1531,6 +1537,21 @@ answers `403`, a missing or wrong token `401`):
   (local time in the UI, `?` when absent). A `tool_call`'s `arguments`
   is the Source's own JSON, and its `result` is `{"content", "is_error"}`
   or `null` when no result was seen yet (still running or interrupted).
+
+- `GET /api/sessions/{source}/{session_id}/diff[?base=branch|head]`: the
+  Directory diff, the changes of the whole git working tree the session's
+  directory is in, as they are now (read from git on each request, never
+  stored). Besides `directory`, `base`, `available_bases`,
+  `branch_unavailable`, `reason`, `files`, `additions` and `deletions`, it
+  holds `untracked`: the paths of the untracked files that are not ignored
+  (`git ls-files --others --exclude-standard`), for both bases, `[]` when
+  there is no diff. They are also in `files`, as `added`. If that command
+  fails or runs over the 5 s budget, the diff is unavailable with git's
+  message, like the other commands:
+
+  ```json
+  { "untracked": ["untracked.txt"], "...": "the other fields" }
+  ```
 
 - `GET /api/events`: `text/event-stream`, one `session-change` event per
   Session change, including those the startup full index finds:
