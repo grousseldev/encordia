@@ -111,6 +111,10 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/repository",
             get(project_repository),
         )
+        .route(
+            "/api/projects/{project_id}/start-points",
+            get(project_start_points),
+        )
         .route("/api/projects/{project_id}/stats", get(project_stats))
         .route("/api/projects/{project_id}/templates", get(list_templates))
         .route(
@@ -890,6 +894,40 @@ async fn project_repository(
     match run_blocking(read).await {
         Ok(directories) => Json(directories).into_response(),
         Err(response) => *response,
+    }
+}
+
+/// `GET /api/projects/{project_id}/start-points` (milestone 6j, spec #328):
+/// the refs a Workflow worktree can start from, `StartPoint[]`: the Default
+/// branch first when there is one, then the local branches by name, each
+/// clean or with its reason ([`repository::read_start_points`]). Read from
+/// git at each request, never fetching. `200 []` when the project has no
+/// root, no git repository, `git` is missing or the root is not a git
+/// working tree; `404` for `none` and an unknown id; `500` with git's
+/// message when a git command fails or its budget runs out, and when the
+/// Archive cannot be read. Writes nothing.
+async fn project_start_points(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "unknown project").into_response();
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return not_found();
+    };
+    let root = match read_project_outcome(&state, archive::ProjectKey::Id(id)).await {
+        Ok(archive::ProjectReadOutcome::Found { project, .. }) => project.root,
+        Ok(archive::ProjectReadOutcome::NotFound) => return not_found(),
+        Err(response) => return *response,
+    };
+    let Some(root) = root else {
+        return Json(Vec::<vibetrace_core::repository::StartPoint>::new()).into_response();
+    };
+    let git = state.workflows.git().clone();
+    let read = move || repository::read_start_points(&git, &PathBuf::from(root));
+    match tokio::task::spawn_blocking(read).await {
+        Ok(Ok(points)) => Json(points).into_response(),
+        Ok(Err(err)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")).into_response(),
+        Err(join_err) => internal_error(anyhow::anyhow!(join_err)),
     }
 }
 
@@ -6377,6 +6415,286 @@ mod tests {
         let id = project_id_of(&router, repo.to_str().unwrap()).await;
 
         assert_root_unavailable(&router, id, &repo, "git timed out after 5 s").await;
+    }
+
+    /// `app` with `origin.git` as its remote, `main` pushed, a second commit
+    /// on `main` pushed too: `origin/main` is the second commit. Returns the
+    /// repository, the first and the second commit.
+    fn repository_with_origin(temp: &tempfile::TempDir) -> (PathBuf, String, String) {
+        let repo = repository_at(temp, "app");
+        git_in(&repo, &["branch", "-M", "main"]);
+        let origin = std::fs::canonicalize(temp.path())
+            .unwrap()
+            .join("origin.git");
+        std::fs::create_dir_all(&origin).unwrap();
+        git_in(&origin, &["init", "--quiet", "--bare"]);
+        git_in(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let first = git_in(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        std::fs::write(repo.join("more"), "more\n").unwrap();
+        git_in(&repo, &["add", "more"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "more"]);
+        git_in(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        let second = git_in(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        (repo, first, second)
+    }
+
+    /// A commit on top of `parent` that no branch holds.
+    fn commit_on(repo: &Path, parent: &str) -> String {
+        let tree = format!("{parent}^{{tree}}");
+        git_in(repo, &["commit-tree", &tree, "-p", parent, "-m", "x"])
+            .trim()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn the_start_points_are_the_default_branch_then_every_local_branch_by_name_each_judged_clean_or_with_its_reason()
+     {
+        let (temp, path) = temp_archive();
+        let (repo, first, second) = repository_with_origin(&temp);
+        let track = |branch: &str, commit: &str| {
+            git_in(&repo, &["branch", branch, commit]);
+            git_in(&repo, &["branch", "--set-upstream-to=origin/main", branch]);
+        };
+        track("ahead", &commit_on(&repo, &second));
+        track("behind", &first);
+        track("diverged", &commit_on(&repo, &first));
+        track("synced", &second);
+        track("busy", &second);
+        track("tidy", &second);
+        track("ghost", &second);
+        git_in(&repo, &["branch", "lonely", &second]);
+        git_in(&repo, &["branch", "orphaned", &second]);
+        git_in(&repo, &["config", "branch.orphaned.remote", "origin"]);
+        git_in(
+            &repo,
+            &["config", "branch.orphaned.merge", "refs/heads/gone"],
+        );
+        git_in(&repo, &["branch", "vibetrace/session/x", &second]);
+        let worktrees = std::fs::canonicalize(temp.path()).unwrap().join("trees");
+        for branch in ["busy", "tidy", "ghost"] {
+            git_in(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    worktrees.join(branch).to_str().unwrap(),
+                    branch,
+                ],
+            );
+        }
+        std::fs::write(worktrees.join("busy").join("scratch"), "wip\n").unwrap();
+        std::fs::remove_dir_all(worktrees.join("ghost")).unwrap();
+        let (router, id) = project_rooted_at(&path, &repo).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/start-points")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let busy = format!("uncommitted files in {}", worktrees.join("busy").display());
+        let point = |reference: &str, commit: &str, reason: Option<&str>| {
+            serde_json::json!({
+                "ref": reference,
+                "commit": commit,
+                "clean": reason.is_none(),
+                "reason": reason,
+            })
+        };
+        let commit_of = |branch: &str| git_in(&repo, &["rev-parse", branch]).trim().to_string();
+        assert_eq!(
+            body,
+            serde_json::json!([
+                point("origin/main", &second, None),
+                point("ahead", &commit_of("ahead"), Some("1 ahead of origin/main")),
+                point("behind", &first, Some("1 behind origin/main")),
+                point("busy", &second, Some(&busy)),
+                point(
+                    "diverged",
+                    &commit_of("diverged"),
+                    Some("1 ahead, 1 behind origin/main")
+                ),
+                point("ghost", &second, None),
+                point("lonely", &second, Some("no upstream")),
+                point("main", &second, None),
+                point("orphaned", &second, Some("upstream origin/gone is gone")),
+                point("synced", &second, None),
+                point("tidy", &second, None),
+                point("vibetrace/session/x", &second, Some("no upstream")),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_root_that_is_not_a_git_working_tree_has_no_start_points() {
+        let (temp, path) = temp_archive();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let bare = root.join("bare.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_in(&bare, &["init", "--quiet", "--bare"]);
+        let gone = root.join("gone");
+        let (plain_router, plain_id) = project_rooted_at(&path, &plain).await;
+        let (_, bare_id) = project_rooted_at(&path, &bare).await;
+        let (_, gone_id) = project_rooted_at(&path, &gone).await;
+
+        for id in [plain_id, bare_id, gone_id] {
+            let (status, body) =
+                request(&plain_router, &format!("/api/projects/{id}/start-points")).await;
+            assert_eq!(status, StatusCode::OK, "{id}");
+            assert_eq!(body, serde_json::json!([]), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn git_missing_from_the_path_gives_no_start_points() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let router = router(state_at(&path, None));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/start-points")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_repository_with_no_default_branch_lists_its_local_branches_alone() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        git_in(&repo, &["branch", "-M", "main"]);
+        let (router, id) = project_rooted_at(&path, &repo).await;
+
+        let (_, body) = request(&router, &format!("/api/projects/{id}/start-points")).await;
+
+        let sha = git_in(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            body,
+            serde_json::json!([{
+                "ref": "main",
+                "commit": sha.trim(),
+                "clean": false,
+                "reason": "no upstream",
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_start_points_of_none_or_an_unknown_project_are_404() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, None));
+
+        for segment in ["none", "9999", "abc"] {
+            let (status, _) =
+                request(&router, &format!("/api/projects/{segment}/start-points")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reading_the_start_points_never_fetches_and_leaves_the_repository_untouched() {
+        let (temp, path) = temp_archive();
+        let (repo, _, second) = repository_with_origin(&temp);
+        std::fs::write(repo.join("README"), "edited\n").unwrap();
+        std::fs::write(repo.join("new"), "new\n").unwrap();
+        let (router, id) = project_rooted_at(&path, &repo).await;
+        // A later commit that only the remote has: a fetch would move
+        // `origin/main`.
+        let later = commit_on(&repo, &second);
+        git_in(
+            &repo,
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("{later}:refs/heads/main"),
+            ],
+        );
+        git_in(&repo, &["update-ref", "refs/remotes/origin/main", &second]);
+        let observe = || {
+            (
+                git_in(&repo, &["for-each-ref"]),
+                git_in(
+                    &repo,
+                    &[
+                        "--no-optional-locks",
+                        "status",
+                        "--porcelain=v2",
+                        "--branch",
+                    ],
+                ),
+                std::fs::read(repo.join(".git").join("index")).unwrap(),
+                std::fs::read_to_string(repo.join(".git").join("HEAD")).unwrap(),
+            )
+        };
+        let before = observe();
+
+        let (status, _) = request(&router, &format!("/api/projects/{id}/start-points")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(observe() == before, "a read changed the repository");
+    }
+
+    #[tokio::test]
+    async fn a_git_failure_while_reading_the_start_points_is_a_500_with_git_s_message() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let real = std::env::var("PATH").unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let failing = bin.join("git");
+        std::fs::write(
+            &failing,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n*for-each-ref*) echo 'fatal: boom' >&2; exit 128;;\nesac\nPATH='{real}' exec git \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &failing,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()));
+        let router = router(state_with_custom_git_at(&path, git));
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+
+        let response = router
+            .clone()
+            .oneshot(
+                authed()
+                    .uri(format!("/api/projects/{id}/start-points"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("fatal: boom"),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
 
     #[tokio::test]

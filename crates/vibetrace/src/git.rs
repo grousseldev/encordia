@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 
-use vibetrace_core::repository::{DefaultBranch, GitOperation, LastCommit, parse_counts};
+use vibetrace_core::repository::{
+    DefaultBranch, GitOperation, LOCAL_BRANCHES_FORMAT, LastCommit, parse_counts,
+};
 
 use crate::terminal::{find_program, signal_group};
 
@@ -488,6 +490,26 @@ impl Git {
             }
         }
         Ok(None)
+    }
+
+    /// The output of `git for-each-ref refs/heads/` in `LOCAL_BRANCHES_FORMAT`,
+    /// for `vibetrace_core::repository::parse_local_branches`.
+    pub fn read_local_branches(&self, dir: &Path, budget: &ReadBudget) -> Result<String> {
+        let format = format!("--format={LOCAL_BRANCHES_FORMAT}");
+        self.run_read(dir, &["for-each-ref", &format, "refs/heads/"], budget)
+    }
+
+    /// The commit `full_ref` names; `None` when the ref does not exist.
+    pub fn read_ref_commit(
+        &self,
+        dir: &Path,
+        full_ref: &str,
+        budget: &ReadBudget,
+    ) -> Result<Option<String>> {
+        let commit = format!("{full_ref}^{{commit}}");
+        let args = ["rev-parse", "--verify", "--quiet", &commit];
+        let output = self.probe_read(dir, &args, budget)?;
+        Ok(output.map(|sha| sha.trim().to_string()))
     }
 
     fn ref_exists(&self, dir: &Path, full_ref: &str, budget: &ReadBudget) -> Result<bool> {
