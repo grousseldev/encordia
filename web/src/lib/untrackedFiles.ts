@@ -1,3 +1,6 @@
+// The split of a Directory diff's files into tracked and untracked (spec
+// #326), with each group's totals.
+
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { FileDiff } from '../bindings/FileDiff'
 
