@@ -73,16 +73,16 @@ function ReadyDirectoryDiff({
       {diff.base === null ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
       ) : (
-        <DiffBody diff={diff} base={diff.base} />
+        <DiffBody diff={diff} against={baseLabel(diff.base)} />
       )}
     </div>
   )
 }
 
-/** The tracked files with the header summary, then the Untracked section. */
-function DiffBody({ diff, base }: { diff: DirectoryDiff; base: DirectoryDiffBaseUsed }) {
+/** The tracked files with the header summary, then the Untracked section;
+ * `against` names the base in the empty message. */
+function DiffBody({ diff, against }: { diff: DirectoryDiff; against: string }) {
   const { tracked, untracked } = splitUntracked(diff)
-  const against = baseLabel(base)
   const empty =
     untracked.files.length === 0
       ? `No changes against ${against}.`
