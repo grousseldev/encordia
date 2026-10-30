@@ -1764,6 +1764,15 @@ pub struct WorkflowStart {
     pub commit: String,
 }
 
+impl From<&vibetrace_core::repository::StartPoint> for WorkflowStart {
+    fn from(point: &vibetrace_core::repository::StartPoint) -> Self {
+        WorkflowStart {
+            reference: point.reference.clone(),
+            commit: point.commit.clone(),
+        }
+    }
+}
+
 /// One step of a [`NewWorkflow`]: its id in the template, the name of the
 /// Source it runs on (`claude-code` | `omp`) and, for a step that declares
 /// an `input`, the text the user gave at launch, verbatim.
