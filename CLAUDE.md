@@ -37,7 +37,11 @@ ADR 0031, spec #314): top-level `inputs` (`id`, `question`), asked once in the
 Run box before the Step inputs, required, frozen with the Workflow (Archive
 schema v16) and substituted for `{{<id>}}` in the `prompt` of every step, in
 one pass, never interpreted by vibetrace; the Step input is deprecated and
-reported by a Template warning. OpenCode is a third Source (milestone 9a,
+reported by a Template warning. A Workflow can also run in its own **Workflow
+worktree** (milestone 6j, ADR 0032, spec #328): a detached git worktree that
+vibetrace creates at launch, on request, at a **Start point** (the Default
+branch or a **Clean branch**, read on demand, never fetched) and that it never
+merges or removes. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
@@ -110,7 +114,43 @@ Template, use the `vibetrace-template` skill
   `cwd` that `POST /api/terminals` and `POST /api/projects/{id}/workflows`
   accept and the Repository section, so a worktree made with `git worktree
   add` appears in all of them before any session ran in it; a plain directory
-  or a gitdir with no `worktrees/` gives none; no change to `Worktree`),
+  or a gitdir with no `worktrees/` gives none; no change to `Worktree`; a
+  Workflow worktree (milestone 6j, ADR 0032) is listed like any other
+  registry entry, named after its slug and never taken for an Item worktree,
+  so it is in all of those lists and in the Repository section with no
+  change to `project_worktrees`),
+  `GET /api/projects/{id}/start-points` (the Start points of the project,
+  milestone 6j, ADR 0032, spec #328, tickets #329 and #330: `StartPoint[]`,
+  each `{ref, commit, clean, reason}` (`reason` is `null` when `clean`), the
+  Default branch first when the repository has one (`Git::default_branch_ref`,
+  the Repository status's rule, `ref` its short name such as `origin/main`,
+  always clean), then every local branch sorted by name. A **Clean branch**
+  (`vibetrace_core::repository::start_point`, a pure rule) has an upstream,
+  is neither ahead of nor behind it as of the last fetch, and has no
+  Uncommitted file (what the Repository status means: staged, modified,
+  untracked and not ignored, conflicted) in the directory where it is checked
+  out, if any; a branch checked out nowhere, or in a directory that no longer
+  exists, is judged on its upstream alone. Not clean, `reason` is the first
+  of, in this order: `no upstream`, `upstream <upstream> is gone`,
+  `<n> ahead of <upstream>`, `<n> behind <upstream>` or
+  `<a> ahead, <b> behind <upstream>`, `uncommitted files in <dir>`; so
+  vibetrace's own `vibetrace/session/…` and item branches, which have no
+  upstream, are listed as not clean. `parse_local_branches` reads one
+  `git for-each-ref` over `refs/heads/` (short name, commit, upstream, `track`
+  and `worktreepath`, tolerant: a line it cannot read is skipped). Read from
+  git at each request, in `spawn_blocking` (`repository::read_start_points`),
+  every command `git --no-optional-locks`, one 5 s budget shared by the
+  request's commands (git killed at expiry): one `for-each-ref`, then one
+  `status --porcelain=v2` per distinct existing directory a branch is checked
+  out in. Never fetches ("clean" is as of the last fetch, ADR 0015), no
+  Archive table, no SSE event, no cache; only reads, with the same token,
+  `Origin` and `Host` guard as every `/api` route. `404` for an unknown
+  project and for `none`; `200 []` when the project has no root, no git
+  repository, `git` is not on the `PATH` or the root is not a git working
+  tree (the root's Repository status gives the reason the web shows); `500`
+  with git's message when a git command fails or the budget expires, and when
+  the Archive cannot be read. The same listing serves the launch's check, so
+  the page and the server judge a start point by one rule),
   `PATCH /api/projects/{id}` (declare/hide, through the writer thread),
   `GET /api/projects/{id}/repository` (the Repository status of the project's
   directories, ADR 0015, spec #191: `RepositoryStatus[]`, the project's root
@@ -400,8 +440,12 @@ Template, use the `vibetrace-template` skill
   project and on `resync`/reconnect, a read in flight being neither
   cancelled nor doubled, as `projectKeys.repository`. `serve` also
   runs Workflows (ADR 0008) from those templates, through the routes
-  `POST /api/projects/{id}/workflows` (`{template, name?, inputs?, workflow_inputs?, cwd}`:
-  `201 {id}`; `400` for a bad name or a `cwd` that is neither the project's
+  `POST /api/projects/{id}/workflows` (`{template, name?, inputs?,
+  workflow_inputs?, cwd?, new_worktree?: {from}}`, exactly one of `cwd` and
+  `new_worktree`: both or neither is `422`, nothing created, as for any
+  malformed body; the Workflow worktree is described with Archive schema v17,
+  below: `201 {id, cwd}`, `cwd` the Workflow's directory, the one given or the
+  new Workflow worktree; `400` for a bad name or a `cwd` that is neither the project's
   root nor one of its worktrees, and, once the template is valid, for
   `inputs` (an object from step id to text, `{}` when absent) that do not
   match the template: a step that declares `input` gets no text or a
@@ -413,8 +457,8 @@ Template, use the `vibetrace-template` skill
   step on a Source this `serve` does not index (`--source`), a skill that
   is gone (skill paths are resolved once, at launch) or a directory that is
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
-  status, started_at, ended_at}]`, newest first), `GET /api/workflows/{id}`
-  (`{id, name, project_id, template_name, cwd, status, stop_reason,
+  status, started_at, ended_at, start}]`, newest first), `GET /api/workflows/{id}`
+  (`{id, name, project_id, template_name, cwd, start, status, stop_reason,
   started_at, ended_at, steps: [{step, status, waiting_for, can_take_over,
   session, deliverable, failure, started_at, ended_at, taken_over_at,
   terminal}]}`, steps in the frozen template's order; `waiting_for` is
@@ -1027,6 +1071,83 @@ Template, use the `vibetrace-template` skill
   reload from the Archive too, so Retry, Takeover and Resume after a `serve`
   restart carry them) and hands them to `build_prompt` for every prompt it
   builds (below).
+  Archive schema v17 (one migration from v16 in one transaction, every row
+  kept; milestone 6j, ADR 0032, spec #328, ticket #331): `workflows` gains
+  `start_ref` and `start_commit`, nullable text, `NULL` for every migrated
+  Workflow and for every Workflow launched in an existing directory. Written
+  once, in the `CreateWorkflow` transaction (`archive::NewWorkflow` carries
+  them), never again; user data: indexing and `rebuild_derived` never read,
+  rebuild or delete them. `StoredWorkflow` reads them back.
+  `GET /api/workflows/{id}` (`WorkflowDetail`) and the rows of
+  `GET /api/projects/{id}/workflows` carry `start: {ref, commit} | null`,
+  `null` for any Workflow not launched in a Workflow worktree, a migrated one
+  included (its page keeps working, with no start shown).
+  The **Workflow worktree** (milestone 6j, ADR 0032, tickets #332 and #333):
+  `POST /api/projects/{id}/workflows` with `new_worktree: {from}` runs the
+  Workflow in a detached git worktree of the project's repository; `from` is
+  a Start point's `ref` as `GET /api/projects/{id}/start-points` gives it. In
+  this order: every check of a launch with a `cwd`, unchanged in order and
+  codes (name, project, template, Sources, skills, Workflow inputs, Step
+  inputs; `parallel_refusal` and the directory check run on the project's
+  root, the worktree not existing yet); then, all before anything is written
+  (`workflow_worktree::create`, sharing `session_worktree`'s checks and
+  refusal type): `422` when `git` is not on `serve`'s `PATH`, when the project
+  has no git repository and when the root is not a git working tree (a bare
+  repository), each with its own message; the Start points are read again
+  (`repository::read_start_points`, the route's own listing) and `400` when
+  `from` names none of them, `409` with the reason when it is listed but not
+  clean (`the start point <from> is not clean: <reason>`, so the server's
+  check counts, not the page's last read), `409` naming the directory when it
+  already exists (any entry, a symlink included); `500` when git cannot read
+  or `git worktree add` fails. Then `git worktree add --detach <dir> <commit>`
+  from the root (`Git::add_worktree_detached`, one value per argument, never a
+  shell), `<commit>` the Start point's commit as just read, so the commit
+  recorded is the one checked out, and `CreateWorkflow` with `cwd` = that
+  directory and the Start point. No branch is made by vibetrace: the
+  template's first git step creates the dev branch (`git switch -c …`) and
+  the branch is pushed for the PR from that worktree. The path is
+  `<data dir>/vibetrace/workflow-worktrees/<project id>/<YYYYMMDD-HHMMSS>-<4
+  random lowercase hex>` (UTC time; `workflow_worktree::slug`; the Workflow id
+  cannot name it, a SQLite rowid `CreateWorkflow` assigns once it knows the
+  `cwd`), built by vibetrace, never from the request
+  (`AppState.workflow_worktree_root`, `<data dir>/vibetrace/workflow-worktrees`
+  in `serve` and a temporary directory in the seams, distinct from the Item
+  worktree root `worktree_root` and the Session worktree root, so
+  `project_worktrees` lists it and accepts it as a `cwd`). Undo: when
+  anything fails after the worktree was created and before the Workflow is
+  recorded (`git worktree add` itself, `CreateWorkflow`),
+  `workflow_worktree::discard` removes what that launch just made
+  (`git worktree remove --force`, or `git worktree prune` when the directory
+  is already gone, then the `<project id>` directory when empty; no branch to
+  delete); a removal that fails is logged at `warn` and the launch's own
+  error is the answer. That is the only removal: once the Workflow is
+  recorded nothing removes its worktree, a step that cannot start fails as
+  today, and vibetrace never merges, removes, prunes or cleans up a Workflow
+  worktree, whatever the Workflow becomes (`done`, `failed`, `stopped`,
+  `cancelled`), so Workflow worktrees pile up on disk until the user removes
+  them with `git worktree remove`. Every step, item and Terminal runs in it;
+  the items of a parallel step keep their Item worktrees
+  (`<data dir>/vibetrace/worktrees/<workflow id>/<item id>`, ADR 0013), which
+  start from the `HEAD` of the Workflow's directory (here the Workflow
+  worktree) and are merged into it with `--no-ff`, the Conflict resolution
+  merging that directory's `HEAD`, so the project's root is never touched.
+  Retry, Takeover and Resume of a Workflow whose worktree is gone answer
+  `422 directory <path> does not exist` and recreate nothing. A launch in an
+  existing directory behaves as before. The repository's templates
+  (`.vibetrace/workflows/`) work in it: the `branch` step of `feature-impl`,
+  `improvement` and `bugfix` creates its branch from the current `HEAD`
+  (`git switch -c …`), and the cleanup step of `improvement` and `bugfix`
+  detaches then deletes the branch inside a linked worktree (`git rev-parse
+  --git-dir` differs from `--git-common-dir`), never `git switch main`,
+  which fails while `main` is checked out at the root; `feature-impl`'s
+  wrap-up switches no branch, and `feature-spec` is unchanged. Known limits:
+  a template that creates no branch commits on a detached `HEAD` (kept,
+  since the worktree is never removed, and shown by the Repository section);
+  while the worktree is on the dev branch that branch cannot be checked out at
+  the root; the first build in a fresh worktree starts from scratch (no
+  `target/`, `node_modules`, local settings); `--max-parallel-items` stays
+  global, the items of several isolated Workflows share its places; nothing
+  stops two Workflows from sharing an existing directory.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it
@@ -1449,6 +1570,34 @@ Template, use the `vibetrace-template` skill
   (`WorkflowInputs`: each question with its text in a `<pre>`, never
   Markdown, absent for `[]`). The step panel keeps showing the step's own
   Step input only.
+  The web shows the Workflow worktree in two places (milestone 6j, ADR 0032,
+  ticket #334): the Run box (`RunWorkflowForm`, `CwdSelect` with the
+  option passed as `children`, as "New Session worktree" in `NewSessionForm`)
+  has a last working-directory choice, "New Workflow worktree"; when chosen, a
+  "Start from" select (`StartFromSelect`) lists the Start points in the
+  server's order, each not-clean one disabled and labelled with its reason,
+  the first clean one (the Default branch when there is one) selected by
+  default. The pure `workflowWorktreeChoice` (`web/src/lib/workflowWorktree.ts`,
+  Vitest-tested, on the model of `sessionWorktreeChoice`) decides, from the
+  root's Repository status, the Start points and their read error, whether
+  the choice is available and why not (`New Workflow worktree: <reason>`,
+  "(unavailable)" in the select): the root's reason when it is `unavailable`,
+  "Reading the start points…" before the first read, the read's error (so a
+  timeout is not mistaken for "no clean branch"), "no start point is clean"
+  when none is; it also gives the default selection and the fallback (the
+  first clean start point when the selected one is no longer clean after a
+  refetch, the root when the choice becomes unavailable). Launching sends
+  `new_worktree: {from}` instead of `cwd` (`workflowRun`, `WorkflowPlace`);
+  the `400`, `409` and `422` messages show under the form as today.
+  `projectKeys.startPoints(projectId)` is its own query
+  (`startPointsQuery`), read only while the Run box is on screen and
+  refetched on the events of `projectKeys.repository` (every
+  `session-change`, a `terminal-change` or `workflow-change` of the open
+  project, `resync`/reconnect, window focus) through
+  `invalidateWithoutCancelling`: a read in flight is neither cancelled nor
+  doubled. The Workflow page's `WorkflowHeader` shows "Workflow worktree from
+  <ref> (<sha7>)" when `start` is set, the full sha as its `title`, and
+  nothing otherwise.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the

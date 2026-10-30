@@ -133,14 +133,17 @@ by hand:
 | Cache directory: the LiteLLM price table | `~/Library/Caches/vibetrace/` | `~/.cache/vibetrace/` |
 | Item worktrees of parallel steps, `<data dir>/vibetrace/worktrees/` | `~/Library/Application Support/vibetrace/worktrees/` | `~/.local/share/vibetrace/worktrees/` |
 | Session worktrees ("New session" in a new worktree), `<data dir>/vibetrace/session-worktrees/<project id>/<name>` | `~/Library/Application Support/vibetrace/session-worktrees/` | `~/.local/share/vibetrace/session-worktrees/` |
+| Workflow worktrees ("New Workflow worktree" in the Run box), `<data dir>/vibetrace/workflow-worktrees/<project id>/<timestamp>-<hex>` | `~/Library/Application Support/vibetrace/workflow-worktrees/` | `~/.local/share/vibetrace/workflow-worktrees/` |
 
 The worktrees are inside the data directory, so deleting it removes them; the
 branches `vibetrace/<workflow id>/<item id>` and `vibetrace/session/<name>`
 they used stay in your repositories until you delete them with git (and
 `git worktree prune` forgets the entries of the directories that are gone).
-Unlike an item's, a Session worktree is yours: vibetrace never merges,
-removes or prunes it, and what you did not commit there is lost with the
-directory. The Archive keeps sessions that
+Unlike an item's, a Session worktree and a Workflow worktree are yours:
+vibetrace never merges, removes or prunes them, and what you did not commit
+there is lost with the directory. Workflow worktrees pile up on disk; remove
+one with `git worktree remove <path>` when its work is safe to drop. The
+Archive keeps sessions that
 Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 
 ## Quick start
@@ -711,8 +714,8 @@ a skill of a `pending` step is gone. A launch error changes nothing.
 **Running one.** A valid template's page in the web UI has a "Run" button.
 It opens a form: an optional **Workflow name** (left empty, it becomes
 `<template> <YYYY-MM-DD HH:MM>` in the local time of `serve`; names need not
-be unique), the working directory, the project's root or one of its
-worktrees, then one required multi-line field per **Workflow input** the
+be unique), the working directory (the project's root, one of its worktrees or
+a **New Workflow worktree**, below), then one required multi-line field per **Workflow input** the
 template declares, in its order, labelled with its question, then one required
 multi-line field per step that declares an
 `input`, in the template's order, labelled with the step's question (no
@@ -726,6 +729,37 @@ named by its step, for instance) shows under the form and creates nothing.
 Several Workflows can run at once. Every step runs in that one directory,
 except the items of a parallel step, which each run in their own worktree
 (see Parallel steps).
+
+**New Workflow worktree.** The working-directory choice "New Workflow
+worktree" runs the Workflow apart from the project's other directories, so the
+root's `HEAD` is never moved under your feet and two Workflows can run side by
+side. It shows a **Start from** select: the **Start points** vibetrace reads
+from git when the form opens (and again when the repository changes), never
+fetching. The Default branch (`origin/HEAD`, else `origin/main`, else
+`origin/master`) comes first, selected, and always counts; then every local
+branch, which is a **Clean branch** (selectable) only when it has an upstream,
+is neither ahead of nor behind it as of your last fetch, and the directory
+where it is checked out, if any, has no uncommitted file. A branch that is not
+clean stays in the list, greyed out with its reason (`2 behind origin/main`,
+`1 ahead of origin/feat-x`, `uncommitted files in <dir>`, `no upstream`,
+`upstream origin/x is gone`). The choice is disabled, with its reason, when no
+start point is clean, the project has no git repository, `git` is missing or
+the root is a bare repository. Submitting runs every check of a launch in an
+existing directory first, then checks the start point again (it must still
+exist and be clean: `400` or `409` otherwise, the server's check being the one
+that counts) and creates the worktree with `git worktree add --detach` at its
+commit, under `<data dir>/vibetrace/workflow-worktrees/<project id>/<UTC
+timestamp>-<4 hex>`; a launch that fails right after that removes it. No
+branch is created by vibetrace: your template's first git step creates the dev
+branch (`git switch -c …`), which you push for the PR from that worktree. The
+items of a parallel step keep their own worktrees, start from the Workflow
+worktree's `HEAD` and are merged back into it, so the root is never touched.
+The Workflow's page says "Workflow worktree from <ref> (<sha7>)", and the
+worktree is listed with the project's worktrees (Repository section, "New
+session", Run box). vibetrace never merges or removes it, whatever the
+Workflow becomes: you remove it with `git worktree remove`. If it is removed
+while its Workflow can still be retried, taken over or resumed, those answer
+`422` (`directory <path> does not exist`) and nothing is recreated.
 
 **What a step runs.** Each step is its own session (ADR 0006), started as
 a non-interactive process of its Source, in the Workflow's directory
@@ -955,7 +989,7 @@ untracked files (build outputs, dependencies, local settings), so each item
 builds from scratch unless its prompt says otherwise; an item's session can
 no longer be resumed outside its Workflow once its worktree is removed (the
 Sources file sessions by working directory), and a stopped Workflow that is
-never resumed leaves its worktrees on disk. A `serve`
+never resumed leaves its worktrees on disk (a Workflow worktree always does). A `serve`
 started with `--source <one>` only indexes that Source, so it refuses to
 launch a template with a step on the other one (`422`, naming that Source
 and its steps): run Workflows with the default (both Sources).
@@ -1634,6 +1668,21 @@ answers `403`, a missing or wrong token `401`):
   hides or unhides a project, nothing else changes and its sessions stay in
   the Archive and in `/api/sessions`. `200` with the project row; `404` for
   an unknown id; `400` for `none`, which cannot be hidden.
+- `GET /api/projects/{project_id}/start-points`: the refs a Workflow worktree
+  can start from, read from git at each request, never fetching (`404` for an
+  unknown id and for `none`; `200 []` when the project has no git repository,
+  `git` is missing or the root is a bare repository; `500` with git's
+  message when git fails or takes more than 5 s). The Default branch first
+  (always clean), then every local branch by name; a branch is clean when it
+  has an upstream, is neither ahead nor behind it and has no uncommitted file
+  where it is checked out, else `reason` says why:
+
+  ```json
+  [
+    { "ref": "origin/main", "commit": "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d", "clean": true, "reason": null },
+    { "ref": "feat/graph", "commit": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d", "clean": false, "reason": "2 behind origin/feat/graph" }
+  ]
+  ```
 - `GET /api/projects/{project_id}/repository`: the Repository status of the
   project's directories, read from git at each request (`404` for an unknown
   id and for `none`; `200` otherwise, even when no directory can be read, a
@@ -1784,8 +1833,8 @@ answers `403`, a missing or wrong token `401`):
   unknown id; a hidden project is served.
 - `POST /api/projects/{project_id}/workflows` (JSON, like the other writes):
   runs a template of the project's repository as a Workflow, body
-  `{"template": "feature", "name"?: "…", "workflow_inputs"?: {"<input id>": "…"}, "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}`, answer `201`
-  `{"id": 7}`. `name` follows the Session name rule (at most 100
+  `{"template": "feature", "name"?: "…", "workflow_inputs"?: {"<input id>": "…"}, "inputs"?: {"<step id>": "…"}, "cwd": "/abs/dir"}` or, with `"new_worktree": {"from": "<ref>"}` (a start point's `ref`) in place of `cwd` (both or neither: `422`, nothing created), answer `201`
+  `{"id": 7, "cwd": "/abs/dir"}`, `cwd` being the Workflow's directory (the new Workflow worktree, or the one given). `name` follows the Session name rule (at most 100
   characters, no control character); empty or absent, it becomes
   `<template> <YYYY-MM-DD HH:MM>` in `serve`'s local time. `cwd` must be the
   project's root or one of its `worktrees` (as for `POST /api/terminals`).
@@ -1827,7 +1876,8 @@ answers `403`, a missing or wrong token `401`):
       "template_name": "feature",
       "status": "waiting",
       "started_at": "2026-09-30T09:12:44Z",
-      "ended_at": null
+      "ended_at": null,
+      "start": null
     }
   ]
   ```
@@ -1854,7 +1904,10 @@ answers `403`, a missing or wrong token `401`):
   that declares no `input` (the question itself is `step.input`). `inputs` is
   the Workflow inputs it was launched with, `[{id, question, text}]` in the
   frozen template's order (`[]` for a template without inputs and for a
-  Workflow launched before they existed).
+  Workflow launched before they existed). `start` is `{ref, commit}`, the
+  start point and its commit, for a Workflow launched in a Workflow worktree
+  (also on the rows of the project's Workflows above), `null` for any other,
+  an older one included.
 
   A step that repeats over another (`for_each`) also carries `items`:
   `null` until the items are frozen (and for a step that does not repeat),
