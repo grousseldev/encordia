@@ -193,15 +193,7 @@ export function TemplatePage() {
           pending={run.isPending}
           onSubmit={(choice) => {
             if (runnableProject.project.id !== null) {
-              run.mutate({
-                projectId: runnableProject.project.id,
-                template: detail.name,
-                cwd: choice.cwd,
-                newWorktree: choice.newWorktree,
-                name: choice.name,
-                workflowInputs: choice.workflowInputs,
-                inputs: choice.inputs,
-              })
+              run.mutate({ projectId: runnableProject.project.id, template: detail.name, ...choice })
             }
           }}
           onCancel={closeRunForm}
