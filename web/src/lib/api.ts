@@ -13,6 +13,7 @@ import type { ProjectStats } from '../bindings/ProjectStats'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
+import type { StartPoint } from '../bindings/StartPoint'
 import type { StepDiff } from '../bindings/StepDiff'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
@@ -47,6 +48,11 @@ export const sessionKeys = {
  * `live.ts` recognises a Repository status query by. */
 export const REPOSITORY_KEY_ROOT = 'project-repository'
 
+/** The first element of every `projectKeys.startPoints` key: what `live.ts`
+ * recognises a project's Start points query by, to refresh it without
+ * cancelling a read in flight, as the Repository status's. */
+export const START_POINTS_KEY_ROOT = 'project-start-points'
+
 /** The first element of every `projectKeys.stats` key: what `live.ts`
  * recognises a project's Stats query by, to refresh it without cancelling
  * a read in flight, as the Repository status's. */
@@ -76,6 +82,9 @@ export const projectKeys = {
    * for it. `projectId` is the numeric project id (`none` has no
    * repository). */
   repository: (projectId: number) => [REPOSITORY_KEY_ROOT, projectId] as const,
+  /** A project's Start points (milestone 6j), under its own root as the
+   * Repository status's. `projectId` is the numeric project id. */
+  startPoints: (projectId: number) => [START_POINTS_KEY_ROOT, projectId] as const,
   /** A project's Stats tab (milestone 7c), under its own root as the
    * Repository status's. `projectId` is the numeric project id (`none` has
    * no Stats tab). */
@@ -272,6 +281,34 @@ export function repositoryQuery(projectId: number, enabled = true) {
   return {
     queryKey: projectKeys.repository(projectId),
     queryFn: () => fetchRepository(projectId),
+    enabled,
+    refetchOnWindowFocus: true,
+  }
+}
+
+/** `GET /api/projects/{project_id}/start-points`: the refs a new Workflow
+ * worktree can start from (the Default branch, then the local branches),
+ * each clean or with its reason, read from git now and never fetched. A
+ * route error carries git's message, which the Run box shows. */
+export async function fetchStartPoints(projectId: number): Promise<StartPoint[]> {
+  const url = `/api/projects/${projectId}/start-points`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    const message = (await response.text()).trim()
+    const detail = message === '' ? '' : ` (${message})`
+    throw new Error(`GET ${url} failed: ${response.status}${detail}`)
+  }
+  return (await response.json()) as StartPoint[]
+}
+
+/** The Start points query of the Run box: read only while the box is on
+ * screen (`enabled`), refetched when the window gets the focus back and by
+ * `live.ts`'s invalidations, which never cancel nor double a read in
+ * flight. */
+export function startPointsQuery(projectId: number, enabled = true) {
+  return {
+    queryKey: projectKeys.startPoints(projectId),
+    queryFn: () => fetchStartPoints(projectId),
     enabled,
     refetchOnWindowFocus: true,
   }
@@ -539,13 +576,15 @@ export async function fetchStepDiff(
   return { found: true, diff: (await response.json()) as StepDiff }
 }
 
-/** What a launch needs: the project and template to run, the directory
- * (the project's root or one of its worktrees) and an optional name (the
- * server generates one when it is absent). */
+/** What a launch needs: the project and template to run, where it runs
+ * (`cwd`, the project's root or one of its worktrees, or `newWorktree`, a
+ * new Workflow worktree started from a Start point: exactly one of them) and
+ * an optional name (the server generates one when it is absent). */
 export interface LaunchWorkflowRequest {
   projectId: number
   template: string
-  cwd: string
+  cwd?: string
+  newWorktree?: { from: string }
   name?: string
   /** Workflow input id to the text the user typed for it, exactly as typed;
    * left out when the template declares no input. */
@@ -555,9 +594,11 @@ export interface LaunchWorkflowRequest {
   inputs?: Record<string, string>
 }
 
-/** A `400` (name, directory or step inputs), `404` (project or template) or
- * `422` (invalid template, a Source `serve` does not index, a skill or a
- * directory that is gone)
+/** A `400` (name, directory, step inputs or a Start point that is not
+ * listed), `404` (project or template), `409` (a Start point that is no longer
+ * clean, a Workflow worktree directory that exists) or `422` (invalid
+ * template, a Source `serve` does not index, a skill or a directory that is
+ * gone, no `git` or repository for a Workflow worktree)
  * is the user's to fix, not a failure: its plain-text message, several
  * lines for an invalid template's errors or the inputs' problems, is shown
  * under the Run form. */
@@ -569,6 +610,7 @@ export async function launchWorkflow({
   projectId,
   template,
   cwd,
+  newWorktree,
   name,
   workflowInputs,
   inputs,
@@ -577,9 +619,16 @@ export async function launchWorkflow({
   const response = await apiFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ template, cwd, name, workflow_inputs: workflowInputs, inputs }),
+    body: JSON.stringify({
+      template,
+      cwd,
+      new_worktree: newWorktree,
+      name,
+      workflow_inputs: workflowInputs,
+      inputs,
+    }),
   })
-  if ([400, 404, 422].includes(response.status)) {
+  if ([400, 404, 409, 422].includes(response.status)) {
     return { ok: false, message: await response.text() }
   }
   if (!response.ok) {

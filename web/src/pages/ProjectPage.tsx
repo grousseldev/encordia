@@ -26,6 +26,7 @@ import {
   projectStatsQuery,
   sessionKeys,
   setProjectHidden,
+  startPointsQuery,
   templateKeys,
   terminalKeys,
   workflowKeys,
@@ -75,6 +76,9 @@ export function ProjectPage() {
     queryFn: () => fetchTemplateDetail(projectId, runName ?? ''),
     enabled: runName !== null,
   })
+  // The Start points of a new Workflow worktree, read only while a Run modal
+  // is open and kept live by `live.ts`.
+  const startPoints = useQuery(startPointsQuery(id ?? 0, id !== null && runName !== null))
   // The project's Workflows, kept live by `workflow-change` (`live.ts`).
   const workflows = useQuery({
     queryKey: workflowKeys.list(id ?? 0),
@@ -160,6 +164,12 @@ export function ProjectPage() {
           runName === null
             ? null
             : { name: runName, template: runTemplate(runDetail.data, runDetail.isError) },
+        startPoints: {
+          points: startPoints.data ?? null,
+          error: startPoints.error
+            ? `Could not read the start points: ${startPoints.error.message}`
+            : null,
+        },
         error: runError,
         pending: run.isPending,
         onOpen: setRunName,

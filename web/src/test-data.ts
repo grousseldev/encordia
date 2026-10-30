@@ -8,6 +8,7 @@ import type { ProjectRow } from './bindings/ProjectRow'
 import type { RepositoryStatus } from './bindings/RepositoryStatus'
 import type { SessionDetail } from './bindings/SessionDetail'
 import type { SessionRow } from './bindings/SessionRow'
+import type { StartPoint } from './bindings/StartPoint'
 import type { Step } from './bindings/Step'
 import type { StepDiff } from './bindings/StepDiff'
 import type { TemplateRow } from './bindings/TemplateRow'
@@ -409,6 +410,17 @@ export function repositoryStatus(overrides: Partial<RepositoryStatus> = {}): Rep
     files: [],
     operation: null,
     last_commit: { sha: '0123456789abcdef0123456789abcdef01234567', subject: 'initial commit' },
+    ...overrides,
+  }
+}
+
+/** A clean start point on a short ref, overridden field by field. */
+export function startPoint(overrides: Partial<StartPoint> = {}): StartPoint {
+  return {
+    ref: 'origin/main',
+    commit: '0123456789abcdef0123456789abcdef01234567',
+    clean: true,
+    reason: null,
     ...overrides,
   }
 }

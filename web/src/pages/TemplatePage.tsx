@@ -24,6 +24,8 @@ import {
   fetchTemplateDetail,
   launchWorkflow,
   projectKeys,
+  repositoryQuery,
+  startPointsQuery,
   templateKeys,
   templateWorkflowsQuery,
 } from '../lib/api'
@@ -56,9 +58,17 @@ export function TemplatePage() {
     },
   })
 
+  const numericProjectId = Number(projectId)
+
+  // What a new Workflow worktree needs, read only while the Run form is open
+  // (`none` has no repository): the root's Repository status and the Start
+  // points, kept live by `live.ts`.
+  const readsWanted = runFormOpen && Number.isInteger(numericProjectId)
+  const repository = useQuery(repositoryQuery(numericProjectId, readsWanted))
+  const startPoints = useQuery(startPointsQuery(numericProjectId, readsWanted))
+
   // The template's series, read only while its tab is on screen; `none` has
   // no templates.
-  const numericProjectId = Number(projectId)
   const workflows = useQuery(
     templateWorkflowsQuery(
       numericProjectId,
@@ -169,6 +179,16 @@ export function TemplatePage() {
           worktrees={runnableProject.worktrees}
           inputs={detail.inputs}
           steps={detail.steps}
+          worktreeReads={{
+            statuses: repository.data ?? null,
+            repositoryError: repository.error
+              ? `Could not read the repository: ${repository.error.message}`
+              : null,
+            startPoints: startPoints.data ?? null,
+            startPointsError: startPoints.error
+              ? `Could not read the start points: ${startPoints.error.message}`
+              : null,
+          }}
           error={runError}
           pending={run.isPending}
           onSubmit={(choice) => {
@@ -177,6 +197,7 @@ export function TemplatePage() {
                 projectId: runnableProject.project.id,
                 template: detail.name,
                 cwd: choice.cwd,
+                newWorktree: choice.newWorktree,
                 name: choice.name,
                 workflowInputs: choice.workflowInputs,
                 inputs: choice.inputs,

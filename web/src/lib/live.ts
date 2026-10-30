@@ -14,6 +14,7 @@ import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
+  START_POINTS_KEY_ROOT,
   DIRECTORY_DIFF_KEY_ROOT,
   TEMPLATE_WORKFLOWS_KEY_ROOT,
   projectKeys,
@@ -127,6 +128,9 @@ export function queryKeysForEvent(
       const scoped = event.type === 'terminal-change' || event.type === 'workflow-change'
       if (!scoped || event.change.project_id === repositoryId) {
         keys.push(projectKeys.repository(repositoryId))
+        // The Run box's Start points (milestone 6j): a branch pushed, or
+        // cleaned, changes what they list. Read only while the box is open.
+        keys.push(projectKeys.startPoints(repositoryId))
       }
       // The Stats tab's cost over time (milestone 7c): a new LLM call is a
       // `session-change`, a Workflow's own work a `workflow-change` of the
@@ -188,6 +192,7 @@ export function invalidateForEvent(
     if (
       queryKey[0] === DIRECTORY_DIFF_KEY_ROOT ||
       queryKey[0] === REPOSITORY_KEY_ROOT ||
+      queryKey[0] === START_POINTS_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
     ) {
@@ -252,10 +257,12 @@ export function openSessionFromPath(pathname: string): OpenSession | null {
   return { source: decodeURIComponent(match[1]), sessionId: decodeURIComponent(match[2]) }
 }
 
-/** The open project page's route segment (a numeric id or `none`), from a
- * route pathname: `/projects/{project_id}`, else `null`. */
+/** The open project's route segment (a numeric id or `none`), from a route
+ * pathname: `/projects/{project_id}` or one of its template pages,
+ * `/projects/{project_id}/templates/{name}` (their Run box reads the
+ * project's Start points), else `null`. */
 export function openProjectFromPath(pathname: string): string | null {
-  const match = /^\/projects\/([^/]+)$/.exec(pathname)
+  const match = /^\/projects\/([^/]+)(?:\/templates\/[^/]+)?$/.exec(pathname)
   return match ? decodeURIComponent(match[1]) : null
 }
 

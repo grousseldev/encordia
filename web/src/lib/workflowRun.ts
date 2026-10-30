@@ -11,7 +11,12 @@ import type { TemplateDetailResult } from './api'
  * project, which the page knows. */
 export interface WorkflowRun {
   name?: string
-  cwd: string
+  /** The project's root or one of its worktrees; absent for a new Workflow
+   * worktree. */
+  cwd?: string
+  /** A new Workflow worktree (milestone 6j, ADR 0032) started from this
+   * Start point's `ref`; absent when `cwd` is given. */
+  newWorktree?: { from: string }
   /** Workflow input id to the text typed for it; absent when the template
    * declares no input. */
   workflowInputs?: Record<string, string>
@@ -33,17 +38,21 @@ export interface StepInputTexts {
   texts: Record<string, string>
 }
 
+/** Where the Workflow runs: a directory of the project, or a new Workflow
+ * worktree started from a Start point. */
+export type WorkflowPlace = { cwd: string } | { newWorktree: { from: string } }
+
 /** The launch the form's fields make: the name trimmed and left out when
  * empty, the texts of the Workflow inputs (only when the template declares
  * some) and of the steps that ask for one kept exactly as typed (a field
  * never touched is an empty text, which the server refuses). */
 export function workflowRun(
-  cwd: string,
+  place: WorkflowPlace,
   name: string,
   workflowInputs: WorkflowInputTexts,
   stepInputs: StepInputTexts,
 ): WorkflowRun {
-  const run: WorkflowRun = { cwd }
+  const run: WorkflowRun = { ...place }
   if (name.trim() !== '') run.name = name.trim()
   if (workflowInputs.inputs.length > 0) {
     run.workflowInputs = Object.fromEntries(
