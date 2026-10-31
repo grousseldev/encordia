@@ -5,6 +5,7 @@ expression: parse(text)
 - path: logo.png
   old_path: ~
   status: modified
+  new_blob: bf2a3c1
   binary: true
   additions: 0
   deletions: 0
@@ -12,6 +13,7 @@ expression: parse(text)
 - path: new.bin
   old_path: ~
   status: added
+  new_blob: bf2a3c1
   binary: true
   additions: 0
   deletions: 0

@@ -5,6 +5,7 @@ expression: parse(text)
 - path: old.txt
   old_path: ~
   status: deleted
+  new_blob: ~
   binary: false
   additions: 0
   deletions: 2

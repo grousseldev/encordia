@@ -357,6 +357,7 @@ export function fileDiff(overrides: Partial<FileDiff> = {}): FileDiff {
     path: 'src/lib.rs',
     old_path: null,
     status: 'modified',
+    new_blob: 'bf2a3c1',
     binary: false,
     additions: 1,
     deletions: 1,

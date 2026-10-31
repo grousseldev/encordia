@@ -13,7 +13,15 @@ path: string,
 /**
  * The path before a rename; null for any other status.
  */
-old_path: string | null, status: FileStatus, binary: boolean, 
+old_path: string | null, status: FileStatus, 
+/**
+ * The id of the file's new content, the `<new>` of the `index
+ * <old>..<new>` line, abbreviated as git wrote it (the Markdown
+ * preview reads it with `git cat-file blob`). Null for a deleted file
+ * and when the file has no `index` line (a pure rename, a change of
+ * mode only).
+ */
+new_blob: string | null, binary: boolean, 
 /**
  * Lines the hunks add.
  */

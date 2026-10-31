@@ -39,6 +39,12 @@ pub struct FileDiff {
     /// The path before a rename; null for any other status.
     pub old_path: Option<String>,
     pub status: FileStatus,
+    /// The id of the file's new content, the `<new>` of the `index
+    /// <old>..<new>` line, abbreviated as git wrote it (the Markdown
+    /// preview reads it with `git cat-file blob`). Null for a deleted file
+    /// and when the file has no `index` line (a pure rename, a change of
+    /// mode only).
+    pub new_blob: Option<String>,
     pub binary: bool,
     /// Lines the hunks add.
     pub additions: u32,
@@ -173,6 +179,7 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
                     path: String::new(),
                     old_path: None,
                     status: FileStatus::Modified,
+                    new_blob: None,
                     binary: false,
                     additions: 0,
                     deletions: 0,
@@ -197,6 +204,8 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
         } else if line.starts_with("@@") {
             in_hunk = true;
             file.patch.push_str(raw);
+        } else if let Some(ids) = line.strip_prefix("index ") {
+            file.new_blob = new_blob(ids);
         } else if line.starts_with("new file mode") {
             file.status = FileStatus::Added;
         } else if line.starts_with("deleted file mode") {
@@ -221,6 +230,16 @@ pub fn parse(text: &str) -> Vec<FileDiff> {
     }
     files.extend(current.map(Reading::finish));
     files
+}
+
+/// The `<new>` id of the text after `index ` (`<old>..<new>[ <mode>]`);
+/// `None` when it is not hexadecimal or is the null id of a deletion.
+fn new_blob(ids: &str) -> Option<String> {
+    let range = ids.split(' ').next()?;
+    let (_, new) = range.split_once("..")?;
+    let is_hex = !new.is_empty() && new.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_null = new.bytes().all(|b| b == b'0');
+    (is_hex && !is_null).then(|| new.to_string())
 }
 
 /// The old and new paths of a `diff --git a/<old> b/<new>` line, without
