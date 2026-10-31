@@ -128,13 +128,40 @@ steps:
 
   - id: wrap-up
     needs: [pr]
+    deliverables_from: [pr, branch]
     source: omp
     model: claude-haiku-5-5
     effort: medium
     interactive: true
     prompt: |
-      After the merge: if the feature completes a milestone item, propose the
-      checkbox update in docs/roadmap.md. Close the spec issue only when all
-      its tickets are closed, and only after asking.
+      After the merge (check it with gh pr view first; if the PR is not
+      merged yet, tell the maintainer and wait): if the feature completes a
+      milestone item, propose the checkbox update in docs/roadmap.md. Close
+      the spec issue only when all its tickets are closed, and only after
+      asking.
+
+      Then clean up, by where you are: run git rev-parse --git-dir and git
+      rev-parse --git-common-dir. If they are the same (the repository's own
+      directory), git switch main, git pull --ff-only and git fetch
+      --prune, then delete the feature branch with git branch -d.
+      If they differ, the feature was developed in a dedicated linked
+      worktree (main is checked out elsewhere, so never git switch main
+      here). Note the worktree's path (git rev-parse --show-toplevel) and
+      the main repository's directory (the parent of git rev-parse
+      --path-format=absolute --git-common-dir, or the first entry of git
+      worktree list). Ask the maintainer before removing the worktree, then
+      leave it and run from the main repository's directory: git worktree
+      remove <worktree path> (if it refuses because of leftover files,
+      show them and ask before --force), git switch main, git pull
+      --ff-only and git fetch --prune, then git branch -d on the feature
+      branch (it cannot be deleted while the worktree holds it, hence this
+      order). Run git worktree prune at the end. In both cases, if
+      git branch -d refuses because the PR was squashed or rebased, ask
+      before git branch -D. Delete the remote branch only if GitHub kept
+      it, and only after asking. End with git status in the main
+      repository's directory: clean, and on main and up to date with
+      origin/main.
     deliverable: |
-      What was updated (roadmap, spec issue), or that nothing was.
+      What was updated (roadmap, spec issue), what was cleaned (worktree if
+      any, local and remote branch), or that nothing was, and the final git
+      status.
