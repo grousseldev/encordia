@@ -222,6 +222,10 @@ _Avoid_: patch, changeset, changes, delta
 The changes of a git working directory as it is now, between a base (the merge-base with the Default branch, or `HEAD`) and the directory's tree, Uncommitted files included; shown for a session's directory. Read on demand, never archived. It says what the directory holds, not what the session changed: a Workflow or another session working there is mixed in.
 _Avoid_: session diff (it is not the session's own work), branch diff (it holds Uncommitted files too), patch
 
+**Markdown preview**:
+The rendered view of a Markdown file of a Step diff or a Directory diff, in its content at the diff's end: the new blob the diff names, else, for an added file, its patch.
+_Avoid_: viewer, render, preview (alone)
+
 **Diff base**:
 The git tree of a unit's working directory, uncommitted changes included, recorded when it first starts and taken again only when its work is thrown away (a parallel item's renewed worktree).
 _Avoid_: snapshot, checkpoint, baseline, stash

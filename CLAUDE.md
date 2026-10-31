@@ -1373,6 +1373,33 @@ Template, use the `vibetrace-template` skill
   read only while the tab is displayed; "Waiting for session…" while the
   Terminal names no session, and "The diff shows once the session is
   indexed." while the Archive does not hold it yet (the route's `404`).
+  The two blob routes (milestone 6k, ADR 0033, spec #338, ticket #340) give the
+  full content of a file a diff names, for the Markdown preview:
+  `GET /api/workflows/{workflow_id}/blobs/{sha}` (read in the Workflow's
+  directory, `stored.cwd`; a step and an item share it, an item's worktree
+  sharing the object database) and `GET
+  /api/sessions/{source}/{session_id}/blobs/{sha}` (read in the `cwd` of the
+  session's Archive row, no re-parse; no `cwd` gives the reason `the session
+  recorded no directory`). The directory always comes from the Archive and the
+  request names a blob id only, never a path or a ref: `sha` is 7 to 64
+  hexadecimal characters (`blob::is_blob_id`), an abbreviated id being
+  accepted. `200 BlobContent` `{content: string | null, reason: string |
+  null}` (ts-rs `BlobContent`); `400` for an id that is not 7 to 64
+  hexadecimal characters, checked first, so before a `404`; `404` for an
+  unknown or non-numeric Workflow id, an unknown Source name and a session not
+  archived under that Source. A blob that cannot be given is `200` with
+  `content: null` and a `reason`, never an error (`blob::read`, `Git::read_blob`,
+  in `spawn_blocking`, one 5 s budget shared by its commands, git killed at
+  expiry; every command `git --no-optional-locks`): `directory <path> does not
+  exist`, `git was not found on the PATH`, `not a git working tree`, git's own
+  message (`git cat-file -t <sha>: …`, which says "ambiguous" for an
+  ambiguous abbreviated id and names the id for an unknown one), `<sha> is a
+  tree, not a blob` (`-t`: commit, tree, tag), `the file is larger than 1 MiB`
+  (`-s`, so a larger blob is never read; exactly 1 MiB is given), `the file is
+  not UTF-8` and `git timed out after 5 s`. Nothing is written (no index
+  refresh, no ref, no object), nothing is stored or cached, no SSE event; the
+  same token, `Origin` and `Host` guard as every `/api` route (both are in the
+  security tests' route list).
   The Step diff of a unit (ADR 0014, spec #177; a unit is a step that does
   not repeat, or one item) is what it changed in its working directory
   (the Workflow's, or the item's worktree for an item of a parallel step):

@@ -199,8 +199,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/workflows/{workflow_id}/cancel", post(cancel_workflow))
         .route("/api/sessions/{source}/{session_id}", get(session_detail))
         .route(
+            "/api/workflows/{workflow_id}/blobs/{sha}",
+            get(workflow_blob),
+        )
+        .route(
             "/api/sessions/{source}/{session_id}/diff",
             get(directory_diff),
+        )
+        .route(
+            "/api/sessions/{source}/{session_id}/blobs/{sha}",
+            get(session_blob),
         )
         .route(
             "/api/sessions/{source}/{session_id}/agents/{agent_id}",
@@ -4478,6 +4486,117 @@ async fn directory_diff(
     }
 }
 
+/// `GET /api/workflows/{workflow_id}/blobs/{sha}` and
+/// `GET /api/sessions/{source}/{session_id}/blobs/{sha}`: the answer.
+/// `content` is the blob's text, or `null` with the `reason` it cannot be
+/// given (ADR 0033).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct BlobContent {
+    content: Option<String>,
+    reason: Option<String>,
+}
+
+impl BlobContent {
+    /// The text of the blob `sha` in `dir`, or why it cannot be given.
+    fn read(git: &crate::git::Git, dir: &std::path::Path, sha: &str) -> BlobContent {
+        match crate::blob::read(git, dir, sha) {
+            Ok(content) => BlobContent {
+                content: Some(content),
+                reason: None,
+            },
+            Err(err) => BlobContent::unavailable(format!("{err:#}")),
+        }
+    }
+
+    fn unavailable(reason: impl Into<String>) -> BlobContent {
+        BlobContent {
+            content: None,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// `GET /api/workflows/{workflow_id}/blobs/{sha}`: the content of a blob of
+/// the repository the Workflow's directory is in (a step and an item share
+/// it, worktrees sharing their object database), for the Markdown preview.
+/// The directory is the Archive's, the request names a blob id only. `200`
+/// whatever git says (a blob that cannot be given has a reason); `400` for
+/// an id that is not 7 to 64 hexadecimal characters; `404` for an unknown
+/// Workflow. Reads the Archive and the repository, writes nothing.
+async fn workflow_blob(
+    State(state): State<AppState>,
+    Path((workflow_segment, sha)): Path<(String, String)>,
+) -> Response {
+    if !crate::blob::is_blob_id(&sha) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "sha must be 7 to 64 hexadecimal characters",
+        )
+            .into_response();
+    }
+    let Some(id) = parse_workflow_id(&workflow_segment) else {
+        return (StatusCode::NOT_FOUND, "unknown workflow").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let git = state.workflows.git().clone();
+    let read = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(stored) = archive::read_workflow(&conn, id)? else {
+            return Ok(None);
+        };
+        Ok(Some(BlobContent::read(
+            &git,
+            std::path::Path::new(&stored.cwd),
+            &sha,
+        )))
+    })
+    .await;
+    match read {
+        Ok(Some(blob)) => Json(blob).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/sessions/{source}/{session_id}/blobs/{sha}`: as
+/// [`workflow_blob`] in the `cwd` of the session's row in the Archive (no
+/// re-parse). `404` for an unknown Source name or a session not archived.
+async fn session_blob(
+    State(state): State<AppState>,
+    Path((source, session_id, sha)): Path<(String, String, String)>,
+) -> Response {
+    if !crate::blob::is_blob_id(&sha) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "sha must be 7 to 64 hexadecimal characters",
+        )
+            .into_response();
+    }
+    let Some(adapter) = crate::adapter_named(&source) else {
+        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let git = state.workflows.git().clone();
+    let read = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(target) = archive::session_resume_target(&conn, adapter.name(), &session_id)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match target.cwd.filter(|cwd| !cwd.is_empty()) {
+            Some(cwd) => BlobContent::read(&git, std::path::Path::new(&cwd), &sha),
+            None => BlobContent::unavailable("the session recorded no directory"),
+        }))
+    })
+    .await;
+    match read {
+        Ok(Some(blob)) => Json(blob).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "session not archived").into_response(),
+        Err(response) => *response,
+    }
+}
+
 /// `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`: same
 /// read path as [`session_detail`] ([`read_archived_session`]), so an
 /// unknown Source name or a session not archived under it both give
@@ -7017,6 +7136,354 @@ mod tests {
         assert_eq!(
             directory_diff_reason(&router, "s1").await,
             "git timed out after 5 s"
+        );
+    }
+
+    /// The id of the blob `path` holds at `HEAD`.
+    fn blob_id(repo: &Path, path: &str) -> String {
+        git_in(repo, &["rev-parse", &format!("HEAD:{path}")])
+            .trim()
+            .to_string()
+    }
+
+    /// `GET /api/sessions/omp/<session>/blobs/<sha>`: its status and body.
+    async fn get_session_blob(router: &Router, session_id: &str, sha: &str) -> (StatusCode, Value) {
+        request(
+            router,
+            &format!("/api/sessions/omp/{session_id}/blobs/{sha}"),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_session_blob_route_gives_the_content_of_a_committed_blob_by_its_full_or_abbreviated_id()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        std::fs::write(repo.join("notes.md"), "# Notes\n\nhéllo\n").unwrap();
+        git_in(&repo, &["add", "notes.md"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "notes"]);
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+        let full = blob_id(&repo, "notes.md");
+
+        for sha in [full.as_str(), &full[..7]] {
+            let (status, body) = get_session_blob(&router, "s1", sha).await;
+
+            assert_eq!(status, StatusCode::OK, "{sha}: {body}");
+            assert_eq!(
+                body,
+                serde_json::json!({"content": "# Notes\n\nhéllo\n", "reason": null}),
+                "{sha}"
+            );
+        }
+    }
+
+    /// Records a Workflow of `project` that runs in `cwd`.
+    fn insert_workflow_in(path: &Path, project: i64, cwd: &Path) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at)
+             VALUES (?1, 'flow', '', 'run', ?2, '2026-09-20T09:00:00Z')",
+            rusqlite::params![project, cwd.to_str().unwrap()],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// `GET /api/workflows/<id>/blobs/<sha>`: its status and body.
+    async fn get_workflow_blob(router: &Router, id: i64, sha: &str) -> (StatusCode, Value) {
+        request(router, &format!("/api/workflows/{id}/blobs/{sha}")).await
+    }
+
+    #[tokio::test]
+    async fn a_workflow_blob_route_reads_in_the_workflow_s_directory_a_blob_committed_in_a_linked_worktree()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let item = repo.parent().unwrap().join("item");
+        git_in(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "item",
+                item.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(item.join("plan.md"), "# Plan\n").unwrap();
+        git_in(&item, &["add", "plan.md"]);
+        git_in(&item, &["commit", "--quiet", "-m", "plan"]);
+        let (router, project) = project_rooted_at(&path, &repo).await;
+        let id = insert_workflow_in(&path, project, &repo);
+        let sha = blob_id(&item, "plan.md");
+
+        for sha in [sha.as_str(), &sha[..7]] {
+            let (status, body) = get_workflow_blob(&router, id, sha).await;
+
+            assert_eq!(status, StatusCode::OK, "{sha}: {body}");
+            assert_eq!(
+                body,
+                serde_json::json!({"content": "# Plan\n", "reason": null}),
+                "{sha}"
+            );
+        }
+    }
+
+    /// The reason a blob route gives for a blob it cannot give (`200`, no
+    /// content).
+    async fn blob_reason(router: &Router, session_id: &str, sha: &str) -> String {
+        let (status, body) = get_session_blob(router, session_id, sha).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["content"], Value::Null, "{body}");
+        body["reason"].as_str().unwrap().to_string()
+    }
+
+    /// Commits `bytes` as `path` in `repo`, the blob id it gets.
+    fn commit_bytes(repo: &Path, path: &str, bytes: &[u8]) -> String {
+        std::fs::write(repo.join(path), bytes).unwrap();
+        git_in(repo, &["add", path]);
+        git_in(repo, &["commit", "--quiet", "-m", path]);
+        blob_id(repo, path)
+    }
+
+    #[tokio::test]
+    async fn a_blob_that_is_unknown_not_a_blob_too_big_or_not_utf_8_gives_a_reason_not_an_error() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let binary = commit_bytes(&repo, "bin.md", &[0xff, 0xfe, b'#', b'\n']);
+        let big = commit_bytes(&repo, "big.md", &vec![b'a'; 1024 * 1024 + 1]);
+        let limit = commit_bytes(&repo, "limit.md", &vec![b'a'; 1024 * 1024]);
+        let tree = git_in(&repo, &["rev-parse", "HEAD^{tree}"]);
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let unknown = blob_reason(&router, "s1", "0123456789abcdef").await;
+        assert!(unknown.contains("0123456789abcdef"), "{unknown}");
+        assert_eq!(
+            blob_reason(&router, "s1", tree.trim()).await,
+            format!("{} is a tree, not a blob", tree.trim())
+        );
+        assert_eq!(
+            blob_reason(&router, "s1", &binary).await,
+            "the file is not UTF-8"
+        );
+        assert_eq!(
+            blob_reason(&router, "s1", &big).await,
+            "the file is larger than 1 MiB"
+        );
+        // Exactly 1 MiB is still given.
+        let (status, body) = get_session_blob(&router, "s1", &limit).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["content"].as_str().unwrap().len(), 1024 * 1024);
+    }
+
+    /// The first seven characters two blobs of `repo` share: writes 100 000
+    /// blobs in one pack (`git fast-import`), so two of them collide on
+    /// seven characters with a probability that is a certainty.
+    fn ambiguous_prefix(repo: &Path) -> String {
+        use std::io::Write;
+        let marks = repo.join("marks.txt");
+        let mut import = std::process::Command::new("git")
+            .args(["fast-import", "--quiet"])
+            .arg(format!("--export-marks={}", marks.display()))
+            .current_dir(repo)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = Vec::new();
+        for n in 1..=100_000 {
+            let text = format!("blob {n}\n");
+            write!(stream, "blob\nmark :{n}\ndata {}\n{text}\n", text.len()).unwrap();
+        }
+        import.stdin.take().unwrap().write_all(&stream).unwrap();
+        assert!(import.wait().unwrap().success());
+        let marks = std::fs::read_to_string(marks).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for line in marks.lines() {
+            let sha = line.split_once(' ').unwrap().1;
+            if !seen.insert(sha[..7].to_string()) {
+                return sha[..7].to_string();
+            }
+        }
+        panic!("no two of the blobs share seven characters");
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_abbreviated_blob_id_gives_a_reason_not_an_error() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let prefix = ambiguous_prefix(&repo);
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        let reason = blob_reason(&router, "s1", &prefix).await;
+
+        assert!(reason.contains("ambiguous"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn a_blob_of_a_directory_that_is_gone_outside_git_or_without_git_gives_a_reason_not_an_error()
+     {
+        let (temp, path) = temp_archive();
+        let physical = std::fs::canonicalize(temp.path()).unwrap();
+        let gone = physical.join("gone");
+        let plain = physical.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let repo = repository_at(&temp, "app");
+        let sha = blob_id(&repo, "README");
+        insert_session_in(&path, "gone", Some(&gone));
+        insert_session_in(&path, "plain", Some(&plain));
+        insert_session_in(&path, "no-cwd", None);
+        insert_session_in(&path, "no-git", Some(&repo));
+        let router = router(state_with_git_at(&path));
+        let no_git = crate::git::Git::new(Some(temp.path().join("no-bin").into_os_string()));
+        let without_git = super::router(state_with_custom_git_at(&path, no_git));
+
+        assert_eq!(
+            blob_reason(&router, "gone", &sha).await,
+            format!("directory {} does not exist", gone.display())
+        );
+        assert_eq!(
+            blob_reason(&router, "plain", &sha).await,
+            "not a git working tree"
+        );
+        assert_eq!(
+            blob_reason(&router, "no-cwd", &sha).await,
+            "the session recorded no directory"
+        );
+        assert_eq!(
+            blob_reason(&without_git, "no-git", &sha).await,
+            "git was not found on the PATH"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blob_read_over_its_budget_is_killed_and_gives_the_timeout() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        let sha = blob_id(&repo, "README");
+        insert_session_in(&path, "s1", Some(&repo));
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let hanging = bin.join("git");
+        std::fs::write(&hanging, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(
+            &hanging,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let git = crate::git::Git::new(Some(bin.into_os_string()))
+            .with_read_budget(std::time::Duration::from_millis(300));
+        let router = router(state_with_custom_git_at(&path, git));
+
+        assert_eq!(
+            blob_reason(&router, "s1", &sha).await,
+            "git timed out after 5 s"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blob_id_that_is_not_seven_to_sixty_four_hexadecimal_characters_is_400_for_both_routes()
+     {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let (router, project) = project_rooted_at(&path, &repo).await;
+        let id = insert_workflow_in(&path, project, &repo);
+        let sixty_five = "a".repeat(65);
+        let too_short = "abcdef";
+
+        // A value that is a ref, a revision, a path or an option is no id.
+        for sha in [
+            too_short,
+            sixty_five.as_str(),
+            "ghijklm",
+            "HEAD~1xx",
+            "main%3AREADME",
+            "%2D%2Dbatch",
+            "..%2F..%2Fetc",
+        ] {
+            let (status, _) = get_session_blob(&router, "s1", sha).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "session {sha}");
+            let (status, _) = get_workflow_blob(&router, id, sha).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "workflow {sha}");
+        }
+        // 7 and 64 characters are the bounds.
+        let (status, _) = get_session_blob(&router, "s1", "abcdef0").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = get_session_blob(&router, "s1", &"a".repeat(64)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_blob_of_an_unknown_workflow_source_or_session_is_404() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        insert_session_in(&path, "s1", Some(&repo));
+        let router = router(state_with_git_at(&path));
+
+        for uri in [
+            "/api/workflows/9999/blobs/0123456",
+            "/api/workflows/abc/blobs/0123456",
+            "/api/sessions/nope/s1/blobs/0123456",
+            "/api/sessions/omp/unknown/blobs/0123456",
+            // The session is archived under another Source.
+            "/api/sessions/claude-code/s1/blobs/0123456",
+        ] {
+            let (status, _) = request(&router, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+
+    /// Every file under `dir` with its bytes, in path order.
+    fn tree_with_contents(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    files.push((path, bytes));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[tokio::test]
+    async fn reading_a_blob_writes_nothing_in_the_repository() {
+        let (temp, path) = temp_archive();
+        let repo = repository_at(&temp, "app");
+        // A stale index entry, which `git status` would refresh and write.
+        std::fs::write(repo.join("README"), "readme\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(repo.join("README"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        std::fs::write(repo.join("untracked.md"), "# new\n").unwrap();
+        let sha = blob_id(&repo, "README");
+        insert_session_in(&path, "s1", Some(&repo));
+        let before = tree_with_contents(&repo.join(".git"));
+        let router = router(state_with_git_at(&path));
+
+        let (status, body) = get_session_blob(&router, "s1", &sha).await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["content"], "readme\n");
+        assert_eq!(tree_with_contents(&repo.join(".git")), before);
+        assert_eq!(
+            std::fs::read_to_string(repo.join("untracked.md")).unwrap(),
+            "# new\n"
         );
     }
 
@@ -10317,10 +10784,12 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 31] = [
+    const API_ROUTES: [(&str, &str); 33] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
+        ("GET", "/api/sessions/omp/some-session/blobs/0123456"),
+        ("GET", "/api/workflows/1/blobs/0123456"),
         ("GET", "/api/events"),
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
