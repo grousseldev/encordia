@@ -29,8 +29,9 @@ pub fn read(git: &Git, dir: &Path, sha: &str) -> Result<String> {
     git.read_blob(dir, sha, &budget)
 }
 
-/// Whether `sha` can name a blob: 7 to 64 hexadecimal characters, so never
-/// a path, a ref or an option.
+/// Whether `sha` can name a blob: 4 to 64 hexadecimal characters, so never
+/// a path, a ref or an option. 4 is git's shortest abbreviation: a user's
+/// `core.abbrev` reaches the `index` line of the fixed diff command.
 pub fn is_blob_id(sha: &str) -> bool {
-    (7..=64).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+    (4..=64).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

@@ -4522,7 +4522,7 @@ impl BlobContent {
 /// it, worktrees sharing their object database), for the Markdown preview.
 /// The directory is the Archive's, the request names a blob id only. `200`
 /// whatever git says (a blob that cannot be given has a reason); `400` for
-/// an id that is not 7 to 64 hexadecimal characters; `404` for an unknown
+/// an id that is not 4 to 64 hexadecimal characters; `404` for an unknown
 /// Workflow. Reads the Archive and the repository, writes nothing.
 async fn workflow_blob(
     State(state): State<AppState>,
@@ -4531,7 +4531,7 @@ async fn workflow_blob(
     if !crate::blob::is_blob_id(&sha) {
         return (
             StatusCode::BAD_REQUEST,
-            "sha must be 7 to 64 hexadecimal characters",
+            "sha must be 4 to 64 hexadecimal characters",
         )
             .into_response();
     }
@@ -4569,7 +4569,7 @@ async fn session_blob(
     if !crate::blob::is_blob_id(&sha) {
         return (
             StatusCode::BAD_REQUEST,
-            "sha must be 7 to 64 hexadecimal characters",
+            "sha must be 4 to 64 hexadecimal characters",
         )
             .into_response();
     }
@@ -7386,7 +7386,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_blob_id_that_is_not_seven_to_sixty_four_hexadecimal_characters_is_400_for_both_routes()
+    async fn a_blob_id_that_is_not_four_to_sixty_four_hexadecimal_characters_is_400_for_both_routes()
      {
         let (temp, path) = temp_archive();
         let repo = repository_at(&temp, "app");
@@ -7394,7 +7394,7 @@ mod tests {
         let (router, project) = project_rooted_at(&path, &repo).await;
         let id = insert_workflow_in(&path, project, &repo);
         let sixty_five = "a".repeat(65);
-        let too_short = "abcdef";
+        let too_short = "abc";
 
         // A value that is a ref, a revision, a path or an option is no id.
         for sha in [
@@ -7411,8 +7411,11 @@ mod tests {
             let (status, _) = get_workflow_blob(&router, id, sha).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "workflow {sha}");
         }
-        // 7 and 64 characters are the bounds.
-        let (status, _) = get_session_blob(&router, "s1", "abcdef0").await;
+        // 4 (git's shortest abbreviation, `core.abbrev`) and 64 characters
+        // are the bounds.
+        let (status, _) = get_session_blob(&router, "s1", "abcd").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = get_workflow_blob(&router, id, "abcd").await;
         assert_eq!(status, StatusCode::OK);
         let (status, _) = get_session_blob(&router, "s1", &"a".repeat(64)).await;
         assert_eq!(status, StatusCode::OK);
