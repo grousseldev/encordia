@@ -5,8 +5,8 @@
 // read only while that tab is displayed.
 
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState, type ReactNode } from 'react'
-import { fetchAgentTimeline, sessionKeys } from '../lib/api'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { fetchAgentTimeline, fetchSessionBlob, sessionKeys } from '../lib/api'
 import { sessionToGraph } from '../lib/graph'
 import { layoutGraph, type LaidOutGraph } from '../lib/layout'
 import { findSelectedAgent } from '../lib/selection'
@@ -44,6 +44,10 @@ export function SessionGraphView({
 }: SessionGraphViewProps) {
   const { data, isPending, isError } = useSessionDetail(source, sessionId)
   const diff = useDirectoryDiff(source, sessionId, detailOpen && tab === 'diff')
+  const loadBlob = useCallback(
+    (sha: string) => fetchSessionBlob(source, sessionId, sha),
+    [source, sessionId],
+  )
 
   const graphKey = `${source}/${sessionId}`
   const [laidOut, setLaidOut] = useState<{ key: string; graph: LaidOutGraph } | null>(null)
@@ -129,6 +133,7 @@ export function SessionGraphView({
           tab={tab}
           onSelectTab={onSelectTab}
           diff={diff}
+          loadBlob={loadBlob}
         />
       )}
     </div>

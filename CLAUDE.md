@@ -1358,6 +1358,18 @@ Template, use the `vibetrace-template` skill
   used (`DiffFiles`' `empty`); when only untracked files changed it says "No
   tracked changes against <ref> (<7-character sha>)." and the Untracked
   section follows, never "No changes" while untracked files exist.
+  The Markdown preview (milestone 6k, ADR 0033, spec #338, ticket #342) works
+  here as in the Step diff, for the tracked files and for the Untracked
+  section (an untracked `.md` is an `added` file): `DirectoryDiffTab` takes a
+  `loadBlob` (`fetchSessionBlob`, the session blob route of the tab's session;
+  the session page's `SessionGraphView` and the Terminal screen's
+  `TerminalDiff`, whose session is the Terminal's current one, each build it)
+  and gives it to every `DiffFiles`, so a Preview button shows on the same
+  files (`.md`/`.markdown`, status `added`, `modified` or `renamed`, not
+  binary) and the modal is the Step diff's. An untracked file whose blob
+  cannot be read, or that has no `new_blob`, falls back on its patch like any
+  added file; the Refresh, focus and event refetches of the diff leave an open
+  modal as it is.
   The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and
@@ -1471,6 +1483,24 @@ Template, use the `vibetrace-template` skill
   step (those work in separate directories); it never misses a real
   overlap and may report one that did not happen, as windows include gate
   waits. The Diff tab of the step and item panels shows all this.
+  The Preview button (milestone 6k, ADR 0033, spec #338, tickets #339 to
+  #341): `FileDiff.new_blob` is the id of the file's new blob, read by
+  `diff::parse` from the `index <old>..<new>` line (`null` for a deleted
+  file and without an `index` line). `DiffFiles` takes an optional
+  `loadBlob`; with it, a file that `canPreview` (`web/src/lib/markdownPreview.ts`:
+  `.md` or `.markdown`, whatever the case, never `.mdx`; status `added`,
+  `modified` or `renamed`; not binary) shows a "Preview" button in its summary
+  row, between its path and its `+a −d` totals. A click opens
+  `MarkdownPreviewDialog`, a large modal titled by the file's path whose
+  Close button and title stay in place while the rendering scrolls, and
+  which reads `new_blob` through `loadBlob` when it opens (the Workflow's
+  blob route here, `fetchWorkflowBlob`); the file and `loadBlob` are those of
+  the click, so a refresh of the diff changes nothing in an open modal. When
+  the blob cannot be given (a `reason`, a failed request, no `new_blob`) an
+  added file shows the content rebuilt from its patch (`addedFileText`, the
+  `+` lines) and any other file the reason, never an error. Nothing is
+  stored: the preview is the file as the diff names it, not the directory's
+  file now.
   The deliverable of a step or an item (ADR 0012, spec #151) is the
   content of the last Marked reply of its current session's main agent: a
   Reply holding a line `<deliverable>` then a line `</deliverable>` (exact

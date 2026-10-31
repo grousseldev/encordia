@@ -72,3 +72,60 @@ describe('DirectoryDiffTab, untracked files', () => {
     expect(markup).not.toContain('Untracked')
   })
 })
+
+describe('DirectoryDiffTab, Markdown preview', () => {
+  function renderWithBlobs(diff: DirectoryDiff, withBlobs = true): string {
+    return renderToStaticMarkup(
+      <DirectoryDiffTab
+        diff={{
+          status: 'ready',
+          diff,
+          base: 'head',
+          onSelectBase: () => {},
+          refreshing: false,
+          refresh: () => {},
+        }}
+        loadBlob={withBlobs ? () => Promise.resolve({ content: '# Full\n', reason: null }) : undefined}
+      />,
+    )
+  }
+  const previews = (markup: string) => markup.match(/>Preview<\/button>/g)?.length ?? 0
+
+  it('is on an added, a modified and a renamed .md among the tracked files', () => {
+    const files = (['added', 'modified', 'renamed'] as const).map((status) =>
+      fileDiff({ path: `${status}.md`, status }),
+    )
+
+    expect(previews(renderWithBlobs(directoryDiff({}, files)))).toBe(3)
+  })
+
+  it('is on an untracked .md, in the Untracked section', () => {
+    const markup = renderWithBlobs(
+      directoryDiff({ untracked: ['notes.md', 'scratch.txt'] }, [
+        fileDiff({ path: 'notes.md', status: 'added' }),
+        scratch,
+      ]),
+    )
+
+    const section = markup.slice(markup.indexOf('Untracked (2)'))
+    expect(previews(section)).toBe(1)
+    expect(previews(markup.slice(0, markup.indexOf('Untracked (2)')))).toBe(0)
+  })
+
+  it('is absent from a deleted .md, a binary .md, a .txt and a .mdx', () => {
+    const files = [
+      fileDiff({ path: 'gone.md', status: 'deleted' }),
+      fileDiff({ path: 'img.md', binary: true, additions: 0, deletions: 0, patch: '' }),
+      fileDiff({ path: 'notes.txt' }),
+      fileDiff({ path: 'page.mdx' }),
+    ]
+
+    expect(previews(renderWithBlobs(directoryDiff({}, files)))).toBe(0)
+  })
+
+  it('is not offered when the tab has no way to load a blob', () => {
+    const markup = renderWithBlobs(directoryDiff({}, [fileDiff({ path: 'plan.md' })]), false)
+
+    expect(previews(markup)).toBe(0)
+  })
+})
