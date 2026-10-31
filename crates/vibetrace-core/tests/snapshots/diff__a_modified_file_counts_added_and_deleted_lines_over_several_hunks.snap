@@ -5,6 +5,7 @@ expression: parse(text)
 - path: lib.rs
   old_path: ~
   status: modified
+  new_blob: bf2a3c1
   binary: false
   additions: 3
   deletions: 1
