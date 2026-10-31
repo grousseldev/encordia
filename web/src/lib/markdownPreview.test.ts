@@ -53,6 +53,13 @@ describe('canPreview', () => {
     expect(canPreview(fileDiff({ path: 'a.txt' }))).toBe(false)
     expect(canPreview(fileDiff({ path: 'a.mdx' }))).toBe(false)
   })
+
+  it('is false for a modified or renamed file whose diff names no new blob', () => {
+    for (const status of ['modified', 'renamed'] as const) {
+      expect(canPreview(fileDiff({ path: 'a.md', status, new_blob: null })), status).toBe(false)
+    }
+    expect(canPreview(fileDiff({ path: 'a.md', status: 'added', new_blob: null }))).toBe(true)
+  })
 })
 
 describe('previewContent', () => {

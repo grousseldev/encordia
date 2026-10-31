@@ -1489,8 +1489,10 @@ Template, use the `vibetrace-template` skill
   file and without an `index` line). `DiffFiles` takes an optional
   `loadBlob`; with it, a file that `canPreview` (`web/src/lib/markdownPreview.ts`:
   `.md` or `.markdown`, whatever the case, never `.mdx`; status `added`,
-  `modified` or `renamed`; not binary) shows a "Preview" button in its summary
-  row, between its path and its `+a −d` totals. A click opens
+  `modified` or `renamed`; not binary; a `modified` or `renamed` one with a
+  `new_blob`, so a pure rename or a mode-only change has none) shows a
+  "Preview" button in its summary row, between its path and its `+a −d`
+  totals. A click opens
   `MarkdownPreviewDialog`, a large modal titled by the file's path whose
   Close button and title stay in place while the rendering scrolls, and
   which reads `new_blob` through `loadBlob` when it opens (the Workflow's
