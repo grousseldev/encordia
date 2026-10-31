@@ -11,9 +11,16 @@ export function isMarkdownPath(path: string): boolean {
   return /\.(md|markdown)$/i.test(path)
 }
 
-/** A Markdown file that was added, modified or renamed and is not binary. */
+/** A Markdown file that was added, modified or renamed and is not binary;
+ * a file other than an added one also needs the new blob its diff names (a
+ * pure rename or a change of mode only names none, so it has no preview). */
 export function canPreview(file: FileDiff): boolean {
-  return isMarkdownPath(file.path) && file.status !== 'deleted' && !file.binary
+  return (
+    isMarkdownPath(file.path) &&
+    file.status !== 'deleted' &&
+    !file.binary &&
+    (file.status === 'added' || file.new_blob !== null)
+  )
 }
 
 /** The content of an added file, rebuilt from its patch: the `+` lines
