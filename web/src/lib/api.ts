@@ -589,6 +589,22 @@ export async function fetchWorkflowBlob(workflowId: number, sha: string): Promis
   return (await response.json()) as BlobContent
 }
 
+/** `GET /api/sessions/{source}/{session_id}/blobs/{sha}`: the same for a file
+ * the Directory diff of a session names, read in the session's directory. */
+export async function fetchSessionBlob(
+  source: string,
+  sessionId: string,
+  sha: string,
+): Promise<BlobContent> {
+  const session = `${encodeURIComponent(source)}/${encodeURIComponent(sessionId)}`
+  const url = `/api/sessions/${session}/blobs/${encodeURIComponent(sha)}`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as BlobContent
+}
+
 /** Where a Workflow runs: `cwd`, the project's root or one of its worktrees,
  * or `newWorktree`, a new Workflow worktree (milestone 6j, ADR 0032) started
  * from a Start point's `ref`. */

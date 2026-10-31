@@ -23,6 +23,7 @@ import type { LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
 import { ContextGauge } from './ContextGauge'
 import { CostText } from './CostText'
 import { DirectoryDiffTab } from './DirectoryDiffTab'
+import type { LoadBlob } from './MarkdownPreviewDialog'
 import { ResizablePanel } from './ResizablePanel'
 import { Tabs } from './Tabs'
 import { Timeline, type TimelineQueryState } from './Timeline'
@@ -42,6 +43,8 @@ export interface DetailPanelProps {
   onSelectTab: (tab: SessionPanelTab) => void
   /** The Diff tab's Directory diff, loaded while the tab is displayed. */
   diff: LoadedDirectoryDiff
+  /** Reads a blob of the session's directory, for the Diff tab's Preview. */
+  loadBlob?: LoadBlob
 }
 
 export function DetailPanel({
@@ -57,6 +60,7 @@ export function DetailPanel({
   tab,
   onSelectTab,
   diff,
+  loadBlob,
 }: DetailPanelProps) {
   return (
     <ResizablePanel
@@ -67,7 +71,7 @@ export function DetailPanel({
     >
       <Tabs tabs={SESSION_PANEL_TABS} value={tab} onChange={onSelectTab} />
       {tab === 'diff' ? (
-        <DirectoryDiffTab diff={diff} />
+        <DirectoryDiffTab diff={diff} loadBlob={loadBlob} />
       ) : (
         <div className="mt-4">
           {selectedAgent ? (

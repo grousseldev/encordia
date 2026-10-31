@@ -7,7 +7,8 @@
 // own route, so only once the Archive holds the session, and only while the
 // tab is displayed. Each tab has the panel's whole height.
 
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
+import { fetchSessionBlob } from '../lib/api'
 import { useDirectoryDiff } from '../lib/useDirectoryDiff'
 import { terminalPanelTabs, type TerminalPanelTab } from '../lib/terminalPanelTab'
 import { MainContextGauge } from './ContextGauge'
@@ -70,5 +71,15 @@ export function TerminalSessionPanel({
 /** The Diff tab's content: mounted only while the tab is displayed. */
 function TerminalDiff({ source, sessionId }: { source: string; sessionId: string }) {
   const diff = useDirectoryDiff(source, sessionId, true)
-  return <DirectoryDiffTab diff={diff} missing="The diff shows once the session is indexed." />
+  const loadBlob = useCallback(
+    (sha: string) => fetchSessionBlob(source, sessionId, sha),
+    [source, sessionId],
+  )
+  return (
+    <DirectoryDiffTab
+      diff={diff}
+      missing="The diff shows once the session is indexed."
+      loadBlob={loadBlob}
+    />
+  )
 }

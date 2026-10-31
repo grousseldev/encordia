@@ -14,6 +14,7 @@ import { diffSummary } from '../lib/diffSummary'
 import { selectedBase, type LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
 import { splitUntracked, type FileGroup } from '../lib/untrackedFiles'
 import { DiffFiles, RefreshButton } from './DiffTab'
+import type { LoadBlob } from './MarkdownPreviewDialog'
 
 /** Each base's label in the switch. */
 const BASE_LABELS: Record<DirectoryDiffBase, string> = {
@@ -24,11 +25,15 @@ const BASE_LABELS: Record<DirectoryDiffBase, string> = {
 export function DirectoryDiffTab({
   diff,
   missing = 'This session no longer exists.',
+  loadBlob,
 }: {
   diff: LoadedDirectoryDiff
   /** What stands in when the Archive does not hold the session: on the
    * session page it is gone, beside a Terminal it is not indexed yet. */
   missing?: string
+  /** Reads a blob of the session's directory; adds a Preview button to each
+   * Markdown file, tracked or untracked (spec #338). */
+  loadBlob?: LoadBlob
 }) {
   switch (diff.status) {
     case 'loading':
@@ -38,7 +43,7 @@ export function DirectoryDiffTab({
     case 'missing':
       return <p className="mt-4 text-neutral-500">{missing}</p>
     case 'ready':
-      return <ReadyDirectoryDiff {...diff} />
+      return <ReadyDirectoryDiff {...diff} loadBlob={loadBlob} />
   }
 }
 
@@ -48,12 +53,14 @@ function ReadyDirectoryDiff({
   onSelectBase,
   refreshing,
   refresh,
+  loadBlob,
 }: {
   diff: DirectoryDiff
   base: DirectoryDiffBase
   onSelectBase: (base: DirectoryDiffBase) => void
   refreshing: boolean
   refresh: () => void
+  loadBlob?: LoadBlob
 }) {
   return (
     <div className="mt-4">
@@ -73,7 +80,7 @@ function ReadyDirectoryDiff({
       {diff.base === null ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
       ) : (
-        <DiffBody diff={diff} against={baseLabel(diff.base)} />
+        <DiffBody diff={diff} against={baseLabel(diff.base)} loadBlob={loadBlob} />
       )}
     </div>
   )
@@ -81,7 +88,15 @@ function ReadyDirectoryDiff({
 
 /** The tracked files with the header summary, then the Untracked section;
  * `against` names the base in the empty message. */
-function DiffBody({ diff, against }: { diff: DirectoryDiff; against: string }) {
+function DiffBody({
+  diff,
+  against,
+  loadBlob,
+}: {
+  diff: DirectoryDiff
+  against: string
+  loadBlob?: LoadBlob
+}) {
   const { tracked, untracked } = splitUntracked(diff)
   const empty =
     untracked.files.length === 0
@@ -93,15 +108,15 @@ function DiffBody({ diff, against }: { diff: DirectoryDiff; against: string }) {
         This holds the changes of this directory now, not only this session&apos;s.
       </p>
       <p className="mt-2 text-neutral-600">{diffSummary(tracked)}</p>
-      <DiffFiles files={tracked.files} empty={empty} />
-      {untracked.files.length > 0 && <UntrackedSection untracked={untracked} />}
+      <DiffFiles files={tracked.files} empty={empty} loadBlob={loadBlob} />
+      {untracked.files.length > 0 && <UntrackedSection untracked={untracked} loadBlob={loadBlob} />}
     </>
   )
 }
 
 /** The untracked files, collapsed each time the tab opens (the state is not
  * kept): the count and the totals stay visible. */
-function UntrackedSection({ untracked }: { untracked: FileGroup }) {
+function UntrackedSection({ untracked, loadBlob }: { untracked: FileGroup; loadBlob?: LoadBlob }) {
   return (
     <details className="mt-4">
       <summary className="flex cursor-pointer items-baseline gap-2">
@@ -110,7 +125,7 @@ function UntrackedSection({ untracked }: { untracked: FileGroup }) {
           {`+${untracked.additions} −${untracked.deletions}`}
         </span>
       </summary>
-      <DiffFiles files={untracked.files} badge="untracked" />
+      <DiffFiles files={untracked.files} badge="untracked" loadBlob={loadBlob} />
     </details>
   )
 }
