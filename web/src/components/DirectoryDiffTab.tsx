@@ -11,9 +11,10 @@ import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { DirectoryDiffBaseUsed } from '../bindings/DirectoryDiffBaseUsed'
 import { diffSummary } from '../lib/diffSummary'
+import { useMarkdownPreview } from '../lib/useMarkdownPreview'
 import { selectedBase, type LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
 import { splitUntracked, type FileGroup } from '../lib/untrackedFiles'
-import { DiffFiles, RefreshButton } from './DiffTab'
+import { DiffFiles, OpenPreview, RefreshButton, type OnPreview } from './DiffTab'
 import type { LoadBlob } from './MarkdownPreviewDialog'
 
 /** Each base's label in the switch. */
@@ -35,6 +36,24 @@ export function DirectoryDiffTab({
    * Markdown file, tracked or untracked (spec #338). */
   loadBlob?: LoadBlob
 }) {
+  const preview = useMarkdownPreview(loadBlob)
+  return (
+    <>
+      <DirectoryDiffBody diff={diff} missing={missing} onPreview={preview.onPreview} />
+      <OpenPreview preview={preview} />
+    </>
+  )
+}
+
+function DirectoryDiffBody({
+  diff,
+  missing,
+  onPreview,
+}: {
+  diff: LoadedDirectoryDiff
+  missing: string
+  onPreview?: OnPreview
+}) {
   switch (diff.status) {
     case 'loading':
       return <p className="mt-4 text-neutral-500">Loading the diff…</p>
@@ -43,7 +62,7 @@ export function DirectoryDiffTab({
     case 'missing':
       return <p className="mt-4 text-neutral-500">{missing}</p>
     case 'ready':
-      return <ReadyDirectoryDiff {...diff} loadBlob={loadBlob} />
+      return <ReadyDirectoryDiff {...diff} onPreview={onPreview} />
   }
 }
 
@@ -53,14 +72,14 @@ function ReadyDirectoryDiff({
   onSelectBase,
   refreshing,
   refresh,
-  loadBlob,
+  onPreview,
 }: {
   diff: DirectoryDiff
   base: DirectoryDiffBase
   onSelectBase: (base: DirectoryDiffBase) => void
   refreshing: boolean
   refresh: () => void
-  loadBlob?: LoadBlob
+  onPreview?: OnPreview
 }) {
   return (
     <div className="mt-4">
@@ -80,7 +99,7 @@ function ReadyDirectoryDiff({
       {diff.base === null ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
       ) : (
-        <DiffBody diff={diff} against={baseLabel(diff.base)} loadBlob={loadBlob} />
+        <DiffBody diff={diff} against={baseLabel(diff.base)} onPreview={onPreview} />
       )}
     </div>
   )
@@ -91,11 +110,11 @@ function ReadyDirectoryDiff({
 function DiffBody({
   diff,
   against,
-  loadBlob,
+  onPreview,
 }: {
   diff: DirectoryDiff
   against: string
-  loadBlob?: LoadBlob
+  onPreview?: OnPreview
 }) {
   const { tracked, untracked } = splitUntracked(diff)
   const empty =
@@ -108,15 +127,23 @@ function DiffBody({
         This holds the changes of this directory now, not only this session&apos;s.
       </p>
       <p className="mt-2 text-neutral-600">{diffSummary(tracked)}</p>
-      <DiffFiles files={tracked.files} empty={empty} loadBlob={loadBlob} />
-      {untracked.files.length > 0 && <UntrackedSection untracked={untracked} loadBlob={loadBlob} />}
+      <DiffFiles files={tracked.files} empty={empty} onPreview={onPreview} />
+      {untracked.files.length > 0 && (
+        <UntrackedSection untracked={untracked} onPreview={onPreview} />
+      )}
     </>
   )
 }
 
 /** The untracked files, collapsed each time the tab opens (the state is not
  * kept): the count and the totals stay visible. */
-function UntrackedSection({ untracked, loadBlob }: { untracked: FileGroup; loadBlob?: LoadBlob }) {
+function UntrackedSection({
+  untracked,
+  onPreview,
+}: {
+  untracked: FileGroup
+  onPreview?: OnPreview
+}) {
   return (
     <details className="mt-4">
       <summary className="flex cursor-pointer items-baseline gap-2">
@@ -125,7 +152,7 @@ function UntrackedSection({ untracked, loadBlob }: { untracked: FileGroup; loadB
           {`+${untracked.additions} −${untracked.deletions}`}
         </span>
       </summary>
-      <DiffFiles files={untracked.files} badge="untracked" loadBlob={loadBlob} />
+      <DiffFiles files={untracked.files} badge="untracked" onPreview={onPreview} />
     </details>
   )
 }

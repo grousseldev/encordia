@@ -6,13 +6,13 @@
 // patch is text a Source or a model wrote: shown line by line as plain
 // text (React escapes it), never as HTML, with no syntax highlighting.
 
-import { useState } from 'react'
 import type { DiffOverlap } from '../bindings/DiffOverlap'
 import type { FileDiff } from '../bindings/FileDiff'
 import type { FileStatus } from '../bindings/FileStatus'
 import type { StepDiff } from '../bindings/StepDiff'
 import { diffSummary } from '../lib/diffSummary'
 import { canPreview } from '../lib/markdownPreview'
+import { useMarkdownPreview, type MarkdownPreview } from '../lib/useMarkdownPreview'
 import type { LoadedStepDiff } from '../lib/useStepDiff'
 import { MarkdownPreviewDialog, type LoadBlob } from './MarkdownPreviewDialog'
 
@@ -29,6 +29,28 @@ const GLYPHS: Record<FileStatus, { glyph: string; color: string }> = {
 }
 
 export function DiffTab({ diff, loadBlob }: { diff: LoadedStepDiff; loadBlob?: LoadBlob }) {
+  const preview = useMarkdownPreview(loadBlob)
+  return (
+    <>
+      <DiffTabBody diff={diff} onPreview={preview.onPreview} />
+      <OpenPreview preview={preview} />
+    </>
+  )
+}
+
+/** The modal of the open Markdown preview of a diff tab, if any. */
+export function OpenPreview({ preview }: { preview: MarkdownPreview }) {
+  if (preview.open === null) return null
+  return (
+    <MarkdownPreviewDialog
+      file={preview.open.file}
+      loadBlob={preview.open.loadBlob}
+      onClose={preview.close}
+    />
+  )
+}
+
+function DiffTabBody({ diff, onPreview }: { diff: LoadedStepDiff; onPreview?: OnPreview }) {
   switch (diff.status) {
     case 'loading':
       return <p className="mt-4 text-neutral-500">Loading the diff…</p>
@@ -42,7 +64,7 @@ export function DiffTab({ diff, loadBlob }: { diff: LoadedStepDiff; loadBlob?: L
           diff={diff.diff}
           refreshing={diff.refreshing}
           onRefresh={diff.refresh}
-          loadBlob={loadBlob}
+          onPreview={onPreview}
         />
       )
   }
@@ -52,12 +74,12 @@ function ReadyDiff({
   diff,
   refreshing,
   onRefresh,
-  loadBlob,
+  onPreview,
 }: {
   diff: StepDiff
   refreshing: boolean
   onRefresh: () => void
-  loadBlob?: LoadBlob
+  onPreview?: OnPreview
 }) {
   const unavailable = diff.state === 'unavailable'
   return (
@@ -75,7 +97,7 @@ function ReadyDiff({
       {unavailable ? (
         <p className="mt-2 break-words text-neutral-500">{diff.reason}</p>
       ) : (
-        <DiffFiles files={diff.files} loadBlob={loadBlob} />
+        <DiffFiles files={diff.files} onPreview={onPreview} />
       )}
     </div>
   )
@@ -101,20 +123,23 @@ export function RefreshButton({
   )
 }
 
+/** Opens the Markdown preview of a file (`useMarkdownPreview`). */
+export type OnPreview = (file: FileDiff) => void
+
 /** The files of a diff, one collapsible block each; `empty` (default "No
  * changes.") for none; `badge`, when given, is written beside each path;
- * `loadBlob`, when given, adds a Preview button to each Markdown file (spec
+ * `onPreview`, when given, adds a Preview button to each Markdown file (spec
  * #338). The Step diff and the Directory diff (spec #298) share it. */
 export function DiffFiles({
   files,
   empty = 'No changes.',
   badge,
-  loadBlob,
+  onPreview,
 }: {
   files: FileDiff[]
   empty?: string
   badge?: string
-  loadBlob?: LoadBlob
+  onPreview?: OnPreview
 }) {
   if (files.length === 0) return <p className="mt-2 text-neutral-500">{empty}</p>
   return (
@@ -124,7 +149,7 @@ export function DiffFiles({
           key={`${file.old_path ?? ''}\n${file.path}`}
           file={file}
           badge={badge}
-          loadBlob={loadBlob}
+          onPreview={onPreview}
         />
       ))}
     </div>
@@ -148,67 +173,55 @@ function overlapMessage({ step_id, item_id }: DiffOverlap): string {
 }
 
 /** A file's collapsible block: status glyph, path (`old → new` for a
- * rename), the `badge` if any, a Preview button for a Markdown file when a
- * `loadBlob` is given, and `+a −d`, then its patch, or "binary". */
+ * rename), the `badge` if any, a Preview button for a Markdown file when an
+ * `onPreview` is given, and `+a −d`, then its patch, or "binary". */
 function FileBlock({
   file,
   badge,
-  loadBlob,
+  onPreview,
 }: {
   file: FileDiff
   badge?: string
-  loadBlob?: LoadBlob
+  onPreview?: OnPreview
 }) {
   const { glyph, color } = GLYPHS[file.status]
   const path = file.old_path === null ? file.path : `${file.old_path} → ${file.path}`
-  // The file and loader taken at the click: a refresh of the diff gives this
-  // block a new `file`, never an open modal another content.
-  const [preview, setPreview] = useState<{ file: FileDiff; loadBlob: LoadBlob } | null>(null)
   return (
-    <div>
-      <details
-        open={file.additions + file.deletions <= COLLAPSE_ABOVE_LINES}
-        className="rounded border border-neutral-200"
-      >
-        <summary className="flex cursor-pointer items-baseline gap-2 px-2 py-1">
-          <span className={`font-bold ${color}`} title={file.status}>
-            {glyph}
+    <details
+      open={file.additions + file.deletions <= COLLAPSE_ABOVE_LINES}
+      className="rounded border border-neutral-200"
+    >
+      <summary className="flex cursor-pointer items-baseline gap-2 px-2 py-1">
+        <span className={`font-bold ${color}`} title={file.status}>
+          {glyph}
+        </span>
+        <span className="min-w-0 flex-1 break-all font-mono text-xs">{path}</span>
+        {badge !== undefined && (
+          <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium">
+            {badge}
           </span>
-          <span className="min-w-0 flex-1 break-all font-mono text-xs">{path}</span>
-          {badge !== undefined && (
-            <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium">
-              {badge}
-            </span>
-          )}
-          {loadBlob !== undefined && canPreview(file) && (
-            <button
-              type="button"
-              onClick={(event) => {
-                // A click on the button neither folds nor unfolds the block.
-                event.preventDefault()
-                setPreview({ file, loadBlob })
-              }}
-              className="shrink-0 rounded border border-neutral-300 px-1.5 text-[11px] hover:bg-neutral-50"
-            >
-              Preview
-            </button>
-          )}
-          <span className="shrink-0 font-mono text-xs">{`+${file.additions} −${file.deletions}`}</span>
-        </summary>
-        {file.binary ? (
-          <p className="px-2 py-1 text-xs text-neutral-500">binary</p>
-        ) : (
-          <Patch patch={file.patch} />
         )}
-      </details>
-      {preview !== null && (
-        <MarkdownPreviewDialog
-          file={preview.file}
-          loadBlob={preview.loadBlob}
-          onClose={() => setPreview(null)}
-        />
+        {onPreview !== undefined && canPreview(file) && (
+          <button
+            type="button"
+            onClick={(event) => {
+              // A click on the button neither folds nor unfolds the block.
+              event.preventDefault()
+              onPreview(file)
+            }}
+            className="shrink-0 rounded border border-neutral-300 px-1.5 text-[11px] hover:bg-neutral-50"
+          >
+            Preview
+          </button>
+        )}
+        <span className="shrink-0 font-mono text-xs">{`+${file.additions} −${file.deletions}`}</span>
+      </summary>
+      {file.binary ? (
+        <p className="px-2 py-1 text-xs text-neutral-500">binary</p>
+      ) : (
+        <Patch patch={file.patch} />
       )}
-    </div>
+    </details>
   )
 }
 

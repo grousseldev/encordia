@@ -1369,7 +1369,8 @@ Template, use the `vibetrace-template` skill
   binary) and the modal is the Step diff's. An untracked file whose blob
   cannot be read, or that has no `new_blob`, falls back on its patch like any
   added file; the Refresh, focus and event refetches of the diff leave an open
-  modal as it is.
+  modal as it is, even one that drops the file or moves it between the tracked
+  files and the Untracked section.
   The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and
@@ -1497,7 +1498,9 @@ Template, use the `vibetrace-template` skill
   Close button and title stay in place while the rendering scrolls, and
   which reads `new_blob` through `loadBlob` when it opens (the Workflow's
   blob route here, `fetchWorkflowBlob`); the file and `loadBlob` are those of
-  the click, so a refresh of the diff changes nothing in an open modal. When
+  the click, held for the whole tab (`web/src/lib/useMarkdownPreview.ts`), not
+  in the file's block, so a refresh of the diff changes nothing in an open
+  modal, even one that drops the file or makes the diff unavailable. When
   the blob cannot be given (a `reason`, a failed request, no `new_blob`) an
   added file shows the content rebuilt from its patch (`addedFileText`, the
   `+` lines) and any other file the reason, never an error. Nothing is

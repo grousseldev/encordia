@@ -17,8 +17,9 @@ export type LoadBlob = (sha: string) => Promise<BlobContent>
 
 export type PreviewState = { status: 'loading' } | { status: 'ready'; content: PreviewContent }
 
-/** `file` and `loadBlob` are read when the modal opens: the caller keeps the
- * ones taken at the click, so a refresh of the diff changes nothing here. */
+/** `file` and `loadBlob` are read when the modal opens: `useMarkdownPreview`
+ * keeps the ones taken at the click, so a refresh of the diff changes nothing
+ * here. */
 export function MarkdownPreviewDialog({
   file,
   loadBlob,
