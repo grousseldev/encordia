@@ -38,6 +38,9 @@ const TIMEOUT_REASON: &str = "git timed out after 5 s";
 /// How long, once `SIGKILL` was sent, a timed-out read waits for git.
 const KILL_WAIT: Duration = Duration::from_secs(1);
 
+/// The largest blob [`Git::read_blob`] gives: 1 MiB.
+const MAX_BLOB_BYTES: u64 = 1024 * 1024;
+
 /// The time one directory has left for its reads of the Repository status.
 #[derive(Debug, Clone, Copy)]
 pub struct ReadBudget {
@@ -413,6 +416,33 @@ impl Git {
         self.run_read(dir, &diff_args(base, end), budget)
     }
 
+    /// The text of the blob `sha` (an abbreviated id is accepted) as `git
+    /// cat-file blob` gives it. An error, whose message is the reason, for
+    /// an id git cannot resolve (unknown, ambiguous), an object that is not
+    /// a blob, a blob over [`MAX_BLOB_BYTES`] (its size is asked first, so
+    /// it is never read) and one that is not UTF-8.
+    pub fn read_blob(&self, dir: &Path, sha: &str, budget: &ReadBudget) -> Result<String> {
+        let kind = self.run_read(dir, &["cat-file", "-t", sha], budget)?;
+        let kind = kind.trim();
+        if kind != "blob" {
+            bail!("{sha} is a {kind}, not a blob");
+        }
+        let size = self.run_read(dir, &["cat-file", "-s", sha], budget)?;
+        let size: u64 = size
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("git cat-file -s {sha}: unexpected output"))?;
+        if size > MAX_BLOB_BYTES {
+            bail!("the file is larger than 1 MiB");
+        }
+        let args = ["cat-file", "blob", sha];
+        let (status, stdout, stderr) = self.spawn_read_bytes(dir, &args, &[], budget)?;
+        if !status.success() {
+            bail!("git {}: {}", args.join(" "), stderr.trim());
+        }
+        String::from_utf8(stdout).map_err(|_| anyhow!("the file is not UTF-8"))
+    }
+
     /// The git operation left unfinished in `dir`, read from the directory's
     /// own gitdir (a worktree's, for a worktree): file reads only after the
     /// gitdir is known. When several are present the first of rebase,
@@ -565,8 +595,8 @@ impl Git {
         }
     }
 
-    /// Runs `git --no-optional-locks <args>` until it exits or `budget`
-    /// runs out: its exit status, stdout and stderr.
+    /// [`Git::spawn_read_bytes`] with stdout read as text (a byte that is
+    /// not UTF-8 becomes U+FFFD).
     fn spawn_read(
         &self,
         dir: &Path,
@@ -574,6 +604,23 @@ impl Git {
         env: &[(&str, &OsStr)],
         budget: &ReadBudget,
     ) -> Result<(ExitStatus, String, String)> {
+        let (status, stdout, stderr) = self.spawn_read_bytes(dir, args, env, budget)?;
+        Ok((
+            status,
+            String::from_utf8_lossy(&stdout).into_owned(),
+            stderr,
+        ))
+    }
+
+    /// Runs `git --no-optional-locks <args>` until it exits or `budget`
+    /// runs out: its exit status, stdout (the bytes git wrote) and stderr.
+    fn spawn_read_bytes(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        budget: &ReadBudget,
+    ) -> Result<(ExitStatus, Vec<u8>, String)> {
         let program = self
             .program()
             .ok_or_else(|| anyhow!("git was not found on the PATH"))?;
@@ -611,7 +658,7 @@ impl Git {
         };
         Ok((
             status,
-            String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned(),
+            stdout.join().unwrap_or_default(),
             String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned(),
         ))
     }
