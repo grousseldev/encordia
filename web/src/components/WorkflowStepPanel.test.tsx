@@ -6,6 +6,7 @@ import type { AgentStats } from '../bindings/AgentStats'
 import type { ConflictResolutionState } from '../bindings/ConflictResolutionState'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { StepDiff } from '../bindings/StepDiff'
+import type { FileDiff } from '../bindings/FileDiff'
 import type { WorkflowEarlierSession } from '../bindings/WorkflowEarlierSession'
 import type { WorkflowItemRow } from '../bindings/WorkflowItemRow'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
@@ -1596,5 +1597,65 @@ describe('WorkflowStepPanel, Diff tab', () => {
     const unfrozen = workflowStepRow({ step: { id: 'implement', for_each: 'tickets' }, items: null })
 
     expect(renderDiff({ status: 'missing' }, unfrozen)).toContain('No items yet')
+  })
+
+  describe('Preview button', () => {
+    function renderWithBlobs(files: FileDiff[], unit: WorkflowStepRow = row, itemId: string | null = null) {
+      return renderToStaticMarkup(
+        <MemoryRouter>
+          <WorkflowStepPanel
+            row={unit}
+            itemId={itemId}
+            gate={gate}
+            actions={actions}
+            tab="diff"
+            onSelectTab={() => {}}
+            diff={ready(stepDiff({}, files))}
+            loadBlob={() => Promise.resolve({ content: '# Full\n', reason: null })}
+          />
+        </MemoryRouter>,
+      )
+    }
+    const previews = (markup: string) => markup.match(/>Preview<\/button>/g)?.length ?? 0
+
+    it('is on an added, a modified and a renamed Markdown file, of a step and of an item', () => {
+      const files = (['added', 'modified', 'renamed'] as const).map((status) =>
+        fileDiff({ path: `${status}.md`, status }),
+      )
+
+      expect(previews(renderWithBlobs(files))).toBe(3)
+      expect(previews(renderWithBlobs(files, repeated, 't1'))).toBe(3)
+    })
+
+    it('is absent from a deleted .md, a binary .md, a .txt and a .mdx', () => {
+      const files = [
+        fileDiff({ path: 'gone.md', status: 'deleted' }),
+        fileDiff({ path: 'img.md', binary: true, additions: 0, deletions: 0, patch: '' }),
+        fileDiff({ path: 'notes.txt' }),
+        fileDiff({ path: 'page.mdx' }),
+      ]
+
+      expect(previews(renderWithBlobs(files))).toBe(0)
+    })
+
+    it('sits in the summary row, between the path and the +a −d totals', () => {
+      const file = fileDiff({ path: 'plan.md', additions: 4, deletions: 2 })
+
+      const summary = /<summary[^>]*>(.*?)<\/summary>/s.exec(renderWithBlobs([file]))?.[1] ?? ''
+
+      const at = (text: string) => summary.indexOf(text)
+      expect(at('plan.md')).toBeLessThan(at('>Preview<'))
+      expect(at('>Preview<')).toBeLessThan(at('+4 −2'))
+    })
+
+    it('is not offered when the diff has no way to load a blob', () => {
+      const markup = renderDiff(ready(stepDiff({}, [fileDiff({ path: 'plan.md' })])))
+
+      expect(previews(markup)).toBe(0)
+    })
+
+    it('does not open the modal until it is clicked', () => {
+      expect(renderWithBlobs([fileDiff({ path: 'plan.md' })])).not.toContain('role="dialog"')
+    })
   })
 })

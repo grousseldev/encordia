@@ -5,6 +5,7 @@
 // reaches the app whichever screen made the call.
 
 import type { AgentTimeline } from '../bindings/AgentTimeline'
+import type { BlobContent } from '../bindings/BlobContent'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
@@ -574,6 +575,18 @@ export async function fetchStepDiff(
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return { found: true, diff: (await response.json()) as StepDiff }
+}
+
+/** `GET /api/workflows/{id}/blobs/{sha}`: the content of a file the Workflow's
+ * diff names by its blob id (spec #338, ADR 0033). An unreadable blob is a
+ * `200` with a `reason`; any other status throws. */
+export async function fetchWorkflowBlob(workflowId: number, sha: string): Promise<BlobContent> {
+  const url = `/api/workflows/${workflowId}/blobs/${encodeURIComponent(sha)}`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as BlobContent
 }
 
 /** Where a Workflow runs: `cwd`, the project's root or one of its worktrees,

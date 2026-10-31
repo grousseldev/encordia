@@ -48,6 +48,7 @@ import { ContextCurve } from './ContextCurve'
 import { MainContextGauge } from './ContextGauge'
 import { DiffTab } from './DiffTab'
 import { MarkdownText } from './MarkdownText'
+import type { LoadBlob } from './MarkdownPreviewDialog'
 import { ResizablePanel } from './ResizablePanel'
 import { SessionUsage } from './SessionUsage'
 import { StatusBadge } from './StatusBadge'
@@ -76,6 +77,9 @@ export interface WorkflowStepPanelProps {
   /** The Diff tab's Step diff: the shown step's or item's, loaded by the
    * page while the tab is open. */
   diff?: LoadedStepDiff
+  /** Reads a file of the Diff tab by its blob id, for the Markdown preview;
+   * without it the tab offers none. */
+  loadBlob?: LoadBlob
 }
 
 /** What the panel shows of a step, or of one of its items. */
@@ -168,6 +172,7 @@ export function WorkflowStepPanel({
   onSelectTab = () => {},
   timeline = { status: 'loading' },
   diff = { status: 'loading' },
+  loadBlob,
 }: WorkflowStepPanelProps) {
   const unit = unitOf(row, itemId)
   return (
@@ -195,7 +200,7 @@ export function WorkflowStepPanel({
             {row.items === null ? 'No items yet.' : 'Select an item to see its diff.'}
           </p>
         ) : (
-          <DiffTab diff={diff} />
+          <DiffTab diff={diff} loadBlob={loadBlob} />
         )
       ) : (
         <Overview row={row} unit={unit} gate={gate} actions={actions} />

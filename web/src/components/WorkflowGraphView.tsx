@@ -9,9 +9,10 @@
 // own Terminal, gate and actions the panel carries (spec #138). The panel's tab
 // (Overview, the Session's thread, its Usage or its Diff) is the caller's too (`?tab=`).
 
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { WorkflowStepRow } from '../bindings/WorkflowStepRow'
+import { fetchWorkflowBlob } from '../lib/api'
 import { itemNodeId, workflowToGraph } from '../lib/graph'
 import { ownUnit, stepClickPath } from '../lib/stepActions'
 import type { StepPanelTab } from '../lib/stepPanelTab'
@@ -99,6 +100,9 @@ export function WorkflowGraphView({
       ? { workflowId, stepId: selectedRow.step.id, itemId: selectedItem?.id ?? null }
       : null,
   )
+  // The Markdown preview reads a file by its blob id in the Workflow's
+  // directory; the same loader for every step and item (ADR 0033).
+  const loadBlob = useCallback((sha: string) => fetchWorkflowBlob(workflowId, sha), [workflowId])
 
   // A node is a step, or an item of a repeated step.
   function handleSelect(nodeId: string | null) {
@@ -138,6 +142,7 @@ export function WorkflowGraphView({
           onSelectTab={onSelectTab}
           timeline={timeline}
           diff={diff}
+          loadBlob={loadBlob}
           gate={{
             pending: gate.pending,
             error: gate.error,
