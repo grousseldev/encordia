@@ -1394,11 +1394,12 @@ Template, use the `vibetrace-template` skill
   /api/sessions/{source}/{session_id}/blobs/{sha}` (read in the `cwd` of the
   session's Archive row, no re-parse; no `cwd` gives the reason `the session
   recorded no directory`). The directory always comes from the Archive and the
-  request names a blob id only, never a path or a ref: `sha` is 7 to 64
-  hexadecimal characters (`blob::is_blob_id`), an abbreviated id being
-  accepted. `200 BlobContent` `{content: string | null, reason: string |
-  null}` (ts-rs `BlobContent`); `400` for an id that is not 7 to 64
-  hexadecimal characters, checked first, so before a `404`; `404` for an
+  request names a blob id only, never a path or a ref: `sha` is 4 to 64
+  hexadecimal characters (`blob::is_blob_id`; 4 is git's shortest
+  abbreviation, which a user's `core.abbrev` gives the `index` line), an
+  abbreviated id being accepted. `200 BlobContent` `{content: string | null,
+  reason: string | null}` (ts-rs `BlobContent`); `400` for an id that is not
+  4 to 64 hexadecimal characters, checked first, so before a `404`; `404` for an
   unknown or non-numeric Workflow id, an unknown Source name and a session not
   archived under that Source. A blob that cannot be given is `200` with
   `content: null` and a `reason`, never an error (`blob::read`, `Git::read_blob`,
