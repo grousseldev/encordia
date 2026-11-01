@@ -195,7 +195,7 @@ function WorkflowNotFound({ workflowId }: { workflowId: string }) {
       <h1 className="text-2xl font-semibold">Workflow not found</h1>
       <p className="mt-2 text-neutral-500">No workflow {workflowId}.</p>
       <p className="mt-4">
-        <Link to="/" className="underline">
+        <Link to="/projects" className="underline">
           Back to the projects
         </Link>
       </p>

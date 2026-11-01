@@ -6,7 +6,7 @@ export function NotFoundPage() {
     <main className="mx-auto max-w-3xl p-8">
       <h1 className="text-2xl font-semibold">Page not found</h1>
       <p className="mt-2">
-        <Link to="/" className="underline">
+        <Link to="/projects" className="underline">
           Back to the project list
         </Link>
       </p>

@@ -320,7 +320,7 @@ describe('ProjectNotFound', () => {
     )
 
     expect(markup).toContain('Project not found')
-    expect(markup).toContain('href="/"')
+    expect(markup).toContain('href="/projects"')
   })
 })
 

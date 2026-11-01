@@ -1,5 +1,6 @@
 import { Route, Routes } from 'react-router'
 import { useLiveSync } from './lib/live.ts'
+import { HomePage } from './pages/HomePage.tsx'
 import { Layout } from './pages/Layout.tsx'
 import { NotFoundPage } from './pages/NotFoundPage.tsx'
 import { ProjectListPage } from './pages/ProjectListPage.tsx'
@@ -10,7 +11,8 @@ import { TemplatePage } from './pages/TemplatePage.tsx'
 import { TerminalPage } from './pages/TerminalPage.tsx'
 import { WorkflowPage } from './pages/WorkflowPage.tsx'
 
-// Spec #63's, #72's, #87's and #97's front routes: `/` is the project list,
+// Spec #63's, #72's, #87's, #97's and #344's front routes: `/` is the Home,
+// `/projects` the project list (`?hidden=1` shows the hidden ones),
 // `/projects/{id}` one project's page (a numeric id or `none`),
 // `/projects/{id}/templates/{name}` one template's step graph,
 // `/workflows/{id}` one Workflow's graph with its steps' statuses,
@@ -27,7 +29,8 @@ function App() {
   return (
     <Routes>
       <Route element={<Layout />}>
-        <Route path="/" element={<ProjectListPage />} />
+        <Route path="/" element={<HomePage />} />
+        <Route path="/projects" element={<ProjectListPage />} />
         <Route path="/projects/:projectId" element={<ProjectPage />} />
         <Route path="/projects/:projectId/templates/:name" element={<TemplatePage />} />
         <Route path="/sessions" element={<SessionListPage />} />
