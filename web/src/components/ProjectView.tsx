@@ -248,7 +248,7 @@ export function ProjectNotFound({ projectId }: { projectId: string }) {
       <h1 className="text-2xl font-semibold">Project not found</h1>
       <p className="mt-2 text-neutral-500">No project {projectId}.</p>
       <p className="mt-4">
-        <Link to="/" className="underline">
+        <Link to="/projects" className="underline">
           Back to the project list
         </Link>
       </p>

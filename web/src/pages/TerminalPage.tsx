@@ -155,7 +155,7 @@ function TerminalNotFound() {
         This terminal is gone: it was closed, or vibetrace restarted.
       </p>
       <p className="mt-4">
-        <Link to="/" className="underline">
+        <Link to="/projects" className="underline">
           Back to the project list
         </Link>
       </p>

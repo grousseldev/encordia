@@ -4,8 +4,9 @@ import { StaticRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 import App from './App'
 import type { SessionDetail } from './bindings/SessionDetail'
-import { sessionKeys } from './lib/api'
+import { projectKeys, sessionKeys } from './lib/api'
 import { markUnauthorized, resetUnauthorized } from './lib/auth'
+import { projectRow } from './test-data'
 
 function render(location: string, queryClient = new QueryClient()) {
   return renderToStaticMarkup(
@@ -38,9 +39,33 @@ function sessionDetail(
 
 afterEach(resetUnauthorized)
 
+/** The links of the navigation header, in order, with whether each one is
+ * marked as the current page. */
+function navLinks(markup: string): { label: string; href: string; active: boolean }[] {
+  const nav = markup.match(/<nav[^>]*>(.*?)<\/nav>/)?.[1] ?? ''
+  return [...nav.matchAll(/<a class="([^"]*)" href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map(
+    ([, className, href, label]) => ({ label, href, active: className.includes('font-semibold') }),
+  )
+}
+
+/** The labels of the navigation links marked as the current page. */
+function activeLinks(markup: string): string[] {
+  return navLinks(markup)
+    .filter((link) => link.active)
+    .map((link) => link.label)
+}
+
 describe('App routes', () => {
+  it('/ shows the Home page, not the project list', () => {
+    const markup = render('/')
+
+    expect(markup).toMatch(/<h1[^>]*>Home<\/h1>/)
+    expect(markup).not.toContain('Loading projects')
+  })
+
   it.each([
-    ['/', 'Loading projects'],
+    ['/projects', 'Loading projects'],
+    ['/projects?hidden=1', 'Loading projects'],
     ['/projects/12', 'Loading project'],
     ['/projects/none', 'Loading project'],
     ['/sessions', 'Loading sessions'],
@@ -50,15 +75,53 @@ describe('App routes', () => {
     expect(render(location)).toContain(marker)
   })
 
-  it.each(['/', '/projects/12', '/sessions', '/sessions/omp/s1', '/nowhere'])(
-    '%s has the Projects and Sessions links',
+  it.each(['/', '/projects', '/projects/12', '/sessions', '/sessions/omp/s1', '/nowhere'])(
+    '%s has the Home, Projects and Sessions links, in that order',
     (location) => {
-      const markup = render(location)
-
-      expect(markup).toContain('href="/"')
-      expect(markup).toContain('href="/sessions"')
+      expect(navLinks(render(location)).map(({ label, href }) => [label, href])).toEqual([
+        ['Home', '/'],
+        ['Projects', '/projects'],
+        ['Sessions', '/sessions'],
+      ])
     },
   )
+
+  it.each([
+    ['/', ['Home']],
+    ['/projects', ['Projects']],
+    ['/projects?hidden=1', ['Projects']],
+    ['/projects/12', ['Projects']],
+    ['/projects/none', ['Projects']],
+    ['/projects/12/templates/release', ['Projects']],
+    ['/sessions', ['Sessions']],
+    ['/sessions/omp/s1', ['Sessions']],
+  ])('%s marks %j as the current page', (location, expected) => {
+    expect(activeLinks(render(location))).toEqual(expected)
+  })
+
+  it('lists the projects on /projects, the hidden ones only with ?hidden=1', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(projectKeys.list(), [
+      projectRow({ id: 1, root: '/Users/demo/code/visible-app' }),
+      projectRow({ id: 2, root: '/Users/demo/code/hidden-app', hidden: true }),
+    ])
+
+    const shown = render('/projects', queryClient)
+    expect(shown).toContain('visible-app')
+    expect(shown).not.toContain('hidden-app')
+
+    const withHidden = render('/projects?hidden=1', queryClient)
+    expect(withHidden).toContain('visible-app')
+    expect(withHidden).toContain('hidden-app')
+  })
+
+  it('leads every "back to the project list" link to /projects', () => {
+    const markup = render('/nowhere')
+
+    expect(markup).toContain('Back to the project list')
+    expect(markup).toContain('href="/projects"')
+    expect(markup).not.toMatch(/class="underline" href="\/"/)
+  })
 })
 
 describe('App after a 401', () => {

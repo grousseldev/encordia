@@ -1,4 +1,4 @@
-// The `/` route (spec #63): the project list, its "Show hidden" filter
+// The `/projects` route (spec #63, moved from `/` by spec #344): the project list, its "Show hidden" filter
 // (kept in the URL as `?hidden=1`, so it survives a reload) and the "Add
 // project" form.
 
