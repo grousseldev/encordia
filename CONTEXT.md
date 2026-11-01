@@ -40,6 +40,10 @@ _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a pric
 The versions of each model's prices and Context window that vibetrace has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `serve --prices` uses one version of the current table, valid at every date instead.
 _Avoid_: price archive, price log, rate card
 
+**Subscription**:
+A user's plan with a model provider (Claude Pro, Team…), whose limits renew over windows of time. vibetrace does not read it yet.
+_Avoid_: provider (that is the vendor), Source (that is the tool), quota (that is the limit, not the plan), plan
+
 **Cache hit rate**:
 The share of the prompt tokens that were read from the prompt cache: cache read over input, cache read and cache write, over the LLM calls whose size is not zero and that are not `<synthetic>`. Shown for a step, an item and an agent; a dash when there is nothing to divide.
 _Avoid_: cache ratio, cache efficiency
@@ -133,6 +137,10 @@ _Avoid_: title, run name
 **Workflow status**:
 Where a workflow stands, derived from its step statuses and whether it was cancelled: cancelled (the user cancelled the workflow), running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because vibetrace's server stopped) or done. Cancelled takes precedence over stopped, waiting, running, failed and done.
 _Avoid_: state, phase, paused (vibetrace never suspends a running session)
+
+**Workflow in progress**:
+A Workflow that is `running`, `waiting` or `stopped`; what "In progress (N)" counts.
+_Avoid_: active workflow (that is `ActiveWorkflow`, the engine's in-memory structure), open workflow, unfinished workflow (a `failed` one is unfinished too)
 
 **Step status**:
 Where one step of a workflow stands: pending, running, waiting (for its gate, or for the user in its terminal), done, failed or stopped. A step whose needed step failed stays pending.
@@ -275,6 +283,20 @@ _Avoid_: idle time, pause
 **Status history**:
 The dated intervals during which a step or an item was running, resolving a merge conflict, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
 _Avoid_: timeline (that is an agent's), log, events
+
+### Home
+
+**Home**:
+The home page of vibetrace (`/`), which shows the Workflows in progress and the Activity of every project.
+_Avoid_: dashboard, landing page, overview (that is a project page's tab)
+
+**Period**:
+The last N calendar days (7 or 30), today included, in the browser's time zone, from local midnight.
+_Avoid_: window (reserved for the Context window and a Subscription's window), range, timeframe
+
+**Activity**:
+The figures of a Period, every project together: the cost of the LLM calls dated in the Period, the sessions that made an LLM call in it, the Workflows launched in it.
+_Avoid_: usage (that is a step's Usage tab), stats (that is a project's Stats tab)
 
 ### Agents
 
