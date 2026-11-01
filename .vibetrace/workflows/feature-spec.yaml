@@ -5,8 +5,8 @@ inputs:
     question: The feature idea to refine
 steps:
   - id: preflight
-    source: omp
-    model: claude-sonnet-5-5
+    source: opencode
+    model: anthropic/claude-sonnet-5-5
     effort: high
     interactive: false
     permissions: all
@@ -23,8 +23,8 @@ steps:
 
   - id: grill
     needs: [preflight]
-    source: omp
-    model: claude-opus-5-5
+    source: opencode
+    model: anthropic/claude-opus-5-5
     effort: high
     skills: [grilling]
     interactive: true
@@ -50,8 +50,8 @@ steps:
 
   - id: spec
     needs: [grill]
-    source: omp
-    model: claude-opus-5-5
+    source: opencode
+    model: anthropic/claude-opus-5-5
     effort: high
     skills: [to-spec]
     interactive: false
