@@ -9,6 +9,7 @@ import { hashKey, useQueryClient, type QueryClient, type QueryKey } from '@tanst
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
+import type { SubscriptionChange } from '../bindings/SubscriptionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
@@ -17,11 +18,13 @@ import {
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
   START_POINTS_KEY_ROOT,
+  SUBSCRIPTION_KEY_ROOT,
   DIRECTORY_DIFF_KEY_ROOT,
   TEMPLATE_WORKFLOWS_KEY_ROOT,
   homeKeys,
   projectKeys,
   sessionKeys,
+  subscriptionKeys,
   terminalKeys,
   workflowKeys,
   type TerminalResult,
@@ -46,6 +49,7 @@ export type LiveEvent =
   | { type: 'session-change'; change: SessionChange }
   | { type: 'terminal-change'; change: TerminalChange }
   | { type: 'workflow-change'; change: WorkflowChange }
+  | { type: 'subscription-change'; change: SubscriptionChange }
   | { type: 'resync' }
   | { type: 'reconnect' }
 
@@ -84,6 +88,10 @@ export type LiveEvent =
  * touched whenever its detail is.
  * The Home's Activity (milestone 4a, every Period, a prefix) is touched by
  * every event but a `terminal-change`.
+ * The Subscriptions query (milestone 4c, spec #353) follows its own rule: a
+ * `subscription-change` touches it and nothing else, `resync` and
+ * `reconnect` touch it with everything, and no other event does (there is no
+ * timer in the browser either: a `reset_since` shows at the next read).
  */
 export function queryKeysForEvent(
   event: LiveEvent,
@@ -92,6 +100,7 @@ export function queryKeysForEvent(
   openTerminalId: string | null = null,
   openWorkflowId: number | null = null,
 ): QueryKey[] {
+  if (event.type === 'subscription-change') return [subscriptionKeys.list()]
   const keys: QueryKey[] = []
   if (event.type === 'workflow-change') {
     keys.push(workflowKeys.list(event.change.project_id))
@@ -168,6 +177,7 @@ export function queryKeysForEvent(
   if (event.type !== 'terminal-change') {
     keys.push([ACTIVITY_KEY_ROOT], homeKeys.workflows())
   }
+  if (event.type === 'resync' || event.type === 'reconnect') keys.push(subscriptionKeys.list())
   return keys
 }
 
@@ -211,7 +221,8 @@ export function invalidateForEvent(
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
       queryKey[0] === ACTIVITY_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT ||
-      queryKey[0] === HOME_KEY_ROOT
+      queryKey[0] === HOME_KEY_ROOT ||
+      queryKey[0] === SUBSCRIPTION_KEY_ROOT
     ) {
       invalidateWithoutCancelling(queryClient, queryKey)
     } else {
@@ -226,8 +237,9 @@ const rereadScheduled = new WeakSet<object>()
 /**
  * Invalidates a Repository status (ADR 0015), a session's Directory diff (ADR
  * 0030), a project's Stats query, a template's Workflows query (milestone
- * 7c) or a query of the Home (milestone 4a: its Workflows in progress and
- * its Activity), every query a prefix matches,
+ * 7c), a query of the Home (milestone 4a: its Workflows in progress and
+ * its Activity) or the Subscriptions query (milestone 4c), every query a
+ * prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in
@@ -419,6 +431,10 @@ export function useLiveSync(): void {
     source.addEventListener('workflow-change', (event) => {
       const change = JSON.parse((event as MessageEvent<string>).data) as WorkflowChange
       invalidate({ type: 'workflow-change', change })
+    })
+    source.addEventListener('subscription-change', (event) => {
+      const change = JSON.parse((event as MessageEvent<string>).data) as SubscriptionChange
+      invalidate({ type: 'subscription-change', change })
     })
     source.addEventListener('resync', () => {
       invalidate({ type: 'resync' })

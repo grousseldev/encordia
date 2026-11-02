@@ -172,6 +172,24 @@ describe('App routes', () => {
     },
   )
 
+  it.each(['/', '/projects', '/projects/12', '/sessions', '/sessions/omp/s1', '/nowhere'])(
+    '%s has the Subscriptions button, to the right of the links, and no modal yet',
+    (location) => {
+      const markup = render(location)
+      const nav = markup.match(/<nav[^>]*>(.*?)<\/nav>/)?.[1] ?? ''
+
+      expect(nav).toMatch(/<button[^>]*>Subscriptions<\/button>/)
+      expect(nav.indexOf('>Sessions</a>')).toBeLessThan(nav.indexOf('>Subscriptions</button>'))
+      expect(markup).not.toContain('role="dialog"')
+    },
+  )
+
+  it('keeps the Subscriptions button after a 401', () => {
+    markUnauthorized()
+
+    expect(render('/projects')).toMatch(/<button[^>]*>Subscriptions<\/button>/)
+  })
+
   it.each([
     ['/', ['Home']],
     ['/projects', ['Projects']],

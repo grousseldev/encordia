@@ -6,24 +6,11 @@
 // Terminal's Usage fields.
 
 import type { ContextSize } from '../bindings/ContextSize'
-import { type ContextLevel, contextGauge } from '../lib/contextGauge'
+import { contextGauge } from '../lib/contextGauge'
+import { BAR, TEXT } from '../lib/gaugeColors'
 import { formatTokens } from '../lib/format'
 import { mainAgent } from '../lib/mainAgent'
 import { useSessionDetail } from '../lib/useSessionDetail'
-
-// Each level's color is the CSS variable of the same name (`index.css`),
-// for the bar fill and the percentage text alike.
-const BAR: Record<ContextLevel, string> = {
-  success: 'bg-(--success)',
-  warning: 'bg-(--warning)',
-  error: 'bg-(--error)',
-}
-
-const TEXT: Record<ContextLevel, string> = {
-  success: 'text-(--success)',
-  warning: 'text-(--warning)',
-  error: 'text-(--error)',
-}
 
 export interface MainContextGaugeProps {
   source: string

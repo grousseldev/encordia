@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectRow } from '../bindings/ProjectRow'
+import { subscriptionRow } from '../test-data'
 import {
   cancelWorkflow,
   decideGate,
@@ -21,7 +22,9 @@ import {
   resumeTerminal,
   resumeWorkflow,
   retryStep,
+  fetchSubscriptions,
   setProjectHidden,
+  setSourceTracked,
   stopWorkflow,
   takeOverStep,
 } from './api'
@@ -59,6 +62,8 @@ describe('a 401 from any API call', () => {
     ['fetchProjectDetail', () => fetchProjectDetail('12')],
     ['declareProject', () => declareProject('/Users/demo/code/my-app')],
     ['setProjectHidden', () => setProjectHidden(12, true)],
+    ['fetchSubscriptions', () => fetchSubscriptions()],
+    ['setSourceTracked', () => setSourceTracked('opencode', true)],
     ['fetchTerminals', () => fetchTerminals(12)],
     ['launchTerminal', () => launchTerminal({ project_id: 12, cwd: '/x', source: 'omp' })],
     ['resumeTerminal', () => resumeTerminal({ source: 'omp', sessionId: 's1' })],
@@ -81,6 +86,51 @@ describe('a 401 from any API call', () => {
       expect(isUnauthorized()).toBe(true)
     },
   )
+})
+
+describe('fetchSubscriptions', () => {
+  it('reads GET /api/subscriptions', async () => {
+    const rows = [subscriptionRow()]
+    const stub = stubFetch(Response.json(rows))
+
+    expect(await fetchSubscriptions()).toEqual(rows)
+    expect(stub).toHaveBeenCalledWith('/api/subscriptions', undefined)
+  })
+
+  it('asks the server to measure again with ?refresh=1', async () => {
+    const stub = stubFetch(Response.json([]))
+
+    await fetchSubscriptions(true)
+
+    expect(stub).toHaveBeenCalledWith('/api/subscriptions?refresh=1', undefined)
+  })
+
+  it('rejects on any other status', async () => {
+    stubFetch(new Response('boom', { status: 500 }))
+
+    await expect(fetchSubscriptions()).rejects.toThrow('500')
+  })
+})
+
+describe('setSourceTracked', () => {
+  it('sends PUT /api/subscriptions/{source} with {tracked} and returns the row', async () => {
+    const row = subscriptionRow({ source: 'opencode', channel: 'token' })
+    const stub = stubFetch(Response.json(row))
+
+    expect(await setSourceTracked('opencode', true)).toEqual(row)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/subscriptions/opencode')
+    expect(init.method).toBe('PUT')
+    expect(init.headers).toEqual({ 'content-type': 'application/json' })
+    expect(JSON.parse(init.body)).toEqual({ tracked: true })
+  })
+
+  it('rejects when the server refuses', async () => {
+    stubFetch(new Response('unknown source', { status: 404 }))
+
+    await expect(setSourceTracked('oh-my-pi', true)).rejects.toThrow('404')
+  })
 })
 
 describe('fetchProjectDetail', () => {

@@ -17,7 +17,9 @@ import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { SessionDetail } from '../bindings/SessionDetail'
 import type { SessionRow } from '../bindings/SessionRow'
 import type { StartPoint } from '../bindings/StartPoint'
+import type { SourceKind } from '../bindings/SourceKind'
 import type { StepDiff } from '../bindings/StepDiff'
+import type { SubscriptionRow } from '../bindings/SubscriptionRow'
 import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
@@ -94,6 +96,18 @@ export const HOME_KEY_ROOT = 'home'
 export const homeKeys = {
   /** The Workflows in progress of every non-hidden project. */
   workflows: () => [HOME_KEY_ROOT, 'workflows'] as const,
+}
+
+/** The first element of every `subscriptionKeys` key: what `live.ts`
+ * recognises the Subscriptions query by, to refresh it without cancelling a
+ * read in flight, as the Home's queries. */
+export const SUBSCRIPTION_KEY_ROOT = 'subscriptions'
+
+/** The Subscriptions query (milestone 4c, spec #353), shared by the
+ * Subscriptions dialog and the Home's block. Only a `subscription-change`, a
+ * `resync` and a reconnection refresh it: there is no timer in the browser. */
+export const subscriptionKeys = {
+  list: () => [SUBSCRIPTION_KEY_ROOT] as const,
 }
 
 export const projectKeys = {
@@ -603,6 +617,37 @@ export function homeWorkflowsQuery() {
     queryKey: homeKeys.workflows(),
     queryFn: fetchInProgressWorkflows,
   }
+}
+
+/** `GET /api/subscriptions[?refresh=1]`: one row per Source this `serve`
+ * can read the Subscription of, Claude Code then OpenCode. `refresh` asks the
+ * server to measure again the tracked token-channel Sources whose last
+ * measurement is old; the answer does not wait for it, the new measurement
+ * arrives as a `subscription-change`. */
+export async function fetchSubscriptions(refresh = false): Promise<SubscriptionRow[]> {
+  const url = refresh ? '/api/subscriptions?refresh=1' : '/api/subscriptions'
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as SubscriptionRow[]
+}
+
+/** `PUT /api/subscriptions/{source}` `{tracked}`: the Source's updated row. */
+export async function setSourceTracked(
+  source: SourceKind,
+  tracked: boolean,
+): Promise<SubscriptionRow> {
+  const url = `/api/subscriptions/${encodeURIComponent(source)}`
+  const response = await apiFetch(url, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tracked }),
+  })
+  if (!response.ok) {
+    throw new Error(`PUT ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as SubscriptionRow
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */
