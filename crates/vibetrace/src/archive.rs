@@ -19,7 +19,7 @@ use vibetrace_core::source::{
     SourceError,
 };
 use vibetrace_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
-use vibetrace_core::stats::{PeriodSession, SessionCalls};
+use vibetrace_core::stats::{PeriodProject, PeriodSession, SessionCalls};
 use vibetrace_core::workflow::Item;
 
 use crate::project;
@@ -3481,7 +3481,8 @@ mod reads {
     /// Every archived session with the calls of each of its agents, from
     /// `llm_calls` with no re-parse, in one read transaction: what the
     /// Home's Activity sums (ADR 0034), every project's sessions, hidden
-    /// ones and "No project" included. A session is "in a Workflow" when
+    /// ones and "No project" included, each with its project (`None` for
+    /// "No project") and whether that is hidden. A session is "in a Workflow" when
     /// `workflow_sessions` names it and launched when a `launched_sessions`
     /// row does.
     pub fn read_period_sessions(conn: &Connection) -> Result<Vec<PeriodSession>> {
@@ -3496,9 +3497,21 @@ mod reads {
             .context("querying the sessions")?
             .collect::<rusqlite::Result<_>>()
             .context("reading the sessions")?;
+        let projects = stored_projects(&tx)?;
         let mut period_sessions = Vec::with_capacity(sessions.len());
         for (source, session_id) in sessions {
+            let project = session_project(&tx, &source, &session_id)?.and_then(|attached| {
+                projects
+                    .iter()
+                    .find(|row| row.id == attached.id)
+                    .map(|row| PeriodProject {
+                        id: row.id,
+                        root: row.root.clone(),
+                        hidden: row.hidden,
+                    })
+            });
             period_sessions.push(PeriodSession {
+                project,
                 in_workflow: session_workflow(&tx, &source, &session_id)?.is_some(),
                 launched: session_launch(&tx, &source, &session_id)?.is_some(),
                 agents: read_session_agent_calls(&tx, &source, &session_id)?,

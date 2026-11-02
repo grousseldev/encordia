@@ -20,6 +20,7 @@ const ACTIVITY: Activity = {
     launched: 3,
     observed: 4,
   },
+  top_projects: [],
 }
 
 function render(props: Partial<Parameters<typeof HomeActivity>[0]> = {}) {
@@ -93,6 +94,7 @@ describe('HomeActivity', () => {
           outside: { kind: 'unknown', usd: null, unknown_calls: 0 },
         },
         sessions: { total: 0, by_source: [], in_workflow: 0, launched: 0, observed: 0 },
+        top_projects: [],
       },
     })
 

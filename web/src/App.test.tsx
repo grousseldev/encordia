@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { StaticRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 import App from './App'
+import type { Activity } from './bindings/Activity'
 import type { SessionDetail } from './bindings/SessionDetail'
-import { homeKeys, projectKeys, sessionKeys } from './lib/api'
+import { periodBounds } from './lib/activityPeriod'
+import { activityKeys, homeKeys, projectKeys, sessionKeys } from './lib/api'
 import { markUnauthorized, resetUnauthorized } from './lib/auth'
 import { inProgressWorkflowRow, projectRow } from './test-data'
 
@@ -85,6 +87,45 @@ describe('App routes', () => {
 
     expect(markup).toContain('Workflows in progress (1)')
     expect(markup).toContain('ship it')
+  })
+
+  it('/ lists the top projects by cost of the Period with their Stats links, "No project" included', () => {
+    const { from, to } = periodBounds('7d')
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(activityKeys.period(from, to), {
+      cost: {
+        total: { kind: 'recorded', usd: 10, unknown_calls: 0 },
+        in_workflow: { kind: 'recorded', usd: 0, unknown_calls: 0 },
+        outside: { kind: 'recorded', usd: 10, unknown_calls: 0 },
+      },
+      sessions: { total: 3, by_source: [], in_workflow: 0, launched: 0, observed: 3 },
+      top_projects: [
+        {
+          project: { id: 12, name: 'my-app' },
+          cost: { kind: 'recorded', usd: 6, unknown_calls: 0 },
+          share: 0.6,
+          sessions: 2,
+          last_activity: '2026-10-30T09:15:00Z',
+        },
+        {
+          project: null,
+          cost: { kind: 'recorded', usd: 3, unknown_calls: 0 },
+          share: 0.3,
+          sessions: 1,
+          last_activity: '2026-10-29T09:15:00Z',
+        },
+      ],
+    } satisfies Activity)
+
+    const markup = render('/', queryClient)
+
+    expect(markup).toMatch(/<h2[^>]*>Top projects by cost<\/h2>/)
+    expect(markup).toMatch(/href="\/projects\/12\?tab=stats"[^>]*>my-app</)
+    expect(markup).toMatch(/href="\/projects\/none"[^>]*>No project</)
+  })
+
+  it('/ does not show the top projects before the Activity is read', () => {
+    expect(render('/')).not.toContain('Top projects by cost')
   })
 
   it.each([

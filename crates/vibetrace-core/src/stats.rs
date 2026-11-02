@@ -1,5 +1,6 @@
 //! Pure statistics over parsed sessions (spec #214): no I/O, no clock.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
 
@@ -681,9 +682,36 @@ pub fn time_points(workflows: &[WorkflowTime]) -> Vec<TimePoint> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PeriodSession {
     pub source: String,
+    pub project: Option<PeriodProject>,
     pub in_workflow: bool,
     pub launched: bool,
     pub agents: Vec<Vec<LlmCallUsage>>,
+}
+
+/// The project a session is attached to, as the Home's top reads it: `None`
+/// on a [`PeriodSession`] is "No project".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriodProject {
+    pub id: i64,
+    pub root: String,
+    pub hidden: bool,
+}
+
+/// How many projects the Home's top lists.
+pub const TOP_PROJECTS: usize = 5;
+
+/// One row of the Home's "Top projects by cost" (ADR 0034): a project, or
+/// "No project" (`project` is `None`), over the LLM calls dated in the
+/// Period. `share` is its part of the Period's whole cost, hidden projects
+/// included (ADR 0035), as a fraction; `None` when that whole has no known
+/// amount or is zero. `last_activity` is its last LLM call in the Period.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectActivity {
+    pub project: Option<PeriodProject>,
+    pub cost: CostSum,
+    pub share: Option<f64>,
+    pub sessions: u32,
+    pub last_activity: Option<DateTime<Utc>>,
 }
 
 /// How many sessions made an LLM call in the Period, in total, by Source
@@ -706,6 +734,7 @@ pub struct PeriodActivity {
     pub cost_in_workflow: CostSum,
     pub cost_outside: CostSum,
     pub sessions: SessionCounts,
+    pub top_projects: Vec<ProjectActivity>,
 }
 
 /// The Activity of the Period `[from, to)` over `sessions` (every archived
@@ -723,21 +752,21 @@ pub fn period_activity(
 ) -> PeriodActivity {
     let mut activity = PeriodActivity::default();
     let mut by_source: BTreeMap<String, u32> = BTreeMap::new();
+    let mut by_project: BTreeMap<Option<i64>, ProjectActivity> = BTreeMap::new();
     for session in sessions {
         let mut cost = CostSum::default();
         let mut made_a_call = false;
+        let mut last_call: Option<DateTime<Utc>> = None;
         for calls in &session.agents {
             for (call, call_cost) in calls.iter().zip(call_costs(calls, history)) {
                 if call.model.as_deref() == Some(SYNTHETIC_MODEL) {
                     continue;
                 }
-                let in_period = call
-                    .started_at
-                    .or(call.ended_at)
-                    .is_some_and(|at| from <= at && at < to);
-                if in_period {
+                let dated = call.started_at.or(call.ended_at);
+                if let Some(at) = dated.filter(|at| from <= *at && *at < to) {
                     cost += call_cost;
                     made_a_call = true;
+                    last_call = last_call.max(Some(at));
                 }
             }
         }
@@ -758,9 +787,51 @@ pub fn period_activity(
         }
         activity.sessions.total += 1;
         *by_source.entry(session.source.clone()).or_default() += 1;
+        let row = by_project
+            .entry(session.project.as_ref().map(|project| project.id))
+            .or_insert_with(|| ProjectActivity {
+                project: session.project.clone(),
+                cost: CostSum::default(),
+                share: None,
+                sessions: 0,
+                last_activity: None,
+            });
+        row.cost += cost;
+        row.sessions += 1;
+        row.last_activity = row.last_activity.max(last_call);
     }
     activity.sessions.by_source = by_source.into_iter().collect();
+    activity.top_projects = top_projects(by_project.into_values().collect(), activity.cost);
     activity
+}
+
+/// The Home's top: the [`TOP_PROJECTS`] visible projects that cost the most,
+/// "No project" a row like another. Ties go by root, "No project" last. A
+/// row's share is relative to `total`, the whole cost of the Period, hidden
+/// projects included (ADR 0035), so the shares of the top may not sum to 1.
+fn top_projects(rows: Vec<ProjectActivity>, total: CostSum) -> Vec<ProjectActivity> {
+    let mut rows: Vec<ProjectActivity> = rows
+        .into_iter()
+        .filter(|row| row.project.as_ref().is_none_or(|project| !project.hidden))
+        .collect();
+    let amount = |row: &ProjectActivity| row.cost.usd().unwrap_or(0.0);
+    rows.sort_by(|a, b| {
+        amount(b)
+            .total_cmp(&amount(a))
+            .then_with(|| match (&a.project, &b.project) {
+                (Some(a), Some(b)) => a.root.cmp(&b.root),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            })
+    });
+    rows.truncate(TOP_PROJECTS);
+    if let Some(whole) = total.usd().filter(|whole| *whole > 0.0) {
+        for row in &mut rows {
+            row.share = row.cost.usd().map(|usd| usd / whole);
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -2008,6 +2079,7 @@ mod tests {
     ) -> PeriodSession {
         PeriodSession {
             source: source.to_string(),
+            project: None,
             in_workflow,
             launched,
             agents: vec![calls],
@@ -2211,5 +2283,166 @@ mod tests {
             (2, 1, 2)
         );
         assert_eq!(counts.total, 5);
+    }
+
+    // --- The top projects of a Period (Home, milestone 4a, ticket #350)
+
+    fn in_project(mut session: PeriodSession, id: i64, root: &str, hidden: bool) -> PeriodSession {
+        session.project = Some(PeriodProject {
+            id,
+            root: root.to_string(),
+            hidden,
+        });
+        session
+    }
+
+    /// A session of project `id` (root `/work/p<id>`) that made one call of
+    /// `input` tokens of `model-a` (one dollar each) at second `at`.
+    fn project_session(id: i64, at: i64, input: u64) -> PeriodSession {
+        in_project(
+            observed(vec![call_at(at, "model-a", usage(input, 0, 0, 0))]),
+            id,
+            &format!("/work/p{id}"),
+            false,
+        )
+    }
+
+    fn top_ids(activity: &PeriodActivity) -> Vec<Option<i64>> {
+        activity
+            .top_projects
+            .iter()
+            .map(|row| row.project.as_ref().map(|project| project.id))
+            .collect()
+    }
+
+    #[test]
+    fn the_top_ranks_projects_by_cost_and_keeps_five() {
+        let sessions: Vec<PeriodSession> = (1..=7)
+            .map(|id| project_session(id, 120, [3, 9, 1, 7, 5, 2, 8][id as usize - 1]))
+            .collect();
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(
+            top_ids(&activity),
+            vec![Some(2), Some(7), Some(4), Some(5), Some(1)]
+        );
+        let costs: Vec<f64> = activity
+            .top_projects
+            .iter()
+            .map(|row| usd(row.cost))
+            .collect();
+        assert_eq!(costs, vec![9.0, 8.0, 7.0, 5.0, 3.0]);
+    }
+
+    #[test]
+    fn projects_that_cost_the_same_are_ranked_by_root_and_no_project_comes_last() {
+        let sessions = [
+            project_session(2, 120, 4),
+            project_session(1, 120, 4),
+            observed(vec![call_at(120, "model-a", usage(4, 0, 0, 0))]),
+            project_session(3, 120, 4),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(top_ids(&activity), vec![Some(1), Some(2), Some(3), None]);
+    }
+
+    #[test]
+    fn no_project_is_a_row_like_another() {
+        let sessions = [
+            project_session(1, 120, 2),
+            observed(vec![call_at(130, "model-a", usage(6, 0, 0, 0))]),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(top_ids(&activity), vec![None, Some(1)]);
+        assert_eq!(activity.top_projects[0].project, None);
+        assert_eq!(usd(activity.top_projects[0].cost), 6.0);
+        assert_eq!(activity.top_projects[0].sessions, 1);
+    }
+
+    #[test]
+    fn a_hidden_project_is_not_in_the_top_but_counts_in_the_total_the_share_is_relative_to() {
+        let sessions = [
+            project_session(1, 120, 2),
+            in_project(
+                observed(vec![call_at(130, "model-a", usage(6, 0, 0, 0))]),
+                2,
+                "/work/secret",
+                true,
+            ),
+            observed(vec![call_at(140, "model-a", usage(2, 0, 0, 0))]),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(usd(activity.cost), 10.0);
+        assert_eq!(top_ids(&activity), vec![Some(1), None]);
+        let shares: Vec<Option<f64>> = activity.top_projects.iter().map(|row| row.share).collect();
+        assert_eq!(shares, vec![Some(0.2), Some(0.2)]);
+    }
+
+    #[test]
+    fn the_share_is_none_when_the_total_has_no_known_amount_or_is_zero() {
+        let known = [project_session(1, 120, 1)];
+        let mystery = call_at(120, "mystery", usage(5, 0, 0, 0));
+        let nothing_known = [in_project(observed(vec![mystery]), 1, "/work/p1", false)];
+        let free = [project_session(1, 120, 0)];
+
+        let priced = period_activity(&known, &history(), t(100), t(200));
+        let unpriced = period_activity(&nothing_known, &history(), t(100), t(200));
+        let zero = period_activity(&free, &history(), t(100), t(200));
+
+        assert_eq!(priced.top_projects[0].share, Some(1.0));
+        assert_eq!(unpriced.top_projects[0].share, None);
+        assert_eq!(unpriced.top_projects[0].cost.unknown_calls, 1);
+        assert_eq!(zero.top_projects[0].share, None);
+    }
+
+    #[test]
+    fn a_project_row_counts_its_sessions_and_dates_its_last_activity_by_its_last_call_in_the_period()
+     {
+        let mut two_calls = project_session(1, 120, 1);
+        two_calls.agents[0].push(call_at(150, "model-a", usage(1, 0, 0, 0)));
+        // After the Period: neither costs nor dates the project.
+        two_calls.agents[0].push(call_at(200, "model-a", usage(1, 0, 0, 0)));
+        let sessions = [
+            two_calls,
+            project_session(1, 110, 1),
+            // Before the Period: no call in it, so not counted.
+            project_session(1, 50, 1),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        let row = &activity.top_projects[0];
+        assert_eq!(row.sessions, 2);
+        assert_eq!(usd(row.cost), 3.0);
+        assert_eq!(row.last_activity, Some(t(150)));
+    }
+
+    #[test]
+    fn a_project_with_no_call_in_the_period_is_not_in_the_top() {
+        let sessions = [project_session(1, 50, 1), project_session(2, 120, 1)];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(top_ids(&activity), vec![Some(2)]);
+    }
+
+    #[test]
+    fn the_sessions_of_a_project_in_and_out_of_workflows_are_one_row() {
+        let mut step = project_session(1, 120, 3);
+        step.in_workflow = true;
+        let sessions = [step, project_session(1, 130, 1)];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(top_ids(&activity), vec![Some(1)]);
+        assert_eq!(usd(activity.top_projects[0].cost), 4.0);
+        assert_eq!(activity.top_projects[0].sessions, 2);
     }
 }
