@@ -1,0 +1,27 @@
+{
+  "numStartups": 12,
+  "installMethod": "native",
+  "oauthAccount": {
+    "accountUuid": "00000000-0000-4000-8000-000000000001",
+    "emailAddress": "pro.user@example.com",
+    "organizationUuid": "00000000-0000-4000-8000-0000000000a1",
+    "displayName": "Demo",
+    "organizationName": "Demo Personal",
+    "organizationType": "claude_pro",
+    "organizationRole": "admin"
+  },
+  "cachedUsageUtilization": {
+    "fetchedAtMs": 1793620800000,
+    "accountUuid": "00000000-0000-4000-8000-000000000001",
+    "utilization": {
+      "five_hour": { "utilization": 37.0, "resets_at": "2026-11-02T14:00:00.000000+00:00" },
+      "seven_day": { "utilization": 12.5, "resets_at": "2026-11-06T09:00:00.000000+00:00" },
+      "seven_day_oauth_apps": null,
+      "seven_day_opus": null,
+      "seven_day_sonnet": null,
+      "pace": null,
+      "extra_usage": null,
+      "limits": []
+    }
+  }
+}

@@ -1,0 +1,20 @@
+---
+source: crates/vibetrace-core/tests/subscription.rs
+expression: measurement
+---
+Ok:
+  account:
+    email: enterprise.user@example.com
+    organization_name: Demo Corp
+    organization_type: claude_enterprise
+  measured_at: "2026-11-02T12:00:00Z"
+  limits:
+    - id: extra_usage
+      label: Monthly spend
+      kind: spend
+      used_fraction: ~
+      resets_at: ~
+      used_amount: 352.63
+      limit_amount: 400
+      currency: USD
+      state: current

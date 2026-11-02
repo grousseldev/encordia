@@ -14,6 +14,8 @@
 //! - [`repository`]: the Repository status's shapes and the parsing of git's
 //!   status output.
 //! - [`stats`]: pure statistics over parsed sessions (Active time).
+//! - [`subscription`]: the Subscription's shapes and the reading of the
+//!   state a Source caches of it.
 
 pub mod claude_code;
 pub mod diff;
@@ -26,6 +28,7 @@ pub mod pricing;
 pub mod repository;
 pub mod source;
 pub mod stats;
+pub mod subscription;
 mod tool_result;
 pub mod workflow;
 

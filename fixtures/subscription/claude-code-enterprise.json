@@ -1,0 +1,44 @@
+{
+  "numStartups": 340,
+  "oauthAccount": {
+    "accountUuid": "00000000-0000-4000-8000-000000000002",
+    "emailAddress": "enterprise.user@example.com",
+    "organizationUuid": "00000000-0000-4000-8000-0000000000b2",
+    "displayName": "Demo",
+    "organizationName": "Demo Corp",
+    "organizationType": "claude_enterprise",
+    "organizationRole": "user"
+  },
+  "cachedUsageUtilization": {
+    "fetchedAtMs": 1793620800000,
+    "accountUuid": "00000000-0000-4000-8000-000000000002",
+    "utilization": {
+      "five_hour": null,
+      "seven_day": null,
+      "seven_day_opus": null,
+      "seven_day_sonnet": null,
+      "codename_alpha": { "utilization": 55.0, "resets_at": "2026-11-06T09:00:00.000000+00:00" },
+      "codename_beta": null,
+      "pace": { "state": "on_track" },
+      "extra_usage": {
+        "is_enabled": true,
+        "monthly_limit": 40000,
+        "used_credits": 35263,
+        "utilization": 88.1575,
+        "currency": "USD",
+        "decimal_places": 2,
+        "disabled_reason": null,
+        "user_disabled": false,
+        "spend_limit_reached": false
+      },
+      "limits": [],
+      "spend": {
+        "used": { "amount_minor": 35263, "currency": "USD", "exponent": 2 },
+        "limit": { "amount_minor": 40000, "currency": "USD", "exponent": 2 },
+        "percent": 88,
+        "enabled": true
+      },
+      "member_dashboard_available": true
+    }
+  }
+}
