@@ -12,6 +12,8 @@ import type { SessionRow } from './bindings/SessionRow'
 import type { StartPoint } from './bindings/StartPoint'
 import type { Step } from './bindings/Step'
 import type { StepDiff } from './bindings/StepDiff'
+import type { SubscriptionLimit } from './bindings/SubscriptionLimit'
+import type { SubscriptionRow } from './bindings/SubscriptionRow'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TemplateWorkflowRow } from './bindings/TemplateWorkflowRow'
 import type { TerminalRow } from './bindings/TerminalRow'
@@ -121,6 +123,40 @@ export function inProgressWorkflowRow(
     stopped: null,
     elapsed_ms: 3_600_000,
     cost: { kind: 'estimated', usd: 0.5, unknown_calls: 0 },
+    ...overrides,
+  }
+}
+
+/** A tracked Claude Code line with one current 5-hour window. */
+export function subscriptionRow(overrides: Partial<SubscriptionRow> = {}): SubscriptionRow {
+  return {
+    source: 'claude-code',
+    tracked: true,
+    channel: 'cache',
+    account: {
+      email: 'dev@example.com',
+      organization_name: 'Example Org',
+      organization_type: 'claude_max',
+    },
+    measured_at: '2026-10-30T09:00:00Z',
+    limits: [subscriptionLimit()],
+    unavailable: null,
+    ...overrides,
+  }
+}
+
+/** A current 5-hour window used at 25 %. */
+export function subscriptionLimit(overrides: Partial<SubscriptionLimit> = {}): SubscriptionLimit {
+  return {
+    id: 'five_hour',
+    label: '5-hour window',
+    kind: 'window',
+    used_fraction: 0.25,
+    resets_at: '2026-10-30T12:00:00Z',
+    used_amount: null,
+    limit_amount: null,
+    currency: null,
+    state: 'current',
     ...overrides,
   }
 }

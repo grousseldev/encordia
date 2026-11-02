@@ -1,14 +1,19 @@
 // The frame of every page (spec #63): a small header linking the Home, the
 // project list and the flat session list, above the routed page, which
-// scrolls on its own. After a `401` the routed page gives way to "Not authorized".
+// scrolls on its own. To their right, a "Subscriptions" button (milestone 4c,
+// spec #353) opens a modal, on every page. After a `401` the routed page gives
+// way to "Not authorized".
 
+import { useState } from 'react'
 import { Link, Outlet, useLocation } from 'react-router'
+import { SubscriptionsControl } from '../components/SubscriptionsControl'
 import { useUnauthorized } from '../lib/auth'
 import { NotAuthorizedPage } from './NotAuthorizedPage'
 
 export function Layout() {
   const { pathname } = useLocation()
   const unauthorized = useUnauthorized()
+  const [subscriptionsOpen, setSubscriptionsOpen] = useState(false)
   const inHome = pathname === '/'
   const inProjects = pathname === '/projects' || pathname.startsWith('/projects/')
   const inSessions = pathname === '/sessions' || pathname.startsWith('/sessions/')
@@ -30,6 +35,11 @@ export function Layout() {
         <Link to="/sessions" className={linkClass(inSessions)}>
           Sessions
         </Link>
+        <SubscriptionsControl
+          open={subscriptionsOpen}
+          onOpen={() => setSubscriptionsOpen(true)}
+          onClose={() => setSubscriptionsOpen(false)}
+        />
       </nav>
       <div className="min-h-0 flex-1 overflow-auto">
         {unauthorized ? <NotAuthorizedPage /> : <Outlet />}

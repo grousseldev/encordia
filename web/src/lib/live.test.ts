@@ -1,11 +1,19 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 import type { SessionChange } from '../bindings/SessionChange'
+import type { SubscriptionChange } from '../bindings/SubscriptionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import { terminalRow, workflowDetail, workflowItemRow, workflowStepRow } from '../test-data'
-import { projectKeys, sessionKeys, templateKeys, terminalKeys, workflowKeys } from './api'
+import {
+  projectKeys,
+  sessionKeys,
+  subscriptionKeys,
+  templateKeys,
+  terminalKeys,
+  workflowKeys,
+} from './api'
 import {
   invalidateForEvent,
   openProjectFromPath,
@@ -180,6 +188,7 @@ describe('queryKeysForEvent', () => {
       ['template-workflows'],
       ['activity'],
       ['home', 'workflows'],
+      ['subscriptions'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
@@ -193,6 +202,7 @@ describe('queryKeysForEvent', () => {
       ['template-workflows'],
       ['activity'],
       ['home', 'workflows'],
+      ['subscriptions'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
@@ -202,6 +212,7 @@ describe('queryKeysForEvent', () => {
       ['template-workflows'],
       ['activity'],
       ['home', 'workflows'],
+      ['subscriptions'],
     ])
   })
 
@@ -317,6 +328,93 @@ describe('queryKeysForEvent', () => {
       ['directory-diff', 'omp', 'unrelated'],
       ['projects', '99'],
     ])
+  })
+})
+
+describe('the Subscriptions query', () => {
+  const subscriptionChange: SubscriptionChange = { source: 'claude-code' }
+  const OTHER_EVENTS: LiveEvent[] = [
+    { type: 'session-change', change: change() },
+    { type: 'terminal-change', change: terminalChange() },
+    { type: 'workflow-change', change: workflowChange() },
+  ]
+
+  it('is the only thing a subscription-change touches, whatever page is open', () => {
+    const openSession: OpenSession = { source: 'omp', sessionId: 's1' }
+
+    expect(
+      queryKeysForEvent({ type: 'subscription-change', change: subscriptionChange }, null, null),
+    ).toEqual([['subscriptions']])
+    expect(
+      queryKeysForEvent(
+        { type: 'subscription-change', change: subscriptionChange },
+        openSession,
+        '12',
+        't1',
+        5,
+      ),
+    ).toEqual([['subscriptions']])
+  })
+
+  it('is touched by a resync and by a stream reconnection', () => {
+    for (const type of ['resync', 'reconnect'] as const) {
+      expect(queryKeysForEvent({ type }, null, null)).toContainEqual(subscriptionKeys.list())
+    }
+  })
+
+  it('is touched by no other event', () => {
+    for (const event of OTHER_EVENTS) {
+      expect(queryKeysForEvent(event, null, '12'), event.type).not.toContainEqual(
+        subscriptionKeys.list(),
+      )
+    }
+  })
+
+  it('invalidates the cached query on a subscription-change and leaves the sessions alone', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(subscriptionKeys.list(), [])
+    queryClient.setQueryData(sessionKeys.list(), [])
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'subscription-change', change: subscriptionChange },
+      null,
+      null,
+    )
+
+    expect(queryClient.getQueryState(subscriptionKeys.list())?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(sessionKeys.list())?.isInvalidated).toBe(false)
+  })
+
+  it('reads again once after a read in flight, however many events arrive meanwhile, without cancelling it', async () => {
+    let reads = 0
+    const releases: (() => void)[] = []
+    const queryClient = new QueryClient()
+    const observer = new QueryObserver(queryClient, {
+      queryKey: subscriptionKeys.list(),
+      queryFn: () => {
+        reads += 1
+        return new Promise<string[]>((resolve) => releases.push(() => resolve([])))
+      },
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    const release = async () => {
+      releases.splice(0).forEach((resolve) => resolve())
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    await release()
+    expect(reads).toBe(1)
+    const event: LiveEvent = { type: 'subscription-change', change: subscriptionChange }
+
+    invalidateForEvent(queryClient, event, null, null)
+    invalidateForEvent(queryClient, event, null, null)
+    invalidateForEvent(queryClient, event, null, null)
+    expect(reads).toBe(2)
+    await release()
+    await release()
+
+    expect(reads).toBe(3)
+    unsubscribe()
   })
 })
 
