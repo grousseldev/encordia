@@ -41,8 +41,24 @@ The versions of each model's prices and Context window that vibetrace has seen, 
 _Avoid_: price archive, price log, rate card
 
 **Subscription**:
-A user's plan with a model provider (Claude Pro, Team…), whose limits renew over windows of time. vibetrace does not read it yet.
+A user's plan with a model provider (Claude Pro, Team, Enterprise…), whose limits renew over windows of time or a monthly spend. vibetrace shows its current state for each Tracked Source, as the account the Source is logged into reports it.
 _Avoid_: provider (that is the vendor), Source (that is the tool), quota (that is the limit, not the plan), plan
+
+**Subscription limit**:
+One limit of a Subscription, either a Subscription window (5-hour, Weekly, Weekly Opus or Sonnet: a used fraction and a reset time) or a Spend limit (an Enterprise account's monthly spend: an amount used over an amount allowed).
+_Avoid_: quota (alone), rate limit (the API's per-key limits), cap
+
+**Subscription measurement**:
+The state of a Subscription's limits at one moment, with the account it belongs to, obtained through one Source. It is dated by when the provider measured it and held by `serve` in memory, never archived.
+_Avoid_: snapshot, sample, reading
+
+**Tracked Source**:
+A Source whose Subscription the user asked vibetrace to follow. Off by default.
+_Avoid_: declared source, subscribed source
+
+**Measurement channel**:
+How a Source gives its Subscription measurement. Cache is the copy the Source keeps on disk (Claude Code). Token is a call to the provider with the Source's own access token, read on each check, never stored or refreshed (OpenCode).
+_Avoid_: method, backend, provider
 
 **Cache hit rate**:
 The share of the prompt tokens that were read from the prompt cache: cache read over input, cache read and cache write, over the LLM calls whose size is not zero and that are not `<synthetic>`. Shown for a step, an item and an agent; a dash when there is nothing to divide.
@@ -292,7 +308,7 @@ _Avoid_: dashboard, landing page, overview (that is a project page's tab)
 
 **Period**:
 The last N calendar days (7 or 30), today included, in the browser's time zone, from local midnight.
-_Avoid_: window (reserved for the Context window and a Subscription's window), range, timeframe
+_Avoid_: window (reserved for the Context window and a Subscription window), range, timeframe
 
 **Activity**:
 The figures of a Period, every project together: the cost of the LLM calls dated in the Period, the sessions that made an LLM call in it, the Workflows launched in it.
