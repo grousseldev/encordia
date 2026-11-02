@@ -6,7 +6,7 @@ use std::ops::AddAssign;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::execution::UnitState;
+use crate::execution::{UnitState, WorkflowStatus};
 use crate::model::{Agent, LlmCallUsage, SYNTHETIC_MODEL, Session, TimelineEntry, Usage};
 use crate::pricing::{CostSum, KindCosts, PriceHistory, call_costs, call_kind_costs};
 
@@ -832,6 +832,96 @@ fn top_projects(rows: Vec<ProjectActivity>, total: CostSum) -> Vec<ProjectActivi
         }
     }
     rows
+}
+
+/// One Workflow as the Home's Activity reads it (ADR 0034): when it was
+/// launched, its current derived status and its whole figures (not clipped to
+/// any Period). `rework_cost` is `None` when it is not recorded (a Workflow
+/// launched before schema v12 with a gated step).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaunchedWorkflow {
+    pub launched_at: DateTime<Utc>,
+    pub status: WorkflowStatus,
+    pub active: TimeDelta,
+    pub waiting: WaitingTime,
+    pub cost: CostSum,
+    pub rework_cost: Option<CostSum>,
+}
+
+/// How many Workflows were launched in the Period, and how many of them are
+/// now `done`, `failed`, `cancelled` or in progress (`running`, `waiting` or
+/// `stopped`). Each Workflow is in exactly one of the last four.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowCounts {
+    pub launched: u32,
+    pub done: u32,
+    pub failed: u32,
+    pub cancelled: u32,
+    pub in_progress: u32,
+}
+
+/// The figures of the Workflows launched in a Period (ADR 0034), counted
+/// whole with their current status.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PeriodWorkflows {
+    pub counts: WorkflowCounts,
+    pub active: TimeDelta,
+    pub waiting: WaitingTime,
+    /// Their Step cost, the base of the Rework cost's share.
+    pub cost: CostSum,
+    /// Their Rework cost; `None` as soon as one of them is not recorded.
+    pub rework_cost: Option<CostSum>,
+}
+
+impl PeriodWorkflows {
+    /// The Rework cost as a share of the Step cost, both of the launched
+    /// Workflows; `None` when either is not known or the Step cost is 0.
+    pub fn rework_share(&self) -> Option<f64> {
+        let rework = self.rework_cost?.usd()?;
+        let cost = self.cost.usd().filter(|cost| *cost > 0.0)?;
+        Some(rework / cost)
+    }
+}
+
+/// The Workflows launched in the Period `[from, to)` (a launch on `from`
+/// counts, one on `to` does not), summed whole: a Workflow launched before the
+/// Period that costs inside it is not here (ADR 0034). `workflows` are all the
+/// Workflows, hidden projects' included.
+pub fn period_workflows(
+    workflows: &[LaunchedWorkflow],
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> PeriodWorkflows {
+    let mut totals = PeriodWorkflows {
+        cost: CostSum::recorded(0.0),
+        rework_cost: Some(CostSum::recorded(0.0)),
+        ..PeriodWorkflows::default()
+    };
+    for workflow in workflows
+        .iter()
+        .filter(|workflow| from <= workflow.launched_at && workflow.launched_at < to)
+    {
+        totals.counts.launched += 1;
+        match workflow.status {
+            WorkflowStatus::Done => totals.counts.done += 1,
+            WorkflowStatus::Failed => totals.counts.failed += 1,
+            WorkflowStatus::Cancelled => totals.counts.cancelled += 1,
+            WorkflowStatus::Running | WorkflowStatus::Waiting | WorkflowStatus::Stopped => {
+                totals.counts.in_progress += 1;
+            }
+        }
+        totals.active += workflow.active;
+        totals.waiting += workflow.waiting;
+        totals.cost += workflow.cost;
+        totals.rework_cost = match (totals.rework_cost, workflow.rework_cost) {
+            (Some(mut sum), Some(rework)) => {
+                sum += rework;
+                Some(sum)
+            }
+            _ => None,
+        };
+    }
+    totals
 }
 
 #[cfg(test)]
@@ -2444,5 +2534,143 @@ mod tests {
         assert_eq!(top_ids(&activity), vec![Some(1)]);
         assert_eq!(usd(activity.top_projects[0].cost), 4.0);
         assert_eq!(activity.top_projects[0].sessions, 2);
+    }
+
+    // --- Workflows of a Period (Home, milestone 4a, ADR 0034)
+
+    fn launched(at: i64, status: WorkflowStatus) -> LaunchedWorkflow {
+        LaunchedWorkflow {
+            launched_at: t(at),
+            status,
+            active: TimeDelta::seconds(0),
+            waiting: WaitingTime::default(),
+            cost: CostSum::recorded(0.0),
+            rework_cost: Some(CostSum::recorded(0.0)),
+        }
+    }
+
+    #[test]
+    fn a_workflow_launched_before_the_period_is_in_none_of_its_workflow_figures() {
+        let mut before = launched(99, WorkflowStatus::Done);
+        before.active = TimeDelta::seconds(60);
+        before.waiting.gate = TimeDelta::seconds(30);
+        before.cost = CostSum::recorded(10.0);
+        before.rework_cost = Some(CostSum::recorded(4.0));
+        let mut inside = launched(150, WorkflowStatus::Done);
+        inside.active = TimeDelta::seconds(5);
+        inside.waiting.gate = TimeDelta::seconds(2);
+        inside.cost = CostSum::recorded(1.0);
+        inside.rework_cost = Some(CostSum::recorded(0.5));
+
+        let totals = period_workflows(&[before, inside], t(100), t(200));
+
+        assert_eq!(totals.counts.launched, 1);
+        assert_eq!(secs(totals.active), 5);
+        assert_eq!(secs(totals.waiting.gate), 2);
+        assert_eq!(usd(totals.cost), 1.0);
+        assert_eq!(usd(totals.rework_cost.unwrap()), 0.5);
+    }
+
+    #[test]
+    fn a_workflow_launched_on_from_counts_and_one_launched_on_to_does_not() {
+        let workflows = [
+            launched(100, WorkflowStatus::Done),
+            launched(200, WorkflowStatus::Done),
+        ];
+
+        let totals = period_workflows(&workflows, t(100), t(200));
+
+        assert_eq!(totals.counts.launched, 1);
+    }
+
+    #[test]
+    fn workflows_count_once_by_their_current_status_and_stopped_ones_are_in_progress() {
+        let workflows = [
+            launched(110, WorkflowStatus::Done),
+            launched(120, WorkflowStatus::Done),
+            launched(130, WorkflowStatus::Failed),
+            launched(140, WorkflowStatus::Cancelled),
+            launched(150, WorkflowStatus::Running),
+            launched(160, WorkflowStatus::Waiting),
+            launched(170, WorkflowStatus::Stopped),
+        ];
+
+        let counts = period_workflows(&workflows, t(100), t(200)).counts;
+
+        assert_eq!(
+            counts,
+            WorkflowCounts {
+                launched: 7,
+                done: 2,
+                failed: 1,
+                cancelled: 1,
+                in_progress: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn active_and_waiting_time_are_the_sum_over_the_launched_workflows() {
+        let mut one = launched(110, WorkflowStatus::Done);
+        one.active = TimeDelta::seconds(10);
+        one.waiting.user = TimeDelta::seconds(3);
+        one.waiting.stopped = TimeDelta::seconds(1);
+        let mut two = launched(120, WorkflowStatus::Running);
+        two.active = TimeDelta::seconds(20);
+        two.waiting.user = TimeDelta::seconds(4);
+        two.waiting.queue = TimeDelta::seconds(2);
+
+        let totals = period_workflows(&[one, two], t(100), t(200));
+
+        assert_eq!(secs(totals.active), 30);
+        assert_eq!(secs(totals.waiting.user), 7);
+        assert_eq!(secs(totals.waiting.stopped), 1);
+        assert_eq!(secs(totals.waiting.queue), 2);
+    }
+
+    #[test]
+    fn the_rework_share_is_relative_to_the_step_cost_of_the_launched_workflows_only() {
+        let mut one = launched(110, WorkflowStatus::Done);
+        one.cost = CostSum::recorded(6.0);
+        one.rework_cost = Some(CostSum::recorded(1.0));
+        let mut two = launched(120, WorkflowStatus::Done);
+        two.cost = CostSum::recorded(2.0);
+        two.rework_cost = Some(CostSum::recorded(1.0));
+        // Costly, but launched before: not in the base.
+        let mut before = launched(50, WorkflowStatus::Done);
+        before.cost = CostSum::recorded(1000.0);
+        before.rework_cost = Some(CostSum::recorded(1000.0));
+
+        let totals = period_workflows(&[one, two, before], t(100), t(200));
+
+        assert_eq!(usd(totals.cost), 8.0);
+        assert_eq!(usd(totals.rework_cost.unwrap()), 2.0);
+        assert_eq!(totals.rework_share(), Some(0.25));
+    }
+
+    #[test]
+    fn the_rework_share_is_unknown_without_a_step_cost() {
+        let none = period_workflows(&[], t(100), t(200));
+        let free = period_workflows(&[launched(110, WorkflowStatus::Done)], t(100), t(200));
+
+        assert_eq!(none.rework_share(), None);
+        assert_eq!(free.rework_share(), None);
+        assert_eq!(usd(free.rework_cost.unwrap()), 0.0);
+    }
+
+    #[test]
+    fn the_rework_cost_is_not_recorded_as_soon_as_one_launched_workflow_has_none() {
+        let mut unrecorded = launched(110, WorkflowStatus::Done);
+        unrecorded.cost = CostSum::recorded(1.0);
+        unrecorded.rework_cost = None;
+        let mut recorded = launched(120, WorkflowStatus::Done);
+        recorded.cost = CostSum::recorded(1.0);
+        recorded.rework_cost = Some(CostSum::recorded(0.5));
+
+        let totals = period_workflows(&[recorded, unrecorded], t(100), t(200));
+
+        assert_eq!(totals.rework_cost, None);
+        assert_eq!(totals.rework_share(), None);
+        assert_eq!(usd(totals.cost), 2.0);
     }
 }
