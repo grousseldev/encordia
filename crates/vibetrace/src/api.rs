@@ -1314,8 +1314,11 @@ async fn period_stats(
         let conn = archive::open_read_only(&state.db_path)?;
         let sessions = archive::read_period_sessions(&conn)?;
         let now = Utc::now();
+        // Only the Workflows launched in the Period count (ADR 0034): their
+        // figures are not computed for the rest of the history.
         let launched = archive::list_every_workflow(&conn)?
             .iter()
+            .filter(|stored| from <= stored.started_at && stored.started_at < to)
             .map(|stored| launched_workflow(&conn, stored, &prices, now))
             .collect::<anyhow::Result<Vec<_>>>()?;
         Ok(Activity::new(
