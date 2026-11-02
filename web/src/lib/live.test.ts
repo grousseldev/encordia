@@ -35,13 +35,7 @@ describe('queryKeysForEvent', () => {
   it('touches the session and project lists for a session-change with nothing open', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, null)
 
-    expect(keys).toEqual([
-      ['sessions'],
-      ['projects'],
-      ['template-workflows'],
-      ['activity'],
-      ['home', 'workflows'],
-    ])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity'], ['home', 'workflows']])
   })
 
   it('touches the list and the open session when the change names it', () => {
@@ -69,13 +63,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([
-      ['sessions'],
-      ['projects'],
-      ['template-workflows'],
-      ['activity'],
-      ['home', 'workflows'],
-    ])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity'], ['home', 'workflows']])
   })
 
   it('leaves the open session alone when the change names the same session id under another source', () => {
@@ -87,13 +75,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([
-      ['sessions'],
-      ['projects'],
-      ['template-workflows'],
-      ['activity'],
-      ['home', 'workflows'],
-    ])
+    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity'], ['home', 'workflows']])
   })
 
   it('touches the open project page on any session-change, since the event does not name a project', () => {
@@ -241,13 +223,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([
-      ['workflows', 'list', 12],
-      ['sessions'],
-      ['template-workflows', 12],
-      ['activity'],
-      ['home', 'workflows'],
-    ])
+    expect(keys).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows']])
   })
 
   it('touches the open Workflow page only when the change names it', () => {
@@ -274,13 +250,7 @@ describe('queryKeysForEvent', () => {
       ['activity'],
       ['home', 'workflows'],
     ])
-    expect(other).toEqual([
-      ['workflows', 'list', 12],
-      ['sessions'],
-      ['template-workflows', 12],
-      ['activity'],
-      ['home', 'workflows'],
-    ])
+    expect(other).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows']])
   })
 
   it("touches the open session page and the open project page on any workflow-change, since a step's session may just have been linked", () => {

@@ -226,8 +226,8 @@ const rereadScheduled = new WeakSet<object>()
 /**
  * Invalidates a Repository status (ADR 0015), a session's Directory diff (ADR
  * 0030), a project's Stats query, a template's Workflows query (milestone
- * 7c) or a query of the Home (milestone 4a: its Activity, its Workflows in
- * progress), every query a prefix matches,
+ * 7c) or a query of the Home (milestone 4a: its Workflows in progress and
+ * its Activity), every query a prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in

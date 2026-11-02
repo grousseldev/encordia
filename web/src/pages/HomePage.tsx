@@ -14,13 +14,13 @@ import { activityPeriod, periodBounds, type ActivityPeriod } from '../lib/activi
 import { activityQuery, homeWorkflowsQuery } from '../lib/api'
 
 export function HomePage() {
+  const workflows = useQuery(homeWorkflowsQuery())
   const [searchParams, setSearchParams] = useSearchParams()
   const period = activityPeriod(searchParams.get('period'))
   // Read at each render, so the bounds follow the day the page is left open
   // through; they are the same all day, hence one query.
   const { from, to } = periodBounds(period)
   const { data, error } = useQuery(activityQuery(from, to))
-  const workflows = useQuery(homeWorkflowsQuery())
 
   function setPeriod(next: ActivityPeriod) {
     setSearchParams(

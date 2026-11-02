@@ -99,6 +99,27 @@ describe('App routes', () => {
         outside: { kind: 'recorded', usd: 10, unknown_calls: 0 },
       },
       sessions: { total: 3, by_source: [], in_workflow: 0, launched: 0, observed: 3 },
+      workflows: {
+        launched: 0,
+        done: 0,
+        failed: 0,
+        cancelled: 0,
+        in_progress: 0,
+        active_ms: 0,
+        waiting: {
+          gate_ms: 0,
+          user_ms: 0,
+          queue_ms: 0,
+          stopped_ms: 0,
+          other_ms: 0,
+          not_recorded_ms: 0,
+        },
+      },
+      rework: {
+        cost: { kind: 'recorded', usd: 0, unknown_calls: 0 },
+        step_cost: { kind: 'recorded', usd: 0, unknown_calls: 0 },
+        share: null,
+      },
       top_projects: [
         {
           project: { id: 12, name: 'my-app' },
