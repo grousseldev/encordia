@@ -37,7 +37,7 @@ describe('HomeTopProjects', () => {
     expect(markup).toMatch(/<h2[^>]*>Top projects by cost<\/h2>/)
     const text = rowText(markup, 'my-app')
     expect(text).toContain('$7.5000')
-    expect(text).toContain('60 %')
+    expect(text).toContain('60.0%')
     expect(text).toContain('4 sessions')
     expect(text).toContain(new Date('2026-10-30T09:15:00Z').toLocaleString())
   })
@@ -54,7 +54,7 @@ describe('HomeTopProjects', () => {
 
     expect(markup).toMatch(/<a [^>]*href="\/projects\/none"[^>]*>No project<\/a>/)
     const text = rowText(markup, 'No project')
-    expect(text).toContain('40 %')
+    expect(text).toContain('40.0%')
     expect(text).toContain('1 session')
     expect(text).not.toContain('1 sessions')
   })
@@ -75,7 +75,7 @@ describe('HomeTopProjects', () => {
     ])
 
     expect(rowText(markup, 'first')).not.toContain('%')
-    expect(rowText(markup, 'second')).toContain('0 %')
+    expect(rowText(markup, 'second')).toContain('0.0%')
     expect(markup.indexOf('first')).toBeLessThan(markup.indexOf('second'))
   })
 

@@ -64,10 +64,15 @@ export function unknownCallsTitle(cost: Cost | undefined): string | undefined {
   return unknownCallsText(cost.unknown_calls, 'this cost')
 }
 
+/** A fraction (`0..=1`) as a percentage with one decimal: `25.0%`. */
+export function formatPercent(fraction: number): string {
+  return `${toFixedHalfEven(fraction * 100, 1)}%`
+}
+
 /** A Cache hit rate (`0..=1`) as a percentage with one decimal; a dash when
  * there was nothing to divide (`null`). */
 export function formatCacheHitRate(rate: number | null): string {
-  return rate === null ? '—' : `${toFixedHalfEven(rate * 100, 1)}%`
+  return rate === null ? '—' : formatPercent(rate)
 }
 
 /** Compact token count: plain below 1 000, `12.3k` below 1 000 000, `1.2M`

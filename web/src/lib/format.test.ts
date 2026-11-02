@@ -7,6 +7,7 @@ import {
   formatCost,
   formatDuration,
   formatDurationMs,
+  formatPercent,
   formatProject,
   projectPath,
   terminalPath,
@@ -81,6 +82,15 @@ describe('addCosts', () => {
 
   it('is unknown when no part is known', () => {
     expect(addCosts(unknown, unknown)).toEqual({ kind: 'unknown', usd: null, unknown_calls: 4 })
+  })
+})
+
+describe('formatPercent', () => {
+  it('shows a fraction as a percentage with one decimal and no space', () => {
+    expect(formatPercent(0.25)).toBe('25.0%')
+    expect(formatPercent(0.87654)).toBe('87.7%')
+    expect(formatPercent(0.0004)).toBe('0.0%')
+    expect(formatPercent(1)).toBe('100.0%')
   })
 })
 

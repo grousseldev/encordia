@@ -7,14 +7,8 @@
 
 import { Link } from 'react-router'
 import type { ProjectActivity } from '../bindings/ProjectActivity'
-import { formatTimestamp, plural, projectPath } from '../lib/format'
+import { formatPercent, formatTimestamp, plural, projectPath } from '../lib/format'
 import { CostText } from './CostText'
-
-/** A Share, a fraction of the Period's cost, as a rounded percentage; empty
- * when the server had no whole to give it against. */
-function formatShare(share: number | null): string {
-  return share === null ? '' : `${Math.round(share * 100)} %`
-}
 
 export function HomeTopProjects({ projects }: { projects: ProjectActivity[] }) {
   return (
@@ -49,7 +43,8 @@ export function HomeTopProjects({ projects }: { projects: ProjectActivity[] }) {
                 <div>
                   <CostText cost={row.cost} />
                 </div>
-                <div>{formatShare(row.share)}</div>
+                {/* Empty when the server had no whole to give the Share against. */}
+                <div>{row.share === null ? '' : formatPercent(row.share)}</div>
               </div>
             </li>
           ))}
