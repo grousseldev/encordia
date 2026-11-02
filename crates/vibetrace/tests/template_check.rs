@@ -307,7 +307,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
             "git pull --ff-only",
             "git rev-parse --git-dir",
             "--git-common-dir",
-            "git switch --detach",
+            "git worktree prune",
             "git fetch --prune",
             "git branch -d",
         ] {
