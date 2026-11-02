@@ -114,6 +114,7 @@ impl Server {
             step_events_tx,
         );
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let subscription_changes = tokio::sync::broadcast::channel(16).0;
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: std::sync::Arc::default(),
@@ -138,7 +139,13 @@ impl Server {
             workflow_worktree_root: std::sync::Arc::new(std::path::PathBuf::from(
                 "/nonexistent/workflow-worktrees",
             )),
-            subscription_changes: tokio::sync::broadcast::channel(16).0,
+            subscription_changes: subscription_changes.clone(),
+            subscriptions: crate::subscription::Subscriptions::start(
+                crate::subscription::SubscriptionConfig::unavailable(),
+                &db_path,
+                &[],
+                subscription_changes,
+            ),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

@@ -39,10 +39,9 @@ use vibetrace_core::diff::{self, DiffOverlap, DiffState, DirectoryDiffBase, File
 use vibetrace_core::execution::{
     self, ConflictResolutionState, StepStatus, StopReason, WaitingFor, WorkflowStatus,
 };
-use vibetrace_core::model::SourceKind;
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::stats::{self, CallsStats};
-use vibetrace_core::subscription::{MeasurementChannel, SubscriptionChange, SubscriptionRow};
+use vibetrace_core::subscription::{SubscriptionChange, SubscriptionRow};
 use vibetrace_core::workflow::{
     self, Item, Step, Template, TemplateError, TemplateWarning, WorkflowInput,
 };
@@ -105,6 +104,9 @@ pub struct AppState {
     /// 4c, spec #353): its own broadcast, as the Workflows' and the
     /// Terminals'.
     pub subscription_changes: broadcast::Sender<SubscriptionChange>,
+    /// The poller that reads the Subscription of each Tracked Source and
+    /// keeps the last measurement in memory (milestone 4c).
+    pub subscriptions: crate::subscription::Subscriptions,
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -1744,45 +1746,35 @@ async fn set_project_hidden(
     }
 }
 
-/// The line of `source` in `GET /api/subscriptions`, `None` for oh-my-pi,
-/// which has no Measurement channel. Nothing is measured yet, so a Source
-/// has no account, no limit and no reason.
-fn subscription_row(source: crate::Source, tracked: bool) -> Option<SubscriptionRow> {
-    let (kind, channel) = match source {
-        crate::Source::ClaudeCode => (SourceKind::ClaudeCode, MeasurementChannel::Cache),
-        crate::Source::OpenCode => (SourceKind::OpenCode, MeasurementChannel::Token),
-        crate::Source::Omp => return None,
-    };
-    Some(SubscriptionRow {
-        source: kind,
-        tracked,
-        channel,
-        account: None,
-        measured_at: None,
-        limits: Vec::new(),
-        unavailable: None,
-    })
-}
-
 /// `GET /api/subscriptions`: a row per Source this `serve` indexes that has
-/// a Measurement channel, Claude Code then OpenCode (spec #353).
+/// a Measurement channel, Claude Code then OpenCode (spec #353), with what
+/// the poller last read of each Tracked Source, the freshness rules applied
+/// at the time of the request.
 async fn list_subscriptions(State(state): State<AppState>) -> Response {
     let db_path = state.db_path.clone();
-    let tracked = match run_blocking(move || {
+    let subscriptions = state.subscriptions.clone();
+    let read = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
-        archive::read_tracked_sources(&conn)
+        Ok((
+            archive::read_tracked_sources(&conn)?,
+            subscriptions.snapshot()?,
+        ))
     })
-    .await
-    {
-        Ok(tracked) => tracked,
+    .await;
+    let (tracked, snapshot) = match read {
+        Ok(read) => read,
         Err(response) => return *response,
     };
+    let now = chrono::Utc::now();
     let rows: Vec<SubscriptionRow> = [crate::Source::ClaudeCode, crate::Source::OpenCode]
         .into_iter()
         .filter(|source| state.sources.contains(source))
         .filter_map(|source| {
-            let name = source.adapter().name().to_string();
-            subscription_row(source, tracked.contains(&name))
+            let name = source.adapter().name();
+            let measured = snapshot.get(name).and_then(Option::as_ref);
+            state
+                .subscriptions
+                .row(source, tracked.iter().any(|t| t == name), measured, now)
         })
         .collect();
     Json(rows).into_response()
@@ -1804,10 +1796,10 @@ async fn set_subscription_tracked(
     Path(name): Path<String>,
     body: Result<Json<TrackedBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let row = crate::source_named(&name)
+    let target = crate::source_named(&name)
         .filter(|source| state.sources.contains(source))
-        .and_then(|source| subscription_row(source, false));
-    let Some(row) = row else {
+        .and_then(|source| crate::subscription::channel_of(source).map(|(kind, _)| (source, kind)));
+    let Some((source, kind)) = target else {
         return (StatusCode::NOT_FOUND, "unknown source").into_response();
     };
     let Ok(Json(body)) = body else {
@@ -1827,17 +1819,22 @@ async fn set_subscription_tracked(
         Ok(Ok(true)) => {
             let _ = state
                 .subscription_changes
-                .send(SubscriptionChange { source: row.source });
+                .send(SubscriptionChange { source: kind });
         }
         Ok(Ok(false)) => {}
         Ok(Err(err)) => return internal_error(err),
         Err(response) => return *response,
     }
-    Json(SubscriptionRow {
-        tracked: body.tracked,
-        ..row
-    })
-    .into_response()
+    let subscriptions = state.subscriptions.clone();
+    let tracked = body.tracked;
+    let measured = match run_blocking(move || subscriptions.set_tracked(source, tracked)).await {
+        Ok(measured) => measured,
+        Err(response) => return *response,
+    };
+    let row = state
+        .subscriptions
+        .row(source, tracked, measured.as_ref(), chrono::Utc::now());
+    Json(row).into_response()
 }
 
 /// Body of `POST /api/terminals`: a launch (`project_id`, `source` and
@@ -5431,6 +5428,7 @@ mod tests {
     ) -> AppState {
         let writer = std::sync::mpsc::channel().0;
         let (terminals, workflows) = engine_with_at(path, &writer, config);
+        let subscription_changes = broadcast::channel(16).0;
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: Arc::new(prices.map(PriceHistory::single).unwrap_or_default()),
@@ -5444,7 +5442,13 @@ mod tests {
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
             workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
-            subscription_changes: broadcast::channel(16).0,
+            subscription_changes: subscription_changes.clone(),
+            subscriptions: crate::subscription::Subscriptions::start(
+                crate::subscription::SubscriptionConfig::unavailable(),
+                path,
+                &[],
+                subscription_changes,
+            ),
         }
     }
 
@@ -6517,6 +6521,7 @@ mod tests {
     ) -> AppState {
         let writer = std::sync::mpsc::channel().0;
         let (terminals, workflows) = engine_at(path, &writer);
+        let subscription_changes = broadcast::channel(16).0;
         AppState {
             db_path: Arc::new(path.to_path_buf()),
             prices: Arc::default(),
@@ -6530,7 +6535,13 @@ mod tests {
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
             workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
-            subscription_changes: broadcast::channel(16).0,
+            subscription_changes: subscription_changes.clone(),
+            subscriptions: crate::subscription::Subscriptions::start(
+                crate::subscription::SubscriptionConfig::unavailable(),
+                path,
+                &[],
+                subscription_changes,
+            ),
         }
     }
 
@@ -11477,7 +11488,8 @@ mod tests {
             for _ in 0..2 {
                 let (status, text) = put_tracked(&router, "claude-code", true).await;
                 assert_eq!(status, StatusCode::OK, "{text}");
-                assert_eq!(json_body(&text), tracked_row("claude-code", "cache"));
+                // What is measured of it is not what this test is about.
+                assert_eq!(json_body(&text)["tracked"], true);
             }
         }
 
@@ -11548,6 +11560,351 @@ mod tests {
         assert_eq!(listed[0], untracked_row("claude-code", "cache"));
     }
 
+    // --- Subscriptions (ticket #357): Claude Code's cache, `~/.claude.json`.
+
+    /// The `~/.claude.json` fixtures were written on this date: a test shifts
+    /// their dates to its own clock.
+    const FIXTURE_FETCHED_AT_MS: &str = "1793620800000";
+    const FIXTURE_FIVE_HOUR_RESET: &str = "2026-11-02T14:00:00.000000+00:00";
+    const FIXTURE_WEEKLY_RESET: &str = "2026-11-06T09:00:00.000000+00:00";
+
+    /// Writes `fixture` (of `fixtures/subscription/`) as the `.claude.json`
+    /// of `home`, measured at `fetched_at` with its 5-hour window renewing at
+    /// `five_hour_reset`.
+    fn write_claude_json(
+        home: &Path,
+        fixture: &str,
+        fetched_at: chrono::DateTime<chrono::Utc>,
+        five_hour_reset: chrono::DateTime<chrono::Utc>,
+    ) {
+        let text = std::fs::read_to_string(fixture_root("subscription").join(fixture)).unwrap();
+        let text = text
+            .replace(
+                FIXTURE_FETCHED_AT_MS,
+                &fetched_at.timestamp_millis().to_string(),
+            )
+            .replace(FIXTURE_FIVE_HOUR_RESET, &five_hour_reset.to_rfc3339())
+            .replace(
+                FIXTURE_WEEKLY_RESET,
+                &(fetched_at + chrono::TimeDelta::days(4)).to_rfc3339(),
+            );
+        std::fs::write(home.join(".claude.json"), text).unwrap();
+    }
+
+    /// `write_claude_json` for a measurement five minutes old whose window
+    /// renews in three hours.
+    fn write_fresh_claude_json(home: &Path, fixture: &str) {
+        let now = chrono::Utc::now();
+        write_claude_json(
+            home,
+            fixture,
+            now - chrono::TimeDelta::minutes(5),
+            now + chrono::TimeDelta::hours(3),
+        );
+    }
+
+    /// A state whose poller reads the `.claude.json` of `home`, every 50 ms.
+    fn claude_code_state_at(path: &Path, home: &Path) -> AppState {
+        let subscription_changes = broadcast::channel(16).0;
+        let config = crate::subscription::SubscriptionConfig {
+            claude_json: home.join(".claude.json"),
+            cache_interval: std::time::Duration::from_millis(50),
+            ..crate::subscription::SubscriptionConfig::unavailable()
+        };
+        let sources = vec![crate::Source::ClaudeCode, crate::Source::OpenCode];
+        AppState {
+            sources: Arc::new(sources.clone()),
+            subscriptions: crate::subscription::Subscriptions::start(
+                config,
+                path,
+                &sources,
+                subscription_changes.clone(),
+            ),
+            subscription_changes,
+            ..state_with_writer_at(path, None)
+        }
+    }
+
+    /// The row of `source` in `GET /api/subscriptions`, read again until
+    /// `ready` accepts it: the poller measures on its own thread.
+    async fn row_when(router: &Router, source: &str, ready: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..200 {
+            let (_, listed) = request(router, "/api/subscriptions").await;
+            last = listed
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["source"] == source))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if ready(&last) {
+                return last;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("no row of {source} was ready within 5 seconds, the last was {last}");
+    }
+
+    fn instant_ms(value: &Value) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[tokio::test]
+    async fn a_tracked_claude_code_shows_the_account_and_the_limits_of_its_cache() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        let fetched_at = chrono::Utc::now() - chrono::TimeDelta::minutes(5);
+        write_claude_json(
+            home.path(),
+            "claude-code-pro.json",
+            fetched_at,
+            chrono::Utc::now() + chrono::TimeDelta::hours(3),
+        );
+        let router = router(claude_code_state_at(&path, home.path()));
+
+        put_tracked(&router, "claude-code", true).await;
+        let row = row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+
+        assert_eq!(row["tracked"], true);
+        assert_eq!(row["channel"], "cache");
+        assert_eq!(row["unavailable"], Value::Null);
+        assert_eq!(
+            row["account"],
+            serde_json::json!({
+                "email": "pro.user@example.com",
+                "organization_name": "Demo Personal",
+                "organization_type": "claude_pro",
+            })
+        );
+        // As of when Claude Code measured, not when the file was read.
+        assert_eq!(
+            instant_ms(&row["measured_at"]),
+            fetched_at.timestamp_millis()
+        );
+        let limits = row["limits"].as_array().unwrap();
+        assert_eq!(
+            limits
+                .iter()
+                .map(|l| l["label"].clone())
+                .collect::<Vec<_>>(),
+            vec!["5-hour window", "Weekly"]
+        );
+        assert_eq!(limits[0]["used_fraction"], 0.37);
+        assert_eq!(limits[0]["state"], "current");
+        assert_eq!(limits[1]["used_fraction"], 0.125);
+        // OpenCode, tracked or not, is not read by this ticket.
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(listed[1], untracked_row("opencode", "token"));
+    }
+
+    #[tokio::test]
+    async fn a_cache_that_is_absent_unreadable_or_without_a_measurement_says_why() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        let router = router(claude_code_state_at(&path, home.path()));
+        put_tracked(&router, "claude-code", true).await;
+
+        let row = row_when(&router, "claude-code", |row| !row["unavailable"].is_null()).await;
+        assert_eq!(
+            row["unavailable"],
+            serde_json::json!({ "kind": "no_cache" })
+        );
+        assert_eq!(row["limits"], serde_json::json!([]));
+        assert_eq!(row["measured_at"], Value::Null);
+
+        std::fs::copy(
+            fixture_root("subscription/claude-code-no-cache.json"),
+            home.path().join(".claude.json"),
+        )
+        .unwrap();
+        let row = row_when(&router, "claude-code", |row| {
+            row["unavailable"]["kind"] == "no_cache" && row["unavailable"].as_object().is_some()
+        })
+        .await;
+        assert_eq!(
+            row["unavailable"],
+            serde_json::json!({ "kind": "no_cache" })
+        );
+
+        std::fs::copy(
+            fixture_root("subscription/claude-code-unreadable.json"),
+            home.path().join(".claude.json"),
+        )
+        .unwrap();
+        let row = row_when(&router, "claude-code", |row| {
+            row["unavailable"]["kind"] == "unreadable"
+        })
+        .await;
+        assert_eq!(row["account"], Value::Null);
+        assert_eq!(row["limits"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_measurement_older_than_24_hours_is_not_the_current_state() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let fetched_at = now - chrono::TimeDelta::hours(25);
+        write_claude_json(
+            home.path(),
+            "claude-code-pro.json",
+            fetched_at,
+            now + chrono::TimeDelta::hours(3),
+        );
+        let router = router(claude_code_state_at(&path, home.path()));
+
+        put_tracked(&router, "claude-code", true).await;
+        let row = row_when(&router, "claude-code", |row| !row["unavailable"].is_null()).await;
+
+        assert_eq!(row["unavailable"]["kind"], "stale");
+        assert_eq!(
+            instant_ms(&row["unavailable"]["fetched_at"]),
+            fetched_at.timestamp_millis()
+        );
+        assert_eq!(row["limits"], serde_json::json!([]));
+        assert_eq!(row["measured_at"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_window_that_renewed_since_the_measurement_has_no_figure_and_the_others_keep_theirs()
+    {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        write_claude_json(
+            home.path(),
+            "claude-code-pro.json",
+            now - chrono::TimeDelta::hours(5),
+            now - chrono::TimeDelta::hours(1),
+        );
+        let router = router(claude_code_state_at(&path, home.path()));
+
+        put_tracked(&router, "claude-code", true).await;
+        let row = row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+
+        let five_hour = &row["limits"][0];
+        assert_eq!(five_hour["label"], "5-hour window");
+        assert_eq!(five_hour["state"], "reset_since");
+        assert_eq!(five_hour["used_fraction"], Value::Null);
+        assert_eq!(row["limits"][1]["state"], "current");
+        assert_eq!(row["limits"][1]["used_fraction"], 0.125);
+    }
+
+    #[tokio::test]
+    async fn an_enterprise_account_shows_its_monthly_spend_in_its_currency() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-enterprise.json");
+        let router = router(claude_code_state_at(&path, home.path()));
+
+        put_tracked(&router, "claude-code", true).await;
+        let row = row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+
+        assert_eq!(row["account"]["organization_type"], "claude_enterprise");
+        let limits = row["limits"].as_array().unwrap();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(limits[0]["kind"], "spend");
+        assert_eq!(limits[0]["used_amount"], 352.63);
+        assert_eq!(limits[0]["limit_amount"], 400.0);
+        assert_eq!(limits[0]["currency"], "USD");
+        assert_eq!(limits[0]["resets_at"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_untracked_source_is_not_read_and_turning_it_off_clears_its_measurement() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-pro.json");
+        let router = router(claude_code_state_at(&path, home.path()));
+        // Longer than several readings of the cache.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(listed[0], untracked_row("claude-code", "cache"));
+
+        put_tracked(&router, "claude-code", true).await;
+        row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+        let (status, text) = put_tracked(&router, "claude-code", false).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text), untracked_row("claude-code", "cache"));
+        write_fresh_claude_json(home.path(), "claude-code-enterprise.json");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(listed[0], untracked_row("claude-code", "cache"));
+
+        put_tracked(&router, "claude-code", true).await;
+        let row = row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+        assert_eq!(row["account"]["email"], "enterprise.user@example.com");
+    }
+
+    #[tokio::test]
+    async fn a_source_tracked_before_serve_started_is_measured_at_startup() {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-pro.json");
+        {
+            let first = router(state_with_writer_at(&path, None));
+            put_tracked(&first, "claude-code", true).await;
+        }
+
+        let reopened = router(claude_code_state_at(&path, home.path()));
+
+        let row = row_when(&reopened, "claude-code", |row| {
+            !row["measured_at"].is_null()
+        })
+        .await;
+        assert_eq!(row["tracked"], true);
+        assert_eq!(row["account"]["email"], "pro.user@example.com");
+    }
+
+    /// Whether no `subscription-change` event arrives on `events` within
+    /// `window`.
+    async fn no_subscription_change_within(events: &mut Body, window: std::time::Duration) -> bool {
+        tokio::time::timeout(window, next_subscription_change(events))
+            .await
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn a_new_measurement_or_a_switch_of_account_sends_a_subscription_change_and_a_steady_cache_sends_none()
+     {
+        let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-pro.json");
+        // Kept alive: a dropped sender ends the event stream at once.
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(AppState {
+            shutdown: shutdown_rx,
+            ..claude_code_state_at(&path, home.path())
+        });
+        let response = router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let mut events = response.into_body();
+        let source = serde_json::json!({ "source": "claude-code" });
+
+        put_tracked(&router, "claude-code", true).await;
+        // The toggle, then the first measurement.
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        // The cache is read every 50 ms: nothing changed, nothing is sent.
+        assert!(
+            no_subscription_change_within(&mut events, std::time::Duration::from_millis(500)).await
+        );
+
+        write_fresh_claude_json(home.path(), "claude-code-enterprise.json");
+
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        let row = row_when(&router, "claude-code", |row| {
+            row["account"]["email"] == "enterprise.user@example.com"
+        })
+        .await;
+        assert_eq!(row["limits"][0]["label"], "Monthly spend");
+    }
+
     /// The next `subscription-change` event's data on `events`.
     async fn next_subscription_change(events: &mut Body) -> Value {
         loop {
@@ -11573,11 +11930,13 @@ mod tests {
     #[tokio::test]
     async fn a_toggle_of_the_tracking_sends_a_subscription_change_event_and_a_repeat_sends_none() {
         let (_temp, path) = temp_archive();
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-pro.json");
         // Kept alive: a dropped sender ends the event stream at once.
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let router = router(AppState {
             shutdown: shutdown_rx,
-            ..state_with_writer_at(&path, None)
+            ..claude_code_state_at(&path, home.path())
         });
         let response = router
             .clone()
@@ -11585,12 +11944,12 @@ mod tests {
             .await
             .unwrap();
         let mut events = response.into_body();
+        let claude_code = serde_json::json!({ "source": "claude-code" });
 
         put_tracked(&router, "claude-code", true).await;
-        assert_eq!(
-            next_subscription_change(&mut events).await,
-            serde_json::json!({ "source": "claude-code" })
-        );
+        // The toggle, then the first measurement of the cache.
+        assert_eq!(next_subscription_change(&mut events).await, claude_code);
+        assert_eq!(next_subscription_change(&mut events).await, claude_code);
         // The same value again is no toggle: the next event is the one of
         // the request after it.
         put_tracked(&router, "claude-code", true).await;
@@ -11600,10 +11959,7 @@ mod tests {
             serde_json::json!({ "source": "opencode" })
         );
         put_tracked(&router, "claude-code", false).await;
-        assert_eq!(
-            next_subscription_change(&mut events).await,
-            serde_json::json!({ "source": "claude-code" })
-        );
+        assert_eq!(next_subscription_change(&mut events).await, claude_code);
     }
 
     /// One request to `uri` with exactly `headers` (no implicit `Host` or
