@@ -162,11 +162,12 @@ export function queryKeysForEvent(
   } else if (event.type !== 'terminal-change') {
     keys.push([TEMPLATE_WORKFLOWS_KEY_ROOT])
   }
-  // The Home's Activity (milestone 4a): every project's figures, so any
-  // session or Workflow change moves it, and no project page need be open.
-  // A Terminal change moves none of its figures.
-  if (event.type !== 'terminal-change') keys.push([ACTIVITY_KEY_ROOT])
-  if (event.type !== 'terminal-change') keys.push(homeKeys.workflows())
+  // The Home's Activity and Workflows in progress (milestone 4a): every
+  // project's figures, so any session or Workflow change moves them, and no
+  // project page need be open. A Terminal change moves none of them.
+  if (event.type !== 'terminal-change') {
+    keys.push([ACTIVITY_KEY_ROOT], homeKeys.workflows())
+  }
   return keys
 }
 
