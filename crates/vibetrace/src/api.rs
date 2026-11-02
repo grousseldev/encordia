@@ -110,6 +110,7 @@ pub struct AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/sessions", get(list_sessions))
+        .route("/api/stats", get(period_stats))
         .route("/api/projects", get(list_projects).post(declare_project))
         .route(
             "/api/projects/{project_id}",
@@ -1088,6 +1089,127 @@ async fn project_stats(State(state): State<AppState>, Path(project_id): Path<Str
     match run_blocking(read).await {
         Ok(Some(body)) => Json(body).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "unknown project").into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// Query of `GET /api/stats`: the Period `[from, to)`, two RFC 3339
+/// instants with an offset. Kept as text so each fault has its own reason.
+#[derive(Debug, Deserialize)]
+struct StatsQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+/// An RFC 3339 instant with an offset, as the Period's bounds are given.
+fn parse_bound(name: &str, text: Option<&str>) -> Result<DateTime<Utc>, String> {
+    let Some(text) = text else {
+        return Err(format!("`{name}` is required"));
+    };
+    DateTime::parse_from_rfc3339(text)
+        .map(|instant| instant.with_timezone(&Utc))
+        .map_err(|_| format!("`{name}` must be an RFC 3339 instant with an offset, got {text:?}"))
+}
+
+/// The cost of the LLM calls dated in the Period: all of them, those of
+/// sessions that a Workflow step or item ran, and the others.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ActivityCost {
+    total: CostJson,
+    in_workflow: CostJson,
+    outside: CostJson,
+}
+
+/// The sessions of a Source that made an LLM call in the Period.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionsBySource {
+    source: String,
+    sessions: u32,
+}
+
+/// The sessions that made an LLM call in the Period: in total, by Source
+/// (by name) and by kind, each session in exactly one kind (`in_workflow`
+/// first, then `launched`, else `observed`).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionCounts {
+    total: u32,
+    by_source: Vec<SessionsBySource>,
+    in_workflow: u32,
+    launched: u32,
+    observed: u32,
+}
+
+/// Body of `GET /api/stats`: the Activity of a Period, every project
+/// together.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct Activity {
+    cost: ActivityCost,
+    sessions: SessionCounts,
+}
+
+impl From<stats::PeriodActivity> for Activity {
+    fn from(activity: stats::PeriodActivity) -> Self {
+        Activity {
+            cost: ActivityCost {
+                total: activity.cost.into(),
+                in_workflow: activity.cost_in_workflow.into(),
+                outside: activity.cost_outside.into(),
+            },
+            sessions: SessionCounts {
+                total: activity.sessions.total,
+                by_source: activity
+                    .sessions
+                    .by_source
+                    .into_iter()
+                    .map(|(source, sessions)| SessionsBySource { source, sessions })
+                    .collect(),
+                in_workflow: activity.sessions.in_workflow,
+                launched: activity.sessions.launched,
+                observed: activity.sessions.observed,
+            },
+        }
+    }
+}
+
+/// `GET /api/stats?from=<RFC 3339>&to=<RFC 3339>` (Home, milestone 4a, ADR
+/// 0034): the Activity of the Period `[from, to)`, computed by
+/// [`stats::period_activity`] over every archived session, hidden projects
+/// and "No project" included (ADR 0035). Both bounds are required, with an
+/// offset, and `from` must be before `to`; otherwise `400` with the reason.
+/// Reads the Archive, writes nothing.
+async fn period_stats(
+    State(state): State<AppState>,
+    query: Result<Query<StatsQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return (StatusCode::BAD_REQUEST, "invalid query string").into_response();
+    };
+    let bounds = parse_bound("from", query.from.as_deref()).and_then(|from| {
+        let to = parse_bound("to", query.to.as_deref())?;
+        if from < to {
+            Ok((from, to))
+        } else {
+            Err("`from` must be before `to`".to_string())
+        }
+    });
+    let (from, to) = match bounds {
+        Ok(bounds) => bounds,
+        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+    };
+    let prices = state.prices.clone();
+    let read = move || {
+        let conn = archive::open_read_only(&state.db_path)?;
+        let sessions = archive::read_period_sessions(&conn)?;
+        Ok(Activity::from(stats::period_activity(
+            &sessions, &prices, from, to,
+        )))
+    };
+    match run_blocking(read).await {
+        Ok(body) => Json(body).into_response(),
         Err(response) => *response,
     }
 }
@@ -10787,8 +10909,9 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 33] = [
+    const API_ROUTES: [(&str, &str); 34] = [
         ("GET", "/api/sessions"),
+        ("GET", "/api/stats"),
         ("GET", "/api/sessions/omp/some-session"),
         ("GET", "/api/sessions/omp/some-session/agents/some-agent"),
         ("GET", "/api/sessions/omp/some-session/blobs/0123456"),
@@ -11524,6 +11647,189 @@ mod tests {
             let (status, _) = request(&router, &format!("/api/projects/{segment}/stats")).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{segment}");
         }
+    }
+
+    // --- `GET /api/stats` (Home, milestone 4a, spec #344)
+
+    const EVERYTHING: &str = "from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z";
+
+    #[tokio::test]
+    async fn the_activity_of_a_period_covering_every_fixture_matches_a_snapshot() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            archive::insert_launched_session(
+                &conn,
+                "claude-code",
+                "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f",
+                None,
+                None,
+            );
+        }
+        let router = router(state_at(&path, Some(test_prices())));
+
+        let (status, mut body) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        round_floats(&mut body);
+        insta::assert_yaml_snapshot!(body);
+    }
+
+    /// The `usd` and the `unknown_calls` of every project's `cost` in
+    /// `GET /api/projects`, summed.
+    async fn projects_cost(router: &Router) -> (f64, u64) {
+        let (_, projects) = request(router, "/api/projects").await;
+        let costs = projects.as_array().unwrap().iter().map(|row| &row["cost"]);
+        let usd = costs.clone().filter_map(|cost| cost["usd"].as_f64()).sum();
+        let unknown = costs
+            .filter_map(|cost| cost["unknown_calls"].as_u64())
+            .sum();
+        (usd, unknown)
+    }
+
+    fn activity_cost(body: &Value) -> (f64, u64) {
+        let total = &body["cost"]["total"];
+        (
+            total["usd"].as_f64().unwrap_or(0.0),
+            total["unknown_calls"].as_u64().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn over_a_period_covering_everything_the_total_cost_is_the_sum_of_the_projects_costs() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_with_writer_at(&path, Some(test_prices())));
+        let (projects_usd, projects_unknown) = projects_cost(&router).await;
+        assert!(projects_usd > 0.0 && projects_unknown > 0, "a mixed cost");
+
+        let (status, body) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let (usd, unknown) = activity_cost(&body);
+        assert!((usd - projects_usd).abs() < 1e-9, "{usd} != {projects_usd}");
+        assert_eq!(unknown, projects_unknown);
+
+        // Hiding a project is a choice of display: the total stays.
+        let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
+        let (status, _) = json_request(
+            &router,
+            "PATCH",
+            &format!("/api/projects/{id}"),
+            serde_json::json!({ "hidden": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, hidden_body) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+        assert_eq!(hidden_body, body);
+    }
+
+    #[tokio::test]
+    async fn the_activity_tells_workflow_sessions_from_observed_ones_and_dates_them_by_their_calls()
+    {
+        let (_temp, router, _) = project_with_sessions_in_and_out_of_workflows();
+
+        let (status, body) = request(
+            &router,
+            "/api/stats?from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z",
+        )
+        .await;
+        let (_, before) = request(
+            &router,
+            "/api/stats?from=2026-09-01T00:00:00Z&to=2026-10-01T00:00:00Z",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        let sessions = &body["sessions"];
+        assert_eq!(sessions["total"], 6, "{sessions}");
+        assert_eq!(sessions["in_workflow"], 3);
+        assert_eq!(sessions["launched"], 0);
+        assert_eq!(sessions["observed"], 3);
+        assert_eq!(
+            sessions["by_source"],
+            serde_json::json!([
+                { "source": "claude-code", "sessions": 3 },
+                { "source": "omp", "sessions": 3 },
+            ])
+        );
+        let cost = |part: &str| body["cost"][part]["usd"].as_f64().unwrap();
+        assert!(cost("in_workflow") > 0.0);
+        assert!((cost("total") - cost("in_workflow") - cost("outside")).abs() < 1e-9);
+        assert_eq!(before["sessions"]["total"], 0);
+        assert_eq!(before["cost"]["total"]["kind"], "unknown");
+    }
+
+    async fn stats_response(router: &Router, query: &str) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                authed()
+                    .uri(format!("/api/stats{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn the_stats_refuse_a_missing_malformed_or_empty_period_with_a_400_and_the_reason() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+        let cases = [
+            ("", "from"),
+            ("?to=2026-10-02T00:00:00Z", "from"),
+            ("?from=2026-10-01T00:00:00Z", "to"),
+            ("?from=&to=2026-10-02T00:00:00Z", "from"),
+            ("?from=yesterday&to=2026-10-02T00:00:00Z", "from"),
+            ("?from=2026-10-01T00:00:00Z&to=tomorrow", "to"),
+            // No offset: not an instant.
+            ("?from=2026-10-01T00:00:00&to=2026-10-02T00:00:00Z", "from"),
+            ("?from=2026-10-01&to=2026-10-02T00:00:00Z", "from"),
+            // Not before `to`.
+            (
+                "?from=2026-10-02T00:00:00Z&to=2026-10-02T00:00:00Z",
+                "before",
+            ),
+            (
+                "?from=2026-10-03T00:00:00Z&to=2026-10-02T00:00:00Z",
+                "before",
+            ),
+            // The same instant in two offsets.
+            (
+                "?from=2026-10-02T02:00:00%2B02:00&to=2026-10-02T00:00:00Z",
+                "before",
+            ),
+        ];
+
+        for (query, reason) in cases {
+            let (status, text) = stats_response(&router, query).await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {text}");
+            assert!(text.contains(reason), "{query}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stats_accept_instants_with_any_offset_and_read_nothing_on_an_empty_archive() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_at(&path, None));
+
+        let (status, body) = request(
+            &router,
+            "/api/stats?from=2026-10-01T00:00:00%2B02:00&to=2026-10-08T00:00:00-05:00",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["sessions"]["total"], 0);
+        assert_eq!(body["sessions"]["by_source"], serde_json::json!([]));
+        assert_eq!(body["cost"]["total"]["kind"], "unknown");
     }
 
     #[tokio::test]

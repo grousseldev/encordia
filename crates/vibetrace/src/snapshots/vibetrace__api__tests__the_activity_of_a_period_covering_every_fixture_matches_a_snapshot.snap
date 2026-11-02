@@ -1,0 +1,27 @@
+---
+source: crates/vibetrace/src/api.rs
+expression: body
+---
+cost:
+  in_workflow:
+    kind: unknown
+    unknown_calls: 0
+    usd: ~
+  outside:
+    kind: estimated
+    unknown_calls: 7
+    usd: 27.1878991
+  total:
+    kind: estimated
+    unknown_calls: 7
+    usd: 27.1878991
+sessions:
+  by_source:
+    - sessions: 2
+      source: claude-code
+    - sessions: 2
+      source: omp
+  in_workflow: 0
+  launched: 1
+  observed: 3
+  total: 4

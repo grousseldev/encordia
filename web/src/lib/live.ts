@@ -12,6 +12,7 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
+  ACTIVITY_KEY_ROOT,
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
   START_POINTS_KEY_ROOT,
@@ -75,6 +76,8 @@ export type LiveEvent =
  * `resync` and `reconnect` touch both.
  * The open session's Directory diff (spec #298, every base, a prefix) is
  * touched whenever its detail is.
+ * The Home's Activity (milestone 4a, every Period, a prefix) is touched by
+ * every event but a `terminal-change`.
  */
 export function queryKeysForEvent(
   event: LiveEvent,
@@ -153,6 +156,10 @@ export function queryKeysForEvent(
   } else if (event.type !== 'terminal-change') {
     keys.push([TEMPLATE_WORKFLOWS_KEY_ROOT])
   }
+  // The Home's Activity (milestone 4a): every project's figures, so any
+  // session or Workflow change moves it, and no project page need be open.
+  // A Terminal change moves none of its figures.
+  if (event.type !== 'terminal-change') keys.push([ACTIVITY_KEY_ROOT])
   return keys
 }
 
@@ -194,6 +201,7 @@ export function invalidateForEvent(
       queryKey[0] === REPOSITORY_KEY_ROOT ||
       queryKey[0] === START_POINTS_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
+      queryKey[0] === ACTIVITY_KEY_ROOT ||
       queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
     ) {
       invalidateWithoutCancelling(queryClient, queryKey)
@@ -208,8 +216,8 @@ const rereadScheduled = new WeakSet<object>()
 
 /**
  * Invalidates a Repository status (ADR 0015), a session's Directory diff (ADR
- * 0030), a project's Stats query or a template's Workflows query (milestone
- * 7c), every query a prefix matches,
+ * 0030), a project's Stats query, a template's Workflows query (milestone
+ * 7c) or the Home's Activity query (milestone 4a), every query a prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in

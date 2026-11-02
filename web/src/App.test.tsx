@@ -63,6 +63,17 @@ describe('App routes', () => {
     expect(markup).not.toContain('Loading projects')
   })
 
+  it('/ has the Activity with the 7-day Period, and ?period=30d is honoured', () => {
+    const week = render('/')
+    const month = render('/?period=30d')
+
+    expect(week).toMatch(/<h2[^>]*>Activity<\/h2>/)
+    expect(week).toMatch(/aria-pressed="true"[^>]*>7 days</)
+    expect(week).toMatch(/aria-pressed="false"[^>]*>30 days</)
+    expect(month).toMatch(/aria-pressed="false"[^>]*>7 days</)
+    expect(month).toMatch(/aria-pressed="true"[^>]*>30 days</)
+  })
+
   it.each([
     ['/projects', 'Loading projects'],
     ['/projects?hidden=1', 'Loading projects'],

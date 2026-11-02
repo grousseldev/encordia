@@ -674,6 +674,95 @@ pub fn time_points(workflows: &[WorkflowTime]) -> Vec<TimePoint> {
         .collect()
 }
 
+/// One archived session as the Home's Activity reads it (ADR 0034): its
+/// Source, whether a Workflow step or item ran it, whether it is a Launched
+/// session, and the calls of each agent (the cost rule is an agent's, ADR
+/// 0002).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeriodSession {
+    pub source: String,
+    pub in_workflow: bool,
+    pub launched: bool,
+    pub agents: Vec<Vec<LlmCallUsage>>,
+}
+
+/// How many sessions made an LLM call in the Period, in total, by Source
+/// (sorted by name) and by kind. Each session has one kind: in a Workflow
+/// first (a step session is never launched), else launched, else observed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionCounts {
+    pub total: u32,
+    pub by_source: Vec<(String, u32)>,
+    pub in_workflow: u32,
+    pub launched: u32,
+    pub observed: u32,
+}
+
+/// The Activity of a Period (ADR 0034): the cost of the LLM calls dated in
+/// it and the sessions that made one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PeriodActivity {
+    pub cost: CostSum,
+    pub cost_in_workflow: CostSum,
+    pub cost_outside: CostSum,
+    pub sessions: SessionCounts,
+}
+
+/// The Activity of the Period `[from, to)` over `sessions` (every archived
+/// session, hidden projects and "No project" included): an LLM call counts
+/// when it starts in the Period (else, with no start, when it ends in it);
+/// `<synthetic>` calls and calls with no date are left out. Cost follows the
+/// common rule (a recorded cost, else an estimate at the price in force on
+/// the call's date, an unknown model adding to `unknown_calls`), so a sum is
+/// estimated as soon as a part is.
+pub fn period_activity(
+    sessions: &[PeriodSession],
+    history: &PriceHistory,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> PeriodActivity {
+    let mut activity = PeriodActivity::default();
+    let mut by_source: BTreeMap<String, u32> = BTreeMap::new();
+    for session in sessions {
+        let mut cost = CostSum::default();
+        let mut made_a_call = false;
+        for calls in &session.agents {
+            for (call, call_cost) in calls.iter().zip(call_costs(calls, history)) {
+                if call.model.as_deref() == Some(SYNTHETIC_MODEL) {
+                    continue;
+                }
+                let in_period = call
+                    .started_at
+                    .or(call.ended_at)
+                    .is_some_and(|at| from <= at && at < to);
+                if in_period {
+                    cost += call_cost;
+                    made_a_call = true;
+                }
+            }
+        }
+        if !made_a_call {
+            continue;
+        }
+        activity.cost += cost;
+        if session.in_workflow {
+            activity.cost_in_workflow += cost;
+            activity.sessions.in_workflow += 1;
+        } else {
+            activity.cost_outside += cost;
+            if session.launched {
+                activity.sessions.launched += 1;
+            } else {
+                activity.sessions.observed += 1;
+            }
+        }
+        activity.sessions.total += 1;
+        *by_source.entry(session.source.clone()).or_default() += 1;
+    }
+    activity.sessions.by_source = by_source.into_iter().collect();
+    activity
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1907,5 +1996,220 @@ mod tests {
         assert!(time_points(&[]).is_empty());
         let instant = workflow_time((900, 900), &[], Vec::new());
         assert!(time_points(&[instant]).is_empty());
+    }
+
+    // --- The Activity of a Period (Home, milestone 4a)
+
+    fn period_session(
+        source: &str,
+        in_workflow: bool,
+        launched: bool,
+        calls: Vec<LlmCallUsage>,
+    ) -> PeriodSession {
+        PeriodSession {
+            source: source.to_string(),
+            in_workflow,
+            launched,
+            agents: vec![calls],
+        }
+    }
+
+    fn observed(calls: Vec<LlmCallUsage>) -> PeriodSession {
+        period_session("claude-code", false, false, calls)
+    }
+
+    #[test]
+    fn a_call_starting_exactly_on_from_counts_and_one_exactly_on_to_does_not() {
+        let sessions = [observed(vec![
+            call_at(99, "model-a", usage(1, 0, 0, 0)),
+            call_at(100, "model-a", usage(2, 0, 0, 0)),
+            call_at(199, "model-a", usage(4, 0, 0, 0)),
+            call_at(200, "model-a", usage(8, 0, 0, 0)),
+        ])];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(usd(activity.cost), 6.0);
+    }
+
+    #[test]
+    fn a_call_with_no_start_is_dated_by_its_end_and_one_with_no_date_is_left_out() {
+        let mut ends_inside = call_at(0, "model-a", usage(1, 0, 0, 0));
+        ends_inside.started_at = None;
+        ends_inside.ended_at = Some(t(150));
+        let mut undated = call_at(0, "model-a", usage(2, 0, 0, 0));
+        undated.started_at = None;
+        undated.ended_at = None;
+
+        let activity = period_activity(
+            &[observed(vec![ends_inside, undated])],
+            &history(),
+            t(100),
+            t(200),
+        );
+
+        assert_eq!(usd(activity.cost), 1.0);
+        assert_eq!(activity.sessions.total, 1);
+    }
+
+    #[test]
+    fn a_call_of_an_unknown_model_adds_to_the_unknown_calls_instead_of_costing_zero() {
+        let sessions = [observed(vec![
+            call_at(100, "model-a", usage(3, 0, 0, 0)),
+            call_at(110, "mystery", usage(5, 0, 0, 0)),
+        ])];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(usd(activity.cost), 3.0);
+        assert_eq!(activity.cost.unknown_calls, 1);
+        assert_eq!(activity.cost.kind(), CostKind::Estimated);
+    }
+
+    #[test]
+    fn a_period_with_no_call_costs_an_unknown_amount() {
+        let activity = period_activity(&[], &history(), t(100), t(200));
+
+        assert_eq!(activity.cost.kind(), CostKind::Unknown);
+        assert_eq!(activity.cost.unknown_calls, 0);
+        assert_eq!(activity.sessions, SessionCounts::default());
+    }
+
+    #[test]
+    fn a_recorded_and_an_estimated_session_make_an_estimated_cost() {
+        let recorded = billed(call_at(100, "model-b", usage(1, 0, 0, 0)), 0.5, None);
+        let estimated = call_at(120, "model-a", usage(2, 0, 0, 0));
+
+        let only_recorded = period_activity(
+            &[observed(vec![recorded.clone()])],
+            &history(),
+            t(100),
+            t(200),
+        );
+        let mixed = period_activity(
+            &[observed(vec![recorded]), observed(vec![estimated])],
+            &history(),
+            t(100),
+            t(200),
+        );
+
+        assert_eq!(only_recorded.cost.kind(), CostKind::Recorded);
+        assert_eq!(mixed.cost.kind(), CostKind::Estimated);
+        assert_eq!(usd(mixed.cost), 2.5);
+    }
+
+    #[test]
+    fn the_cost_splits_into_what_workflows_spent_and_what_was_spent_outside() {
+        let sessions = [
+            period_session(
+                "claude-code",
+                true,
+                false,
+                vec![call_at(100, "model-a", usage(4, 0, 0, 0))],
+            ),
+            observed(vec![call_at(110, "model-a", usage(1, 0, 0, 0))]),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(usd(activity.cost), 5.0);
+        assert_eq!(usd(activity.cost_in_workflow), 4.0);
+        assert_eq!(usd(activity.cost_outside), 1.0);
+    }
+
+    #[test]
+    fn a_session_that_started_before_the_period_costs_only_the_calls_inside_it() {
+        // A Workflow step session that began long before `from`.
+        let sessions = [period_session(
+            "omp",
+            true,
+            false,
+            vec![
+                call_at(10, "model-a", usage(100, 0, 0, 0)),
+                call_at(150, "model-a", usage(2, 0, 0, 0)),
+            ],
+        )];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(usd(activity.cost_in_workflow), 2.0);
+        assert_eq!(activity.sessions.total, 1);
+    }
+
+    #[test]
+    fn a_session_counts_when_it_made_a_call_in_the_period_and_once_whatever_its_agents() {
+        let mut two_agents = observed(vec![call_at(120, "model-a", usage(1, 0, 0, 0))]);
+        two_agents
+            .agents
+            .push(vec![call_at(130, "model-a", usage(1, 0, 0, 0))]);
+        let sessions = [
+            two_agents,
+            observed(vec![call_at(50, "model-a", usage(1, 0, 0, 0))]),
+            observed(vec![]),
+            observed(vec![call_at(200, "model-a", usage(1, 0, 0, 0))]),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(activity.sessions.total, 1);
+    }
+
+    #[test]
+    fn a_session_with_only_synthetic_calls_is_not_counted() {
+        let sessions = [observed(vec![call_at(
+            120,
+            SYNTHETIC_MODEL,
+            usage(0, 0, 0, 0),
+        )])];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(activity.sessions.total, 0);
+    }
+
+    #[test]
+    fn sessions_count_by_source_in_name_order() {
+        let calls = || vec![call_at(120, "model-a", usage(1, 0, 0, 0))];
+        let sessions = [
+            period_session("opencode", false, false, calls()),
+            period_session("claude-code", false, false, calls()),
+            period_session("opencode", false, false, calls()),
+            period_session("omp", false, false, calls()),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        assert_eq!(activity.sessions.total, 4);
+        assert_eq!(
+            activity.sessions.by_source,
+            vec![
+                ("claude-code".to_string(), 1),
+                ("omp".to_string(), 1),
+                ("opencode".to_string(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_session_has_one_kind_and_a_step_session_is_never_launched() {
+        let calls = || vec![call_at(120, "model-a", usage(1, 0, 0, 0))];
+        let sessions = [
+            // A step session that also has a Launched session row (its
+            // Terminal): in a Workflow, not launched.
+            period_session("omp", true, true, calls()),
+            period_session("omp", true, false, calls()),
+            period_session("omp", false, true, calls()),
+            period_session("omp", false, false, calls()),
+            period_session("omp", false, false, calls()),
+        ];
+
+        let activity = period_activity(&sessions, &history(), t(100), t(200));
+
+        let counts = &activity.sessions;
+        assert_eq!(
+            (counts.in_workflow, counts.launched, counts.observed),
+            (2, 1, 2)
+        );
+        assert_eq!(counts.total, 5);
     }
 }
