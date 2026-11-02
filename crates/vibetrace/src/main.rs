@@ -611,6 +611,7 @@ async fn run_serve(
         sources: Arc::new(sources),
         session_worktree_root: Arc::new(session_worktree_root),
         workflow_worktree_root: Arc::new(workflow_worktree_root),
+        subscription_changes: tokio::sync::broadcast::channel(16).0,
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

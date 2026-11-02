@@ -138,6 +138,7 @@ impl Server {
             workflow_worktree_root: std::sync::Arc::new(std::path::PathBuf::from(
                 "/nonexistent/workflow-worktrees",
             )),
+            subscription_changes: tokio::sync::broadcast::channel(16).0,
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

@@ -450,6 +450,7 @@ impl Setup {
             sources: std::sync::Arc::new(indexed.to_vec()),
             session_worktree_root: std::sync::Arc::new(temp_root.join("session-worktrees")),
             workflow_worktree_root: std::sync::Arc::new(workflow_worktrees.clone()),
+            subscription_changes: broadcast::channel(16).0,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));

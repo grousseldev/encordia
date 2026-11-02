@@ -117,6 +117,14 @@ pub struct SubscriptionRow {
     pub unavailable: Option<SubscriptionUnavailable>,
 }
 
+/// The `subscription-change` event's data: the Source whose line in the API
+/// changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SubscriptionChange {
+    pub source: SourceKind,
+}
+
 /// The windows of the closed list of limits, in the order of the list.
 const WINDOWS: [(&str, &str); 4] = [
     ("five_hour", "5-hour window"),

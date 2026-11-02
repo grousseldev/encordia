@@ -67,6 +67,14 @@ pub enum WriterRequest {
         hidden: bool,
         reply: Sender<Result<bool>>,
     },
+    /// Record the user's choice to track `source`'s Subscription
+    /// ([`archive::set_source_tracked`], `tracked_at` = now); the reply is
+    /// whether the Source's tracking changed.
+    SetSourceTracked {
+        source: String,
+        tracked: bool,
+        reply: Sender<Result<bool>>,
+    },
     /// Record that `session_id` of `source` ran in a Terminal
     /// ([`archive::record_launched_session`], `launched_at` = now).
     RecordLaunchedSession {
@@ -253,6 +261,18 @@ pub fn spawn(
                     reply,
                 } => {
                     let _ = reply.send(archive::set_project_hidden(&conn, project_id, hidden));
+                }
+                WriterRequest::SetSourceTracked {
+                    source,
+                    tracked,
+                    reply,
+                } => {
+                    let _ = reply.send(archive::set_source_tracked(
+                        &conn,
+                        &source,
+                        tracked,
+                        chrono::Utc::now(),
+                    ));
                 }
                 WriterRequest::RecordLaunchedSession {
                     source,
