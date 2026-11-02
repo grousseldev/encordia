@@ -138,6 +138,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{project_id}/workflows",
             get(list_workflows).post(launch_workflow),
         )
+        .route("/api/workflows", get(list_all_workflows))
         .route("/api/workflows/{workflow_id}", get(workflow_detail))
         .route(
             "/api/workflows/{workflow_id}/steps/{step_id}/diff",
@@ -3692,6 +3693,235 @@ async fn workflow_detail(
     match detail {
         Ok(Some(detail)) => Json(detail).into_response(),
         Ok(None) => (StatusCode::NOT_FOUND, "unknown workflow").into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// The project of an [`InProgressWorkflowRow`]: its id and its name, the
+/// last segment of its root.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowProject {
+    id: i64,
+    name: String,
+}
+
+/// A step, or one item of a repeated step, that a Workflow's row says is
+/// running.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct RunningUnit {
+    step_id: String,
+    item_id: Option<String>,
+}
+
+/// A step, or one item of a repeated step, that a Workflow's row says is
+/// waiting, and what it waits for.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WaitingUnit {
+    step_id: String,
+    item_id: Option<String>,
+    waiting_for: WaitingFor,
+}
+
+/// Why and when a `stopped` Workflow was stopped.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowStopped {
+    reason: StopReason,
+    at: DateTime<Utc>,
+}
+
+/// One Workflow of `GET /api/workflows` (milestone 4a, spec #344): where it
+/// is, in which project, what it waits for or runs or why it stopped, and
+/// the figures its page's header shows. `waiting` and `running` list the
+/// units in those states, in template order then run order (empty when
+/// there are none); `stopped` is `null` unless the Workflow is `stopped`.
+/// `elapsed_ms` and `cost` are those of [`WorkflowStats`].
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct InProgressWorkflowRow {
+    id: i64,
+    name: String,
+    template_name: String,
+    status: WorkflowStatus,
+    project: WorkflowProject,
+    started_at: DateTime<Utc>,
+    waiting: Vec<WaitingUnit>,
+    running: Vec<RunningUnit>,
+    stopped: Option<WorkflowStopped>,
+    elapsed_ms: i64,
+    cost: CostJson,
+}
+
+/// Query of `GET /api/workflows`.
+#[derive(Debug, Deserialize)]
+struct AllWorkflowsQuery {
+    status: Option<String>,
+}
+
+/// Every Workflow status, by the name the API serializes.
+const WORKFLOW_STATUSES: [(&str, WorkflowStatus); 6] = [
+    ("running", WorkflowStatus::Running),
+    ("waiting", WorkflowStatus::Waiting),
+    ("failed", WorkflowStatus::Failed),
+    ("stopped", WorkflowStatus::Stopped),
+    ("done", WorkflowStatus::Done),
+    ("cancelled", WorkflowStatus::Cancelled),
+];
+
+/// The statuses a `status` list names (comma separated); every status when
+/// there is none. An error naming the first unknown one.
+fn parse_status_filter(list: Option<&str>) -> Result<Vec<WorkflowStatus>, String> {
+    let Some(list) = list else {
+        return Ok(WORKFLOW_STATUSES
+            .iter()
+            .map(|(_, status)| *status)
+            .collect());
+    };
+    list.split(',')
+        .map(|name| {
+            WORKFLOW_STATUSES
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, status)| *status)
+                .ok_or_else(|| {
+                    let known: Vec<&str> =
+                        WORKFLOW_STATUSES.iter().map(|(name, _)| *name).collect();
+                    format!(
+                        "unknown workflow status {name:?} (expected one of: {})",
+                        known.join(", ")
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Where a status sorts in `GET /api/workflows`: what needs the user first.
+fn status_group(status: WorkflowStatus) -> u8 {
+    match status {
+        WorkflowStatus::Waiting => 0,
+        WorkflowStatus::Running => 1,
+        WorkflowStatus::Stopped => 2,
+        WorkflowStatus::Failed | WorkflowStatus::Done | WorkflowStatus::Cancelled => 3,
+    }
+}
+
+/// A project's name: the last non-empty segment of its root, the root
+/// itself when it has none.
+fn project_name(root: &str) -> String {
+    root.split('/')
+        .rfind(|segment| !segment.is_empty())
+        .unwrap_or(root)
+        .to_string()
+}
+
+/// The [`InProgressWorkflowRow`] of `stored`, whose project root is `root`.
+fn in_progress_row(
+    stored: &archive::StoredWorkflow,
+    root: &str,
+    view: &workflows::WorkflowView,
+    figures: &WorkflowFigures,
+) -> InProgressWorkflowRow {
+    let mut waiting = Vec::new();
+    let mut running = Vec::new();
+    let mut note = |step: &Step, item_id: Option<&str>, status: StepStatus, taken_over: bool| {
+        let step_id = step.id.clone();
+        let item_id = item_id.map(str::to_string);
+        if let Some(waiting_for) = execution::waiting_for(step, status, taken_over) {
+            waiting.push(WaitingUnit {
+                step_id,
+                item_id,
+                waiting_for,
+            });
+        } else if status == StepStatus::Running {
+            running.push(RunningUnit { step_id, item_id });
+        }
+    };
+    for (step, row) in &view.steps {
+        if step.for_each.is_none() {
+            note(step, None, row.status, row.taken_over_at.is_some());
+            continue;
+        }
+        let items = row_items(row);
+        let in_run_order = execution::item_order(&items)
+            .into_iter()
+            .filter_map(|id| row.items.iter().find(|item| item.item_id == id));
+        for item in in_run_order {
+            note(
+                step,
+                Some(&item.item_id),
+                item.status,
+                item.taken_over_at.is_some(),
+            );
+        }
+    }
+    let stats = workflow_stats(
+        stored,
+        &view.steps,
+        &steps_figures(&view.steps, figures),
+        figures,
+    );
+    let stopped = match (view.status, stored.stop_reason, stored.ended_at) {
+        (WorkflowStatus::Stopped, Some(reason), Some(at)) => Some(WorkflowStopped { reason, at }),
+        _ => None,
+    };
+    InProgressWorkflowRow {
+        id: stored.id,
+        name: stored.name.clone(),
+        template_name: stored.template_name.clone(),
+        status: view.status,
+        project: WorkflowProject {
+            id: stored.project_id,
+            name: project_name(root),
+        },
+        started_at: stored.started_at,
+        waiting,
+        running,
+        stopped,
+        elapsed_ms: stats.elapsed_ms,
+        cost: stats.cost,
+    }
+}
+
+/// `GET /api/workflows[?status=<list>]` (milestone 4a, spec #344): the
+/// Workflows of every project that is not hidden, whatever the project,
+/// with their derived status ([`workflows::view`], cancelled first), keeping
+/// those whose status the comma-separated `status` list names (every status
+/// when it is absent). `400` naming the first unknown status. Ordered
+/// `waiting`, `running`, `stopped`, then the others, the most recently
+/// launched first inside each group. Only reads the Archive; no write, no
+/// event.
+async fn list_all_workflows(
+    State(state): State<AppState>,
+    Query(query): Query<AllWorkflowsQuery>,
+) -> Response {
+    let wanted = match parse_status_filter(query.status.as_deref()) {
+        Ok(wanted) => wanted,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let prices = Arc::clone(&state.prices);
+    let rows = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let now = Utc::now();
+        let mut rows = Vec::new();
+        // Newest first: the sort below keeps it inside each group.
+        for (stored, root) in archive::list_visible_workflows(&conn)? {
+            let view = workflows::view(&stored)?;
+            if !wanted.contains(&view.status) {
+                continue;
+            }
+            let figures = workflow_figures(&conn, &stored, &prices, now)?;
+            rows.push(in_progress_row(&stored, &root, &view, &figures));
+        }
+        rows.sort_by_key(|row| status_group(row.status));
+        Ok(rows)
+    })
+    .await;
+    match rows {
+        Ok(rows) => Json(rows).into_response(),
         Err(response) => *response,
     }
 }
@@ -10933,6 +11163,7 @@ mod tests {
         ("GET", "/api/projects/1/templates/some-template/workflows"),
         ("POST", "/api/projects/1/workflows"),
         ("GET", "/api/projects/1/workflows"),
+        ("GET", "/api/workflows"),
         ("GET", "/api/workflows/1"),
         ("GET", "/api/workflows/1/steps/some-step/diff"),
         (

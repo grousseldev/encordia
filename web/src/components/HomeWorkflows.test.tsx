@@ -1,0 +1,89 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { describe, expect, it } from 'vitest'
+import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
+import { inProgressWorkflowRow } from '../test-data'
+import { HomeWorkflows } from './HomeWorkflows'
+
+function render(workflows: InProgressWorkflowRow[]) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <HomeWorkflows workflows={workflows} />
+    </MemoryRouter>,
+  )
+}
+
+describe('HomeWorkflows', () => {
+  it('titles the block with the number of Workflows in progress', () => {
+    const markup = render([
+      inProgressWorkflowRow({ id: 1 }),
+      inProgressWorkflowRow({ id: 2, status: 'waiting' }),
+    ])
+
+    expect(markup).toMatch(/<h2[^>]*>Workflows in progress \(2\)<\/h2>/)
+  })
+
+  it('says there is none when the list is empty', () => {
+    const markup = render([])
+
+    expect(markup).toMatch(/<h2[^>]*>Workflows in progress \(0\)<\/h2>/)
+    expect(markup).toContain('No workflow in progress')
+  })
+
+  it('shows a row with its status, name, project, template, activity, Elapsed time and Step cost', () => {
+    const markup = render([
+      inProgressWorkflowRow({
+        id: 7,
+        name: 'ship it',
+        template_name: 'feature',
+        status: 'waiting',
+        project: { id: 12, name: 'my-app' },
+        waiting: [{ step_id: 'spec', item_id: null, waiting_for: 'gate' }],
+        elapsed_ms: 3_725_000,
+        cost: { kind: 'recorded', usd: 1.25, unknown_calls: 0 },
+      }),
+    ])
+
+    expect(markup).toContain('>waiting<')
+    expect(markup).toContain('ship it')
+    expect(markup).toContain('my-app')
+    expect(markup).toContain('feature')
+    expect(markup).toContain('Waiting for the Gate of step spec')
+    expect(markup).toContain('1h02m')
+    expect(markup).toContain('$1.2500')
+  })
+
+  it('links the name to the Workflow and the project name to the project', () => {
+    const markup = render([
+      inProgressWorkflowRow({ id: 7, name: 'ship it', project: { id: 12, name: 'my-app' } }),
+    ])
+
+    expect(markup).toMatch(/<a [^>]*href="\/workflows\/7"[^>]*>ship it<\/a>/)
+    expect(markup).toMatch(/<a [^>]*href="\/projects\/12"[^>]*>my-app<\/a>/)
+  })
+
+  it('marks an estimated cost with ~ and unknown calls with +?', () => {
+    const markup = render([
+      inProgressWorkflowRow({ cost: { kind: 'estimated', usd: 0.5, unknown_calls: 2 } }),
+    ])
+
+    expect(markup).toContain('~$0.5000 +?')
+  })
+
+  it('keeps the rows in the order given and offers no action', () => {
+    const markup = render([
+      inProgressWorkflowRow({ id: 2, name: 'second one', status: 'waiting' }),
+      inProgressWorkflowRow({ id: 1, name: 'first one', status: 'running' }),
+      inProgressWorkflowRow({
+        id: 3,
+        name: 'third one',
+        status: 'stopped',
+        stopped: { reason: 'user', at: '2026-09-20T09:00:00Z' },
+      }),
+    ])
+
+    expect(markup.indexOf('second one')).toBeLessThan(markup.indexOf('first one'))
+    expect(markup.indexOf('first one')).toBeLessThan(markup.indexOf('third one'))
+    expect(markup).not.toContain('<button')
+  })
+})

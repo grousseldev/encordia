@@ -3948,6 +3948,35 @@ mod reads {
         read_workflows_where(conn, "project_id = ?1", &[&project_id])
     }
 
+    /// The Workflows of every project that is not hidden, newest first (ids
+    /// grow with every launch), each with the root of its project. Read in
+    /// one transaction, like [`list_workflows`].
+    pub fn list_visible_workflows(conn: &Connection) -> Result<Vec<(StoredWorkflow, String)>> {
+        let snapshot = conn
+            .unchecked_transaction()
+            .context("starting the workflows read")?;
+        let mut stmt = snapshot
+            .prepare("SELECT id, root FROM projects WHERE hidden = 0")
+            .context("preparing the visible projects read")?;
+        let roots: HashMap<i64, String> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .context("reading the visible projects")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading a visible project")?;
+        let workflows = read_workflows_in(
+            &snapshot,
+            "project_id IN (SELECT id FROM projects WHERE hidden = 0)",
+            &[],
+        )?;
+        Ok(workflows
+            .into_iter()
+            .filter_map(|workflow| {
+                let root = roots.get(&workflow.project_id)?.clone();
+                Some((workflow, root))
+            })
+            .collect())
+    }
+
     /// The Workflows of project `project_id` recorded under
     /// `template_name` (whatever their directory), oldest first: the
     /// template's series in launch order (ids grow with every launch).
@@ -4338,8 +4367,9 @@ pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
     StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions,
-    list_template_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
-    read_period_sessions, read_project, read_project_session_calls, read_session,
+    list_template_workflows, list_visible_workflows, list_workflows, newest_frozen_template,
+    open_read_only, project_root, read_period_sessions, read_project, read_project_session_calls,
+    read_session,
     read_session_activity, read_session_agent_calls, read_unit_diff, read_unit_states,
     read_workflow, session_launch, session_project, session_resume_target, session_workflow,
 };

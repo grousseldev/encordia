@@ -13,11 +13,13 @@ import type { TerminalChange } from '../bindings/TerminalChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   ACTIVITY_KEY_ROOT,
+  HOME_KEY_ROOT,
   PROJECT_STATS_KEY_ROOT,
   REPOSITORY_KEY_ROOT,
   START_POINTS_KEY_ROOT,
   DIRECTORY_DIFF_KEY_ROOT,
   TEMPLATE_WORKFLOWS_KEY_ROOT,
+  homeKeys,
   projectKeys,
   sessionKeys,
   terminalKeys,
@@ -74,6 +76,10 @@ export type LiveEvent =
  * screen are read) on every `session-change` and, for that project's
  * templates, on a `workflow-change`; a `terminal-change` moves neither, and
  * `resync` and `reconnect` touch both.
+ * The Home's Workflows in progress (milestone 4a, spec #344) cover every
+ * project: they follow every `session-change` (a Step cost moves), every
+ * `workflow-change` whichever project it names, `resync` and `reconnect`,
+ * never a `terminal-change`.
  * The open session's Directory diff (spec #298, every base, a prefix) is
  * touched whenever its detail is.
  * The Home's Activity (milestone 4a, every Period, a prefix) is touched by
@@ -160,6 +166,7 @@ export function queryKeysForEvent(
   // session or Workflow change moves it, and no project page need be open.
   // A Terminal change moves none of its figures.
   if (event.type !== 'terminal-change') keys.push([ACTIVITY_KEY_ROOT])
+  if (event.type !== 'terminal-change') keys.push(homeKeys.workflows())
   return keys
 }
 
@@ -202,7 +209,8 @@ export function invalidateForEvent(
       queryKey[0] === START_POINTS_KEY_ROOT ||
       queryKey[0] === PROJECT_STATS_KEY_ROOT ||
       queryKey[0] === ACTIVITY_KEY_ROOT ||
-      queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT
+      queryKey[0] === TEMPLATE_WORKFLOWS_KEY_ROOT ||
+      queryKey[0] === HOME_KEY_ROOT
     ) {
       invalidateWithoutCancelling(queryClient, queryKey)
     } else {
@@ -217,7 +225,8 @@ const rereadScheduled = new WeakSet<object>()
 /**
  * Invalidates a Repository status (ADR 0015), a session's Directory diff (ADR
  * 0030), a project's Stats query, a template's Workflows query (milestone
- * 7c) or the Home's Activity query (milestone 4a), every query a prefix matches,
+ * 7c) or a query of the Home (milestone 4a: its Activity, its Workflows in
+ * progress), every query a prefix matches,
  * without ever cancelling nor doubling a read in flight: that read may have
  * run before the change the event announces, so one more read follows it,
  * however many events arrive meanwhile. A burst of events costs the read in

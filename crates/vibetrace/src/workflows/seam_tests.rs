@@ -3265,6 +3265,453 @@ fn offers(detail: &Value, id: &str) -> Value {
     })
 }
 
+/// The Workflows of [`Setup::in_progress_fixture`], by name: the ids of the
+/// projects and of the Workflows the tests below read back.
+struct InProgress {
+    project: i64,
+    other: i64,
+    ids: std::collections::HashMap<&'static str, i64>,
+}
+
+impl InProgress {
+    fn id(&self, name: &str) -> i64 {
+        self.ids[name]
+    }
+}
+
+impl Setup {
+    /// Declares a project at `<temp>/<name>` and returns its id.
+    async fn declare_project(&self, name: &str) -> i64 {
+        let root = self._temp.path().join(name);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let (status, text) = self
+            .send(
+                "POST",
+                "/api/projects",
+                Some(json!({ "path": root.to_str().unwrap() })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        json_of(&text)["id"].as_i64().unwrap()
+    }
+
+    /// Records, now that the engine runs (which does not know it), a
+    /// Workflow of `statuses` in `project` and returns its id: see
+    /// [`seed_workflow`]. `stopped` is the stop reason it carries.
+    fn seed_in(
+        &self,
+        project: i64,
+        name: &str,
+        statuses: &[(&str, vibetrace_core::execution::StepStatus)],
+        interactive: &[&str],
+        stopped: Option<&str>,
+    ) -> i64 {
+        let mut conn = archive::open(&self.db_path).unwrap();
+        let ended = stopped.is_some();
+        let id = seed_workflow(&mut conn, project, name, statuses, interactive, ended);
+        if let Some(reason) = stopped {
+            conn.execute(
+                "UPDATE workflows SET stop_reason = ?2 WHERE id = ?1",
+                rusqlite::params![id, reason],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    /// A repeated step `build` over the items of `plan`, of which `t1` runs
+    /// and `t2` waits, in `project`.
+    fn seed_items(&self, project: i64, name: &str) -> i64 {
+        use vibetrace_core::execution::StepStatus;
+        let mut conn = archive::open(&self.db_path).unwrap();
+        let steps = [
+            step("plan", ""),
+            step("build", "for_each: plan\nparallel: true"),
+        ];
+        let now = "2026-09-20T09:00:00Z".parse().unwrap();
+        let id = archive::create_workflow(
+            &mut conn,
+            &archive::NewWorkflow {
+                project_id: project,
+                template_name: "flow".to_string(),
+                template_text: template_of(&steps),
+                name: name.to_string(),
+                cwd: "/tmp".to_string(),
+                workflow_inputs: Default::default(),
+                start: None,
+                steps: ["plan", "build"]
+                    .map(|step_id| archive::NewWorkflowStep {
+                        step_id: step_id.to_string(),
+                        source: "omp".to_string(),
+                        input: None,
+                    })
+                    .to_vec(),
+            },
+            now,
+        )
+        .unwrap();
+        let update = |step_id: &str, status: StepStatus, item: Option<archive::ItemUpdate>| {
+            archive::StepUpdate {
+                workflow_id: id,
+                step_id: step_id.to_string(),
+                status,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item,
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state: None,
+                clears_warning: false,
+            }
+        };
+        let item_update = |item_id: &str, status: StepStatus| archive::ItemUpdate {
+            item_id: item_id.to_string(),
+            status,
+            session_id: None,
+            deliverable: None,
+            failure: None,
+            taken_over: false,
+            retried: false,
+            worktree: None,
+            merge: None,
+            conflict: None,
+            diff: archive::DiffUpdate::default(),
+        };
+        let mut planned = update("plan", StepStatus::Done, None);
+        planned.freeze = vec![archive::ItemsToFreeze {
+            step_id: "build".to_string(),
+            items: ["t1", "t2"]
+                .map(|item| vibetrace_core::workflow::Item {
+                    id: item.to_string(),
+                    needs: Vec::new(),
+                    prompt: "Do it.".to_string(),
+                })
+                .to_vec(),
+        }];
+        let changes = [
+            planned,
+            update(
+                "build",
+                StepStatus::Running,
+                Some(item_update("t1", StepStatus::Running)),
+            ),
+            update(
+                "build",
+                StepStatus::Waiting,
+                Some(item_update("t2", StepStatus::Waiting)),
+            ),
+        ];
+        for change in changes {
+            archive::update_workflow_step(&mut conn, &change, now).unwrap();
+        }
+        id
+    }
+
+    /// Two visible projects (the declared one and `other`), a hidden one,
+    /// and in them Workflows of every status: `gate` really runs and waits
+    /// for its gate with a cost, the others are recorded as a previous
+    /// `serve` would have left them. Launched in this order, which is the
+    /// order of their ids.
+    async fn in_progress_fixture(&self) -> InProgress {
+        use vibetrace_core::execution::StepStatus::{Done, Pending, Running, Stopped, Waiting};
+        let other = self.declare_project("other").await;
+        let hidden = self.declare_project("hidden").await;
+        let (status, text) = self
+            .send(
+                "PATCH",
+                &format!("/api/projects/{hidden}"),
+                Some(json!({ "hidden": true })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+
+        self.write_template(
+            "flow",
+            &template_of(&[step_with(
+                "draft",
+                "opencode",
+                "do it FAKE_COST=0.25",
+                "gate: true",
+            )]),
+        );
+        let gate = self.launch_ok(json!({ "name": "gate" })).await;
+        self.waiting(gate, "draft").await;
+
+        let project = self.project_id;
+        let running_steps = [("a", Done), ("b", Running), ("c", Pending)];
+        let stopped_steps = [("a", Stopped), ("b", Pending)];
+        let mut ids = std::collections::HashMap::from([("gate", gate)]);
+        ids.insert(
+            "running",
+            self.seed_in(project, "running", &running_steps, &[], None),
+        );
+        ids.insert(
+            "talking",
+            self.seed_in(
+                project,
+                "talking",
+                &[("talk", Waiting), ("b", Pending)],
+                &["talk"],
+                None,
+            ),
+        );
+        ids.insert(
+            "stopped by the user",
+            self.seed_in(
+                project,
+                "stopped by the user",
+                &stopped_steps,
+                &[],
+                Some("user"),
+            ),
+        );
+        ids.insert(
+            "stopped by serve",
+            self.seed_in(
+                project,
+                "stopped by serve",
+                &stopped_steps,
+                &[],
+                Some("serve"),
+            ),
+        );
+        ids.insert(
+            "done",
+            self.seed_in(project, "done", &[("a", Done)], &[], None),
+        );
+        let cancelled = self.seed_in(project, "cancelled", &stopped_steps, &[], Some("user"));
+        archive::cancel_workflow(
+            &mut archive::open(&self.db_path).unwrap(),
+            cancelled,
+            "2026-09-20T09:30:00Z".parse().unwrap(),
+            &[],
+        )
+        .unwrap();
+        ids.insert("cancelled", cancelled);
+        ids.insert(
+            "running elsewhere",
+            self.seed_in(other, "running elsewhere", &running_steps, &[], None),
+        );
+        ids.insert("items", self.seed_items(other, "items"));
+        self.seed_in(
+            hidden,
+            "waiting hidden",
+            &[("a", Waiting), ("b", Pending)],
+            &[],
+            None,
+        );
+        self.seed_in(hidden, "running hidden", &running_steps, &[], None);
+        InProgress {
+            project,
+            other,
+            ids,
+        }
+    }
+
+    /// The names of the Workflows `GET /api/workflows<query>` lists, in order.
+    async fn listed_names(&self, query: &str) -> Vec<String> {
+        let (status, body) = self.get(&format!("/api/workflows{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_workflows_route_lists_waiting_then_running_then_stopped_workflows_of_visible_projects_newest_first()
+ {
+    let setup = Setup::faked().await;
+    setup.in_progress_fixture().await;
+
+    let names = setup.listed_names("?status=running,waiting,stopped").await;
+
+    assert_eq!(
+        names,
+        [
+            "items",
+            "talking",
+            "gate",
+            "running elsewhere",
+            "running",
+            "stopped by serve",
+            "stopped by the user",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_a_status_the_workflows_route_lists_every_status_and_a_list_keeps_only_the_statuses_it_names()
+ {
+    let setup = Setup::faked().await;
+    setup.in_progress_fixture().await;
+
+    let all = setup.listed_names("").await;
+    let over = setup.listed_names("?status=done,cancelled").await;
+    let waiting = setup.listed_names("?status=waiting").await;
+
+    // The three groups, then the others together, newest first.
+    assert_eq!(
+        all,
+        [
+            "items",
+            "talking",
+            "gate",
+            "running elsewhere",
+            "running",
+            "stopped by serve",
+            "stopped by the user",
+            "cancelled",
+            "done",
+        ]
+    );
+    assert_eq!(over, ["cancelled", "done"]);
+    assert_eq!(waiting, ["items", "talking", "gate"]);
+}
+
+#[tokio::test]
+async fn an_unknown_status_in_the_workflows_route_answers_400_naming_it() {
+    let setup = Setup::new().await;
+
+    for query in ["?status=bogus", "?status=running,bogus", "?status="] {
+        let (status, body) = setup
+            .send("GET", &format!("/api/workflows{query}"), None)
+            .await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        let named = query.rsplit(['=', ',']).next().unwrap();
+        assert!(body.contains(&format!("{named:?}")), "{query}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_row_of_the_workflows_route_says_where_the_workflow_is_and_what_it_waits_for_or_runs_or_why_it_stopped()
+ {
+    let setup = Setup::faked().await;
+    let fixture = setup.in_progress_fixture().await;
+
+    let (status, rows) = setup.get("/api/workflows").await;
+
+    assert_eq!(status, StatusCode::OK);
+    let by_name = |name: &str| -> &Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {rows:#}"))
+    };
+    let gate = by_name("gate");
+    assert_eq!(gate["id"], fixture.id("gate"));
+    assert_eq!(gate["status"], "waiting");
+    assert_eq!(gate["template_name"], "flow");
+    assert_eq!(
+        gate["project"],
+        json!({ "id": fixture.project, "name": "repo" })
+    );
+    assert_eq!(
+        gate["waiting"],
+        json!([{ "step_id": "draft", "item_id": null, "waiting_for": "gate" }])
+    );
+    assert_eq!(gate["running"], json!([]));
+    assert_eq!(gate["stopped"], Value::Null);
+    // The user's Terminal, not a gate.
+    assert_eq!(
+        by_name("talking")["waiting"],
+        json!([{ "step_id": "talk", "item_id": null, "waiting_for": "user" }])
+    );
+    // A step running; one workflow of another project.
+    let running = by_name("running elsewhere");
+    assert_eq!(running["status"], "running");
+    assert_eq!(
+        running["running"],
+        json!([{ "step_id": "b", "item_id": null }])
+    );
+    assert_eq!(running["waiting"], json!([]));
+    assert_eq!(
+        running["project"],
+        json!({ "id": fixture.other, "name": "other" })
+    );
+    // Units are told apart by their item.
+    let items = by_name("items");
+    assert_eq!(items["status"], "waiting");
+    assert_eq!(
+        items["waiting"],
+        json!([{ "step_id": "build", "item_id": "t2", "waiting_for": "gate" }])
+    );
+    assert_eq!(
+        items["running"],
+        json!([{ "step_id": "build", "item_id": "t1" }])
+    );
+    // Why and when it stopped.
+    for (name, reason) in [
+        ("stopped by the user", "user"),
+        ("stopped by serve", "serve"),
+    ] {
+        let stopped = by_name(name);
+        assert_eq!(stopped["status"], "stopped", "{name}");
+        assert_eq!(
+            stopped["stopped"],
+            json!({ "reason": reason, "at": "2026-09-20T09:00:00Z" }),
+            "{name}"
+        );
+        assert_eq!(stopped["waiting"], json!([]), "{name}");
+        assert_eq!(stopped["running"], json!([]), "{name}");
+    }
+    assert_eq!(by_name("cancelled")["status"], "cancelled");
+    assert_eq!(by_name("done")["status"], "done");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["project"]["name"] != "hidden"),
+        "{rows:#}"
+    );
+}
+
+#[tokio::test]
+async fn the_elapsed_time_and_step_cost_of_a_row_are_those_of_the_workflow_page() {
+    let setup = Setup::faked().await;
+    let fixture = setup.in_progress_fixture().await;
+
+    let (_, before) = setup.get("/api/workflows").await;
+    let mut details = Vec::new();
+    for row in before.as_array().unwrap() {
+        let id = row["id"].as_i64().unwrap();
+        let (status, detail) = setup.get(&format!("/api/workflows/{id}")).await;
+        assert_eq!(status, StatusCode::OK);
+        details.push((row.clone(), detail));
+    }
+
+    for (row, detail) in &details {
+        let name = &row["name"];
+        let stats = &detail["stats"];
+        assert_eq!(row["cost"], stats["cost"], "{name}");
+        // A Workflow that has not ended is measured up to now: the page was
+        // read after the list, so it cannot be shorter.
+        let (listed, page) = (row["elapsed_ms"].as_i64(), stats["elapsed_ms"].as_i64());
+        assert!(
+            listed.is_some() && listed <= page,
+            "{name}: {listed:?} {page:?}"
+        );
+        if detail["ended_at"].is_string() {
+            assert_eq!(listed, page, "{name}");
+        }
+    }
+    // A cost that is really there, not a zero equal to a zero.
+    let gate = details
+        .iter()
+        .find(|(row, _)| row["id"] == fixture.id("gate"))
+        .unwrap();
+    assert_eq!(gate.0["cost"]["kind"], "recorded", "{:#}", gate.0);
+    assert_eq!(gate.0["cost"]["usd"], 0.25, "{:#}", gate.0);
+}
+
 #[tokio::test]
 async fn a_step_row_says_what_it_waits_for_and_whether_it_can_be_taken_over() {
     // Claude Code is missing, oh-my-pi is faked.
