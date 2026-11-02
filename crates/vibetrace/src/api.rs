@@ -1173,6 +1173,35 @@ impl From<stats::ProjectActivity> for ProjectActivity {
     }
 }
 
+/// The Workflows launched in the Period (not those that merely cost in it),
+/// counted whole with their current status: `in_progress` is `running`,
+/// `waiting` or `stopped`, and each Workflow is in exactly one of the last
+/// four counts. `active_ms` and `waiting` add up their Active and Waiting
+/// time, those of their own pages.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ActivityWorkflows {
+    launched: u32,
+    done: u32,
+    failed: u32,
+    cancelled: u32,
+    in_progress: u32,
+    active_ms: i64,
+    waiting: WaitingTime,
+}
+
+/// The Rework cost of the Workflows launched in the Period and its share of
+/// their Step cost (`step_cost`), not of the Cost card. `cost` and `share`
+/// are `null`, "not recorded", as soon as one of them has none (as
+/// [`WorkflowStats::rework_cost`]); `share` is also `null` with no Step cost.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ActivityRework {
+    cost: Option<CostJson>,
+    step_cost: CostJson,
+    share: Option<f64>,
+}
+
 /// Body of `GET /api/stats`: the Activity of a Period, every project
 /// together, and the (at most 5) projects that cost the most in it.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -1181,11 +1210,28 @@ struct Activity {
     cost: ActivityCost,
     sessions: SessionCounts,
     top_projects: Vec<ProjectActivity>,
+    workflows: ActivityWorkflows,
+    rework: ActivityRework,
 }
 
-impl From<stats::PeriodActivity> for Activity {
-    fn from(activity: stats::PeriodActivity) -> Self {
+impl Activity {
+    fn new(activity: stats::PeriodActivity, workflows: stats::PeriodWorkflows) -> Self {
+        let share = workflows.rework_share();
         Activity {
+            workflows: ActivityWorkflows {
+                launched: workflows.counts.launched,
+                done: workflows.counts.done,
+                failed: workflows.counts.failed,
+                cancelled: workflows.counts.cancelled,
+                in_progress: workflows.counts.in_progress,
+                active_ms: workflows.active.num_milliseconds(),
+                waiting: workflows.waiting.into(),
+            },
+            rework: ActivityRework {
+                cost: workflows.rework_cost.map(CostJson::from),
+                step_cost: workflows.cost.into(),
+                share,
+            },
             cost: ActivityCost {
                 total: activity.cost.into(),
                 in_workflow: activity.cost_in_workflow.into(),
@@ -1210,6 +1256,30 @@ impl From<stats::PeriodActivity> for Activity {
                 .collect(),
         }
     }
+}
+
+/// The figures of `stored` that the Activity sums, whole and as of `now`:
+/// the ones its own page shows (status, Active and Waiting time, Step cost
+/// and Rework cost).
+fn launched_workflow(
+    conn: &rusqlite::Connection,
+    stored: &archive::StoredWorkflow,
+    prices: &PriceHistory,
+    now: DateTime<Utc>,
+) -> anyhow::Result<stats::LaunchedWorkflow> {
+    let view = workflows::view(stored)?;
+    let figures = workflow_figures(conn, stored, prices, now)?;
+    let (cost, rework_cost) =
+        workflow_costs(&view.steps, &steps_figures(&view.steps, &figures), &figures);
+    let time = workflow_time(stored, &figures);
+    Ok(stats::LaunchedWorkflow {
+        launched_at: stored.started_at,
+        status: view.status,
+        active: stats::union_length(&time.active, Some(time.window)),
+        waiting: stats::waiting_time(time.window, &time.active, &time.states),
+        cost,
+        rework_cost,
+    })
 }
 
 /// `GET /api/stats?from=<RFC 3339>&to=<RFC 3339>` (Home, milestone 4a, ADR
@@ -1243,9 +1313,15 @@ async fn period_stats(
     let read = move || {
         let conn = archive::open_read_only(&state.db_path)?;
         let sessions = archive::read_period_sessions(&conn)?;
-        Ok(Activity::from(stats::period_activity(
-            &sessions, &prices, from, to,
-        )))
+        let now = Utc::now();
+        let launched = archive::list_every_workflow(&conn)?
+            .iter()
+            .map(|stored| launched_workflow(&conn, stored, &prices, now))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Activity::new(
+            stats::period_activity(&sessions, &prices, from, to),
+            stats::period_workflows(&launched, from, to),
+        ))
     };
     match run_blocking(read).await {
         Ok(body) => Json(body).into_response(),
@@ -2896,16 +2972,14 @@ fn step_stats(
     ))
 }
 
-/// The [`WorkflowStats`] of `stored`, whose steps are `steps` in the
-/// frozen template's order and `steps_figures` theirs, in the same order. A
-/// step that has not started has no cost, no rework and no gate that could
-/// have been refused.
-fn workflow_stats(
-    stored: &archive::StoredWorkflow,
+/// The Step cost of a Workflow and its Rework cost (`None`, "not recorded",
+/// as soon as a started step has a gate and the Workflow has no Status
+/// history): the sums over its started steps.
+fn workflow_costs(
     steps: &[(Step, archive::StoredWorkflowStep)],
     steps_figures: &[StepFigures],
     figures: &WorkflowFigures,
-) -> WorkflowStats {
+) -> (CostSum, Option<CostSum>) {
     let mut cost = CostSum::default();
     let mut rework = CostSum::recorded(0.0);
     let recorded = !figures.states.is_empty();
@@ -2918,11 +2992,25 @@ fn workflow_stats(
         rework += own.rework.cost;
         rework_known &= recorded || !step.gate;
     }
+    (cost, rework_known.then_some(rework))
+}
+
+/// The [`WorkflowStats`] of `stored`, whose steps are `steps` in the
+/// frozen template's order and `steps_figures` theirs, in the same order. A
+/// step that has not started has no cost, no rework and no gate that could
+/// have been refused.
+fn workflow_stats(
+    stored: &archive::StoredWorkflow,
+    steps: &[(Step, archive::StoredWorkflowStep)],
+    steps_figures: &[StepFigures],
+    figures: &WorkflowFigures,
+) -> WorkflowStats {
+    let (cost, rework) = workflow_costs(steps, steps_figures, figures);
     let time = workflow_time(stored, figures);
     let time = TimeFigures::of(time.window, &time.active, &time.states);
     WorkflowStats {
         cost: CostJson::from(cost),
-        rework_cost: rework_known.then(|| CostJson::from(rework)),
+        rework_cost: rework.map(CostJson::from),
         elapsed_ms: time.elapsed_ms,
         active_ms: time.active_ms,
         waiting: time.waiting,
@@ -11177,7 +11265,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 34] = [
+    const API_ROUTES: [(&str, &str); 35] = [
         ("GET", "/api/sessions"),
         ("GET", "/api/stats"),
         ("GET", "/api/sessions/omp/some-session"),
@@ -12179,6 +12267,94 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {text}");
             assert!(text.contains(reason), "{query}: {text}");
         }
+    }
+
+    const LAUNCH_DAY: &str = "from=2026-10-01T00:00:00Z&to=2026-10-02T00:00:00Z";
+
+    #[tokio::test]
+    async fn the_workflows_and_rework_of_a_period_are_those_launched_in_it_and_match_the_workflow_page()
+     {
+        let (_temp, router, id) = calls_workflow_with_rework();
+
+        let (_, body) = request(&router, &format!("/api/stats?{LAUNCH_DAY}")).await;
+        let (_, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        let workflows = &body["workflows"];
+        assert_eq!(workflows["launched"], 1, "{workflows}");
+        assert_eq!(workflows["in_progress"], 1);
+        for status in ["done", "failed", "cancelled"] {
+            assert_eq!(workflows[status], 0, "{status}");
+        }
+        let stats = &detail["stats"];
+        assert_eq!(workflows["active_ms"], stats["active_ms"]);
+        assert_eq!(workflows["active_ms"], 30_200 + 92_000);
+        // Still running: its Waiting time is measured up to now, so the page
+        // read after the Activity cannot show less.
+        for (cause, page) in stats["waiting"].as_object().unwrap() {
+            let (listed, page) = (workflows["waiting"][cause].as_i64(), page.as_i64());
+            assert!(listed.is_some() && listed <= page, "{cause}");
+        }
+        let rework = &body["rework"];
+        let usd = |cost: &Value| cost["usd"].as_f64().unwrap();
+        assert!(usd(&rework["cost"]) > 0.05, "{rework}");
+        assert!((usd(&rework["cost"]) - usd(&stats["rework_cost"])).abs() < 1e-9);
+        assert!((usd(&rework["step_cost"]) - usd(&stats["cost"])).abs() < 1e-9);
+        let share = rework["share"].as_f64().unwrap();
+        assert!((share - usd(&rework["cost"]) / usd(&rework["step_cost"])).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn a_workflow_launched_before_the_period_costs_in_it_but_is_in_no_workflow_figure() {
+        let (_temp, router, _) = calls_workflow_with_rework();
+
+        let (status, body) = request(
+            &router,
+            "/api/stats?from=2026-10-01T08:00:01Z&to=2026-10-02T00:00:00Z",
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["cost"]["in_workflow"]["usd"].as_f64().unwrap() > 0.0);
+        let workflows = &body["workflows"];
+        for counter in ["launched", "done", "failed", "cancelled", "in_progress"] {
+            assert_eq!(workflows[counter], 0, "{counter}");
+        }
+        assert_eq!(workflows["active_ms"], 0);
+        assert!(
+            workflows["waiting"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|ms| ms == 0),
+            "{workflows}"
+        );
+        assert_eq!(body["rework"]["cost"]["usd"], 0.0);
+        assert_eq!(body["rework"]["step_cost"]["usd"], 0.0);
+        assert_eq!(body["rework"]["share"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_finished_workflow_counts_as_done() {
+        let (_temp, router, _) = finished_calls_workflow();
+
+        let (_, body) = request(&router, &format!("/api/stats?{LAUNCH_DAY}")).await;
+
+        let workflows = &body["workflows"];
+        assert_eq!(workflows["launched"], 1, "{workflows}");
+        assert_eq!(workflows["done"], 1);
+        assert_eq!(workflows["in_progress"], 0);
+    }
+
+    #[tokio::test]
+    async fn the_rework_cost_of_a_period_is_not_recorded_when_a_launched_workflow_has_none() {
+        let (_temp, router, _) = calls_workflow();
+
+        let (_, body) = request(&router, &format!("/api/stats?{LAUNCH_DAY}")).await;
+
+        let rework = &body["rework"];
+        assert_eq!(rework["cost"], Value::Null, "{rework}");
+        assert_eq!(rework["share"], Value::Null);
+        assert!(rework["step_cost"]["usd"].as_f64().unwrap() > 0.0);
     }
 
     #[tokio::test]

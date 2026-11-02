@@ -3990,6 +3990,12 @@ mod reads {
             .collect())
     }
 
+    /// Every Workflow of every project, hidden ones included, newest first,
+    /// from one snapshot: what the Home's Activity counts (ADR 0034, 0035).
+    pub fn list_every_workflow(conn: &Connection) -> Result<Vec<StoredWorkflow>> {
+        read_workflows_where(conn, "1 = 1", &[])
+    }
+
     /// The Workflows of project `project_id` recorded under
     /// `template_name` (whatever their directory), oldest first: the
     /// template's series in launch order (ids grow with every launch).
@@ -4379,12 +4385,12 @@ mod reads {
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
-    StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions,
-    list_template_workflows, list_visible_workflows, list_workflows, newest_frozen_template,
-    open_read_only, project_root, read_period_sessions, read_project, read_project_session_calls,
-    read_session,
-    read_session_activity, read_session_agent_calls, read_unit_diff, read_unit_states,
-    read_workflow, session_launch, session_project, session_resume_target, session_workflow,
+    StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_every_workflow, list_projects,
+    list_sessions, list_template_workflows, list_visible_workflows, list_workflows,
+    newest_frozen_template, open_read_only, project_root, read_period_sessions, read_project,
+    read_project_session_calls, read_session, read_session_activity, read_session_agent_calls,
+    read_unit_diff, read_unit_states, read_workflow, session_launch, session_project,
+    session_resume_target, session_workflow,
 };
 
 #[cfg(test)]

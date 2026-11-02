@@ -3713,6 +3713,90 @@ async fn the_elapsed_time_and_step_cost_of_a_row_are_those_of_the_workflow_page(
 }
 
 #[tokio::test]
+async fn the_activity_counts_the_workflows_launched_in_the_period_by_status_hidden_projects_included()
+ {
+    let setup = Setup::faked().await;
+    setup.in_progress_fixture().await;
+    // The seeded Workflows were all launched at this second; `gate` just now.
+    let launched = "/api/stats?from=2026-09-20T09:00:00Z&to=2026-09-20T09:00:01Z";
+
+    let (status, body) = setup.get(launched).await;
+
+    assert_eq!(status, StatusCode::OK);
+    // Ten seeded: `done`; `cancelled`, whose stopped step does not make it
+    // `stopped`; and eight in progress, two of them in the hidden project.
+    let workflows = &body["workflows"];
+    assert_eq!(workflows["launched"], 10, "{workflows}");
+    assert_eq!(workflows["done"], 1);
+    assert_eq!(workflows["failed"], 0);
+    assert_eq!(workflows["cancelled"], 1);
+    assert_eq!(workflows["in_progress"], 8);
+    // None of the seeded ones costs anything, and none is a Rework.
+    assert_eq!(body["rework"]["step_cost"]["usd"], 0.0, "{body}");
+    assert_eq!(body["rework"]["cost"]["usd"], 0.0);
+    assert_eq!(body["rework"]["share"], Value::Null);
+
+    // `gate` is not in that second: the whole archive has eleven Workflows.
+    let (_, everything) = setup
+        .get("/api/stats?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z")
+        .await;
+    assert_eq!(everything["workflows"]["launched"], 11);
+    assert_eq!(everything["workflows"]["in_progress"], 9);
+    assert_eq!(everything["rework"]["step_cost"]["usd"], 0.25);
+    assert_eq!(everything["rework"]["cost"]["usd"], 0.0);
+    assert_eq!(everything["rework"]["share"], 0.0);
+}
+
+#[tokio::test]
+async fn hiding_a_project_does_not_change_the_workflow_figures_of_the_activity() {
+    let setup = Setup::faked().await;
+    setup.in_progress_fixture().await;
+    let launched = "/api/stats?from=2026-09-20T09:00:00Z&to=2026-09-20T09:00:01Z";
+    let (_, with_hidden) = setup.get(launched).await;
+    let (_, projects) = setup.get("/api/projects?hidden=1").await;
+    let hidden = projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["hidden"] == true)
+        .map(|project| project["id"].as_i64().unwrap())
+        .expect("a hidden project");
+
+    let (status, text) = setup
+        .send(
+            "PATCH",
+            &format!("/api/projects/{hidden}"),
+            Some(json!({ "hidden": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (_, shown) = setup.get(launched).await;
+    let (_, in_progress) = setup
+        .get("/api/workflows?status=running,waiting,stopped")
+        .await;
+
+    // The counters, not the times: those of a Workflow that has not ended
+    // run up to now.
+    for counter in ["launched", "done", "failed", "cancelled", "in_progress"] {
+        assert_eq!(
+            shown["workflows"][counter], with_hidden["workflows"][counter],
+            "{counter}"
+        );
+    }
+    assert_eq!(with_hidden["workflows"]["launched"], 10);
+    assert_eq!(shown["rework"], with_hidden["rework"]);
+    // The lists do follow the flag.
+    assert!(
+        in_progress
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["project"]["name"] == "hidden"),
+        "{in_progress:#}"
+    );
+}
+
+#[tokio::test]
 async fn a_step_row_says_what_it_waits_for_and_whether_it_can_be_taken_over() {
     // Claude Code is missing, oh-my-pi is faked.
     let setup = Setup::with_fakes(false, true).await;
