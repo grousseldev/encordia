@@ -8,7 +8,7 @@
 
 import type { Activity } from '../bindings/Activity'
 import { ACTIVITY_PERIODS, type ActivityPeriod } from '../lib/activityPeriod'
-import { formatDurationMs } from '../lib/format'
+import { formatDurationMs, formatPercent } from '../lib/format'
 import { sourceLabel } from '../lib/terminal'
 import { NOT_RECORDED, waitingMs } from '../lib/waiting'
 import { Choice } from './Choice'
@@ -48,11 +48,6 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
       <dd>{children}</dd>
     </div>
   )
-}
-
-/** A share (`0..=1`) as a percentage with one decimal. */
-function formatShare(share: number): string {
-  return `${(share * 100).toFixed(1)}%`
 }
 
 export function HomeActivity({ period, onPeriod, activity, error }: HomeActivityProps) {
@@ -118,7 +113,7 @@ export function HomeActivity({ period, onPeriod, activity, error }: HomeActivity
               {activity.rework.cost === null ? NOT_RECORDED : <CostText cost={activity.rework.cost} />}
             </p>
             {activity.rework.share !== null && (
-              <p className="mt-1 text-sm">{`${formatShare(activity.rework.share)} of their Step cost`}</p>
+              <p className="mt-1 text-sm">{`${formatPercent(activity.rework.share)} of their Step cost`}</p>
             )}
             <dl className="mt-2 space-y-1 text-sm">
               <Line label="Step cost">
