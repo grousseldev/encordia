@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -91,6 +91,7 @@ const MIGRATIONS: [&str; 17] = [
     MIGRATION_V15_SQL,
     MIGRATION_V16_SQL,
     MIGRATION_V17_SQL,
+    MIGRATION_V18_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -590,6 +591,21 @@ ALTER TABLE workflows ADD COLUMN inputs TEXT;
 const MIGRATION_V17_SQL: &str = "
 ALTER TABLE workflows ADD COLUMN start_ref TEXT;
 ALTER TABLE workflows ADD COLUMN start_commit TEXT;
+";
+
+/// The v17 -> v18 step (spec #353, ticket #356, ADR 0037): the Tracked
+/// Sources, one row per Source the user chose a tracking for. `source` is a
+/// session source name, `tracked` a boolean and `tracked_at` the RFC 3339
+/// instant of the last choice. No row means the Source is not tracked. User
+/// data like `projects` and `launched_sessions`: indexing and
+/// `rebuild_derived` never read, rebuild or delete it. No measurement is
+/// ever stored.
+const MIGRATION_V18_SQL: &str = "
+CREATE TABLE subscription_sources (
+    source TEXT PRIMARY KEY,
+    tracked INTEGER NOT NULL,
+    tracked_at TEXT NOT NULL
+);
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1577,6 +1593,53 @@ pub fn set_project_hidden(conn: &Connection, id: i64, hidden: bool) -> Result<bo
         )
         .context("setting the project's hidden flag")?;
     Ok(changed > 0)
+}
+
+/// Records the user's choice to track `source`'s Subscription, or not
+/// (spec #353, ADR 0037), at `at`. One row per Source: a second choice
+/// replaces the first, the same value included, which then only moves
+/// `tracked_at`. Returns whether the Source's tracking changed: a Source
+/// with no row was not tracked. User data like the project flags: indexing
+/// never touches it. The writer thread, the Archive's only writer, is its
+/// only caller, so the read and the write do not race.
+pub fn set_source_tracked(
+    conn: &Connection,
+    source: &str,
+    tracked: bool,
+    at: DateTime<Utc>,
+) -> Result<bool> {
+    let was_tracked: Option<bool> = conn
+        .query_row(
+            "SELECT tracked FROM subscription_sources WHERE source = ?1",
+            params![source],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("reading the Source's tracking")?;
+    conn.execute(
+        "INSERT INTO subscription_sources (source, tracked, tracked_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (source) DO UPDATE SET tracked = ?2, tracked_at = ?3",
+        params![
+            source,
+            tracked,
+            at.to_rfc3339_opts(SecondsFormat::Millis, true)
+        ],
+    )
+    .context("setting the Source's tracking")?;
+    Ok(was_tracked.unwrap_or(false) != tracked)
+}
+
+/// The names of the Sources the user tracks (spec #353), in name order.
+pub fn read_tracked_sources(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT source FROM subscription_sources WHERE tracked = 1 ORDER BY source")
+        .context("preparing the read of the tracked Sources")?;
+    let sources = stmt
+        .query_map([], |row| row.get(0))
+        .context("reading the tracked Sources")?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .context("reading a tracked Source")?;
+    Ok(sources)
 }
 
 /// Records a price table in the Price history (spec #214, ADR 0018), in one
@@ -4500,6 +4563,7 @@ mod tests {
                 "raw_sessions",
                 "session_projects",
                 "sessions",
+                "subscription_sources",
                 "tool_calls",
                 "workflow_items",
                 "workflow_sessions",
@@ -7557,7 +7621,8 @@ mod tests {
                  DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
                  DROP TABLE workflow_steps; DROP TABLE workflows; \
                  DROP TABLE workflow_unit_states; ALTER TABLE tool_calls DROP COLUMN ended_at; \
-                 DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects;",
+                 DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects; \
+                 DROP TABLE subscription_sources;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
@@ -9216,6 +9281,7 @@ mod tests {
                  ALTER TABLE workflows DROP COLUMN inputs;
                  ALTER TABLE workflows DROP COLUMN start_ref;
                  ALTER TABLE workflows DROP COLUMN start_commit;
+                 DROP TABLE IF EXISTS subscription_sources;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -10043,6 +10109,98 @@ mod tests {
             )
             .unwrap();
         assert_eq!(raw, (None, None));
+    }
+
+    // --- Schema v18 (spec #353, ticket #356, ADR 0037): `subscription_sources`.
+
+    #[test]
+    fn opening_a_v17_archive_adds_an_empty_subscription_sources_table_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..17] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at, start_ref, start_commit)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z', 'origin/main', '1a2b3c4');
+                 INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
+                 VALUES ('opencode', 's1', NULL, 'a name', '2026-09-21T09:00:00Z');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 17).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 18);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("subscription_sources"), 0);
+        assert_eq!(count("projects"), 1);
+        assert_eq!(count("workflows"), 1);
+        assert_eq!(count("launched_sessions"), 1);
+    }
+
+    #[test]
+    fn setting_the_same_tracking_again_only_moves_tracked_at_and_reports_no_change() {
+        let conn = in_memory_archive();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        let row = |conn: &Connection| -> (bool, String) {
+            conn.query_row(
+                "SELECT tracked, tracked_at FROM subscription_sources WHERE source = 'opencode'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+
+        // No row means not tracked: turning it off changes nothing.
+        assert!(!set_source_tracked(&conn, "opencode", false, at("2026-11-02T09:00:00Z")).unwrap());
+        assert_eq!(read_tracked_sources(&conn).unwrap(), Vec::<String>::new());
+        assert!(set_source_tracked(&conn, "opencode", true, at("2026-11-02T10:00:00Z")).unwrap());
+        assert_eq!(row(&conn), (true, "2026-11-02T10:00:00.000Z".to_string()));
+        assert!(!set_source_tracked(&conn, "opencode", true, at("2026-11-02T11:00:00Z")).unwrap());
+        assert_eq!(row(&conn), (true, "2026-11-02T11:00:00.000Z".to_string()));
+        assert_eq!(read_tracked_sources(&conn).unwrap(), vec!["opencode"]);
+        assert!(set_source_tracked(&conn, "opencode", false, at("2026-11-02T12:00:00Z")).unwrap());
+        assert_eq!(row(&conn), (false, "2026-11-02T12:00:00.000Z".to_string()));
+        assert_eq!(read_tracked_sources(&conn).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn indexing_and_rebuilding_the_derived_rows_leave_the_tracked_sources_alone() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        let mut conn = in_memory_archive();
+        set_source_tracked(
+            &conn,
+            "claude-code",
+            true,
+            "2026-11-02T10:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(read_tracked_sources(&conn).unwrap(), vec!["claude-code"]);
     }
 
     #[test]

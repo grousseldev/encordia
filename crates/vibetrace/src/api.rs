@@ -39,8 +39,10 @@ use vibetrace_core::diff::{self, DiffOverlap, DiffState, DirectoryDiffBase, File
 use vibetrace_core::execution::{
     self, ConflictResolutionState, StepStatus, StopReason, WaitingFor, WorkflowStatus,
 };
+use vibetrace_core::model::SourceKind;
 use vibetrace_core::pricing::{CostKind, CostSum, KindCosts, PriceHistory};
 use vibetrace_core::stats::{self, CallsStats};
+use vibetrace_core::subscription::{MeasurementChannel, SubscriptionChange, SubscriptionRow};
 use vibetrace_core::workflow::{
     self, Item, Step, Template, TemplateError, TemplateWarning, WorkflowInput,
 };
@@ -99,6 +101,10 @@ pub struct AppState {
     /// the Session worktrees' roots, so that the list of a project's
     /// worktrees names it and never takes it for either.
     pub workflow_worktree_root: Arc<PathBuf>,
+    /// Every `subscription-change` event `GET /api/events` forwards (milestone
+    /// 4c, spec #353): its own broadcast, as the Workflows' and the
+    /// Terminals'.
+    pub subscription_changes: broadcast::Sender<SubscriptionChange>,
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -217,6 +223,11 @@ pub fn router(state: AppState) -> Router {
             get(agent_timeline),
         )
         .route("/api/events", get(events))
+        .route("/api/subscriptions", get(list_subscriptions))
+        .route(
+            "/api/subscriptions/{source}",
+            axum::routing::put(set_subscription_tracked),
+        )
         .route("/api/terminals", get(list_terminals).post(open_terminal))
         .route(
             "/api/terminals/{terminal_id}",
@@ -1731,6 +1742,102 @@ async fn set_project_hidden(
         Ok(row) => Json(row).into_response(),
         Err(response) => *response,
     }
+}
+
+/// The line of `source` in `GET /api/subscriptions`, `None` for oh-my-pi,
+/// which has no Measurement channel. Nothing is measured yet, so a Source
+/// has no account, no limit and no reason.
+fn subscription_row(source: crate::Source, tracked: bool) -> Option<SubscriptionRow> {
+    let (kind, channel) = match source {
+        crate::Source::ClaudeCode => (SourceKind::ClaudeCode, MeasurementChannel::Cache),
+        crate::Source::OpenCode => (SourceKind::OpenCode, MeasurementChannel::Token),
+        crate::Source::Omp => return None,
+    };
+    Some(SubscriptionRow {
+        source: kind,
+        tracked,
+        channel,
+        account: None,
+        measured_at: None,
+        limits: Vec::new(),
+        unavailable: None,
+    })
+}
+
+/// `GET /api/subscriptions`: a row per Source this `serve` indexes that has
+/// a Measurement channel, Claude Code then OpenCode (spec #353).
+async fn list_subscriptions(State(state): State<AppState>) -> Response {
+    let db_path = state.db_path.clone();
+    let tracked = match run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::read_tracked_sources(&conn)
+    })
+    .await
+    {
+        Ok(tracked) => tracked,
+        Err(response) => return *response,
+    };
+    let rows: Vec<SubscriptionRow> = [crate::Source::ClaudeCode, crate::Source::OpenCode]
+        .into_iter()
+        .filter(|source| state.sources.contains(source))
+        .filter_map(|source| {
+            let name = source.adapter().name().to_string();
+            subscription_row(source, tracked.contains(&name))
+        })
+        .collect();
+    Json(rows).into_response()
+}
+
+/// Body of `PUT /api/subscriptions/{source}`.
+#[derive(Debug, Deserialize)]
+struct TrackedBody {
+    tracked: bool,
+}
+
+/// `PUT /api/subscriptions/{source}`: tracks the Source or stops tracking
+/// it, through the writer thread, and answers its row. `404` for a name
+/// that is no Source, a Source this `serve` does not index and one with no
+/// Measurement channel; `400` for a body that is not `{tracked: boolean}`.
+/// A `subscription-change` event follows a change of the tracking.
+async fn set_subscription_tracked(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: Result<Json<TrackedBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let row = crate::source_named(&name)
+        .filter(|source| state.sources.contains(source))
+        .and_then(|source| subscription_row(source, false));
+    let Some(row) = row else {
+        return (StatusCode::NOT_FOUND, "unknown source").into_response();
+    };
+    let Ok(Json(body)) = body else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "the body must be a JSON object with a boolean \"tracked\"",
+        )
+            .into_response();
+    };
+    let changed = ask_writer(&state, |reply| WriterRequest::SetSourceTracked {
+        source: name,
+        tracked: body.tracked,
+        reply,
+    })
+    .await;
+    match changed {
+        Ok(Ok(true)) => {
+            let _ = state
+                .subscription_changes
+                .send(SubscriptionChange { source: row.source });
+        }
+        Ok(Ok(false)) => {}
+        Ok(Err(err)) => return internal_error(err),
+        Err(response) => return *response,
+    }
+    Json(SubscriptionRow {
+        tracked: body.tracked,
+        ..row
+    })
+    .into_response()
 }
 
 /// Body of `POST /api/terminals`: a launch (`project_id`, `source` and
@@ -5122,6 +5229,7 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
     let mut changes = state.changes.subscribe();
     let mut terminal_changes = state.terminals.subscribe();
     let mut workflow_changes = state.workflows.subscribe();
+    let mut subscription_changes = state.subscription_changes.subscribe();
     let mut shutdown = state.shutdown.clone();
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
     tokio::spawn(async move {
@@ -5172,6 +5280,21 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
                             .event("workflow-change")
                             .json_data(WorkflowChangeJson::from(change))
                             .expect("WorkflowChangeJson always serializes"),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Event::default().event("resync").data("{}")
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+                received = subscription_changes.recv() => {
+                    let event = match received {
+                        Ok(change) => Event::default()
+                            .event("subscription-change")
+                            .json_data(change)
+                            .expect("SubscriptionChange always serializes"),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             Event::default().event("resync").data("{}")
                         }
@@ -5321,6 +5444,7 @@ mod tests {
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
             workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
+            subscription_changes: broadcast::channel(16).0,
         }
     }
 
@@ -6406,6 +6530,7 @@ mod tests {
             sources: Arc::new(crate::selected_sources(None)),
             session_worktree_root: Arc::new(PathBuf::from("/nonexistent/session-worktrees")),
             workflow_worktree_root: Arc::new(PathBuf::from("/nonexistent/workflow-worktrees")),
+            subscription_changes: broadcast::channel(16).0,
         }
     }
 
@@ -11231,6 +11356,256 @@ mod tests {
         assert_eq!(detail["project"]["hidden"], false);
     }
 
+    // --- Subscriptions (milestone 4c, spec #353, ticket #356): which Sources
+    // are tracked. No measurement is read yet.
+
+    /// What a Source that is not tracked gives.
+    fn untracked_row(source: &str, channel: &str) -> Value {
+        serde_json::json!({
+            "source": source,
+            "tracked": false,
+            "channel": channel,
+            "account": null,
+            "measured_at": null,
+            "limits": [],
+            "unavailable": null,
+        })
+    }
+
+    fn tracked_row(source: &str, channel: &str) -> Value {
+        let mut row = untracked_row(source, channel);
+        row["tracked"] = Value::Bool(true);
+        row
+    }
+
+    /// `state_with_writer_at` whose `serve` indexes `sources` only.
+    fn subscription_state_at(path: &Path, sources: Vec<crate::Source>) -> AppState {
+        AppState {
+            sources: Arc::new(sources),
+            ..state_with_writer_at(path, None)
+        }
+    }
+
+    async fn put_tracked(router: &Router, source: &str, tracked: bool) -> (StatusCode, String) {
+        json_request(
+            router,
+            "PUT",
+            &format!("/api/subscriptions/{source}"),
+            serde_json::json!({ "tracked": tracked }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_subscriptions_list_has_a_row_per_trackable_source_none_of_them_tracked() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_with_writer_at(&path, None));
+
+        let (status, body) = request(&router, "/api/subscriptions").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            serde_json::json!([
+                untracked_row("claude-code", "cache"),
+                untracked_row("opencode", "token"),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_subscriptions_list_only_has_the_sources_this_serve_indexes() {
+        let (_temp, path) = temp_archive();
+        for (sources, expected) in [
+            (
+                vec![crate::Source::OpenCode],
+                serde_json::json!([untracked_row("opencode", "token")]),
+            ),
+            (
+                vec![crate::Source::ClaudeCode],
+                serde_json::json!([untracked_row("claude-code", "cache")]),
+            ),
+            (vec![crate::Source::Omp], serde_json::json!([])),
+        ] {
+            let router = router(subscription_state_at(&path, sources.clone()));
+
+            let (status, body) = request(&router, "/api/subscriptions").await;
+
+            assert_eq!(status, StatusCode::OK, "{sources:?}");
+            assert_eq!(body, expected, "{sources:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tracking_a_source_answers_200_with_its_row_and_untracking_it_turns_it_off() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_with_writer_at(&path, None));
+
+        let (status, text) = put_tracked(&router, "opencode", true).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text), tracked_row("opencode", "token"));
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                untracked_row("claude-code", "cache"),
+                tracked_row("opencode", "token"),
+            ])
+        );
+
+        let (status, text) = put_tracked(&router, "opencode", false).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text), untracked_row("opencode", "token"));
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                untracked_row("claude-code", "cache"),
+                untracked_row("opencode", "token"),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn tracking_a_source_twice_gives_the_same_row_and_the_choice_survives_reopening_the_archive()
+     {
+        let (_temp, path) = temp_archive();
+        {
+            let router = router(state_with_writer_at(&path, None));
+            for _ in 0..2 {
+                let (status, text) = put_tracked(&router, "claude-code", true).await;
+                assert_eq!(status, StatusCode::OK, "{text}");
+                assert_eq!(json_body(&text), tracked_row("claude-code", "cache"));
+            }
+        }
+
+        let reopened = router(state_with_writer_at(&path, None));
+
+        let (_, listed) = request(&reopened, "/api/subscriptions").await;
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                tracked_row("claude-code", "cache"),
+                untracked_row("opencode", "token"),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn tracking_an_unknown_a_not_indexed_or_an_oh_my_pi_source_is_404() {
+        let (_temp, path) = temp_archive();
+        let router = router(subscription_state_at(
+            &path,
+            vec![crate::Source::Omp, crate::Source::ClaudeCode],
+        ));
+
+        for source in ["nothing", "omp", "opencode", "Claude-Code", ""] {
+            let (status, _) = put_tracked(&router, source, true).await;
+
+            assert_eq!(status, StatusCode::NOT_FOUND, "{source:?}");
+        }
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(
+            listed,
+            serde_json::json!([untracked_row("claude-code", "cache")])
+        );
+    }
+
+    #[tokio::test]
+    async fn tracking_with_an_unreadable_body_or_no_boolean_is_400_and_changes_nothing() {
+        let (_temp, path) = temp_archive();
+        let router = router(state_with_writer_at(&path, None));
+        let uri = "/api/subscriptions/claude-code";
+
+        for body in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"tracked":"yes"}"#,
+            r#"{"tracked":1}"#,
+            r#"{"tracked":null}"#,
+            r#"{"other":true}"#,
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    authed()
+                        .method("PUT")
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body:?}");
+        }
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(listed[0], untracked_row("claude-code", "cache"));
+    }
+
+    /// The next `subscription-change` event's data on `events`.
+    async fn next_subscription_change(events: &mut Body) -> Value {
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), events.frame())
+                .await
+                .expect("an event arrives within 10 seconds")
+                .expect("the event stream is still open")
+                .expect("the event stream read succeeds");
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            let text = String::from_utf8(data.to_vec()).unwrap();
+            if text.contains("event: subscription-change") {
+                let data = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .expect("the event has data");
+                return json_body(data);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_toggle_of_the_tracking_sends_a_subscription_change_event_and_a_repeat_sends_none() {
+        let (_temp, path) = temp_archive();
+        // Kept alive: a dropped sender ends the event stream at once.
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(AppState {
+            shutdown: shutdown_rx,
+            ..state_with_writer_at(&path, None)
+        });
+        let response = router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let mut events = response.into_body();
+
+        put_tracked(&router, "claude-code", true).await;
+        assert_eq!(
+            next_subscription_change(&mut events).await,
+            serde_json::json!({ "source": "claude-code" })
+        );
+        // The same value again is no toggle: the next event is the one of
+        // the request after it.
+        put_tracked(&router, "claude-code", true).await;
+        put_tracked(&router, "opencode", true).await;
+        assert_eq!(
+            next_subscription_change(&mut events).await,
+            serde_json::json!({ "source": "opencode" })
+        );
+        put_tracked(&router, "claude-code", false).await;
+        assert_eq!(
+            next_subscription_change(&mut events).await,
+            serde_json::json!({ "source": "claude-code" })
+        );
+    }
+
     /// One request to `uri` with exactly `headers` (no implicit `Host` or
     /// token): what the security layer sees. Writes carry a JSON body so
     /// a request that passes the layer is never refused for its content
@@ -11256,6 +11631,7 @@ mod tests {
             }
             ("POST", _) => r#"{"path":"/"}"#,
             ("PATCH", _) => r#"{"hidden":true}"#,
+            ("PUT", _) => r#"{"tracked":true}"#,
             _ => "",
         };
         router
@@ -11268,7 +11644,10 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 35] = [
+    const API_ROUTES: [(&str, &str); 37] = [
+        ("GET", "/api/subscriptions"),
+        // An unknown Source: the request ends at the `404`, it writes nothing.
+        ("PUT", "/api/subscriptions/some-source"),
         ("GET", "/api/sessions"),
         ("GET", "/api/stats"),
         ("GET", "/api/sessions/omp/some-session"),
