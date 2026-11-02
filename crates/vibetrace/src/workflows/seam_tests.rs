@@ -437,6 +437,7 @@ impl Setup {
             terminals.clone(),
             step_events_rx,
         );
+        let subscription_changes = broadcast::channel(16).0;
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
             prices: std::sync::Arc::default(),
@@ -450,7 +451,13 @@ impl Setup {
             sources: std::sync::Arc::new(indexed.to_vec()),
             session_worktree_root: std::sync::Arc::new(temp_root.join("session-worktrees")),
             workflow_worktree_root: std::sync::Arc::new(workflow_worktrees.clone()),
-            subscription_changes: broadcast::channel(16).0,
+            subscription_changes: subscription_changes.clone(),
+            subscriptions: crate::subscription::Subscriptions::start(
+                crate::subscription::SubscriptionConfig::unavailable(),
+                &db_path,
+                &[],
+                subscription_changes,
+            ),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));

@@ -13,6 +13,7 @@ mod project;
 mod repository;
 mod security;
 mod session_worktree;
+mod subscription;
 mod template;
 mod terminal;
 mod token;
@@ -589,6 +590,13 @@ async fn run_serve(
         request_tx.clone(),
         step_events_tx,
     );
+    let (subscription_changes, _) = broadcast::channel(16);
+    let subscriptions = subscription::Subscriptions::start(
+        subscription::SubscriptionConfig::new(&dirs),
+        &db_path,
+        &sources,
+        subscription_changes.clone(),
+    );
     let state = api::AppState {
         db_path: Arc::new(db_path.clone()),
         prices: Arc::new(price_history),
@@ -611,7 +619,8 @@ async fn run_serve(
         sources: Arc::new(sources),
         session_worktree_root: Arc::new(session_worktree_root),
         workflow_worktree_root: Arc::new(workflow_worktree_root),
-        subscription_changes: tokio::sync::broadcast::channel(16).0,
+        subscription_changes,
+        subscriptions,
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 
