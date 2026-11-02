@@ -47,7 +47,12 @@ shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
 `opencode mini --standalone`, and (milestone 9c, ADRs 0026 and 0027, spec #270)
 run as the Source of a workflow step, autonomous as `opencode run --standalone`
-or interactive as `opencode mini --standalone`. Design
+or interactive as `opencode mini --standalone`. The web UI opens on the
+**Home** (milestone 4a, ADRs 0034 and 0035, spec #344), `/`, which covers every
+project: its Workflows in progress, the **Activity** of a **Period** of 7 or
+30 days (Cost, Sessions, Workflows and Rework cost cards, then the top 5
+projects by cost); the project list is at `/projects` (`?hidden=1` shows the
+hidden ones), and the menu reads Home · Projects · Sessions. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`. To write or edit a workflow
 Template, use the `vibetrace-template` skill
@@ -97,8 +102,34 @@ Template, use the `vibetrace-template` skill
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,
-  `workflow-change`, `resync`), the
-  project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`
+  `workflow-change`, `resync`),
+  the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
+  no table, no event, same token, `Origin` and `Host` guard as every `/api`
+  route): `GET /api/workflows[?status=<list>]` (`InProgressWorkflowRow[]`:
+  `{id, name, template_name, status, project: {id, name}, started_at, waiting:
+  [{step_id, item_id, waiting_for}], running: [{step_id, item_id}], stopped:
+  {reason, at} | null, elapsed_ms, cost}`, the Workflows of the projects that
+  are not hidden, each read through `workflows::view` so that its status,
+  Elapsed time and Step cost are the Workflow page's; `status` is a
+  comma-separated list of `running`, `waiting`, `failed`, `stopped`, `done`,
+  `cancelled`, every status when absent, `400` naming the first unknown one;
+  ordered `waiting`, `running`, `stopped`, then the others, newest launch
+  first in each group; the web asks `?status=running,waiting,stopped`) and
+  `GET /api/stats?from=…&to=…` (`Activity`: `{cost: {total, in_workflow,
+  outside}, sessions: {total, by_source, in_workflow, launched, observed},
+  top_projects, workflows: {launched, done, failed, cancelled, in_progress,
+  active_ms, waiting}, rework: {cost, step_cost, share}}`; the Period is
+  `[from, to)`, two RFC 3339 instants with an offset that the browser
+  computes as local midnights, `400` with the reason when one is missing or
+  malformed, the query is unreadable or `from` is not before `to`; the pure
+  `vibetrace_core::stats::period_activity` sums the LLM calls dated in the
+  Period (a call counts when it starts in it) with the common price rule, and
+  `period_workflows` the Workflows dated by their launch, counted whole, over
+  `archive::read_period_sessions` and `archive::list_every_workflow`; hidden
+  projects count in every total, not in the Workflows list or the top, whose
+  `share` is relative to the true total; `top_projects` has at most 5 rows,
+  "No project" included, ties by root),
+  the project routes `GET/POST /api/projects`, `GET /api/projects/{id|none}`
   (`worktrees` is the one list `project_worktrees` builds, ADR 0029, spec
   #200, ticket #299: the worktrees the project's sessions ran in, under the
   Archive's name, plus those its repository registers, the

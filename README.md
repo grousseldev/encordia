@@ -6,8 +6,9 @@ each of them, grouped by project, and launch or resume sessions from a project
 in a terminal shown in the browser, with its live usage.
 
 > Status: early work in progress. Every milestone of the [Roadmap](#roadmap)
-> is done except 4 (dashboard) and 7d (subagent statistics): the CLI and a
-> local web UI with the project list, sessions and their agent graph,
+> is done except 4b (critical path of sessions) and 7d (subagent statistics):
+> the CLI and a local web UI with a Home (workflows in progress and the
+> activity of all projects), the project list, sessions and their agent graph,
 > launching and resuming sessions in a browser terminal, workflow templates,
 > running them (autonomous and interactive steps, items in parallel, retry,
 > resume, cancel) with each step's diff, the repository status and the cost,
@@ -158,11 +159,12 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
    Open that link once: the browser keeps the token in a cookie. Leave `serve`
    running; Ctrl-C stops it. See [Serve](#serve).
 
-2. **Find your projects.** `/` lists your projects, most recently active
-   first, with their sessions, last activity and cost: the git repository
-   each session ran in, or its directory when it ran outside git. Type a
-   directory in "Add project" to declare one that has no session yet. See
-   [Serve](#serve).
+2. **Find your projects.** `/projects` lists your projects, most recently
+   active first, with their sessions, last activity and cost: the git
+   repository each session ran in, or its directory when it ran outside git.
+   Type a directory in "Add project" to declare one that has no session yet.
+   `/` opens the Home instead: the workflows in progress and the activity of
+   all your projects over the last 7 or 30 days. See [Serve](#serve).
 
    ![The project list](docs/images/project-list.png)
 
@@ -1030,13 +1032,42 @@ the startup full index finishes each source, and stderr gets the
 `index --watch`. Session changes are not printed: they go to
 `GET /api/events` instead.
 
-Open the printed link in a browser for the web UI. `/` is the project
-list: one row per project (name, root path, sessions, last activity,
-total cost, `~$` as soon as part of it is estimated) that refreshes live as
-`serve` indexes new activity; type an absolute directory path in "Add
-project" to declare a project before it has any session (a path inside a
-repository declares that repository), and tick "Show hidden" (`?hidden=1`)
-to list hidden projects. `/projects/:projectId` is a project's page, with a
+Open the printed link in a browser for the web UI. A menu at the top of
+every page links its three entry points: **Home** (`/`), **Projects**
+(`/projects`, also active on a project's pages) and **Sessions** (`/sessions`).
+
+`/` is the **Home**, which covers every project together. Its "Workflows in
+progress (N)" block lists the workflows that are `running`, `waiting` or
+`stopped`, of the projects that are not hidden, waiting ones first (they need
+you), then running, then stopped, the most recently launched first in each
+group. A row gives the status, the workflow (a link to its page), its project
+and template, a line saying what is happening (what it waits for, which steps
+run, or when and why it was stopped), its Elapsed time and its Step cost; the
+Home has no button, you act on the workflow's page. Below, the **Activity**
+adds up the **Period** you pick, "7 days" (default) or "30 days" (`?period=30d`),
+the calendar days of your time zone, today included, in four cards, each
+saying in its subtitle what dates it: **Cost** (the LLM calls that started in
+the Period, split into those of workflow steps and the others) and
+**Sessions** (the sessions that made one, by Source and by kind: in a
+workflow, launched from vibetrace, or only observed) are dated by LLM call;
+**Workflows** (launched, done, failed, cancelled, in progress, with their
+Active time and Waiting time) and **Rework cost** (with its share of the Step
+cost of those workflows) are dated by the workflow's launch, so a workflow
+launched before the Period that costs inside it is in Cost, not in the
+Workflows counters. "Top projects by cost" ranks the five projects that cost
+the most in the Period, with their cost, their share of the Period's cost,
+their sessions and their last activity; a project links to its Stats tab. The
+sessions and workflows of a hidden project count in every total but are listed
+nowhere on the Home, so the shares of the top may not add up to 100 %. The
+Home refreshes live as sessions and workflows change.
+
+`/projects` is the project list: one row per project (name, root path,
+sessions, last activity, total cost, `~$` as soon as part of it is estimated)
+that refreshes live as `serve` indexes new activity; type an absolute
+directory path in "Add project" to declare a project before it has any session
+(a path inside a repository declares that repository), and tick "Show hidden"
+(`?hidden=1`) to list hidden projects.
+`/projects/:projectId` is a project's page, with a
 "Hide project" / "Unhide project" button, the session count, last activity
 and cost, and four tabs (`?tab=workflows`, `?tab=stats`, `?tab=sessions`;
 Overview is the default): **Overview** (a "New session" button and its
@@ -1882,6 +1913,106 @@ answers `403`, a missing or wrong token `401`):
   ]
   ```
 
+- `GET /api/workflows[?status=<list>]`: the Workflows of every project that
+  is not hidden, with the figures of the Workflow page's header. `status` is
+  a comma-separated list of `running`, `waiting`, `failed`, `stopped`, `done`
+  and `cancelled` (the Home asks for `running,waiting,stopped`); without it,
+  every status is returned. `400` naming the first unknown status. Ordered
+  `waiting`, `running`, `stopped`, then the others, the most recently launched
+  first inside each group; `[]` when none matches. `status` is the derived
+  status, `cancelled` winning over the others. `waiting` lists the units
+  (a step, or one item of a repeated step: `item_id` is `null` for a step that
+  does not repeat) that wait, and for what (`"gate"` or `"user"`), `running`
+  the units that run, and `stopped` is `{reason: "user" | "serve", at}` for a
+  `stopped` Workflow and `null` otherwise; `elapsed_ms` and `cost` are the
+  Elapsed time and the Step cost of the Workflow's page:
+
+  ```json
+  [
+    {
+      "id": 7,
+      "name": "feature 2026-09-30 09:12",
+      "template_name": "feature",
+      "status": "waiting",
+      "project": { "id": 3, "name": "omp-app" },
+      "started_at": "2026-09-30T09:12:44Z",
+      "waiting": [{ "step_id": "spec", "item_id": null, "waiting_for": "gate" }],
+      "running": [],
+      "stopped": null,
+      "elapsed_ms": 754000,
+      "cost": { "kind": "estimated", "usd": 0.84, "unknown_calls": 0 }
+    }
+  ]
+  ```
+
+- `GET /api/stats?from=<instant>&to=<instant>`: the Activity of the Period
+  `[from, to)`, every project together, hidden ones and "No project" included
+  in the totals. Both bounds are required RFC 3339 instants with an offset
+  (`2026-09-28T00:00:00+02:00`), and `from` must be before `to`: `400` with
+  the reason otherwise. The browser gives the bounds (its own local
+  midnights); the server does every sum. An LLM call counts when it starts in
+  the Period (on `from` yes, on `to` no), priced like everywhere else; the
+  Workflows are counted whole by their launch date. `cost` is the cost of the
+  calls, `total`, of `in_workflow` sessions and `outside`; `sessions` counts
+  the sessions that made a call, `total`, `by_source` and by kind
+  (`in_workflow`, else `launched`, else `observed`, each session in one);
+  `workflows` counts the Workflows launched in the Period by their current
+  status (`done`, `failed`, `cancelled`, `in_progress` for `running`,
+  `waiting` and `stopped`) with their `active_ms` and `waiting` time by cause;
+  `rework` is their Rework cost, `cost` and `share` of their Step cost
+  (`step_cost`), both `null` when one of them has no recorded Rework cost
+  (`share` also with no Step cost); `top_projects` is the five projects of
+  the Period that cost the most, the hidden ones left out, with their `share`
+  of the whole cost of the Period, hidden ones included (`0.25` is 25 %), and
+  `project` `null` for "No project":
+
+  ```json
+  {
+    "cost": {
+      "total": { "kind": "estimated", "usd": 12.4, "unknown_calls": 0 },
+      "in_workflow": { "kind": "estimated", "usd": 8.1, "unknown_calls": 0 },
+      "outside": { "kind": "estimated", "usd": 4.3, "unknown_calls": 0 }
+    },
+    "sessions": {
+      "total": 9,
+      "by_source": [{ "source": "claude-code", "sessions": 9 }],
+      "in_workflow": 4,
+      "launched": 2,
+      "observed": 3
+    },
+    "top_projects": [
+      {
+        "project": { "id": 3, "name": "omp-app" },
+        "cost": { "kind": "estimated", "usd": 9.7, "unknown_calls": 0 },
+        "share": 0.78,
+        "sessions": 7,
+        "last_activity": "2026-09-30T10:02:11Z"
+      }
+    ],
+    "workflows": {
+      "launched": 3,
+      "done": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "in_progress": 2,
+      "active_ms": 1980000,
+      "waiting": {
+        "gate_ms": 600000,
+        "user_ms": 0,
+        "queue_ms": 0,
+        "stopped_ms": 0,
+        "other_ms": 12000,
+        "not_recorded_ms": 0
+      }
+    },
+    "rework": {
+      "cost": { "kind": "estimated", "usd": 1.1, "unknown_calls": 0 },
+      "step_cost": { "kind": "estimated", "usd": 8.1, "unknown_calls": 0 },
+      "share": 0.136
+    }
+  }
+  ```
+
 - `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
   frozen template's order (`404` for an unknown id). `step` is the same
   object as a template's step above, read from the frozen text; `status` is
@@ -2211,7 +2342,10 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    launching and resuming sessions in a terminal shown in the browser, with a
    control screen (terminal + live agent graph) (done).
 4. Multi-session dashboard and critical path (postponed after 5: it will
-   use the cost of each workflow step).
+   use the cost of each workflow step), started: 4a the Home, at `/`, with
+   the workflows in progress of all projects, the Activity of the last 7 or
+   30 days and the top five projects by cost (done; the project list moved
+   to `/projects`); 4b the critical path of sessions comes later.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
