@@ -1,14 +1,16 @@
 // The `/` route (spec #344, milestone 4a): the Home, the page that covers
 // every project. Its Activity (ticket #348) is the figures of a Period of 7
 // or 30 days, kept in the URL as `?period=30d`; the browser gives the server
-// the Period's bounds in its time zone and the server does every sum. The
-// Workflows in progress and the top projects come with the next tickets.
+// the Period's bounds in its time zone and the server does every sum. Its
+// Workflows in progress follow `live.ts`'s events. The top projects come with
+// the next ticket.
 
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { HomeActivity } from '../components/HomeActivity'
+import { HomeWorkflows } from '../components/HomeWorkflows'
 import { activityPeriod, periodBounds, type ActivityPeriod } from '../lib/activityPeriod'
-import { activityQuery } from '../lib/api'
+import { activityQuery, homeWorkflowsQuery } from '../lib/api'
 
 export function HomePage() {
   const [searchParams, setSearchParams] = useSearchParams()
@@ -17,6 +19,7 @@ export function HomePage() {
   // through; they are the same all day, hence one query.
   const { from, to } = periodBounds(period)
   const { data, error } = useQuery(activityQuery(from, to))
+  const workflows = useQuery(homeWorkflowsQuery())
 
   function setPeriod(next: ActivityPeriod) {
     setSearchParams(
@@ -33,6 +36,15 @@ export function HomePage() {
   return (
     <main className="mx-auto max-w-5xl p-8">
       <h1 className="text-2xl font-semibold">Home</h1>
+
+      <div className="mt-6">
+        {workflows.isPending && <p className="text-neutral-500">Loading workflows…</p>}
+        {workflows.isError && (
+          <p className="text-red-600">Could not load the workflows in progress. Retrying…</p>
+        )}
+        {workflows.data && <HomeWorkflows workflows={workflows.data} />}
+      </div>
+
       <HomeActivity
         period={period}
         onPeriod={setPeriod}

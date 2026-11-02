@@ -4,6 +4,7 @@
 
 import type { DirectoryDiff } from './bindings/DirectoryDiff'
 import type { FileDiff } from './bindings/FileDiff'
+import type { InProgressWorkflowRow } from './bindings/InProgressWorkflowRow'
 import type { ProjectRow } from './bindings/ProjectRow'
 import type { RepositoryStatus } from './bindings/RepositoryStatus'
 import type { SessionDetail } from './bindings/SessionDetail'
@@ -99,6 +100,27 @@ export function terminalRow(overrides: Partial<TerminalRow> = {}): TerminalRow {
     current_session: null,
     previous_sessions: [],
     workflow: null,
+    ...overrides,
+  }
+}
+
+/** A running Workflow of the Home's "Workflows in progress" block, with no
+ * step named yet, overridden field by field. */
+export function inProgressWorkflowRow(
+  overrides: Partial<InProgressWorkflowRow> = {},
+): InProgressWorkflowRow {
+  return {
+    id: 1,
+    name: 'feature 2026-01-01 10:00',
+    template_name: 'feature',
+    status: 'running',
+    project: { id: 12, name: 'my-app' },
+    started_at: '2026-01-01T10:00:00Z',
+    waiting: [],
+    running: [],
+    stopped: null,
+    elapsed_ms: 3_600_000,
+    cost: { kind: 'estimated', usd: 0.5, unknown_calls: 0 },
     ...overrides,
   }
 }

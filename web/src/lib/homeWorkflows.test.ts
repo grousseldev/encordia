@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest'
+import { inProgressWorkflowRow } from '../test-data'
+import { workflowActivity } from './homeWorkflows'
+
+describe('workflowActivity', () => {
+  it('says which Gate a waiting Workflow waits for, on which step, and for which Item', () => {
+    const row = inProgressWorkflowRow({
+      status: 'waiting',
+      waiting: [
+        { step_id: 'spec', item_id: null, waiting_for: 'gate' },
+        { step_id: 'build', item_id: 't2', waiting_for: 'gate' },
+      ],
+    })
+
+    expect(workflowActivity(row)).toBe(
+      'Waiting for the Gate of step spec; waiting for the Gate of step build, item t2',
+    )
+  })
+
+  it('says a waiting Workflow waits for you, in the Terminal of the step', () => {
+    const row = inProgressWorkflowRow({
+      status: 'waiting',
+      waiting: [{ step_id: 'talk', item_id: null, waiting_for: 'user' }],
+    })
+
+    expect(workflowActivity(row)).toBe('Waiting for you in the Terminal of step talk')
+  })
+
+  it('lists the running steps, with their Item', () => {
+    const row = inProgressWorkflowRow({
+      status: 'running',
+      running: [
+        { step_id: 'plan', item_id: null },
+        { step_id: 'build', item_id: 't1' },
+      ],
+    })
+
+    expect(workflowActivity(row)).toBe('Running step plan; running step build, item t1')
+  })
+
+  it('says a running Workflow with no step running is starting its next step', () => {
+    expect(workflowActivity(inProgressWorkflowRow({ status: 'running' }))).toBe(
+      'Starting the next step',
+    )
+  })
+
+  it('says by whom and when a stopped Workflow was stopped', () => {
+    const at = '2026-09-20T09:00:00Z'
+    const when = new Date(at).toLocaleString()
+
+    expect(
+      workflowActivity(
+        inProgressWorkflowRow({ status: 'stopped', stopped: { reason: 'user', at } }),
+      ),
+    ).toBe(`Stopped by you on ${when}`)
+    expect(
+      workflowActivity(
+        inProgressWorkflowRow({ status: 'stopped', stopped: { reason: 'serve', at } }),
+      ),
+    ).toBe(`Stopped when serve stopped, on ${when}`)
+  })
+})

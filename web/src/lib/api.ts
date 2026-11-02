@@ -9,6 +9,7 @@ import type { BlobContent } from '../bindings/BlobContent'
 import type { Activity } from '../bindings/Activity'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
+import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import type { ProjectStats } from '../bindings/ProjectStats'
@@ -81,6 +82,18 @@ export const TEMPLATE_WORKFLOWS_KEY_ROOT = 'template-workflows'
  * project id (`none` has no templates). */
 export function templateWorkflowsKey(projectId: number, name: string) {
   return [TEMPLATE_WORKFLOWS_KEY_ROOT, projectId, name] as const
+}
+
+/** The first element of every `homeKeys` key: what `live.ts` recognises the
+ * Home's queries by, to refresh them without cancelling a read in flight, as
+ * the project Stats query's. Its own root, so no `workflowKeys` or
+ * `projectKeys` prefix reaches it. */
+export const HOME_KEY_ROOT = 'home'
+
+/** The Home's queries (milestone 4a, spec #344), which cover every project. */
+export const homeKeys = {
+  /** The Workflows in progress of every non-hidden project. */
+  workflows: () => [HOME_KEY_ROOT, 'workflows'] as const,
 }
 
 export const projectKeys = {
@@ -569,6 +582,27 @@ export async function fetchWorkflows(projectId: number): Promise<WorkflowRow[]> 
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return (await response.json()) as WorkflowRow[]
+}
+
+/** `GET /api/workflows?status=running,waiting,stopped`: the Workflows in
+ * progress of every project that is not hidden, `waiting` first, then
+ * `running`, then `stopped`, the most recently launched first in each. */
+export async function fetchInProgressWorkflows(): Promise<InProgressWorkflowRow[]> {
+  const url = '/api/workflows?status=running,waiting,stopped'
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as InProgressWorkflowRow[]
+}
+
+/** The Home's Workflows in progress query, kept live by `live.ts`'s
+ * invalidations, which never cancel nor double a read in flight. */
+export function homeWorkflowsQuery() {
+  return {
+    queryKey: homeKeys.workflows(),
+    queryFn: fetchInProgressWorkflows,
+  }
 }
 
 /** Same `404` -> distinct result shape as [`fetchSessionDetail`]. */

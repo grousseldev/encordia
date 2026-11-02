@@ -35,7 +35,13 @@ describe('queryKeysForEvent', () => {
   it('touches the session and project lists for a session-change with nothing open', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, null)
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity']])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['template-workflows'],
+      ['activity'],
+      ['home', 'workflows'],
+    ])
   })
 
   it('touches the list and the open session when the change names it', () => {
@@ -50,6 +56,7 @@ describe('queryKeysForEvent', () => {
       ['directory-diff', 'omp', 's1'],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -62,7 +69,13 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity']])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['template-workflows'],
+      ['activity'],
+      ['home', 'workflows'],
+    ])
   })
 
   it('leaves the open session alone when the change names the same session id under another source', () => {
@@ -74,7 +87,13 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['sessions'], ['projects'], ['template-workflows'], ['activity']])
+    expect(keys).toEqual([
+      ['sessions'],
+      ['projects'],
+      ['template-workflows'],
+      ['activity'],
+      ['home', 'workflows'],
+    ])
   })
 
   it('touches the open project page on any session-change, since the event does not name a project', () => {
@@ -89,6 +108,7 @@ describe('queryKeysForEvent', () => {
       ['project-stats', 12],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -161,6 +181,7 @@ describe('queryKeysForEvent', () => {
       ['projects', 'none'],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -176,6 +197,7 @@ describe('queryKeysForEvent', () => {
       ['directory-diff', 'omp', 's1'],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
@@ -188,6 +210,7 @@ describe('queryKeysForEvent', () => {
       ['project-stats', 12],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
@@ -196,6 +219,7 @@ describe('queryKeysForEvent', () => {
       ['workflows'],
       ['template-workflows'],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -222,6 +246,7 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['template-workflows', 12],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -247,12 +272,14 @@ describe('queryKeysForEvent', () => {
       ['sessions'],
       ['template-workflows', 12],
       ['activity'],
+      ['home', 'workflows'],
     ])
     expect(other).toEqual([
       ['workflows', 'list', 12],
       ['sessions'],
       ['template-workflows', 12],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 
@@ -276,6 +303,7 @@ describe('queryKeysForEvent', () => {
       ['project-stats', 12],
       ['template-workflows', 12],
       ['activity'],
+      ['home', 'workflows'],
     ])
   })
 

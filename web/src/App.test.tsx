@@ -4,9 +4,9 @@ import { StaticRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
 import App from './App'
 import type { SessionDetail } from './bindings/SessionDetail'
-import { projectKeys, sessionKeys } from './lib/api'
+import { homeKeys, projectKeys, sessionKeys } from './lib/api'
 import { markUnauthorized, resetUnauthorized } from './lib/auth'
-import { projectRow } from './test-data'
+import { inProgressWorkflowRow, projectRow } from './test-data'
 
 function render(location: string, queryClient = new QueryClient()) {
   return renderToStaticMarkup(
@@ -72,6 +72,19 @@ describe('App routes', () => {
     expect(week).toMatch(/aria-pressed="false"[^>]*>30 days</)
     expect(month).toMatch(/aria-pressed="false"[^>]*>7 days</)
     expect(month).toMatch(/aria-pressed="true"[^>]*>30 days</)
+  })
+
+  it('/ lists the Workflows in progress once they are read, and says so while they load', () => {
+    expect(render('/')).toContain('Loading workflows')
+
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(homeKeys.workflows(), [
+      inProgressWorkflowRow({ id: 7, name: 'ship it' }),
+    ])
+    const markup = render('/', queryClient)
+
+    expect(markup).toContain('Workflows in progress (1)')
+    expect(markup).toContain('ship it')
   })
 
   it.each([
