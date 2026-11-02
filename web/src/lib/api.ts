@@ -6,6 +6,7 @@
 
 import type { AgentTimeline } from '../bindings/AgentTimeline'
 import type { BlobContent } from '../bindings/BlobContent'
+import type { Activity } from '../bindings/Activity'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { ProjectDetail } from '../bindings/ProjectDetail'
@@ -58,6 +59,17 @@ export const START_POINTS_KEY_ROOT = 'project-start-points'
  * recognises a project's Stats query by, to refresh it without cancelling
  * a read in flight, as the Repository status's. */
 export const PROJECT_STATS_KEY_ROOT = 'project-stats'
+
+/** The first element of every `activityKeys.period` key: what `live.ts`
+ * recognises the Home's Activity query by, to refresh it without cancelling
+ * a read in flight, as the project's Stats. */
+export const ACTIVITY_KEY_ROOT = 'activity'
+
+export const activityKeys = {
+  /** The Home's Activity over the Period `[from, to)` (RFC 3339 instants):
+   * each Period is its own query. */
+  period: (from: string, to: string) => [ACTIVITY_KEY_ROOT, from, to] as const,
+}
 
 /** The first element of every `templateWorkflowsKey`: what `live.ts`
  * recognises a template's Workflows query by, to refresh it without
@@ -334,6 +346,26 @@ export function projectStatsQuery(projectId: number, enabled = true) {
     queryKey: projectKeys.stats(projectId),
     queryFn: () => fetchProjectStats(projectId),
     enabled,
+  }
+}
+
+/** `GET /api/stats?from=&to=`: the Activity of the Period `[from, to)`, every
+ * project together. The server does every sum. */
+export async function fetchActivity(from: string, to: string): Promise<Activity> {
+  const url = `/api/stats?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as Activity
+}
+
+/** The Home's Activity query: kept live by `live.ts`'s invalidations, which
+ * never cancel nor double a read in flight. */
+export function activityQuery(from: string, to: string) {
+  return {
+    queryKey: activityKeys.period(from, to),
+    queryFn: () => fetchActivity(from, to),
   }
 }
 

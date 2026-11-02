@@ -18,8 +18,8 @@ use vibetrace_core::source::{
     DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
     SourceError,
 };
-use vibetrace_core::stats::SessionCalls;
 use vibetrace_core::stats::{DatedSpan, Interval, StateInterval, activity_intervals};
+use vibetrace_core::stats::{PeriodSession, SessionCalls};
 use vibetrace_core::workflow::Item;
 
 use crate::project;
@@ -3478,6 +3478,36 @@ mod reads {
         Ok(Some(project_calls))
     }
 
+    /// Every archived session with the calls of each of its agents, from
+    /// `llm_calls` with no re-parse, in one read transaction: what the
+    /// Home's Activity sums (ADR 0034), every project's sessions, hidden
+    /// ones and "No project" included. A session is "in a Workflow" when
+    /// `workflow_sessions` names it and launched when a `launched_sessions`
+    /// row does.
+    pub fn read_period_sessions(conn: &Connection) -> Result<Vec<PeriodSession>> {
+        let tx = conn
+            .unchecked_transaction()
+            .context("starting the read transaction")?;
+        let mut stmt = tx
+            .prepare("SELECT source, session_id FROM sessions ORDER BY source, session_id")
+            .context("preparing the sessions query")?;
+        let sessions: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .context("querying the sessions")?
+            .collect::<rusqlite::Result<_>>()
+            .context("reading the sessions")?;
+        let mut period_sessions = Vec::with_capacity(sessions.len());
+        for (source, session_id) in sessions {
+            period_sessions.push(PeriodSession {
+                in_workflow: session_workflow(&tx, &source, &session_id)?.is_some(),
+                launched: session_launch(&tx, &source, &session_id)?.is_some(),
+                agents: read_session_agent_calls(&tx, &source, &session_id)?,
+                source,
+            });
+        }
+        Ok(period_sessions)
+    }
+
     /// The activity intervals of every agent of an archived session, read
     /// from `llm_calls` and `tool_calls` with no re-parse, by the rule of
     /// [`vibetrace_core::stats::activity_intervals`]. What a Workflow
@@ -4309,9 +4339,9 @@ pub use reads::{
     SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
     StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_projects, list_sessions,
     list_template_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
-    read_project, read_project_session_calls, read_session, read_session_activity,
-    read_session_agent_calls, read_unit_diff, read_unit_states, read_workflow, session_launch,
-    session_project, session_resume_target, session_workflow,
+    read_period_sessions, read_project, read_project_session_calls, read_session,
+    read_session_activity, read_session_agent_calls, read_unit_diff, read_unit_states,
+    read_workflow, session_launch, session_project, session_resume_target, session_workflow,
 };
 
 #[cfg(test)]
