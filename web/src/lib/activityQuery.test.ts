@@ -27,6 +27,7 @@ const EMPTY: Activity = {
     outside: { kind: 'unknown', usd: null, unknown_calls: 0 },
   },
   sessions: { total: 0, by_source: [], in_workflow: 0, launched: 0, observed: 0 },
+  top_projects: [],
 }
 
 /** Answers `GET /api/stats` and records the URLs. Once `hold()` is called,

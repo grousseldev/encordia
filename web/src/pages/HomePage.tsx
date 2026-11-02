@@ -1,13 +1,14 @@
 // The `/` route (spec #344, milestone 4a): the Home, the page that covers
-// every project. Its Activity (ticket #348) is the figures of a Period of 7
-// or 30 days, kept in the URL as `?period=30d`; the browser gives the server
-// the Period's bounds in its time zone and the server does every sum. Its
-// Workflows in progress follow `live.ts`'s events. The top projects come with
-// the next ticket.
+// every project. Its "Workflows in progress" block (ticket #347) is read only
+// and follows `live.ts`'s events. Its Activity (ticket #348) is the figures of
+// a Period of 7 or 30 days, kept in the URL as `?period=30d`; the browser gives
+// the server the Period's bounds in its time zone and the server does every
+// sum. Its "Top projects by cost" (ticket #350) come in the same answer.
 
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { HomeActivity } from '../components/HomeActivity'
+import { HomeTopProjects } from '../components/HomeTopProjects'
 import { HomeWorkflows } from '../components/HomeWorkflows'
 import { activityPeriod, periodBounds, type ActivityPeriod } from '../lib/activityPeriod'
 import { activityQuery, homeWorkflowsQuery } from '../lib/api'
@@ -51,6 +52,8 @@ export function HomePage() {
         activity={data ?? null}
         error={error === null ? null : error.message}
       />
+
+      {data && <HomeTopProjects projects={data.top_projects} />}
     </main>
   )
 }

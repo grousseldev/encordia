@@ -1143,13 +1143,44 @@ struct SessionCounts {
     observed: u32,
 }
 
+/// One row of the Home's "Top projects by cost": a visible project, or "No
+/// project" (`project` is `null`), over the LLM calls dated in the Period.
+/// `share` is its part of the Period's whole cost, hidden projects included,
+/// as a fraction (`0.25` is 25 %); `null` when that whole has no known amount
+/// or is zero. `last_activity` is its last LLM call in the Period.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ProjectActivity {
+    project: Option<WorkflowProject>,
+    cost: CostJson,
+    share: Option<f64>,
+    sessions: u32,
+    last_activity: Option<DateTime<Utc>>,
+}
+
+impl From<stats::ProjectActivity> for ProjectActivity {
+    fn from(row: stats::ProjectActivity) -> Self {
+        ProjectActivity {
+            project: row.project.map(|project| WorkflowProject {
+                id: project.id,
+                name: project_name(&project.root),
+            }),
+            cost: row.cost.into(),
+            share: row.share,
+            sessions: row.sessions,
+            last_activity: row.last_activity,
+        }
+    }
+}
+
 /// Body of `GET /api/stats`: the Activity of a Period, every project
-/// together.
+/// together, and the (at most 5) projects that cost the most in it.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct Activity {
     cost: ActivityCost,
     sessions: SessionCounts,
+    top_projects: Vec<ProjectActivity>,
 }
 
 impl From<stats::PeriodActivity> for Activity {
@@ -1172,6 +1203,11 @@ impl From<stats::PeriodActivity> for Activity {
                 launched: activity.sessions.launched,
                 observed: activity.sessions.observed,
             },
+            top_projects: activity
+                .top_projects
+                .into_iter()
+                .map(ProjectActivity::from)
+                .collect(),
         }
     }
 }
@@ -1181,7 +1217,9 @@ impl From<stats::PeriodActivity> for Activity {
 /// [`stats::period_activity`] over every archived session, hidden projects
 /// and "No project" included (ADR 0035). Both bounds are required, with an
 /// offset, and `from` must be before `to`; otherwise `400` with the reason.
-/// Reads the Archive, writes nothing.
+/// The body also holds the top 5 projects by cost, hidden ones left out of
+/// the top but not of the total their share is relative to. Reads the
+/// Archive, writes nothing.
 async fn period_stats(
     State(state): State<AppState>,
     query: Result<Query<StatsQuery>, QueryRejection>,
@@ -3697,8 +3735,8 @@ async fn workflow_detail(
     }
 }
 
-/// The project of an [`InProgressWorkflowRow`]: its id and its name, the
-/// last segment of its root.
+/// The project of an [`InProgressWorkflowRow`] or of a [`ProjectActivity`]:
+/// its id and its name, the last segment of its root.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(export)]
 struct WorkflowProject {
@@ -11942,7 +11980,8 @@ mod tests {
         assert!((usd - projects_usd).abs() < 1e-9, "{usd} != {projects_usd}");
         assert_eq!(unknown, projects_unknown);
 
-        // Hiding a project is a choice of display: the total stays.
+        // Hiding a project is a choice of display: the total stays (its
+        // row leaves the top, which the tests of the top cover).
         let id = project_id_of(&router, "/Users/demo/code/omp-app").await;
         let (status, _) = json_request(
             &router,
@@ -11953,7 +11992,8 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let (_, hidden_body) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
-        assert_eq!(hidden_body, body);
+        assert_eq!(hidden_body["cost"], body["cost"]);
+        assert_eq!(hidden_body["sessions"], body["sessions"]);
     }
 
     #[tokio::test]
@@ -11990,6 +12030,101 @@ mod tests {
         assert!((cost("total") - cost("in_workflow") - cost("outside")).abs() < 1e-9);
         assert_eq!(before["sessions"]["total"], 0);
         assert_eq!(before["cost"]["total"]["kind"], "unknown");
+    }
+
+    /// The `project` id of each row of a `top_projects` (`null` for "No
+    /// project").
+    fn top_ids(body: &Value) -> Vec<Value> {
+        body["top_projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["project"]["id"].clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_top_projects_rank_the_projects_by_cost_with_the_cost_and_share_of_each() {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_at(&path, Some(test_prices())));
+        let (_, projects) = request(&router, "/api/projects").await;
+
+        let (status, body) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let top = body["top_projects"].as_array().unwrap();
+        assert!(!top.is_empty() && top.len() <= 5, "{top:?}");
+        let total = body["cost"]["total"]["usd"].as_f64().unwrap();
+        let mut previous = f64::INFINITY;
+        for row in top {
+            // The Archive's own project list is the other source of truth:
+            // over a Period that covers everything, a project costs what
+            // `GET /api/projects` says.
+            let project = projects
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|project| project["id"] == row["project"]["id"])
+                .unwrap_or_else(|| panic!("no such project in {row}"));
+            let usd = row["cost"]["usd"].as_f64().unwrap_or(0.0);
+            assert!((usd - project["cost"]["usd"].as_f64().unwrap_or(0.0)).abs() < 1e-9);
+            assert!((row["share"].as_f64().unwrap() - usd / total).abs() < 1e-9);
+            assert!(usd <= previous, "ranked by cost: {top:?}");
+            previous = usd;
+            assert!(row["sessions"].as_u64().unwrap() > 0);
+            assert!(row["last_activity"].is_string());
+        }
+        let first = &top[0]["project"];
+        let root = projects
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|project| project["id"] == first["id"])
+            .unwrap()["root"]
+            .as_str()
+            .unwrap();
+        assert_eq!(first["name"], root.rsplit('/').next().unwrap());
+    }
+
+    #[tokio::test]
+    async fn hiding_a_project_takes_it_out_of_the_top_without_changing_the_total_or_the_others_shares()
+     {
+        let (_temp, path) = temp_archive();
+        index_fixtures_at(&path);
+        let router = router(state_with_writer_at(&path, Some(test_prices())));
+        let (_, before) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+        let hidden = before["top_projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["project"].is_object())
+            .expect("a project in the top")
+            .clone();
+        let id = hidden["project"]["id"].as_i64().unwrap();
+
+        let (status, _) = json_request(
+            &router,
+            "PATCH",
+            &format!("/api/projects/{id}"),
+            serde_json::json!({ "hidden": true }),
+        )
+        .await;
+        let (_, after) = request(&router, &format!("/api/stats?{EVERYTHING}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(!top_ids(&after).contains(&serde_json::json!(id)));
+        assert_eq!(after["cost"], before["cost"]);
+        for row in after["top_projects"].as_array().unwrap() {
+            if let Some(same) = before["top_projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|other| other["project"] == row["project"])
+            {
+                assert_eq!(row, same);
+            }
+        }
     }
 
     async fn stats_response(router: &Router, query: &str) -> (StatusCode, String) {
