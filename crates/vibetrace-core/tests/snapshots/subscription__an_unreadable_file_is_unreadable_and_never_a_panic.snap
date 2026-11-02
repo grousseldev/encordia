@@ -1,0 +1,7 @@
+---
+source: crates/vibetrace-core/tests/subscription.rs
+expression: measurement
+---
+Err:
+  kind: unreadable
+  detail: not valid JSON (Eof at line 4)

@@ -17,6 +17,12 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   compaction, a tool error, an unknown message type, an unreadable record…);
   `real-session.sql` is a real session, anonymized (one root, one subagent,
   two models, real tokens and costs).
+- `subscription/` holds the synthetic `~/.claude.json` files of Claude Code's
+  Subscription cache (milestone 4c): `claude-code-pro.json` (the 5-hour and
+  Weekly windows), `claude-code-enterprise.json` (`extra_usage` alone, other
+  windows null, unknown keys), `claude-code-no-cache.json` (no
+  `cachedUsageUtilization`) and `claude-code-unreadable.json` (a truncated
+  JSON text). Emails are `@example.com`, UUIDs obviously fake.
 - `templates/` is a synthetic repository for `template check`: templates
   under `.vibetrace/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.
