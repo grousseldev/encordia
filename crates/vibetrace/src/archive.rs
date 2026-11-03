@@ -2,7 +2,7 @@
 //! versioning, the pure byte-level line storage the raw layer relies on,
 //! and indexing one Source's sessions into it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -1629,15 +1629,15 @@ pub fn set_source_tracked(
     Ok(was_tracked.unwrap_or(false) != tracked)
 }
 
-/// The names of the Sources the user tracks (spec #353), in name order.
-pub fn read_tracked_sources(conn: &Connection) -> Result<Vec<String>> {
+/// The names of the Sources the user tracks (spec #353).
+pub fn read_tracked_sources(conn: &Connection) -> Result<BTreeSet<String>> {
     let mut stmt = conn
-        .prepare("SELECT source FROM subscription_sources WHERE tracked = 1 ORDER BY source")
+        .prepare("SELECT source FROM subscription_sources WHERE tracked = 1")
         .context("preparing the read of the tracked Sources")?;
     let sources = stmt
         .query_map([], |row| row.get(0))
         .context("reading the tracked Sources")?
-        .collect::<rusqlite::Result<Vec<String>>>()
+        .collect::<rusqlite::Result<BTreeSet<String>>>()
         .context("reading a tracked Source")?;
     Ok(sources)
 }
@@ -10170,15 +10170,18 @@ mod tests {
 
         // No row means not tracked: turning it off changes nothing.
         assert!(!set_source_tracked(&conn, "opencode", false, at("2026-11-02T09:00:00Z")).unwrap());
-        assert_eq!(read_tracked_sources(&conn).unwrap(), Vec::<String>::new());
+        assert!(read_tracked_sources(&conn).unwrap().is_empty());
         assert!(set_source_tracked(&conn, "opencode", true, at("2026-11-02T10:00:00Z")).unwrap());
         assert_eq!(row(&conn), (true, "2026-11-02T10:00:00.000Z".to_string()));
         assert!(!set_source_tracked(&conn, "opencode", true, at("2026-11-02T11:00:00Z")).unwrap());
         assert_eq!(row(&conn), (true, "2026-11-02T11:00:00.000Z".to_string()));
-        assert_eq!(read_tracked_sources(&conn).unwrap(), vec!["opencode"]);
+        assert_eq!(
+            read_tracked_sources(&conn).unwrap(),
+            BTreeSet::from(["opencode".to_string()])
+        );
         assert!(set_source_tracked(&conn, "opencode", false, at("2026-11-02T12:00:00Z")).unwrap());
         assert_eq!(row(&conn), (false, "2026-11-02T12:00:00.000Z".to_string()));
-        assert_eq!(read_tracked_sources(&conn).unwrap(), Vec::<String>::new());
+        assert!(read_tracked_sources(&conn).unwrap().is_empty());
     }
 
     #[test]
@@ -10200,7 +10203,10 @@ mod tests {
         rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
         tx.commit().unwrap();
 
-        assert_eq!(read_tracked_sources(&conn).unwrap(), vec!["claude-code"]);
+        assert_eq!(
+            read_tracked_sources(&conn).unwrap(),
+            BTreeSet::from(["claude-code".to_string()])
+        );
     }
 
     #[test]

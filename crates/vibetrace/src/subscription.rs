@@ -10,7 +10,7 @@
 //! the thread over a channel, as it asks the writer thread; the thread
 //! itself never waits for Anthropic, a token check runs on its own thread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -132,13 +132,13 @@ impl Subscriptions {
             Ok(names) => names,
             Err(err) => {
                 eprintln!("warning: cannot read the tracked Sources: {err:#}");
-                Vec::new()
+                BTreeSet::new()
             }
         };
         let entries = sources
             .iter()
             .filter(|source| channel_of(**source).is_some())
-            .filter(|source| tracked.iter().any(|name| name == source.adapter().name()))
+            .filter(|source| tracked.contains(source.adapter().name()))
             .map(|source| (source.adapter().name().to_string(), Entry::default()))
             .collect();
         let (requests, inbox) = mpsc::channel();
@@ -465,9 +465,10 @@ fn read_claude_code_cache(path: &Path) -> Measured {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Err(SubscriptionUnavailable::NoCache)
         }
-        Err(err) => Err(SubscriptionUnavailable::Unreadable {
-            detail: format!("cannot read ~/.claude.json ({:?})", err.kind()),
-        }),
+        Err(err) => Err(SubscriptionUnavailable::unreadable(&format!(
+            "cannot read ~/.claude.json ({:?})",
+            err.kind()
+        ))),
     }
 }
 
@@ -521,7 +522,10 @@ fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) ->
         Err(unavailable) => return failed(unavailable, kept),
     };
     let Some(expired_at) = DateTime::from_timestamp_millis(credential.expires) else {
-        return failed(unreadable("the credential's expires is not a date"), kept);
+        return failed(
+            SubscriptionUnavailable::unreadable("the credential's expires is not a date"),
+            kept,
+        );
     };
     if expired_at <= Utc::now() {
         return failed(SubscriptionUnavailable::TokenExpired { expired_at }, kept);
@@ -565,16 +569,16 @@ fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) ->
 fn read_opencode_credential(root: &Path) -> Result<Credential, SubscriptionUnavailable> {
     let path = root.join(OPENCODE_DB_FILE);
     if !path.exists() {
-        return Err(unreadable("opencode.db not found"));
+        return Err(SubscriptionUnavailable::unreadable("opencode.db not found"));
     }
     let conn = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|_| unreadable("cannot open opencode.db"))?;
+    .map_err(|_| SubscriptionUnavailable::unreadable("cannot open opencode.db"))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .and_then(|()| conn.pragma_update(None, "query_only", true))
-        .map_err(|_| unreadable("cannot open opencode.db"))?;
+        .map_err(|_| SubscriptionUnavailable::unreadable("cannot open opencode.db"))?;
     let row = conn.query_row(
         "SELECT json_extract(value, '$.access'),
                 CAST(json_extract(value, '$.expires') AS INTEGER)
@@ -592,11 +596,13 @@ fn read_opencode_credential(root: &Path) -> Result<Credential, SubscriptionUnava
     );
     match row {
         Ok((Some(access), Some(expires))) => Ok(Credential { access, expires }),
-        Ok(_) => Err(unreadable(
+        Ok(_) => Err(SubscriptionUnavailable::unreadable(
             "the Claude OAuth credential has no access or expires",
         )),
         Err(rusqlite::Error::QueryReturnedNoRows) => Err(SubscriptionUnavailable::NoCredential),
-        Err(_) => Err(unreadable("cannot read the credential in opencode.db")),
+        Err(_) => Err(SubscriptionUnavailable::unreadable(
+            "cannot read the credential in opencode.db",
+        )),
     }
 }
 
@@ -619,7 +625,7 @@ fn call_anthropic(
         .header("anthropic-beta", "oauth-2025-04-20")
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|_| unreadable("cannot reach Anthropic"))?;
+        .map_err(|_| SubscriptionUnavailable::unreadable("cannot reach Anthropic"))?;
     let status = response.status();
     if status.as_u16() == 429 {
         return Err(SubscriptionUnavailable::RateLimited {
@@ -633,7 +639,7 @@ fn call_anthropic(
         });
     }
     if !status.is_success() {
-        return Err(unreadable(&format!(
+        return Err(SubscriptionUnavailable::unreadable(&format!(
             "Anthropic answered {}",
             status.as_u16()
         )));
@@ -643,7 +649,7 @@ fn call_anthropic(
         .with_config()
         .limit(BODY_LIMIT)
         .read_to_string()
-        .map_err(|_| unreadable("cannot read Anthropic's answer"))
+        .map_err(|_| SubscriptionUnavailable::unreadable("cannot read Anthropic's answer"))
 }
 
 /// How long to wait when a `429` gives no usable `Retry-After`.
@@ -662,10 +668,4 @@ fn retry_at(header: Option<&ureq::http::HeaderValue>, now: DateTime<Utc>) -> Dat
             .map(|date| date.with_timezone(&Utc)),
     });
     named.map_or(now + DEFAULT_RETRY_AFTER, |at| at.max(now))
-}
-
-fn unreadable(detail: &str) -> SubscriptionUnavailable {
-    SubscriptionUnavailable::Unreadable {
-        detail: detail.to_string(),
-    }
 }

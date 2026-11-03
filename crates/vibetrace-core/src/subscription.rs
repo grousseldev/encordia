@@ -95,6 +95,16 @@ pub enum SubscriptionUnavailable {
     Unreadable { detail: String },
 }
 
+impl SubscriptionUnavailable {
+    /// [`SubscriptionUnavailable::Unreadable`] with `detail`, which must
+    /// never hold a token nor what was read.
+    pub fn unreadable(detail: &str) -> SubscriptionUnavailable {
+        SubscriptionUnavailable::Unreadable {
+            detail: detail.to_string(),
+        }
+    }
+}
+
 /// A Subscription measurement, by either channel: the account, when it was
 /// measured, and the limits reported.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -148,10 +158,14 @@ pub fn parse_claude_code_cache(
     let measured_at = cache["fetchedAtMs"]
         .as_i64()
         .and_then(DateTime::from_timestamp_millis)
-        .ok_or_else(|| unreadable("cachedUsageUtilization has no usable fetchedAtMs"))?;
+        .ok_or_else(|| {
+            SubscriptionUnavailable::unreadable("cachedUsageUtilization has no usable fetchedAtMs")
+        })?;
     let utilization = &cache["utilization"];
     if !utilization.is_object() {
-        return Err(unreadable("cachedUsageUtilization has no utilization"));
+        return Err(SubscriptionUnavailable::unreadable(
+            "cachedUsageUtilization has no utilization",
+        ));
     }
     Ok(SubscriptionMeasurement {
         account: account(&root["oauthAccount"]),
@@ -183,7 +197,7 @@ pub fn parse_profile(text: &str) -> Result<SubscriptionAccount, SubscriptionUnav
 
 fn parse_object(text: &str) -> Result<Value, SubscriptionUnavailable> {
     let root: Value = serde_json::from_str(text).map_err(|error| {
-        unreadable(&format!(
+        SubscriptionUnavailable::unreadable(&format!(
             "not valid JSON ({:?} at line {})",
             error.classify(),
             error.line()
@@ -192,7 +206,7 @@ fn parse_object(text: &str) -> Result<Value, SubscriptionUnavailable> {
     if root.is_object() {
         Ok(root)
     } else {
-        Err(unreadable("not a JSON object"))
+        Err(SubscriptionUnavailable::unreadable("not a JSON object"))
     }
 }
 
@@ -249,12 +263,6 @@ pub fn reset_limits(limits: Vec<SubscriptionLimit>, now: DateTime<Utc>) -> Vec<S
             _ => limit,
         })
         .collect()
-}
-
-fn unreadable(detail: &str) -> SubscriptionUnavailable {
-    SubscriptionUnavailable::Unreadable {
-        detail: detail.to_string(),
-    }
 }
 
 fn account(value: &Value) -> Option<SubscriptionAccount> {

@@ -1788,7 +1788,7 @@ async fn list_subscriptions(
             let measured = measurements.get(name).and_then(Option::as_ref);
             state
                 .subscriptions
-                .row(source, tracked.iter().any(|t| t == name), measured, now)
+                .row(source, tracked.contains(name), measured, now)
         })
         .collect();
     Json(rows).into_response()
