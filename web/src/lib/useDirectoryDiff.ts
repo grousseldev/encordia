@@ -62,16 +62,16 @@ export function directoryDiffQuery(
   })
 }
 
-/** `given` is a base the caller holds: the hook then keeps no state of its
- * own and `onSelectBase` does nothing. Without it, the base is the user's
- * choice for this session. */
+/** `heldBase` is a base the caller holds: the hook then keeps no state of
+ * its own and `onSelectBase` does nothing. */
 export function useDirectoryDiff(
   source: string,
   sessionId: string,
   enabled: boolean,
-  given?: DirectoryDiffBase,
+  heldBase?: DirectoryDiffBase,
 ): LoadedDirectoryDiff {
-  // Another session starts on Branch again.
+  // Without a held base, the base is the user's choice for this session:
+  // another session starts on Branch again.
   const session = `${source}/${sessionId}`
   const [chosen, setChosen] = useState<{
     session: string
@@ -80,7 +80,7 @@ export function useDirectoryDiff(
     session,
     base: 'branch',
   })
-  const base = given ?? (chosen.session === session ? chosen.base : 'branch')
+  const base = heldBase ?? (chosen.session === session ? chosen.base : 'branch')
   const query = useQuery(directoryDiffQuery(source, sessionId, base, enabled))
   if (query.isError) return { status: 'error' }
   if (query.isPending) return { status: 'loading' }
@@ -90,7 +90,7 @@ export function useDirectoryDiff(
     diff: query.data.diff,
     base,
     onSelectBase: (next) => {
-      if (given === undefined) setChosen({ session, base: next })
+      if (heldBase === undefined) setChosen({ session, base: next })
     },
     refreshing: query.isFetching,
     refresh: () => {

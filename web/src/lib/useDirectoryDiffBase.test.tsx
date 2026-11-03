@@ -8,11 +8,11 @@ import { useDirectoryDiff } from './useDirectoryDiff'
 
 /** Renders the hook against a cache that holds the session's diff for `cached`
  * only, so the base it asked for shows as `ready` (that base) or `loading`. */
-function shown(cached: DirectoryDiffBase, given?: DirectoryDiffBase): string {
+function shown(cached: DirectoryDiffBase, heldBase?: DirectoryDiffBase): string {
   const client = new QueryClient()
   client.setQueryData(sessionKeys.diff('omp', 's1', cached), { found: true, diff: directoryDiff() })
   function Probe() {
-    const diff = useDirectoryDiff('omp', 's1', true, given)
+    const diff = useDirectoryDiff('omp', 's1', true, heldBase)
     return <p>{diff.status === 'ready' ? `ready ${diff.base}` : diff.status}</p>
   }
   return renderToStaticMarkup(
