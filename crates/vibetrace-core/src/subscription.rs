@@ -95,10 +95,10 @@ pub enum SubscriptionUnavailable {
     Unreadable { detail: String },
 }
 
-/// What the cache of a Source says: the account, when the Source measured,
-/// and the limits it reports.
+/// A Subscription measurement, by either channel: the account, when it was
+/// measured, and the limits reported.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CacheMeasurement {
+pub struct SubscriptionMeasurement {
     pub account: Option<SubscriptionAccount>,
     pub measured_at: DateTime<Utc>,
     pub limits: Vec<SubscriptionLimit>,
@@ -137,7 +137,9 @@ const WINDOWS: [(&str, &str); 4] = [
 /// (`oauthAccount`) and the measurement Claude Code cached
 /// (`cachedUsageUtilization`). Never panics: a text that is not JSON, or a
 /// key the measurement needs that is missing, gives the reason.
-pub fn parse_claude_code_cache(text: &str) -> Result<CacheMeasurement, SubscriptionUnavailable> {
+pub fn parse_claude_code_cache(
+    text: &str,
+) -> Result<SubscriptionMeasurement, SubscriptionUnavailable> {
     let root = parse_object(text)?;
     let cache = &root["cachedUsageUtilization"];
     if cache.is_null() {
@@ -151,7 +153,7 @@ pub fn parse_claude_code_cache(text: &str) -> Result<CacheMeasurement, Subscript
     if !utilization.is_object() {
         return Err(unreadable("cachedUsageUtilization has no utilization"));
     }
-    Ok(CacheMeasurement {
+    Ok(SubscriptionMeasurement {
         account: account(&root["oauthAccount"]),
         measured_at,
         limits: recognised_limits(utilization),
@@ -213,16 +215,16 @@ pub const CACHE_MAX_AGE: TimeDelta = TimeDelta::hours(24);
 /// [`SubscriptionUnavailable::Stale`] with the date of the measurement; a
 /// limit whose reset time is reached is [`reset_limits`].
 pub fn apply_freshness(
-    measurement: CacheMeasurement,
+    measurement: SubscriptionMeasurement,
     now: DateTime<Utc>,
     max_age: TimeDelta,
-) -> Result<CacheMeasurement, SubscriptionUnavailable> {
+) -> Result<SubscriptionMeasurement, SubscriptionUnavailable> {
     if now - measurement.measured_at > max_age {
         return Err(SubscriptionUnavailable::Stale {
             fetched_at: measurement.measured_at,
         });
     }
-    Ok(CacheMeasurement {
+    Ok(SubscriptionMeasurement {
         limits: reset_limits(measurement.limits, now),
         ..measurement
     })

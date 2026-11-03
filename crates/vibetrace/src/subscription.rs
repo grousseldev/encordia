@@ -23,9 +23,9 @@ use tokio::sync::broadcast;
 use vibetrace_core::model::SourceKind;
 use vibetrace_core::source::{SourceAdapter, UserDirs};
 use vibetrace_core::subscription::{
-    CACHE_MAX_AGE, CacheMeasurement, MeasurementChannel, SubscriptionAccount, SubscriptionChange,
-    SubscriptionRow, SubscriptionUnavailable, parse_claude_code_cache, parse_profile,
-    parse_usage_response,
+    CACHE_MAX_AGE, MeasurementChannel, SubscriptionAccount, SubscriptionChange,
+    SubscriptionMeasurement, SubscriptionRow, SubscriptionUnavailable, parse_claude_code_cache,
+    parse_profile, parse_usage_response,
 };
 
 use crate::archive;
@@ -86,7 +86,7 @@ impl SubscriptionConfig {
 /// What a Source gave at its last check: a measurement or the reason there
 /// is none. As the Source reported it: the freshness rules apply when it is
 /// shown ([`Subscriptions::row`]).
-pub type Measured = Result<CacheMeasurement, SubscriptionUnavailable>;
+pub type Measured = Result<SubscriptionMeasurement, SubscriptionUnavailable>;
 
 /// The last measurement of each Tracked Source, by Source name; `None` for
 /// one not measured yet.
@@ -242,12 +242,12 @@ fn freshen(
     channel: MeasurementChannel,
     now: DateTime<Utc>,
     max_age: TimeDelta,
-) -> Result<CacheMeasurement, SubscriptionUnavailable> {
+) -> Result<SubscriptionMeasurement, SubscriptionUnavailable> {
     measured.clone().and_then(|measurement| match channel {
         MeasurementChannel::Cache => {
             vibetrace_core::subscription::apply_freshness(measurement, now, max_age)
         }
-        MeasurementChannel::Token => Ok(CacheMeasurement {
+        MeasurementChannel::Token => Ok(SubscriptionMeasurement {
             limits: vibetrace_core::subscription::reset_limits(measurement.limits, now),
             ..measurement
         }),
@@ -549,7 +549,7 @@ fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) ->
         },
     };
     TokenCheck {
-        measured: Ok(CacheMeasurement {
+        measured: Ok(SubscriptionMeasurement {
             account: account.as_ref().and_then(|(_, account)| account.clone()),
             measured_at,
             limits,
