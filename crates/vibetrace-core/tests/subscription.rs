@@ -216,6 +216,16 @@ fn a_reset_window_leaves_the_other_limits_alone() {
     assert_eq!(fresh.limits[1].used_fraction, Some(0.125));
 }
 
+#[test]
+fn a_spend_whose_reset_time_is_reached_keeps_its_amounts() {
+    let utilization = r#"{"extra_usage": {"is_enabled": true, "monthly_limit": 1000, "used_credits": 10, "currency": "USD", "decimal_places": 2, "resets_at": "2026-11-02T13:00:00Z"}}"#;
+    let measurement = parse_claude_code_cache(&cache_with(utilization)).unwrap();
+    let fresh = apply_freshness(measurement, at("2026-11-02T14:00:00Z"), MAX_AGE).unwrap();
+    assert_eq!(fresh.limits[0].state, SubscriptionLimitState::Current);
+    assert_eq!(fresh.limits[0].used_amount, Some(0.1));
+    assert_eq!(fresh.limits[0].limit_amount, Some(10.0));
+}
+
 // --- Anthropic's answers (the token channel) -------------------------------
 
 #[test]
