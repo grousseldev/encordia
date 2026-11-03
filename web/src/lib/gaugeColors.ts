@@ -5,13 +5,13 @@
 
 import type { ContextLevel } from './contextGauge'
 
-export const BAR: Record<ContextLevel, string> = {
+export const GAUGE_BAR_CLASS: Record<ContextLevel, string> = {
   success: 'bg-(--success)',
   warning: 'bg-(--warning)',
   error: 'bg-(--error)',
 }
 
-export const TEXT: Record<ContextLevel, string> = {
+export const GAUGE_TEXT_CLASS: Record<ContextLevel, string> = {
   success: 'text-(--success)',
   warning: 'text-(--warning)',
   error: 'text-(--error)',

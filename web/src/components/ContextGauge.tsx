@@ -7,7 +7,7 @@
 
 import type { ContextSize } from '../bindings/ContextSize'
 import { contextGauge } from '../lib/contextGauge'
-import { BAR, TEXT } from '../lib/gaugeColors'
+import { GAUGE_BAR_CLASS, GAUGE_TEXT_CLASS } from '../lib/gaugeColors'
 import { formatTokens } from '../lib/format'
 import { mainAgent } from '../lib/mainAgent'
 import { useSessionDetail } from '../lib/useSessionDetail'
@@ -56,13 +56,16 @@ export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
         <dd>{formatTokens(context.tokens)}</dd>
       ) : (
         <dd>
-          <span className={TEXT[gauge.level]}>{gauge.percent}%</span>{' '}
+          <span className={GAUGE_TEXT_CLASS[gauge.level]}>{gauge.percent}%</span>{' '}
           {formatTokens(context.tokens)}/{formatTokens(contextWindow)}
         </dd>
       )}
       {gauge !== null && (
         <dd className="mt-1 h-1 basis-full overflow-hidden rounded bg-neutral-200">
-          <div className={`h-full ${BAR[gauge.level]}`} style={{ width: `${gauge.fill}%` }} />
+          <div
+            className={`h-full ${GAUGE_BAR_CLASS[gauge.level]}`}
+            style={{ width: `${gauge.fill}%` }}
+          />
         </dd>
       )}
     </div>

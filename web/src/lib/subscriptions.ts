@@ -109,14 +109,19 @@ export interface LimitGauge {
   faded: boolean
 }
 
+/** A currency written with a `$` sign: USD, or none given. */
+function isDollar(currency: string | null): boolean {
+  return currency === null || currency === 'USD'
+}
+
 function amount(value: number, currency: string | null): string {
-  return currency === 'USD' || currency === null ? `$${value.toFixed(2)}` : value.toFixed(2)
+  return isDollar(currency) ? `$${value.toFixed(2)}` : value.toFixed(2)
 }
 
 function spendFigure(limit: SubscriptionLimit): string {
   const used = amount(limit.used_amount ?? 0, limit.currency)
   const allowed = amount(limit.limit_amount ?? 0, limit.currency)
-  const suffix = limit.currency === null || limit.currency === 'USD' ? '' : ` ${limit.currency}`
+  const suffix = isDollar(limit.currency) ? '' : ` ${limit.currency}`
   return `${used} / ${allowed}${suffix}`
 }
 
@@ -133,27 +138,16 @@ export function limitGauge(limit: SubscriptionLimit, now: Date): LimitGauge {
     }
   }
   const note = limit.resets_at === null ? null : `resets ${formatInstant(limit.resets_at, now)}`
+  const current = (figure: string, used: number, allowed: number | undefined): LimitGauge => {
+    const gauge = contextGauge(used, allowed)
+    const bar = { fill: gauge?.fill ?? 0, level: gauge?.level ?? null }
+    return { label: limit.label, figure, ...bar, note, faded: false }
+  }
   if (limit.kind === 'spend') {
-    const gauge = contextGauge(limit.used_amount ?? 0, limit.limit_amount ?? undefined)
-    return {
-      label: limit.label,
-      figure: spendFigure(limit),
-      fill: gauge?.fill ?? 0,
-      level: gauge?.level ?? null,
-      note,
-      faded: false,
-    }
+    return current(spendFigure(limit), limit.used_amount ?? 0, limit.limit_amount ?? undefined)
   }
   if (limit.used_fraction === null) {
     return { label: limit.label, figure: '?', fill: 0, level: null, note, faded: false }
   }
-  const gauge = contextGauge(limit.used_fraction, 1)
-  return {
-    label: limit.label,
-    figure: `${Math.round(limit.used_fraction * 100)}%`,
-    fill: gauge?.fill ?? 0,
-    level: gauge?.level ?? null,
-    note,
-    faded: false,
-  }
+  return current(`${Math.round(limit.used_fraction * 100)}%`, limit.used_fraction, 1)
 }
