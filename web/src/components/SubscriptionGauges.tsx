@@ -8,7 +8,7 @@
 // `limitGauge`; times are in the browser's time zone.
 
 import type { SubscriptionLimit } from '../bindings/SubscriptionLimit'
-import { BAR, TEXT } from '../lib/gaugeColors'
+import { GAUGE_BAR_CLASS, GAUGE_TEXT_CLASS } from '../lib/gaugeColors'
 import { limitGauge } from '../lib/subscriptions'
 
 export interface SubscriptionGaugesProps {
@@ -31,7 +31,9 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
               <span className={gauge.faded ? undefined : 'text-neutral-500'}>{gauge.label}</span>
               {gauge.figure !== null && (
-                <span className={gauge.level === null ? undefined : TEXT[gauge.level]}>
+                <span
+                  className={gauge.level === null ? undefined : GAUGE_TEXT_CLASS[gauge.level]}
+                >
                   {gauge.figure}
                 </span>
               )}
@@ -39,7 +41,7 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
             <div className="mt-1 h-1 overflow-hidden rounded bg-neutral-200">
               {gauge.level !== null && (
                 <div
-                  className={`h-full ${BAR[gauge.level]}`}
+                  className={`h-full ${GAUGE_BAR_CLASS[gauge.level]}`}
                   style={{ width: `${gauge.fill}%` }}
                 />
               )}
