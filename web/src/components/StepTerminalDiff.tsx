@@ -8,12 +8,12 @@
 import { useCallback } from 'react'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
-import { fetchSessionBlob, fetchWorkflowBlob } from '../lib/api'
+import { fetchWorkflowBlob } from '../lib/api'
 import { selectedBase, useDirectoryDiff } from '../lib/useDirectoryDiff'
 import { useStepDiff } from '../lib/useStepDiff'
 import type { TerminalDiffChoice } from '../lib/useTerminalDiffChoice'
 import { DiffTab } from './DiffTab'
-import { DirectoryDiffTab } from './DirectoryDiffTab'
+import { TerminalDirectoryDiff } from './TerminalDirectoryDiff'
 
 const CHOICES: [TerminalDiffChoice, string][] = [
   ['step', 'Step'],
@@ -85,21 +85,12 @@ function DirectoryView({
   onChoose: (choice: TerminalDiffChoice) => void
 }) {
   const diff = useDirectoryDiff(source, sessionId, true, base)
-  const loadBlob = useCallback(
-    (sha: string) => fetchSessionBlob(source, sessionId, sha),
-    [source, sessionId],
-  )
   // A Branch the server does not offer shows the diff of Uncommitted.
   const pressed = diff.status === 'ready' ? selectedBase(base, diff.diff.available_bases) : base
   return (
     <>
       <ChoiceSwitch pressed={pressed ?? base} onChoose={onChoose} />
-      <DirectoryDiffTab
-        diff={diff}
-        missing="The diff shows once the session is indexed."
-        loadBlob={loadBlob}
-        showBases={false}
-      />
+      <TerminalDirectoryDiff source={source} sessionId={sessionId} diff={diff} showBases={false} />
     </>
   )
 }
