@@ -22,6 +22,7 @@ import {
   openTerminalFromPath,
   openSessionOnScreen,
   openWorkflowFromPath,
+  openWorkflowOnScreen,
   queryKeysForEvent,
   type LiveEvent,
   type OpenSession,
@@ -788,6 +789,117 @@ describe('invalidateForEvent, a step Terminal', () => {
         queryClient.getQueryState(sessionKeys.agent('omp', 's1', 'main'))?.isInvalidated,
         type,
       ).toBe(true)
+    }
+  })
+})
+
+describe("a step Terminal's Step diff", () => {
+  /** A client holding a step Terminal's detail (Workflow 5, current session
+   * s1) and the Step diffs of Workflow 5 and of another Workflow. */
+  function withStepTerminal(workflow: TerminalRow['workflow']) {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(terminalKeys.detail('t1'), {
+      found: true,
+      terminal: terminalRow({ id: 't1', source: 'omp', current_session: 's1', workflow }),
+    })
+    queryClient.setQueryData(workflowKeys.diff(5, 'spec', null), { found: true })
+    queryClient.setQueryData(workflowKeys.diff(5, 'implement', 'a'), { found: true })
+    queryClient.setQueryData(workflowKeys.diff(6, 'spec', null), { found: true })
+    return queryClient
+  }
+
+  const stepLink = { id: 5, name: 'run', step_id: 'spec', item_id: null }
+
+  function invalidate(queryClient: QueryClient, event: LiveEvent) {
+    invalidateForEvent(
+      queryClient,
+      event,
+      openSessionOnScreen(queryClient, null, 't1'),
+      null,
+      't1',
+      openWorkflowOnScreen(queryClient, null, 't1'),
+    )
+  }
+
+  function invalidated(queryClient: QueryClient) {
+    return {
+      own: queryClient.getQueryState(workflowKeys.diff(5, 'spec', null))?.isInvalidated,
+      ownItem: queryClient.getQueryState(workflowKeys.diff(5, 'implement', 'a'))?.isInvalidated,
+      other: queryClient.getQueryState(workflowKeys.diff(6, 'spec', null))?.isInvalidated,
+    }
+  }
+
+  it("is read from the Terminal's step link in its cached detail", () => {
+    expect(openWorkflowOnScreen(withStepTerminal(stepLink), null, 't1')).toBe(5)
+  })
+
+  it('is the Workflow page when one is open, whatever the Terminal', () => {
+    expect(openWorkflowOnScreen(withStepTerminal(stepLink), 6, null)).toBe(6)
+    expect(openWorkflowOnScreen(withStepTerminal(stepLink), 6, 't1')).toBe(6)
+  })
+
+  it('is nothing for a launched session, an unloaded or a gone Terminal, or on another route', () => {
+    expect(openWorkflowOnScreen(withStepTerminal(null), null, 't1')).toBeNull()
+    expect(openWorkflowOnScreen(new QueryClient(), null, 't1')).toBeNull()
+    const gone = new QueryClient()
+    gone.setQueryData(terminalKeys.detail('t1'), { found: false })
+    expect(openWorkflowOnScreen(gone, null, 't1')).toBeNull()
+    expect(openWorkflowOnScreen(withStepTerminal(stepLink), null, null)).toBeNull()
+  })
+
+  it("is invalidated by a workflow-change naming the Terminal's Workflow, not another's", () => {
+    const queryClient = withStepTerminal(stepLink)
+
+    invalidate(queryClient, { type: 'workflow-change', change: workflowChange({ workflow_id: 5 }) })
+
+    expect(invalidated(queryClient)).toEqual({ own: true, ownItem: true, other: false })
+
+    const another = withStepTerminal(stepLink)
+    invalidate(another, { type: 'workflow-change', change: workflowChange({ workflow_id: 6 }) })
+    expect(invalidated(another)).toEqual({ own: false, ownItem: false, other: false })
+  })
+
+  it("is invalidated by a session-change naming the Terminal's current session, not another", () => {
+    const queryClient = withStepTerminal(stepLink)
+
+    invalidate(queryClient, { type: 'session-change', change: change({ session_id: 's1' }) })
+
+    expect(invalidated(queryClient)).toEqual({ own: true, ownItem: true, other: false })
+
+    const another = withStepTerminal(stepLink)
+    invalidate(another, { type: 'session-change', change: change({ session_id: 'other' }) })
+    expect(invalidated(another)).toEqual({ own: false, ownItem: false, other: false })
+  })
+
+  it('is invalidated by a resync and by a reconnection', () => {
+    for (const type of ['resync', 'reconnect'] as const) {
+      const queryClient = withStepTerminal(stepLink)
+
+      invalidate(queryClient, { type })
+
+      expect(invalidated(queryClient), type).toEqual({ own: true, ownItem: true, other: true })
+    }
+  })
+
+  it("adds no Workflow key for a launched session's Terminal", () => {
+    const queryClient = withStepTerminal(null)
+    const events: LiveEvent[] = [
+      { type: 'session-change', change: change({ session_id: 's1' }) },
+      { type: 'workflow-change', change: workflowChange({ workflow_id: 5 }) },
+    ]
+    for (const event of events) {
+      const keys = queryKeysForEvent(
+        event,
+        openSessionOnScreen(queryClient, null, 't1'),
+        null,
+        't1',
+        openWorkflowOnScreen(queryClient, null, 't1'),
+      )
+
+      expect(
+        keys.filter((key) => key[0] === 'workflows' && key[1] === 'detail'),
+        event.type,
+      ).toEqual([])
     }
   })
 })
