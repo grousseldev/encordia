@@ -22,7 +22,14 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   Weekly windows), `claude-code-enterprise.json` (`extra_usage` alone, other
   windows null, unknown keys), `claude-code-no-cache.json` (no
   `cachedUsageUtilization`) and `claude-code-unreadable.json` (a truncated
-  JSON text). Emails are `@example.com`, UUIDs obviously fake.
+  JSON text). It also holds the token channel's (OpenCode) answers of
+  Anthropic, written after the shape observed on the real endpoint:
+  `usage-response-pro.json`, `usage-response-opus-sonnet.json` (Weekly Opus
+  and Sonnet windows), `usage-response-extra-usage-disabled.json`,
+  `usage-response-enterprise.json` and `profile.json`; and
+  `opencode-credential.sql`, an OpenCode `credential` table with a fake
+  `Claude OAuth` credential, loaded by the tests into a temporary database.
+  Emails are `@example.com`, UUIDs and tokens obviously fake.
 - `templates/` is a synthetic repository for `template check`: templates
   under `.vibetrace/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.

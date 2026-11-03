@@ -1,0 +1,23 @@
+---
+source: crates/vibetrace-core/tests/subscription.rs
+expression: limits
+---
+Ok:
+  - id: five_hour
+    label: 5-hour window
+    kind: window
+    used_fraction: 0.37
+    resets_at: "2026-11-02T14:00:00Z"
+    used_amount: ~
+    limit_amount: ~
+    currency: ~
+    state: current
+  - id: seven_day
+    label: Weekly
+    kind: window
+    used_fraction: 0.125
+    resets_at: "2026-11-06T09:00:00Z"
+    used_amount: ~
+    limit_amount: ~
+    currency: ~
+    state: current

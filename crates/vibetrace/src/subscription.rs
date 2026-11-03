@@ -4,8 +4,10 @@
 //! last measurement, or the last reason there is none, per Source in memory.
 //! Nothing is archived (ADR 0037). Claude Code is read from its cache,
 //! `~/.claude.json`, and from nothing else: no Keychain, no
-//! `~/.claude/.credentials.json`, no network (ADR 0036). The API asks the
-//! thread over a channel, as it asks the writer thread.
+//! `~/.claude/.credentials.json`, no network (ADR 0036). OpenCode is read
+//! with its own access token, on each check: read-only from `opencode.db`,
+//! sent to Anthropic, never kept, renewed, logged or written. The API asks
+//! the thread over a channel, as it asks the writer thread.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,12 +17,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::{Connection, OpenFlags};
 use tokio::sync::broadcast;
 use vibetrace_core::model::SourceKind;
 use vibetrace_core::source::{SourceAdapter, UserDirs};
 use vibetrace_core::subscription::{
     CACHE_MAX_AGE, CacheMeasurement, MeasurementChannel, SubscriptionAccount, SubscriptionChange,
-    SubscriptionRow, SubscriptionUnavailable, parse_claude_code_cache,
+    SubscriptionRow, SubscriptionUnavailable, parse_claude_code_cache, parse_profile,
+    parse_usage_response,
 };
 
 use crate::archive;
@@ -29,7 +33,6 @@ use crate::archive;
 /// server, temporary paths and short delays (as
 /// [`crate::workflows::WorkflowConfig`]).
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "read by the token channel, ticket #360")]
 pub struct SubscriptionConfig {
     /// Anthropic's base URL, for the token channel.
     pub base_url: String,
@@ -42,6 +45,7 @@ pub struct SubscriptionConfig {
     /// How often the token channel measures.
     pub token_interval: Duration,
     /// How old a token measurement must be for the modal to ask a new one.
+    #[expect(dead_code, reason = "read by `?refresh=1`, ticket #361")]
     pub refresh_after: Duration,
     /// How old a cache measurement may be and still be the current state.
     pub cache_max_age: TimeDelta,
@@ -233,7 +237,14 @@ fn freshen(
 struct Entry {
     measured: Option<Measured>,
     shown: Option<Shown>,
+    /// The account read for the token whose `expires` this is, until the
+    /// next token (OpenCode's token channel).
+    token_account: Option<KeptAccount>,
 }
+
+/// An account and the `expires` of the token it was read with, which names
+/// that token without being it.
+type KeptAccount = (i64, Option<SubscriptionAccount>);
 
 struct Poller {
     config: SubscriptionConfig,
@@ -245,8 +256,11 @@ struct Poller {
 impl Poller {
     fn run(mut self, inbox: Receiver<Request>) {
         let mut next_cache_poll = Instant::now();
+        let mut next_token_poll = Instant::now();
         loop {
-            let wait = next_cache_poll.saturating_duration_since(Instant::now());
+            let wait = next_cache_poll
+                .min(next_token_poll)
+                .saturating_duration_since(Instant::now());
             match inbox.recv_timeout(wait) {
                 Ok(Request::SetTracked {
                     source,
@@ -272,8 +286,14 @@ impl Poller {
                     );
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.poll(crate::Source::ClaudeCode);
-                    next_cache_poll = Instant::now() + self.config.cache_interval;
+                    if next_cache_poll <= Instant::now() {
+                        self.poll(crate::Source::ClaudeCode);
+                        next_cache_poll = Instant::now() + self.config.cache_interval;
+                    }
+                    if next_token_poll <= Instant::now() {
+                        self.poll(crate::Source::OpenCode);
+                        next_token_poll = Instant::now() + self.config.token_interval;
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -302,12 +322,19 @@ impl Poller {
         }
     }
 
-    /// What `source` gives now, `None` for a Source not measured by this
-    /// build yet.
-    fn measure(&self, source: crate::Source) -> Option<Measured> {
+    /// What `source` gives now, `None` for a Source with no way to be
+    /// measured.
+    fn measure(&mut self, source: crate::Source) -> Option<Measured> {
         match source {
             crate::Source::ClaudeCode => Some(read_claude_code_cache(&self.config.claude_json)),
-            crate::Source::OpenCode | crate::Source::Omp => None,
+            crate::Source::OpenCode => {
+                let entry = self.entries.get_mut(source.adapter().name())?;
+                let (measured, account) =
+                    measure_with_token(&self.config, entry.token_account.take());
+                entry.token_account = account;
+                Some(measured)
+            }
+            crate::Source::Omp => None,
         }
     }
 }
@@ -323,5 +350,157 @@ fn read_claude_code_cache(path: &Path) -> Measured {
         Err(err) => Err(SubscriptionUnavailable::Unreadable {
             detail: format!("cannot read ~/.claude.json ({:?})", err.kind()),
         }),
+    }
+}
+
+/// How `opencode.db` is named in OpenCode's data directory.
+const OPENCODE_DB_FILE: &str = "opencode.db";
+
+/// How long the database may stay locked by OpenCode before the reading
+/// gives up.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Bounds a call to Anthropic: the poller thread waits for it.
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Far above the answers of Anthropic, which are a few KB.
+const BODY_LIMIT: u64 = 1024 * 1024;
+
+/// vibetrace says what it is and never passes for Claude Code.
+const USER_AGENT: &str = concat!("vibetrace/", env!("CARGO_PKG_VERSION"));
+
+/// OpenCode's access token and when it expires, for the time of one check.
+/// No `Debug`, no `Clone`: it is read, used and dropped.
+struct Credential {
+    access: String,
+    expires: i64,
+}
+
+/// One check of OpenCode's Subscription: reads its token, and unless it has
+/// expired asks Anthropic for the usage with it (and, for a token not seen
+/// before, for the profile). `kept` is the account of the previous token,
+/// which the answer replaces when the token is new.
+fn measure_with_token(
+    config: &SubscriptionConfig,
+    kept: Option<KeptAccount>,
+) -> (Measured, Option<KeptAccount>) {
+    let credential = match read_opencode_credential(&config.opencode_root) {
+        Ok(credential) => credential,
+        Err(unavailable) => return (Err(unavailable), kept),
+    };
+    let Some(expired_at) = DateTime::from_timestamp_millis(credential.expires) else {
+        return (
+            Err(unreadable("the credential's expires is not a date")),
+            kept,
+        );
+    };
+    if expired_at <= Utc::now() {
+        return (
+            Err(SubscriptionUnavailable::TokenExpired { expired_at }),
+            kept,
+        );
+    }
+    let limits = match call_anthropic(config, "/api/oauth/usage", &credential.access)
+        .and_then(|body| parse_usage_response(&body))
+    {
+        Ok(limits) => limits,
+        Err(unavailable) => return (Err(unavailable), kept),
+    };
+    let measured_at = Utc::now();
+    let account = match kept {
+        Some((expires, account)) if expires == credential.expires => account,
+        _ => call_anthropic(config, "/api/oauth/profile", &credential.access)
+            .and_then(|body| parse_profile(&body))
+            .ok(),
+    };
+    (
+        Ok(CacheMeasurement {
+            account: account.clone(),
+            measured_at,
+            limits,
+        }),
+        Some((credential.expires, account)),
+    )
+}
+
+/// OpenCode's Claude OAuth credential, read only: the database is opened
+/// read only and only the `access` and `expires` of the credential's JSON
+/// leave SQLite. No message holds what was read.
+fn read_opencode_credential(root: &Path) -> Result<Credential, SubscriptionUnavailable> {
+    let path = root.join(OPENCODE_DB_FILE);
+    if !path.exists() {
+        return Err(unreadable("opencode.db not found"));
+    }
+    let conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| unreadable("cannot open opencode.db"))?;
+    conn.busy_timeout(BUSY_TIMEOUT)
+        .and_then(|()| conn.pragma_update(None, "query_only", true))
+        .map_err(|_| unreadable("cannot open opencode.db"))?;
+    let row = conn.query_row(
+        "SELECT json_extract(value, '$.access'),
+                CAST(json_extract(value, '$.expires') AS INTEGER)
+         FROM credential
+         WHERE substr(label, 1, 12) = 'Claude OAuth'
+         ORDER BY time_updated DESC
+         LIMIT 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+            ))
+        },
+    );
+    match row {
+        Ok((Some(access), Some(expires))) => Ok(Credential { access, expires }),
+        Ok(_) => Err(unreadable(
+            "the Claude OAuth credential has no access or expires",
+        )),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Err(SubscriptionUnavailable::NoCredential),
+        Err(_) => Err(unreadable("cannot read the credential in opencode.db")),
+    }
+}
+
+/// `GET <base>/<path>` with the token and the headers Anthropic's OAuth
+/// endpoints ask for; the body of a `2xx` answer. The reasons it gives name
+/// neither the token nor the transport's own message.
+fn call_anthropic(
+    config: &SubscriptionConfig,
+    path: &str,
+    access: &str,
+) -> Result<String, SubscriptionUnavailable> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(CALL_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut response = agent
+        .get(format!("{}{path}", config.base_url))
+        .header("Authorization", format!("Bearer {access}"))
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|_| unreadable("cannot reach Anthropic"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(unreadable(&format!(
+            "Anthropic answered {}",
+            status.as_u16()
+        )));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(BODY_LIMIT)
+        .read_to_string()
+        .map_err(|_| unreadable("cannot read Anthropic's answer"))
+}
+
+fn unreadable(detail: &str) -> SubscriptionUnavailable {
+    SubscriptionUnavailable::Unreadable {
+        detail: detail.to_string(),
     }
 }

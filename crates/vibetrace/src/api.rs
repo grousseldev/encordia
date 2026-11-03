@@ -11455,15 +11455,12 @@ mod tests {
         let (status, text) = put_tracked(&router, "opencode", true).await;
 
         assert_eq!(status, StatusCode::OK, "{text}");
-        assert_eq!(json_body(&text), tracked_row("opencode", "token"));
+        // What is measured of it is not what this test is about.
+        assert_eq!(json_body(&text)["tracked"], true);
         let (_, listed) = request(&router, "/api/subscriptions").await;
-        assert_eq!(
-            listed,
-            serde_json::json!([
-                untracked_row("claude-code", "cache"),
-                tracked_row("opencode", "token"),
-            ])
-        );
+        assert_eq!(listed[0], untracked_row("claude-code", "cache"));
+        assert_eq!(listed[1]["tracked"], true);
+        assert_eq!(listed[1]["channel"], "token");
 
         let (status, text) = put_tracked(&router, "opencode", false).await;
 
@@ -11954,12 +11951,507 @@ mod tests {
         // the request after it.
         put_tracked(&router, "claude-code", true).await;
         put_tracked(&router, "opencode", true).await;
-        assert_eq!(
-            next_subscription_change(&mut events).await,
-            serde_json::json!({ "source": "opencode" })
-        );
+        // The toggle, then the first measurement (here, no database).
+        for _ in 0..2 {
+            assert_eq!(
+                next_subscription_change(&mut events).await,
+                serde_json::json!({ "source": "opencode" })
+            );
+        }
         put_tracked(&router, "claude-code", false).await;
         assert_eq!(next_subscription_change(&mut events).await, claude_code);
+    }
+
+    // --- Subscriptions (ticket #360): OpenCode's token channel, with a fake
+    // Anthropic on a local socket and a fake `opencode.db`.
+
+    const FAKE_ACCESS_TOKEN: &str = "sk-ant-oat01-FAKE-ACCESS-NOT-A-REAL-TOKEN";
+    const FAKE_REFRESH_TOKEN: &str = "sk-ant-ort01-FAKE-REFRESH-NOT-A-REAL-TOKEN";
+
+    /// What the fake Anthropic received: the path asked and its headers
+    /// (names in lower case).
+    #[derive(Debug, Clone)]
+    struct SeenRequest {
+        path: String,
+        headers: std::collections::BTreeMap<String, String>,
+    }
+
+    /// A fake Anthropic on a local socket: it records each request and
+    /// answers the status and body set for its path (`404` for any other).
+    struct FakeAnthropic {
+        base_url: String,
+        seen: Arc<std::sync::Mutex<Vec<SeenRequest>>>,
+        replies: Arc<std::sync::Mutex<std::collections::BTreeMap<String, (u16, String)>>>,
+    }
+
+    impl FakeAnthropic {
+        /// Answers `200` with the usage of `usage-response-pro.json` and the
+        /// profile of `profile.json`.
+        fn start() -> FakeAnthropic {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let fake = FakeAnthropic {
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+                replies: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+            };
+            fake.answer("/api/oauth/usage", 200, "usage-response-pro.json");
+            fake.answer("/api/oauth/profile", 200, "profile.json");
+            let seen = fake.seen.clone();
+            let replies = fake.replies.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    serve_fake_anthropic(stream, &seen, &replies);
+                }
+            });
+            fake
+        }
+
+        /// From now on `path` answers `status` with the text of `fixture`
+        /// (of `fixtures/subscription/`), its 5-hour window renewing in three
+        /// hours and its weekly one in four days.
+        fn answer(&self, path: &str, status: u16, fixture: &str) {
+            let now = chrono::Utc::now();
+            let body = std::fs::read_to_string(fixture_root("subscription").join(fixture))
+                .unwrap()
+                .replace(
+                    FIXTURE_FIVE_HOUR_RESET,
+                    &(now + chrono::TimeDelta::hours(3)).to_rfc3339(),
+                )
+                .replace(
+                    FIXTURE_WEEKLY_RESET,
+                    &(now + chrono::TimeDelta::days(4)).to_rfc3339(),
+                );
+            self.answer_text(path, status, body);
+        }
+
+        fn answer_text(&self, path: &str, status: u16, body: String) {
+            self.replies
+                .lock()
+                .unwrap()
+                .insert(path.to_string(), (status, body));
+        }
+
+        fn requests_to(&self, path: &str) -> Vec<SeenRequest> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|seen| seen.path == path)
+                .cloned()
+                .collect()
+        }
+
+        fn request_count(&self) -> usize {
+            self.seen.lock().unwrap().len()
+        }
+    }
+
+    fn serve_fake_anthropic(
+        stream: std::net::TcpStream,
+        seen: &std::sync::Mutex<Vec<SeenRequest>>,
+        replies: &std::sync::Mutex<std::collections::BTreeMap<String, (u16, String)>>,
+    ) {
+        use std::io::{BufRead, Write};
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+            return;
+        }
+        let path = request_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        let mut headers = std::collections::BTreeMap::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            }
+        }
+        seen.lock().unwrap().push(SeenRequest {
+            path: path.clone(),
+            headers,
+        });
+        let (status, body) = replies
+            .lock()
+            .unwrap()
+            .get(&path)
+            .cloned()
+            .unwrap_or((404, "{}".to_string()));
+        let mut stream = stream;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} Fake\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    /// A temporary OpenCode data directory whose `opencode.db` holds the
+    /// fake `Claude OAuth` credential, expiring at `expires_at`.
+    fn opencode_root_with_credential(
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let conn = Connection::open(root.path().join("opencode.db")).unwrap();
+        let sql =
+            std::fs::read_to_string(fixture_root("subscription").join("opencode-credential.sql"))
+                .unwrap();
+        conn.execute_batch(&sql).unwrap();
+        drop(conn);
+        set_credential_expiry(root.path(), expires_at);
+        root
+    }
+
+    /// The fake credential now expires at `expires_at` (OpenCode renewed
+    /// its token, or let it lapse).
+    fn set_credential_expiry(root: &Path, expires_at: chrono::DateTime<chrono::Utc>) {
+        let conn = Connection::open(root.join("opencode.db")).unwrap();
+        conn.execute(
+            "UPDATE credential SET value = json_set(value, '$.expires', ?1) WHERE id = 'cred_demo_claude'",
+            [expires_at.timestamp_millis()],
+        )
+        .unwrap();
+    }
+
+    /// A state whose poller reads the `opencode.db` under `root` and calls
+    /// `anthropic`, every `interval`.
+    fn opencode_state_at(
+        path: &Path,
+        root: &Path,
+        anthropic: &FakeAnthropic,
+        interval: std::time::Duration,
+    ) -> AppState {
+        let subscription_changes = broadcast::channel(16).0;
+        let config = crate::subscription::SubscriptionConfig {
+            base_url: anthropic.base_url.clone(),
+            opencode_root: root.to_path_buf(),
+            token_interval: interval,
+            ..crate::subscription::SubscriptionConfig::unavailable()
+        };
+        let sources = vec![crate::Source::ClaudeCode, crate::Source::OpenCode];
+        AppState {
+            sources: Arc::new(sources.clone()),
+            subscriptions: crate::subscription::Subscriptions::start(
+                config,
+                path,
+                &sources,
+                subscription_changes.clone(),
+            ),
+            subscription_changes,
+            ..state_with_writer_at(path, None)
+        }
+    }
+
+    /// Longer than every reading of a poller that reads every 50 ms.
+    const SEVERAL_READINGS: std::time::Duration = std::time::Duration::from_millis(400);
+    const SLOW: std::time::Duration = std::time::Duration::from_secs(60);
+    const FAST: std::time::Duration = std::time::Duration::from_millis(50);
+
+    #[tokio::test]
+    async fn a_tracked_opencode_sends_its_token_to_anthropic_and_shows_the_limits_without_the_token()
+     {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+        let database_before = std::fs::read(root.path().join("opencode.db")).unwrap();
+
+        let (status, put) = put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+
+        assert_eq!(status, StatusCode::OK, "{put}");
+        assert_eq!(row["channel"], "token");
+        assert_eq!(row["unavailable"], Value::Null);
+        let labels: Vec<_> = row["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|limit| limit["label"].clone())
+            .collect();
+        assert_eq!(labels, ["5-hour window", "Weekly"]);
+        assert_eq!(row["limits"][0]["used_fraction"], 0.37);
+        // As of the answer of Anthropic.
+        let age = chrono::Utc::now().timestamp_millis() - instant_ms(&row["measured_at"]);
+        assert!((0..60_000).contains(&age), "{age} ms");
+        let usage = anthropic.requests_to("/api/oauth/usage");
+        assert_eq!(usage.len(), 1);
+        assert_eq!(
+            usage[0].headers["authorization"],
+            format!("Bearer {FAKE_ACCESS_TOKEN}")
+        );
+        assert_eq!(usage[0].headers["anthropic-beta"], "oauth-2025-04-20");
+        assert_eq!(
+            usage[0].headers["user-agent"],
+            format!("vibetrace/{}", env!("CARGO_PKG_VERSION"))
+        );
+        for text in [put, listed.to_string()] {
+            assert!(!text.contains(FAKE_ACCESS_TOKEN), "{text}");
+            assert!(!text.contains(FAKE_REFRESH_TOKEN), "{text}");
+        }
+        // Nothing is written to OpenCode's database.
+        let database_after = std::fs::read(root.path().join("opencode.db")).unwrap();
+        assert!(database_before == database_after);
+    }
+
+    /// The fake token appears in no response of the API.
+    async fn assert_no_token_in_the_api(router: &Router) {
+        let (_, listed) = request(router, "/api/subscriptions").await;
+        let (_, put) = put_tracked(router, "opencode", true).await;
+        for text in [listed.to_string(), put] {
+            assert!(!text.contains(FAKE_ACCESS_TOKEN), "{text}");
+            assert!(!text.contains(FAKE_REFRESH_TOKEN), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_token_makes_no_call_and_says_when_it_expired() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let expired_at = chrono::Utc::now() - chrono::TimeDelta::minutes(30);
+        let root = opencode_root_with_credential(expired_at);
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+
+        put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+
+        assert_eq!(row["unavailable"]["kind"], "token_expired");
+        assert_eq!(
+            instant_ms(&row["unavailable"]["expired_at"]),
+            expired_at.timestamp_millis()
+        );
+        assert_eq!(row["limits"], serde_json::json!([]));
+        assert_eq!(row["measured_at"], Value::Null);
+        assert_eq!(anthropic.request_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_account_is_read_once_per_token_and_changes_with_a_new_token() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+
+        put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["account"].is_null()).await;
+        let usage_calls = || anthropic.requests_to("/api/oauth/usage").len();
+        // Several more checks with the same token.
+        while usage_calls() < 4 {
+            tokio::time::sleep(FAST).await;
+        }
+
+        assert_eq!(
+            row["account"],
+            serde_json::json!({
+                "email": "opencode.user@example.com",
+                "organization_name": "Demo Personal",
+                "organization_type": "claude_pro",
+            })
+        );
+        assert_eq!(anthropic.requests_to("/api/oauth/profile").len(), 1);
+        assert_eq!(
+            anthropic.requests_to("/api/oauth/profile")[0].headers["authorization"],
+            format!("Bearer {FAKE_ACCESS_TOKEN}")
+        );
+
+        // OpenCode renewed its token: the account behind it is read again.
+        let profile = std::fs::read_to_string(fixture_root("subscription/profile.json")).unwrap();
+        anthropic.answer_text(
+            "/api/oauth/profile",
+            200,
+            profile.replace("opencode.user@example.com", "switched.user@example.com"),
+        );
+        set_credential_expiry(
+            root.path(),
+            chrono::Utc::now() + chrono::TimeDelta::hours(2),
+        );
+        let row = row_when(&router, "opencode", |row| {
+            row["account"]["email"] == "switched.user@example.com"
+        })
+        .await;
+
+        assert_eq!(row["unavailable"], Value::Null);
+        assert_eq!(anthropic.requests_to("/api/oauth/profile").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_profile_that_cannot_be_read_still_shows_the_limits_without_an_account() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer_text("/api/oauth/profile", 500, "{}".to_string());
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+
+        put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        assert_eq!(row["account"], Value::Null);
+        assert_eq!(row["unavailable"], Value::Null);
+        assert_eq!(row["limits"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn opencode_without_a_credential_or_a_readable_database_says_why() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        let database = root.path().join("opencode.db");
+
+        // No Claude OAuth credential among the rows.
+        Connection::open(&database)
+            .unwrap()
+            .execute("DELETE FROM credential WHERE id = 'cred_demo_claude'", [])
+            .unwrap();
+        let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+        assert_eq!(
+            row["unavailable"],
+            serde_json::json!({ "kind": "no_credential" })
+        );
+        assert_eq!(row["limits"], serde_json::json!([]));
+        assert_eq!(row["account"], Value::Null);
+
+        // A credential whose JSON cannot be read.
+        Connection::open(&database)
+            .unwrap()
+            .execute(
+                "INSERT INTO credential (id, label, value, time_created, time_updated)
+                 VALUES ('cred_broken', 'Claude OAuth • broken', 'not json', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let row = row_when(&router, "opencode", |row| {
+            row["unavailable"]["kind"] == "unreadable"
+        })
+        .await;
+        assert_eq!(row["limits"], serde_json::json!([]));
+
+        // No database.
+        std::fs::remove_file(&database).unwrap();
+        let row = row_when(&router, "opencode", |row| {
+            row["unavailable"]["detail"] == "opencode.db not found"
+        })
+        .await;
+        assert_eq!(row["unavailable"]["kind"], "unreadable");
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_that_does_not_answer_or_answers_an_error_makes_the_source_unreadable_without_the_token()
+     {
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer("/api/oauth/usage", 500, "usage-response-pro.json");
+        let failing = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+
+        put_tracked(&failing, "opencode", true).await;
+        let row = row_when(&failing, "opencode", |row| !row["unavailable"].is_null()).await;
+
+        assert_eq!(
+            row["unavailable"],
+            serde_json::json!({ "kind": "unreadable", "detail": "Anthropic answered 500" })
+        );
+        assert_no_token_in_the_api(&failing).await;
+
+        let (_temp, path) = temp_archive();
+        let unreachable = FakeAnthropic {
+            base_url: "http://127.0.0.1:1".to_string(),
+            ..FakeAnthropic::start()
+        };
+        let down = router(opencode_state_at(&path, root.path(), &unreachable, SLOW));
+
+        put_tracked(&down, "opencode", true).await;
+        let row = row_when(&down, "opencode", |row| !row["unavailable"].is_null()).await;
+
+        assert_eq!(row["unavailable"]["kind"], "unreadable");
+        assert_eq!(unreachable.request_count(), 0);
+        assert_no_token_in_the_api(&down).await;
+    }
+
+    #[tokio::test]
+    async fn an_untracked_opencode_is_never_read_and_untracking_it_stops_the_calls() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        assert_eq!(anthropic.request_count(), 0);
+
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        let (status, text) = put_tracked(&router, "opencode", false).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text), untracked_row("opencode", "token"));
+        let calls = anthropic.request_count();
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        assert_eq!(anthropic.request_count(), calls);
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+        assert_eq!(listed[1], untracked_row("opencode", "token"));
+    }
+
+    #[tokio::test]
+    async fn an_opencode_tracked_before_serve_started_is_measured_at_startup() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        {
+            let first = router(state_with_writer_at(&path, None));
+            put_tracked(&first, "opencode", true).await;
+        }
+
+        let reopened = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+
+        let row = row_when(&reopened, "opencode", |row| !row["measured_at"].is_null()).await;
+        assert_eq!(row["tracked"], true);
+        assert_eq!(row["account"]["email"], "opencode.user@example.com");
+    }
+
+    #[tokio::test]
+    async fn a_new_token_measurement_a_failure_and_a_toggle_send_a_subscription_change() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        // Kept alive: a dropped sender ends the event stream at once.
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(AppState {
+            shutdown: shutdown_rx,
+            ..opencode_state_at(&path, root.path(), &anthropic, SLOW)
+        });
+        let response = router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let mut events = response.into_body();
+        let source = serde_json::json!({ "source": "opencode" });
+
+        put_tracked(&router, "opencode", true).await;
+        // The toggle, then the measurement.
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        assert_eq!(next_subscription_change(&mut events).await, source);
+
+        // The token lapsed: the next check fails, and says so once.
+        set_credential_expiry(
+            root.path(),
+            chrono::Utc::now() - chrono::TimeDelta::minutes(1),
+        );
+        put_tracked(&router, "opencode", true).await;
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+        assert_eq!(row["unavailable"]["kind"], "token_expired");
+        put_tracked(&router, "opencode", true).await;
+        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
     }
 
     /// One request to `uri` with exactly `headers` (no implicit `Host` or
