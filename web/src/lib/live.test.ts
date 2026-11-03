@@ -793,8 +793,8 @@ describe('invalidateForEvent, a step Terminal', () => {
   })
 })
 
-describe("a step Terminal's Step diff", () => {
-  /** A client holding a step Terminal's detail (Workflow 5, current session
+describe("a Step terminal's Step diff", () => {
+  /** A client holding a Step terminal's detail (Workflow 5, current session
    * s1) and the Step diffs of Workflow 5 and of another Workflow. */
   function withStepTerminal(workflow: TerminalRow['workflow']) {
     const queryClient = new QueryClient()
