@@ -224,16 +224,18 @@ fn recognised_limits(utilization: &Value) -> Vec<SubscriptionLimit> {
 /// How old a cache measurement may be and still be the current state.
 pub const CACHE_MAX_AGE: TimeDelta = TimeDelta::hours(24);
 
-/// Applies the freshness rules to a cache measurement at `now`: one more than
-/// `max_age` old is not the current state, the Source is unavailable as
-/// [`SubscriptionUnavailable::Stale`] with the date of the measurement; a
-/// limit whose reset time is reached is [`reset_limits`].
+/// Applies the freshness rules to a measurement of `channel` at `now`: a
+/// cache measurement more than `max_age` old is not the current state, the
+/// Source is unavailable as [`SubscriptionUnavailable::Stale`] with the date
+/// of the measurement (a token measurement is as of the provider's answer and
+/// is never stale); a window whose reset time is reached is [`reset_limits`].
 pub fn apply_freshness(
     measurement: SubscriptionMeasurement,
+    channel: MeasurementChannel,
     now: DateTime<Utc>,
     max_age: TimeDelta,
 ) -> Result<SubscriptionMeasurement, SubscriptionUnavailable> {
-    if now - measurement.measured_at > max_age {
+    if channel == MeasurementChannel::Cache && now - measurement.measured_at > max_age {
         return Err(SubscriptionUnavailable::Stale {
             fetched_at: measurement.measured_at,
         });
@@ -242,6 +244,42 @@ pub fn apply_freshness(
         limits: reset_limits(measurement.limits, now),
         ..measurement
     })
+}
+
+/// The line of a Source in the API at `now`, from what it last gave
+/// (`measured`, `None` when not measured yet), the freshness rules applied.
+/// A Source that is not tracked shows nothing of it.
+pub fn subscription_row(
+    source: SourceKind,
+    channel: MeasurementChannel,
+    tracked: bool,
+    measured: Option<&Result<SubscriptionMeasurement, SubscriptionUnavailable>>,
+    now: DateTime<Utc>,
+    max_age: TimeDelta,
+) -> SubscriptionRow {
+    let mut row = SubscriptionRow {
+        source,
+        tracked,
+        channel,
+        account: None,
+        measured_at: None,
+        limits: Vec::new(),
+        unavailable: None,
+    };
+    if let (true, Some(measured)) = (tracked, measured) {
+        match measured
+            .clone()
+            .and_then(|measurement| apply_freshness(measurement, channel, now, max_age))
+        {
+            Ok(measurement) => {
+                row.account = measurement.account;
+                row.measured_at = Some(measurement.measured_at);
+                row.limits = measurement.limits;
+            }
+            Err(unavailable) => row.unavailable = Some(unavailable),
+        }
+    }
+    row
 }
 
 /// A window whose reset time is `now` or past, and so passed since its

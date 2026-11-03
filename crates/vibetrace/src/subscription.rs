@@ -25,8 +25,8 @@ use vibetrace_core::model::SourceKind;
 use vibetrace_core::source::{SourceAdapter, UserDirs};
 use vibetrace_core::subscription::{
     CACHE_MAX_AGE, MeasurementChannel, SubscriptionAccount, SubscriptionChange,
-    SubscriptionMeasurement, SubscriptionRow, SubscriptionUnavailable, parse_claude_code_cache,
-    parse_profile, parse_usage_response,
+    SubscriptionMeasurement, SubscriptionRow, SubscriptionUnavailable, apply_freshness,
+    parse_claude_code_cache, parse_profile, parse_usage_response, subscription_row,
 };
 
 use crate::archive;
@@ -210,26 +210,14 @@ impl Subscriptions {
         now: DateTime<Utc>,
     ) -> Option<SubscriptionRow> {
         let (kind, channel) = channel_of(source)?;
-        let mut row = SubscriptionRow {
-            source: kind,
-            tracked,
+        Some(subscription_row(
+            kind,
             channel,
-            account: None,
-            measured_at: None,
-            limits: Vec::new(),
-            unavailable: None,
-        };
-        if let (true, Some(measured)) = (tracked, measured) {
-            match freshen(measured, channel, now, self.cache_max_age) {
-                Ok(measurement) => {
-                    row.account = measurement.account;
-                    row.measured_at = Some(measurement.measured_at);
-                    row.limits = measurement.limits;
-                }
-                Err(unavailable) => row.unavailable = Some(unavailable),
-            }
-        }
-        Some(row)
+            tracked,
+            measured,
+            now,
+            self.cache_max_age,
+        ))
     }
 }
 
@@ -258,26 +246,6 @@ fn sources_of(channel: MeasurementChannel) -> Vec<crate::Source> {
         .into_iter()
         .filter(|source| channel_of(*source).is_some_and(|(_, of)| of == channel))
         .collect()
-}
-
-/// The freshness rules at `now`. Only a cache measurement can be stale: a
-/// token measurement is as of Anthropic's answer, and is kept through a
-/// pause on purpose.
-fn freshen(
-    measured: &Measured,
-    channel: MeasurementChannel,
-    now: DateTime<Utc>,
-    max_age: TimeDelta,
-) -> Result<SubscriptionMeasurement, SubscriptionUnavailable> {
-    measured.clone().and_then(|measurement| match channel {
-        MeasurementChannel::Cache => {
-            vibetrace_core::subscription::apply_freshness(measurement, now, max_age)
-        }
-        MeasurementChannel::Token => Ok(SubscriptionMeasurement {
-            limits: vibetrace_core::subscription::reset_limits(measurement.limits, now),
-            ..measurement
-        }),
-    })
 }
 
 #[derive(Default)]
@@ -487,12 +455,14 @@ impl Poller {
         let Some((kind, channel)) = channel_of(source) else {
             return;
         };
-        let shown =
-            freshen(&measured, channel, Utc::now(), self.config.cache_max_age).map(|measurement| {
-                ShownMeasurement {
-                    measured_at: measurement.measured_at,
-                    account: measurement.account,
-                }
+        let shown = measured
+            .clone()
+            .and_then(|measurement| {
+                apply_freshness(measurement, channel, Utc::now(), self.config.cache_max_age)
+            })
+            .map(|measurement| ShownMeasurement {
+                measured_at: measurement.measured_at,
+                account: measurement.account,
             });
         let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
             return;
