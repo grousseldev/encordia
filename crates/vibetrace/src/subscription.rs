@@ -284,9 +284,14 @@ impl Poller {
                 }) => {
                     let name = source.adapter().name().to_string();
                     if tracked {
+                        // A Source already tracked keeps its cadence: the
+                        // same value again measures nothing.
+                        let new = !self.entries.contains_key(&name);
                         let known = self.entries.entry(name).or_default().measured.clone();
                         let _ = reply.send(known);
-                        self.poll(source);
+                        if new {
+                            self.poll(source);
+                        }
                     } else {
                         self.entries.remove(&name);
                         let _ = reply.send(None);
