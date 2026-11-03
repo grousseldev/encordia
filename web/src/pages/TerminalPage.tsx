@@ -8,8 +8,8 @@
 // done"), then the current session's live "Usage" (the default otherwise)
 // and its "Diff", the Directory diff (spec #298), each with the panel's
 // whole height; on a Terminal that runs a step, Diff opens on the unit's
-// Step diff behind a Step · Branch · Uncommitted switch (spec #364). The panel's width is the user's to
-// change (`ResizablePanel`, spec #189). A Terminal the API answers `404` for (a
+// Step diff behind a Step · Branch · Uncommitted switch (spec #364). The
+// panel's width is the user's to change (`ResizablePanel`, spec #189). A Terminal the API answers `404` for (a
 // stale link after a restart of `serve` or a Close) shows "Terminal not
 // found".
 
