@@ -12820,6 +12820,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refresh_goes_by_the_age_of_the_last_measurement_not_of_the_last_attempt() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_refreshing_after(
+            &path,
+            root.path(),
+            &anthropic,
+            SLOW,
+            std::time::Duration::from_millis(1500),
+        ));
+        put_tracked(&router, "opencode", true).await;
+        let first = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        // An attempt answered by a 429 measures nothing: the measurement
+        // shown keeps its age.
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        anthropic.answer_rate_limited("/api/oauth/usage", "1");
+        request(&router, "/api/subscriptions?refresh=1").await;
+        while usage_calls(&anthropic) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        anthropic.answer("/api/oauth/usage", 200, "usage-response-pro.json");
+        // The pause is over, the attempt is recent, the measurement is not.
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        request(&router, "/api/subscriptions?refresh=1").await;
+        let second = row_when(&router, "opencode", |row| {
+            row["measured_at"] != first["measured_at"]
+        })
+        .await;
+
+        assert_eq!(usage_calls(&anthropic), 3);
+        assert!(instant_ms(&second["measured_at"]) > instant_ms(&first["measured_at"]));
+    }
+
+    #[tokio::test]
     async fn refresh_respects_retry_after() {
         let (_temp, path) = temp_archive();
         let anthropic = FakeAnthropic::start();

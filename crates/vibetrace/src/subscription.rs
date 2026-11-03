@@ -172,7 +172,7 @@ impl Subscriptions {
     }
 
     /// Asks for a new check of the token channel's Tracked Source whose last
-    /// reading is older than the refresh threshold, and does not wait for it:
+    /// measurement is older than the refresh threshold, and does not wait for it:
     /// the new measurement arrives as a `subscription-change`. Nothing for
     /// the cache channel or a Source that is not tracked.
     pub fn refresh(&self) {
@@ -332,7 +332,7 @@ impl Poller {
     }
 
     /// Checks the token channel's Source again if it is tracked and its last
-    /// reading is older than the refresh threshold. A refusal is not asked
+    /// measurement is older than the refresh threshold. A refusal is not asked
     /// again before the next scheduled check; `Retry-After` and the token's
     /// expiry are respected as in any check.
     fn refresh(&mut self) {
@@ -344,9 +344,16 @@ impl Poller {
             entry.measured,
             Some(Err(SubscriptionUnavailable::Refused { .. }))
         );
-        let old = entry
-            .read_at
-            .is_none_or(|read_at| read_at.elapsed() > self.config.refresh_after);
+        // The age of the measurement shown, which a 429 keeps; with none,
+        // of the last attempt.
+        let old = match &entry.measured {
+            Some(Ok(measurement)) => (Utc::now() - measurement.measured_at)
+                .to_std()
+                .is_ok_and(|age| age > self.config.refresh_after),
+            _ => entry
+                .read_at
+                .is_none_or(|read_at| read_at.elapsed() > self.config.refresh_after),
+        };
         if old && !refused {
             self.poll(source);
         }
