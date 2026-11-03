@@ -10,17 +10,16 @@
 // (spec #364, ADR 0039), the choice tied to the Terminal. Each tab has the
 // panel's whole height.
 
-import { useCallback, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
-import { fetchSessionBlob } from '../lib/api'
 import { useDirectoryDiff } from '../lib/useDirectoryDiff'
 import { useTerminalDiffChoice } from '../lib/useTerminalDiffChoice'
 import { terminalPanelTabs, type TerminalPanelTab } from '../lib/terminalPanelTab'
 import { MainContextGauge } from './ContextGauge'
-import { DirectoryDiffTab } from './DirectoryDiffTab'
 import { SessionUsage } from './SessionUsage'
 import { StepTerminalDiff } from './StepTerminalDiff'
 import { Tabs } from './Tabs'
+import { TerminalDirectoryDiff } from './TerminalDirectoryDiff'
 
 export interface TerminalSessionPanelProps {
   source: string
@@ -93,15 +92,5 @@ export function TerminalSessionPanel({
 /** The Diff tab's content: mounted only while the tab is displayed. */
 function TerminalDiff({ source, sessionId }: { source: string; sessionId: string }) {
   const diff = useDirectoryDiff(source, sessionId, true)
-  const loadBlob = useCallback(
-    (sha: string) => fetchSessionBlob(source, sessionId, sha),
-    [source, sessionId],
-  )
-  return (
-    <DirectoryDiffTab
-      diff={diff}
-      missing="The diff shows once the session is indexed."
-      loadBlob={loadBlob}
-    />
-  )
+  return <TerminalDirectoryDiff source={source} sessionId={sessionId} diff={diff} />
 }
