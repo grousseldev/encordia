@@ -9,7 +9,7 @@ import { useCallback } from 'react'
 import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import { fetchWorkflowBlob } from '../lib/api'
-import { selectedBase, useDirectoryDiff } from '../lib/useDirectoryDiff'
+import { BASE_LABELS, selectedBase, useDirectoryDiff } from '../lib/useDirectoryDiff'
 import { useStepDiff } from '../lib/useStepDiff'
 import type { TerminalDiffChoice } from '../lib/useTerminalDiffChoice'
 import { DiffTab } from './DiffTab'
@@ -17,8 +17,8 @@ import { TerminalDirectoryDiff } from './TerminalDirectoryDiff'
 
 const CHOICES: [TerminalDiffChoice, string][] = [
   ['step', 'Step'],
-  ['branch', 'Branch'],
-  ['head', 'Uncommitted'],
+  ['branch', BASE_LABELS.branch],
+  ['head', BASE_LABELS.head],
 ]
 
 export interface StepTerminalDiffProps {

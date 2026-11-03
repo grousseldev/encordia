@@ -12,16 +12,10 @@ import type { DirectoryDiffBase } from '../bindings/DirectoryDiffBase'
 import type { DirectoryDiffBaseUsed } from '../bindings/DirectoryDiffBaseUsed'
 import { diffSummary } from '../lib/diffSummary'
 import { useMarkdownPreview } from '../lib/useMarkdownPreview'
-import { selectedBase, type LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
+import { BASE_LABELS, selectedBase, type LoadedDirectoryDiff } from '../lib/useDirectoryDiff'
 import { splitUntracked, type FileGroup } from '../lib/untrackedFiles'
 import { DiffFiles, OpenPreview, RefreshButton, type OnPreview } from './DiffTab'
 import type { LoadBlob } from './MarkdownPreviewDialog'
-
-/** Each base's label in the switch. */
-const BASE_LABELS: Record<DirectoryDiffBase, string> = {
-  branch: 'Branch',
-  head: 'Uncommitted',
-}
 
 export function DirectoryDiffTab({
   diff,
