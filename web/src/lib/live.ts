@@ -131,8 +131,9 @@ export function queryKeysForEvent(
     keys.push(sessionKeys.diffs(openSession.source, openSession.sessionId))
   }
   // On the Workflow page `openSession` is the selected unit's current
-  // session: its Step diff follows it (a `workflow-change` of the open
-  // Workflow reaches the diffs through its detail key).
+  // session, on a step Terminal's screen the Terminal's: its Step diff
+  // follows it (a `workflow-change` of the open Workflow reaches the diffs
+  // through its detail key).
   if (touchesOpenSession && event.type === 'session-change' && openWorkflowId !== null) {
     keys.push(workflowKeys.diffs(openWorkflowId))
   }
@@ -350,6 +351,24 @@ export function openSessionOnScreen(
   return { source: cached.terminal.source, sessionId: cached.terminal.current_session }
 }
 
+/**
+ * The Workflow whose Step diff is on screen (ADR 0039): the Workflow page's
+ * Workflow, else, on a Terminal's control screen, the Workflow of the
+ * Terminal's step link (read from the cached Terminal detail, as
+ * `openSessionOnScreen` reads its current session), else `null`. A launched
+ * session's Terminal has no step link, so no Workflow key is added for it.
+ */
+export function openWorkflowOnScreen(
+  queryClient: QueryClient,
+  pathWorkflowId: number | null,
+  openTerminalId: string | null,
+): number | null {
+  if (pathWorkflowId !== null) return pathWorkflowId
+  if (openTerminalId === null) return null
+  const cached = queryClient.getQueryData<TerminalResult>(terminalKeys.detail(openTerminalId))
+  return cached?.found ? (cached.terminal.workflow?.id ?? null) : null
+}
+
 function stepSession(queryClient: QueryClient, openStep: OpenStep): OpenSession | null {
   const cached = queryClient.getQueryData<WorkflowResult>(workflowKeys.detail(openStep.workflowId))
   if (!cached?.found) return null
@@ -400,7 +419,7 @@ export function useLiveSync(): void {
         ),
         openProjectRef.current,
         openTerminalRef.current,
-        openWorkflowRef.current,
+        openWorkflowOnScreen(queryClient, openWorkflowRef.current, openTerminalRef.current),
       )
     }
 
