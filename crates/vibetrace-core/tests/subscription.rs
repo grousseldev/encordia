@@ -10,10 +10,11 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use vibetrace_core::model::SourceKind;
 use vibetrace_core::subscription::{
-    SubscriptionAccount, SubscriptionLimit, SubscriptionLimitState, SubscriptionMeasurement,
-    SubscriptionUnavailable, apply_freshness, parse_claude_code_cache, parse_profile,
-    parse_usage_response,
+    MeasurementChannel, SubscriptionAccount, SubscriptionLimit, SubscriptionLimitState,
+    SubscriptionMeasurement, SubscriptionUnavailable, apply_freshness, parse_claude_code_cache,
+    parse_profile, parse_usage_response, subscription_row,
 };
 
 fn fixture(name: &str) -> String {
@@ -164,7 +165,8 @@ fn pro_measurement() -> SubscriptionMeasurement {
 fn a_measurement_exactly_24_hours_old_is_still_current() {
     let measured_at = at("2026-11-02T12:00:00Z");
     let now = at("2026-11-03T12:00:00Z");
-    let fresh = apply_freshness(pro_measurement(), now, MAX_AGE).unwrap();
+    let fresh =
+        apply_freshness(pro_measurement(), MeasurementChannel::Cache, now, MAX_AGE).unwrap();
     assert_eq!(fresh.measured_at, measured_at);
 }
 
@@ -172,7 +174,7 @@ fn a_measurement_exactly_24_hours_old_is_still_current() {
 fn a_measurement_just_over_24_hours_old_is_stale_with_its_date() {
     let now = at("2026-11-03T12:00:01Z");
     assert_eq!(
-        apply_freshness(pro_measurement(), now, MAX_AGE),
+        apply_freshness(pro_measurement(), MeasurementChannel::Cache, now, MAX_AGE),
         Err(SubscriptionUnavailable::Stale {
             fetched_at: at("2026-11-02T12:00:00Z")
         })
@@ -180,7 +182,13 @@ fn a_measurement_just_over_24_hours_old_is_stale_with_its_date() {
 }
 
 fn five_hour_at(now: &str) -> SubscriptionLimit {
-    let fresh = apply_freshness(pro_measurement(), at(now), MAX_AGE).unwrap();
+    let fresh = apply_freshness(
+        pro_measurement(),
+        MeasurementChannel::Cache,
+        at(now),
+        MAX_AGE,
+    )
+    .unwrap();
     fresh.limits.into_iter().next().unwrap()
 }
 
@@ -204,7 +212,13 @@ fn a_window_not_yet_at_its_reset_time_keeps_its_figure() {
 
 #[test]
 fn a_reset_window_leaves_the_other_limits_alone() {
-    let fresh = apply_freshness(pro_measurement(), at("2026-11-02T15:00:00Z"), MAX_AGE).unwrap();
+    let fresh = apply_freshness(
+        pro_measurement(),
+        MeasurementChannel::Cache,
+        at("2026-11-02T15:00:00Z"),
+        MAX_AGE,
+    )
+    .unwrap();
     let states: Vec<_> = fresh.limits.iter().map(|limit| limit.state).collect();
     assert_eq!(
         states,
@@ -217,10 +231,72 @@ fn a_reset_window_leaves_the_other_limits_alone() {
 }
 
 #[test]
+fn a_token_measurement_is_never_stale_but_its_windows_still_reset() {
+    let now = at("2026-11-05T12:00:00Z");
+    let fresh =
+        apply_freshness(pro_measurement(), MeasurementChannel::Token, now, MAX_AGE).unwrap();
+    assert_eq!(fresh.measured_at, at("2026-11-02T12:00:00Z"));
+    assert_eq!(fresh.limits[0].state, SubscriptionLimitState::ResetSince);
+}
+
+#[test]
+fn an_untracked_source_shows_nothing_of_what_it_gave() {
+    let measured = Ok(pro_measurement());
+    let now = at("2026-11-02T13:00:00Z");
+    let row = |tracked| {
+        subscription_row(
+            SourceKind::ClaudeCode,
+            MeasurementChannel::Cache,
+            tracked,
+            Some(&measured),
+            now,
+            MAX_AGE,
+        )
+    };
+    let untracked = row(false);
+    assert_eq!(untracked.measured_at, None);
+    assert_eq!(untracked.account, None);
+    assert!(untracked.limits.is_empty());
+    assert_eq!(untracked.unavailable, None);
+    let tracked = row(true);
+    assert_eq!(tracked.measured_at, Some(at("2026-11-02T12:00:00Z")));
+    assert_eq!(tracked.limits.len(), 2);
+}
+
+#[test]
+fn a_row_says_why_a_source_has_no_measurement_and_a_source_not_measured_yet_is_blank() {
+    let now = at("2026-11-02T13:00:00Z");
+    let row = |measured: Option<&Result<SubscriptionMeasurement, SubscriptionUnavailable>>| {
+        subscription_row(
+            SourceKind::OpenCode,
+            MeasurementChannel::Token,
+            true,
+            measured,
+            now,
+            MAX_AGE,
+        )
+    };
+    let failed = Err(SubscriptionUnavailable::NoCredential);
+    assert_eq!(
+        row(Some(&failed)).unavailable,
+        Some(SubscriptionUnavailable::NoCredential)
+    );
+    let blank = row(None);
+    assert_eq!((blank.measured_at, blank.unavailable), (None, None));
+    assert!(blank.limits.is_empty());
+}
+
+#[test]
 fn a_spend_whose_reset_time_is_reached_keeps_its_amounts() {
     let utilization = r#"{"extra_usage": {"is_enabled": true, "monthly_limit": 1000, "used_credits": 10, "currency": "USD", "decimal_places": 2, "resets_at": "2026-11-02T13:00:00Z"}}"#;
     let measurement = parse_claude_code_cache(&cache_with(utilization)).unwrap();
-    let fresh = apply_freshness(measurement, at("2026-11-02T14:00:00Z"), MAX_AGE).unwrap();
+    let fresh = apply_freshness(
+        measurement,
+        MeasurementChannel::Cache,
+        at("2026-11-02T14:00:00Z"),
+        MAX_AGE,
+    )
+    .unwrap();
     assert_eq!(fresh.limits[0].state, SubscriptionLimitState::Current);
     assert_eq!(fresh.limits[0].used_amount, Some(0.1));
     assert_eq!(fresh.limits[0].limit_amount, Some(10.0));
