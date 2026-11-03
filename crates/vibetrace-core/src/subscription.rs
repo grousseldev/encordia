@@ -228,20 +228,22 @@ pub fn apply_freshness(
     })
 }
 
-/// A limit whose reset time is `now` or past, and so passed since its
+/// A window whose reset time is `now` or past, and so passed since its
 /// measurement, becomes [`SubscriptionLimitState::ResetSince`] with its
-/// figures null; the others are unchanged.
+/// figures null; the others, a spend included, are unchanged.
 pub fn reset_limits(limits: Vec<SubscriptionLimit>, now: DateTime<Utc>) -> Vec<SubscriptionLimit> {
     limits
         .into_iter()
         .map(|limit| match limit.resets_at {
-            Some(resets_at) if resets_at <= now => SubscriptionLimit {
-                used_fraction: None,
-                used_amount: None,
-                limit_amount: None,
-                state: SubscriptionLimitState::ResetSince,
-                ..limit
-            },
+            Some(resets_at) if limit.kind == SubscriptionLimitKind::Window && resets_at <= now => {
+                SubscriptionLimit {
+                    used_fraction: None,
+                    used_amount: None,
+                    limit_amount: None,
+                    state: SubscriptionLimitState::ResetSince,
+                    ..limit
+                }
+            }
             _ => limit,
         })
         .collect()

@@ -124,7 +124,7 @@ Template, use the `vibetrace-template` skill
   Source this `serve` indexes that has a channel, Claude Code then OpenCode,
   oh-my-pi none; the freshness rules of the pure
   `vibetrace_core::subscription` (a cache measurement older than 24 h is
-  `stale`, a limit whose `resets_at` has passed is `reset_since` with null
+  `stale`, a window whose `resets_at` has passed is `reset_since` with null
   figures) apply at the time of the request; an untracked Source has no
   account, no measurement and no limit; `refresh=1`, which the modal sends on
   opening, asks the poller thread to check the token channel's Tracked Source
