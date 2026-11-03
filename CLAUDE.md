@@ -52,7 +52,16 @@ or interactive as `opencode mini --standalone`. The web UI opens on the
 project: its Workflows in progress, the **Activity** of a **Period** of 7 or
 30 days (Cost, Sessions, Workflows and Rework cost cards, then the top 5
 projects by cost); the project list is at `/projects` (`?hidden=1` shows the
-hidden ones), and the menu reads Home · Projects · Sessions. Design
+hidden ones), and the menu reads Home · Projects · Sessions. Each Source also
+shows, as an indication only, the state of its **Subscription** (milestone 4c,
+ADRs 0036 to 0038, spec #353): the limits of the Anthropic account it is
+logged into, for the Sources the user chose to track (off by default). A
+"Subscriptions" button in the navigation bar, on every page, opens a modal with
+the account, the Measurement channel, "as of", a gauge per limit and a "Track
+subscription" switch; the Home has a "Subscriptions" block for the Tracked
+Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
+network); OpenCode, on explicit confirmation, with its own access token read
+from `opencode.db` on each check, never stored, renewed or written. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
 milestones and their status: `docs/roadmap.md`. To write or edit a workflow
 Template, use the `vibetrace-template` skill
@@ -102,7 +111,68 @@ Template, use the `vibetrace-template` skill
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,
-  `workflow-change`, `resync`),
+  `workflow-change`, `subscription-change`, `resync`),
+  the Subscription routes (milestone 4c, ADRs 0036 to 0038, spec #353, same
+  token, `Origin` and `Host` guard as every `/api` route, both in the guard
+  tests' `API_ROUTES`): `GET /api/subscriptions[?refresh=1]`
+  (`SubscriptionRow[]`: `{source, tracked, channel: "cache" | "token",
+  account: {email, organization_name, organization_type} | null, measured_at,
+  limits: [{id, label, kind: "window" | "spend", used_fraction, resets_at,
+  used_amount, limit_amount, currency, state: "current" | "reset_since"}],
+  unavailable: {kind: "stale" | "token_expired" | "refused" | "rate_limited" |
+  "no_cache" | "no_credential" | "unreadable", …} | null}`; one row per
+  Source this `serve` indexes that has a channel, Claude Code then OpenCode,
+  oh-my-pi none; the freshness rules of the pure
+  `vibetrace_core::subscription` (a cache measurement older than 24 h is
+  `stale`, a limit whose `resets_at` has passed is `reset_since` with null
+  figures) apply at the time of the request; an untracked Source has no
+  account, no measurement and no limit; `refresh=1`, which the modal sends on
+  opening, asks the poller thread to check the token channel's Tracked Source
+  again when its last check is older than 2 minutes, without waiting for it
+  (the new measurement comes as a `subscription-change`), and does nothing
+  for the cache channel or an untracked Source; the token is in no response)
+  and `PUT /api/subscriptions/{source}` with `{tracked: boolean}` (`200
+  SubscriptionRow`; written by the writer thread,
+  `WriterRequest::SetSourceTracked`, then the poller thread is told, which
+  measures a Source at once when it is tracked and forgets its measurement
+  when it is not; `404` for an unknown name, a Source this `serve` does not
+  index or one with no channel (oh-my-pi), `400` for a body that is not
+  `{tracked: boolean}`; the same value again changes only `tracked_at`). The
+  SSE `subscription-change` (`{source}`, its own `tokio::sync::broadcast`) is
+  sent on a new measurement (another `measured_at` or account), a change of
+  the reason there is none and a toggle of the tracking, never every 60 s when
+  nothing changes. The poller (`crates/vibetrace/src/subscription.rs`,
+  `SubscriptionConfig` injected into `serve`) keeps the last measurement per
+  Tracked Source in memory only (ADR 0037); it reads the cache every 60 s and
+  the token channel at startup then every 5 min, never an untracked Source.
+  The cache channel reads `~/.claude.json` and nothing else (no Keychain, no
+  `~/.claude/.credentials.json`, no network). The token channel opens
+  `opencode.db` `SQLITE_OPEN_READ_ONLY` with `PRAGMA query_only`, reads only
+  `access` and `expires` of the `credential` row whose `label` starts with
+  `Claude OAuth`, makes no call once `expires` has passed (`token_expired`),
+  and otherwise calls `GET /api/oauth/usage` (and `/api/oauth/profile` once
+  per new `expires`) with `Authorization: Bearer`, `anthropic-beta:
+  oauth-2025-04-20` and `User-Agent: vibetrace/<version>`; the token is never
+  copied into a lasting structure, stored, logged, put in an error, returned,
+  renewed or written. A `429` pauses the channel until its `Retry-After` (the
+  last measurement stays shown), a `401` or `403` is `refused` with its status
+  and is not retried before the next scheduled check, with no workaround (no
+  other `User-Agent`, no renewal). Archive schema v18 (one migration from v17
+  in one transaction, every row kept): one new table, `subscription_sources`
+  (`source` primary key, `tracked`, `tracked_at`), user data like `projects`
+  that indexing and `rebuild_derived` never read, rebuild or delete; no row
+  means not tracked; no measurement is ever stored. The web (`Layout`'s
+  `SubscriptionsControl`, `SubscriptionsDialog`, `SubscriptionGauges`,
+  `HomeSubscriptions` after "Top projects by cost") writes the texts
+  ("unknown: <reason>", "measuring…", times in the browser's time zone) with
+  the pure rules of `web/src/lib/subscriptions.ts`; turning on OpenCode asks
+  for a confirmation first, Claude Code and turning off do not. `lib/api.ts`
+  has `fetchSubscriptions(refresh?)`, `setSourceTracked` and
+  `subscriptionKeys`, which `live.ts` invalidates (without cancelling a read in
+  flight) on `subscription-change`, `resync` and the reconnection, and no other
+  event does; there is no timer in the browser. Indication only: no launch
+  path (Terminal, step, Workflow, Retry, Resume) reads the Subscription, and
+  no alert is sent),
   the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`
   route): `GET /api/workflows[?status=<list>]` (`InProgressWorkflowRow[]`:
