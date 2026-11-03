@@ -15350,6 +15350,72 @@ async fn an_interactive_parallel_items_diff_is_its_worktrees_live_and_frozen_by_
     assert_eq!(diff_paths(&live), ["b.txt"], "{live:#}");
 }
 
+#[tokio::test]
+async fn an_interactive_sequential_items_diff_is_live_while_its_terminal_is_open_and_frozen_by_step_done_and_leaves_out_what_was_there_before()
+ {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        setup.git_init();
+        // The user's work in progress, there before the first item starts.
+        std::fs::write(setup.repo.join("before.txt"), "mine\n").unwrap();
+        let block = items_block(&[
+            ("t1", &[], "do t1 FAKE_COMMIT=a.txt:one"),
+            ("t2", &["t1"], "do t2 FAKE_COMMIT=b.txt:two"),
+        ]);
+        let id = setup.run_interactive_items(source, &block, "").await;
+        let detail = setup.waiting_on_item(id, "t1").await;
+        let first_terminal = item_terminal_id(&detail, "implement", "t1");
+        // The session is named before the Source commits: wait for its prompt.
+        setup.session_file_holds("## Item t1").await;
+
+        // The Terminal is open: live, and only what changed since t1 started.
+        let live = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(diff_paths(&live), ["a.txt"], "{source}: {live:#}");
+        std::fs::write(setup.repo.join("mine.txt"), "typed\n").unwrap();
+        let live = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(live["state"], "live", "{source}: {live:#}");
+        assert_eq!(
+            diff_paths(&live),
+            ["a.txt", "mine.txt"],
+            "{source}: {live:#}"
+        );
+        // t2 has not started: no diff yet, and it says so.
+        let waiting = setup.item_diff_of(id, "implement", "t2").await;
+        assert_eq!(waiting["state"], "unavailable", "{source}: {waiting:#}");
+
+        // Step done freezes it, with what the item left.
+        setup
+            .say_and_end(id, "t1", &first_terminal, "the work of t1")
+            .await;
+        setup.waiting_on_item(id, "t2").await;
+        setup.session_file_holds("## Item t2").await;
+        let frozen = setup.item_diff_of(id, "implement", "t1").await;
+        assert_eq!(frozen["state"], "frozen", "{source}: {frozen:#}");
+        assert_eq!(
+            diff_paths(&frozen),
+            ["a.txt", "mine.txt"],
+            "{source}: {frozen:#}"
+        );
+
+        // Frozen: the Archive's text is read, whatever the directory does next.
+        std::fs::write(setup.repo.join("after.txt"), "later\n").unwrap();
+        assert_eq!(
+            setup.item_diff_of(id, "implement", "t1").await,
+            frozen,
+            "{source}"
+        );
+        // The next item starts on its own base: t1's work is not in its diff.
+        let next = setup.item_diff_of(id, "implement", "t2").await;
+        assert_eq!(next["state"], "live", "{source}: {next:#}");
+        assert_eq!(
+            diff_paths(&next),
+            ["after.txt", "b.txt"],
+            "{source}: {next:#}"
+        );
+    }
+}
+
 // --- The overlap warning of a Step diff (ticket #185, spec #177).
 
 /// The overlaps of a diff as `step` or `step/item`, in the order given.
