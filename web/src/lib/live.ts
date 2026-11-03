@@ -131,7 +131,7 @@ export function queryKeysForEvent(
     keys.push(sessionKeys.diffs(openSession.source, openSession.sessionId))
   }
   // On the Workflow page `openSession` is the selected unit's current
-  // session, on a step Terminal's screen the Terminal's: its Step diff
+  // session, on a Step terminal's screen the Terminal's: its Step diff
   // follows it (a `workflow-change` of the open Workflow reaches the diffs
   // through its detail key).
   if (touchesOpenSession && event.type === 'session-change' && openWorkflowId !== null) {
