@@ -27,6 +27,7 @@ export function DirectoryDiffTab({
   diff,
   missing = 'This session no longer exists.',
   loadBlob,
+  showBases = true,
 }: {
   diff: LoadedDirectoryDiff
   /** What stands in when the Archive does not hold the session: on the
@@ -35,11 +36,19 @@ export function DirectoryDiffTab({
   /** Reads a blob of the session's directory; adds a Preview button to each
    * Markdown file, tracked or untracked (spec #338). */
   loadBlob?: LoadBlob
+  /** Whether the tab draws its own switch of bases; a parent that holds the
+   * base hides it and draws its own. */
+  showBases?: boolean
 }) {
   const preview = useMarkdownPreview(loadBlob)
   return (
     <>
-      <DirectoryDiffBody diff={diff} missing={missing} onPreview={preview.onPreview} />
+      <DirectoryDiffBody
+        diff={diff}
+        missing={missing}
+        showBases={showBases}
+        onPreview={preview.onPreview}
+      />
       <OpenPreview preview={preview} />
     </>
   )
@@ -48,10 +57,12 @@ export function DirectoryDiffTab({
 function DirectoryDiffBody({
   diff,
   missing,
+  showBases,
   onPreview,
 }: {
   diff: LoadedDirectoryDiff
   missing: string
+  showBases: boolean
   onPreview?: OnPreview
 }) {
   switch (diff.status) {
@@ -62,7 +73,7 @@ function DirectoryDiffBody({
     case 'missing':
       return <p className="mt-4 text-neutral-500">{missing}</p>
     case 'ready':
-      return <ReadyDirectoryDiff {...diff} onPreview={onPreview} />
+      return <ReadyDirectoryDiff {...diff} showBases={showBases} onPreview={onPreview} />
   }
 }
 
@@ -72,6 +83,7 @@ function ReadyDirectoryDiff({
   onSelectBase,
   refreshing,
   refresh,
+  showBases,
   onPreview,
 }: {
   diff: DirectoryDiff
@@ -79,13 +91,14 @@ function ReadyDirectoryDiff({
   onSelectBase: (base: DirectoryDiffBase) => void
   refreshing: boolean
   refresh: () => void
+  showBases: boolean
   onPreview?: OnPreview
 }) {
   return (
     <div className="mt-4">
       <p className="break-all font-mono text-xs">{diff.directory}</p>
       <div className="mt-1 flex items-center gap-2">
-        <BaseSwitch diff={diff} asked={base} onSelectBase={onSelectBase} />
+        {showBases && <BaseSwitch diff={diff} asked={base} onSelectBase={onSelectBase} />}
         <RefreshButton refreshing={refreshing} onRefresh={refresh} />
       </div>
       {diff.branch_unavailable !== null && (

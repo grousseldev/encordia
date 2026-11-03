@@ -30,6 +30,43 @@ const logo = fileDiff({
   patch: '',
 })
 
+describe('DirectoryDiffTab, the base switch', () => {
+  function renderWith(showBases?: boolean): string {
+    return renderToStaticMarkup(
+      <DirectoryDiffTab
+        diff={{
+          status: 'ready',
+          diff: directoryDiff({ untracked: ['scratch.txt'] }, [edited, scratch]),
+          base: 'head',
+          onSelectBase: () => {},
+          refreshing: false,
+          refresh: () => {},
+        }}
+        showBases={showBases}
+      />,
+    )
+  }
+
+  it('shows the bases by default', () => {
+    expect(renderWith()).toContain('aria-pressed="true"')
+    expect(renderWith()).toContain('>Uncommitted<')
+  })
+
+  it('can hide the switch and keeps all the rest', () => {
+    const markup = renderWith(false)
+
+    expect(markup).not.toContain('aria-pressed')
+    expect(markup).not.toContain('>Uncommitted<')
+    expect(markup).toContain('/Users/demo/code/my-app')
+    expect(markup).toContain('Against HEAD (0123456)')
+    expect(markup).toContain('Branch is not offered: the Branch base is not available yet')
+    expect(markup).toContain('Refresh')
+    expect(markup).toContain('not only this session')
+    expect(markup).toContain('Untracked (1)')
+    expect(markup).toContain('1 file, +2 −1')
+  })
+})
+
 describe('DirectoryDiffTab, untracked files', () => {
   it('lists the tracked files first, then a collapsed Untracked section with its count and totals', () => {
     const markup = render(directoryDiff({ untracked: ['scratch.txt', 'logo.png'] }, [edited, scratch, logo]))
