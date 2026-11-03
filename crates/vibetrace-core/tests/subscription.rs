@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use vibetrace_core::subscription::{
-    CacheMeasurement, SubscriptionAccount, SubscriptionLimit, SubscriptionLimitState,
+    SubscriptionAccount, SubscriptionLimit, SubscriptionLimitState, SubscriptionMeasurement,
     SubscriptionUnavailable, apply_freshness, parse_claude_code_cache, parse_profile,
     parse_usage_response,
 };
@@ -156,7 +156,7 @@ fn at(text: &str) -> DateTime<Utc> {
 
 const MAX_AGE: TimeDelta = TimeDelta::hours(24);
 
-fn pro_measurement() -> CacheMeasurement {
+fn pro_measurement() -> SubscriptionMeasurement {
     parse_claude_code_cache(&fixture("claude-code-pro.json")).unwrap()
 }
 
