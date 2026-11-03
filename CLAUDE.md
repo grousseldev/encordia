@@ -1612,7 +1612,8 @@ Template, use the `vibetrace-template` skill
   ended_at or now]` meets the unit's, when neither is an item of a parallel
   step (those work in separate directories); it never misses a real
   overlap and may report one that did not happen, as windows include gate
-  waits. The Diff tab of the step and item panels, and of a Step terminal (ADR 0039), shows all this.
+  waits. The Diff tab of the step and item panels, and of a Step terminal
+  (ADR 0039), shows all this.
   The Preview button (milestone 6k, ADR 0033, spec #338, tickets #339 to
   #341): `FileDiff.new_blob` is the id of the file's new blob, read by
   `diff::parse` from the `index <old>..<new>` line (`null` for a deleted
