@@ -1487,6 +1487,33 @@ Template, use the `vibetrace-template` skill
   read only while the tab is displayed; "Waiting for session…" while the
   Terminal names no session, and "The diff shows once the session is
   indexed." while the Archive does not hold it yet (the route's `404`).
+  On a Step terminal (`terminal.workflow` not null, ADR 0039, spec #364),
+  Diff opens on Step: the unit's Step diff (`useStepDiff` on
+  `{workflowId: workflow.id, stepId: workflow.step_id, itemId:
+  workflow.item_id}`, `DiffTab`, `fetchWorkflowBlob` for the Markdown
+  preview), with no wait for a session. `StepTerminalDiff` (mounted by
+  `TerminalSessionPanel` with the step link and the Terminal's id) shows a
+  three-button switch Step · Branch · Uncommitted (`aria-pressed`) in place
+  of the Directory diff's bases switch (`DirectoryDiffTab` with
+  `showBases={false}`, `useDirectoryDiff` given its base by the caller);
+  Branch and Uncommitted are the Directory diff above, with its waiting
+  messages, and a Branch the server does not offer shows Uncommitted
+  pressed (`selectedBase`). Only the chosen view is mounted, so only its
+  query runs. The choice is `useTerminalDiffChoice(terminalId)`
+  (`'step' | DirectoryDiffBase`, state holding the Terminal id it was made
+  for): Step by default and for any other id even when React keeps the
+  component mounted from one `/terminals/:id` to the next, untouched by a
+  change of current session (`/clear`), never in the URL nor the browser's
+  storage. `live.ts` follows the Workflow of the Terminal on screen
+  (`openWorkflowOnScreen`: the Workflow page's, else the Terminal's step
+  link read from `terminalKeys.detail`): a `workflow-change` that names it
+  and a `session-change` that names the Terminal's current session
+  invalidate its Step diffs, `resync` and the reconnection through
+  `workflowKeys.all()`. A Terminal with no step link (a launched session's,
+  or a step's session resumed outside its Workflow) keeps what is described
+  above: the Directory diff alone, with its bases switch. The session page
+  keeps the Directory diff too. Nothing changes on the server or in the
+  Archive.
   The two blob routes (milestone 6k, ADR 0033, spec #338, ticket #340) give the
   full content of a file a diff names, for the Markdown preview:
   `GET /api/workflows/{workflow_id}/blobs/{sha}` (read in the Workflow's
@@ -1585,7 +1612,7 @@ Template, use the `vibetrace-template` skill
   ended_at or now]` meets the unit's, when neither is an item of a parallel
   step (those work in separate directories); it never misses a real
   overlap and may report one that did not happen, as windows include gate
-  waits. The Diff tab of the step and item panels shows all this.
+  waits. The Diff tab of the step and item panels, and of a Step terminal (ADR 0039), shows all this.
   The Preview button (milestone 6k, ADR 0033, spec #338, tickets #339 to
   #341): `FileDiff.new_blob` is the id of the file's new blob, read by
   `diff::parse` from the `index <old>..<new>` line (`null` for a deleted

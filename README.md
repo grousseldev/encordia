@@ -1295,7 +1295,8 @@ an item of a parallel step starts over in its new worktree. A diff that
 cannot be computed (no repository, `git` missing, a base pruned by `git gc`)
 never fails or delays a step: the tab shows the reason instead, and a
 Workflow launched before this feature says no diff was recorded. A repeated
-step shown without an item says "Select an item". (`?tab=session`,
+step shown without an item says "Select an item". The same diff shows in the
+Diff tab of the Terminal of the step or the item. (`?tab=session`,
 `?tab=usage` and `?tab=diff` keep the tab open while you
 click from node to node; the diff loads only while its tab is open.)
 The project page's "Workflows" tab lists the project's
@@ -1460,6 +1461,17 @@ not waiting for you, the session has no Marked reply yet…) shows under the
 button. The click is not guarded against the agent being mid-turn:
 vibetrace reads the last Marked reply at the moment of the click, so check
 the deliverable first.
+
+The **Diff** tab of a step Terminal shows, by default, the **Step diff** of
+the step or the item: the same as the Diff tab of the step panel on the
+Workflow page (Live or Frozen, the files, the overlap warnings, Refresh and
+the Markdown Preview), even before the Terminal names a session. A switch
+**Step · Branch · Uncommitted** picks the view: Branch and Uncommitted are
+the Directory diff of the session page, the changes of the whole working
+directory against the Default branch or `HEAD`. Your choice stays on that
+Terminal, a `/clear` included, and only the chosen view is read from git.
+The Terminal of a launched session has no step: its Diff tab keeps the
+Directory diff alone.
 
 **Terminal lifetime.** A Terminal lives in `serve`, not in the tab: closing
 or reloading the tab, or opening the control screen in a second tab,

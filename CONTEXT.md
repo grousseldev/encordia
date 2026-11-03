@@ -202,6 +202,10 @@ _Avoid_: checkpoint, validation, review
 The user resuming, in a terminal, the session of an autonomous step that failed or waits for its gate, and finishing the step by hand, as for an interactive step. Ending the step approves it.
 _Avoid_: manual mode, fallback
 
+**Step terminal**:
+A Terminal that runs the session of a step or an item of a Workflow: an interactive step or item, or a Takeover. Its Diff tab shows the unit's Step diff by default, the Directory diff of its directory one click away. A Terminal of a launched session is not one, nor a Terminal resuming a step's session outside its Workflow.
+_Avoid_: workflow terminal, step session
+
 **Permissions**:
 What a step's session may do without asking the user, as its template says: the Source's own settings, file edits, or everything.
 _Avoid_: approval mode, permission mode (those are the Sources' own settings)
@@ -243,7 +247,7 @@ The changes a step or an item left in its working directory between its diff bas
 _Avoid_: patch, changeset, changes, delta
 
 **Directory diff**:
-The changes of a git working directory as it is now, between a base (the merge-base with the Default branch, or `HEAD`) and the directory's tree, Uncommitted files included; shown for a session's directory. Read on demand, never archived. It says what the directory holds, not what the session changed: a Workflow or another session working there is mixed in.
+The changes of a git working directory as it is now, between a base (the merge-base with the Default branch, or `HEAD`) and the directory's tree, Uncommitted files included; shown for a session's directory, and in a Step terminal behind its Step diff. Read on demand, never archived. It says what the directory holds, not what the session changed: a Workflow or another session working there is mixed in.
 _Avoid_: session diff (it is not the session's own work), branch diff (it holds Uncommitted files too), patch
 
 **Markdown preview**:
