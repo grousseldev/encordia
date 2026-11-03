@@ -28,6 +28,13 @@ export type LoadedDirectoryDiff =
       refresh: () => void
     }
 
+/** Each base's label in the Directory diff's switch, and in a Step
+ * terminal's. */
+export const BASE_LABELS: Record<DirectoryDiffBase, string> = {
+  branch: 'Branch',
+  head: 'Uncommitted',
+}
+
 /** The base the switch shows as selected: the one asked for when it is
  * offered, else the first offered (`branch` first). */
 export function selectedBase(
