@@ -11996,6 +11996,8 @@ mod tests {
         status: u16,
         body: String,
         retry_after: Option<String>,
+        /// How long the answer takes.
+        delay: std::time::Duration,
     }
 
     type FakeReplies = std::sync::Mutex<std::collections::BTreeMap<String, FakeReply>>;
@@ -12057,6 +12059,13 @@ mod tests {
             self.reply(path, 429, "{}".to_string(), Some(retry_after.to_string()));
         }
 
+        /// From now on `path` takes `delay` to answer what it answers.
+        fn answer_after(&self, path: &str, delay: std::time::Duration) {
+            if let Some(reply) = self.replies.lock().unwrap().get_mut(path) {
+                reply.delay = delay;
+            }
+        }
+
         fn reply(&self, path: &str, status: u16, body: String, retry_after: Option<String>) {
             self.replies.lock().unwrap().insert(
                 path.to_string(),
@@ -12064,6 +12073,7 @@ mod tests {
                     status,
                     body,
                     retry_after,
+                    delay: std::time::Duration::ZERO,
                 },
             );
         }
@@ -12125,7 +12135,9 @@ mod tests {
                 status: 404,
                 body: "{}".to_string(),
                 retry_after: None,
+                delay: std::time::Duration::ZERO,
             });
+        std::thread::sleep(reply.delay);
         let retry_after = reply
             .retry_after
             .map(|value| format!("retry-after: {value}\r\n"))
@@ -12458,6 +12470,31 @@ mod tests {
         assert_eq!(anthropic.request_count(), calls);
         let (_, listed) = request(&router, "/api/subscriptions").await;
         assert_eq!(listed[1], untracked_row("opencode", "token"));
+    }
+
+    #[tokio::test]
+    async fn the_routes_answer_at_once_while_anthropic_is_slow_to_answer() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer_after("/api/oauth/usage", std::time::Duration::from_secs(2));
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+
+        put_tracked(&router, "opencode", true).await;
+        while usage_calls(&anthropic) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let started = std::time::Instant::now();
+        let (status, listed) = request(&router, "/api/subscriptions").await;
+        let (put_status, put) = put_tracked(&router, "claude-code", true).await;
+        let waited = started.elapsed();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(put_status, StatusCode::OK, "{put}");
+        assert!(waited < std::time::Duration::from_secs(1), "{waited:?}");
+        assert_eq!(listed[1]["measured_at"], Value::Null);
+        let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        assert_eq!(row["limits"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

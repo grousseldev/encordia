@@ -7,7 +7,8 @@
 //! `~/.claude/.credentials.json`, no network (ADR 0036). OpenCode is read
 //! with its own access token, on each check: read-only from `opencode.db`,
 //! sent to Anthropic, never kept, renewed, logged or written. The API asks
-//! the thread over a channel, as it asks the writer thread.
+//! the thread over a channel, as it asks the writer thread; the thread
+//! itself never waits for Anthropic, a token check runs on its own thread.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -147,6 +148,7 @@ impl Subscriptions {
             entries,
             changes,
             paused_until: None,
+            token_check: None,
         };
         thread::spawn(move || poller.run(inbox));
         Subscriptions {
@@ -276,16 +278,25 @@ struct Poller {
     /// of a `429`). Not an `Entry`'s: untracking and tracking again does not
     /// lift it.
     paused_until: Option<DateTime<Utc>>,
+    /// The token check under way, on its own thread: the poller never waits
+    /// for Anthropic, so the API never waits for it either.
+    token_check: Option<Receiver<TokenReading>>,
 }
+
+/// How often the poller looks whether the token check under way is done.
+const TOKEN_CHECK_TICK: Duration = Duration::from_millis(10);
 
 impl Poller {
     fn run(mut self, inbox: Receiver<Request>) {
         let mut next_cache_poll = Instant::now();
         let mut next_token_poll = Instant::now();
         loop {
-            let wait = next_cache_poll
+            let mut wait = next_cache_poll
                 .min(next_token_poll)
                 .saturating_duration_since(Instant::now());
+            if self.token_check.is_some() {
+                wait = wait.min(TOKEN_CHECK_TICK);
+            }
             match inbox.recv_timeout(wait) {
                 Ok(Request::SetTracked {
                     source,
@@ -328,6 +339,7 @@ impl Poller {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+            self.collect_token_check();
         }
     }
 
@@ -359,37 +371,81 @@ impl Poller {
         }
     }
 
-    /// Until when the token channel must not call Anthropic, if it must not.
-    fn paused(&self, source: crate::Source) -> Option<DateTime<Utc>> {
-        let (_, channel) = channel_of(source)?;
-        self.paused_until
-            .filter(|until| channel == MeasurementChannel::Token && *until > Utc::now())
-    }
-
-    /// Reads `source` if it is tracked.
+    /// Reads `source` if it is tracked: the cache at once, the token channel
+    /// on its own thread, whose result [`Poller::collect_token_check`] takes.
     fn poll(&mut self, source: crate::Source) {
         let name = source.adapter().name();
-        let Some(entry) = self.entries.get(name) else {
+        let Some(entry) = self.entries.get_mut(name) else {
             return;
         };
-        let measured = match self.paused(source) {
+        let measured = match (self.paused_until, source) {
+            (_, crate::Source::Omp) => return,
+            (_, crate::Source::ClaudeCode) => read_claude_code_cache(&self.config.claude_json),
             // Nothing is asked of Anthropic: what is kept stays, and a Source
             // with nothing kept says when it will be asked again.
-            Some(retry_at) if entry.measured.is_none() => {
+            (Some(retry_at), crate::Source::OpenCode) if retry_at > Utc::now() => {
+                if entry.measured.is_some() {
+                    return;
+                }
                 Err(SubscriptionUnavailable::RateLimited { retry_at })
             }
-            Some(_) => return,
-            None => match self.measure(source) {
-                Some(measured) => measured,
-                None => return,
-            },
+            (_, crate::Source::OpenCode) => {
+                if self.token_check.is_some() {
+                    return;
+                }
+                entry.read_at = Some(Instant::now());
+                let config = self.config.clone();
+                let kept = entry.token_account.take();
+                let (done, check) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = done.send(measure_with_token(&config, kept));
+                });
+                self.token_check = Some(check);
+                return;
+            }
         };
+        self.record(source, measured);
+    }
+
+    /// Takes the result of the token check under way, once it is done. A
+    /// Source untracked meanwhile drops it; a pause applies anyway.
+    fn collect_token_check(&mut self) {
+        let Some(check) = &self.token_check else {
+            return;
+        };
+        let reading = match check.try_recv() {
+            Ok(reading) => reading,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.token_check = None;
+                return;
+            }
+        };
+        self.token_check = None;
+        if reading.pause_until.is_some() {
+            self.paused_until = reading.pause_until;
+        }
+        let source = crate::Source::OpenCode;
+        let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
+            return;
+        };
+        entry.token_account = reading.account;
+        match (reading.measured, &entry.measured) {
+            // The last measurement stays shown.
+            (Err(SubscriptionUnavailable::RateLimited { .. }), Some(Ok(_))) => {}
+            (measured, _) => self.record(source, measured),
+        }
+    }
+
+    /// Keeps what `source` gave and sends a `subscription-change` when what
+    /// the user sees of it changed.
+    fn record(&mut self, source: crate::Source, measured: Measured) {
         let Some((kind, channel)) = channel_of(source) else {
             return;
         };
         let shown = freshen(&measured, channel, Utc::now(), self.config.cache_max_age)
             .map(|measurement| (measurement.measured_at, measurement.account));
-        let Some(entry) = self.entries.get_mut(name) else {
+        let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
             return;
         };
         let new = entry.shown.as_ref() != Some(&shown);
@@ -397,29 +453,6 @@ impl Poller {
         entry.shown = Some(shown);
         if new {
             let _ = self.changes.send(SubscriptionChange { source: kind });
-        }
-    }
-
-    /// What `source` gives now, `None` for a Source with no way to be
-    /// measured.
-    fn measure(&mut self, source: crate::Source) -> Option<Measured> {
-        match source {
-            crate::Source::ClaudeCode => Some(read_claude_code_cache(&self.config.claude_json)),
-            crate::Source::OpenCode => {
-                let entry = self.entries.get_mut(source.adapter().name())?;
-                entry.read_at = Some(Instant::now());
-                let reading = measure_with_token(&self.config, entry.token_account.take());
-                entry.token_account = reading.account;
-                if reading.pause_until.is_some() {
-                    self.paused_until = reading.pause_until;
-                }
-                match (reading.measured, &entry.measured) {
-                    // The last measurement stays shown.
-                    (Err(SubscriptionUnavailable::RateLimited { .. }), Some(Ok(_))) => None,
-                    (measured, _) => Some(measured),
-                }
-            }
-            crate::Source::Omp => None,
         }
     }
 }
@@ -445,7 +478,7 @@ const OPENCODE_DB_FILE: &str = "opencode.db";
 /// gives up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Bounds a call to Anthropic: the poller thread waits for it.
+/// Bounds a call to Anthropic, which the token check's thread waits for.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Far above the answers of Anthropic, which are a few KB.
