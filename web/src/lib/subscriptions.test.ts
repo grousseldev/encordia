@@ -205,7 +205,7 @@ describe('limitReading', () => {
 describe('OPENCODE_TRACKING_CONSENT', () => {
   it('says exactly what vibetrace does with OpenCode\'s token', () => {
     expect(OPENCODE_TRACKING_CONSENT).toBe(
-      "reads OpenCode's Claude OAuth access token from `opencode.db` on each check and sends it to `api.anthropic.com/api/oauth/usage`; never stores, refreshes or writes it",
+      "reads OpenCode's Claude OAuth access token from `opencode.db` on each check and sends it to `api.anthropic.com/api/oauth/usage` and `/api/oauth/profile`; never stores, refreshes or writes it",
     )
   })
 })

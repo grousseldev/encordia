@@ -149,7 +149,7 @@ describe('SubscriptionsDialogView', () => {
 
     expect(markup).toContain('Track OpenCode&#x27;s subscription?')
     expect(markup).toContain(
-      'reads OpenCode&#x27;s Claude OAuth access token from `opencode.db` on each check and sends it to `api.anthropic.com/api/oauth/usage`; never stores, refreshes or writes it',
+      'reads OpenCode&#x27;s Claude OAuth access token from `opencode.db` on each check and sends it to `api.anthropic.com/api/oauth/usage` and `/api/oauth/profile`; never stores, refreshes or writes it',
     )
     expect(markup).toContain('>Cancel</button>')
     expect(markup).not.toContain('Track subscription')
