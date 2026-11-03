@@ -3,10 +3,22 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { DirectoryDiff } from '../bindings/DirectoryDiff'
 import type { SessionDetail } from '../bindings/SessionDetail'
-import { sessionKeys } from '../lib/api'
+import type { SessionWorkflow } from '../bindings/SessionWorkflow'
+import type { StepDiff } from '../bindings/StepDiff'
+import { DIRECTORY_DIFF_KEY_ROOT, sessionKeys, workflowKeys } from '../lib/api'
 import type { TerminalPanelTab } from '../lib/terminalPanelTab'
-import { directoryDiff, fieldValue, fileDiff, twoAgentDetail } from '../test-data'
+import { directoryDiff, fieldValue, fileDiff, stepDiff, twoAgentDetail } from '../test-data'
 import { TerminalSessionPanel } from './TerminalSessionPanel'
+
+/** The keys, under `root`, of the queries the render built: a view that
+ * is mounted builds its query, one that is not leaves none. */
+function keysUnder(client: QueryClient, root: string): readonly unknown[][] {
+  return client
+    .getQueryCache()
+    .getAll()
+    .map((query) => [...query.queryKey])
+    .filter((key) => key[0] === root)
+}
 
 function renderPanel(
   detail: SessionDetail | null,
@@ -16,6 +28,8 @@ function renderPanel(
     tab = 'usage',
     diff,
     step = null,
+    workflow = null,
+    unitDiff,
     client = new QueryClient(),
   }: {
     sessionId?: string | null
@@ -24,8 +38,16 @@ function renderPanel(
     diff?: DirectoryDiff | null
     client?: QueryClient
     step?: string | null
+    workflow?: SessionWorkflow | null
+    unitDiff?: StepDiff
   } = {},
 ) {
+  if (workflow !== null && unitDiff !== undefined) {
+    client.setQueryData(workflowKeys.diff(workflow.id, workflow.step_id, workflow.item_id), {
+      found: true,
+      diff: unitDiff,
+    })
+  }
   client.setQueryData(
     sessionKeys.detail('omp', 's1'),
     detail === null ? { found: false } : { found: true, detail },
@@ -45,6 +67,8 @@ function renderPanel(
         tab={tab}
         onSelectTab={() => {}}
         step={step === null ? null : <p>{step}</p>}
+        terminalId="t1"
+        workflow={workflow}
       />
     </QueryClientProvider>,
   )
@@ -129,7 +153,16 @@ describe('TerminalSessionPanel', () => {
 
       const markup = renderToStaticMarkup(
         <QueryClientProvider client={client}>
-          <TerminalSessionPanel source="omp" sessionId="s1" running={false} tab="usage" onSelectTab={() => {}} step={null} />
+          <TerminalSessionPanel
+            source="omp"
+            sessionId="s1"
+            running={false}
+            tab="usage"
+            onSelectTab={() => {}}
+            step={null}
+            terminalId="t1"
+            workflow={null}
+          />
         </QueryClientProvider>,
       )
 
@@ -179,6 +212,73 @@ describe('TerminalSessionPanel', () => {
 
       expect(markup).toContain('The diff shows once the session is indexed.')
       expect(markup).not.toContain('no longer exists')
+    })
+
+    it('has no Step button on a Terminal with no step link, and never asks for a Step diff', () => {
+      const client = new QueryClient()
+      const markup = renderPanel(twoAgentDetail(), {
+        tab: 'diff',
+        diff: directoryDiff({ available_bases: ['branch', 'head'] }),
+        client,
+      })
+
+      expect(markup).not.toContain('>Step<')
+      expect(markup).toContain('>Branch<')
+      expect(markup).toContain('>Uncommitted<')
+      expect(keysUnder(client, 'workflows')).toEqual([])
+    })
+  })
+
+  describe('Diff tab of a Step terminal', () => {
+    const stepLink: SessionWorkflow = { id: 5, name: 'spec', step_id: 'implement', item_id: null }
+    const itemLink: SessionWorkflow = { ...stepLink, item_id: 'a/b' }
+    const overlap = { step_id: 'review', item_id: null }
+
+    it("opens on Step, the unit's Step diff: Live, its summary and its overlap warning", () => {
+      const markup = renderPanel(twoAgentDetail(), {
+        tab: 'diff',
+        workflow: stepLink,
+        unitDiff: stepDiff({ overlaps: [overlap] }, [fileDiff({ path: 'src/step.rs' })]),
+      })
+
+      expect(markup).toContain('>Live<')
+      expect(markup).toContain('1 file, +1 −1')
+      expect(markup).toContain('src/step.rs')
+      expect(markup).toContain('Step &quot;review&quot; also worked in this directory')
+      expect(markup).toContain('>Refresh<')
+      expect(/aria-pressed="true"[^>]*>([^<]+)</.exec(markup)?.[1]).toBe('Step')
+      expect(markup).toContain('>Branch<')
+      expect(markup).toContain('>Uncommitted<')
+    })
+
+    it('shows the Step diff while the Terminal names no session yet', () => {
+      const markup = renderPanel(twoAgentDetail(), {
+        sessionId: null,
+        tab: 'diff',
+        workflow: stepLink,
+        unitDiff: stepDiff({}, [fileDiff({ path: 'src/step.rs' })]),
+      })
+
+      expect(markup).toContain('src/step.rs')
+      expect(markup).not.toContain('Waiting for session')
+    })
+
+    it("asks for the step's route, the item's for an item, and nothing else", () => {
+      const forStep = new QueryClient()
+      renderPanel(twoAgentDetail(), { tab: 'diff', workflow: stepLink, client: forStep })
+      const forItem = new QueryClient()
+      renderPanel(twoAgentDetail(), { tab: 'diff', workflow: itemLink, client: forItem })
+
+      expect(keysUnder(forStep, 'workflows')).toEqual([workflowKeys.diff(5, 'implement', null)])
+      expect(keysUnder(forStep, DIRECTORY_DIFF_KEY_ROOT)).toEqual([])
+      expect(keysUnder(forItem, 'workflows')).toEqual([workflowKeys.diff(5, 'implement', 'a/b')])
+    })
+
+    it('asks for nothing while another tab is displayed', () => {
+      const client = new QueryClient()
+      renderPanel(twoAgentDetail(), { tab: 'usage', workflow: stepLink, client })
+
+      expect(keysUnder(client, 'workflows')).toEqual([])
     })
   })
 })
