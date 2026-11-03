@@ -12461,6 +12461,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tracking_a_tracked_opencode_again_makes_no_call_and_sends_no_subscription_change() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        // Kept alive: a dropped sender ends the event stream at once.
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(AppState {
+            shutdown: shutdown_rx,
+            ..opencode_state_at(&path, root.path(), &anthropic, SLOW)
+        });
+        put_tracked(&router, "opencode", true).await;
+        let first = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        let response = router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let mut events = response.into_body();
+
+        let (status, text) = put_tracked(&router, "opencode", true).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(json_body(&text)["measured_at"], first["measured_at"]);
+        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+        assert_eq!(anthropic.requests_to("/api/oauth/usage").len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_opencode_tracked_before_serve_started_is_measured_at_startup() {
         let (_temp, path) = temp_archive();
         let anthropic = FakeAnthropic::start();
@@ -12486,7 +12514,13 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let router = router(AppState {
             shutdown: shutdown_rx,
-            ..opencode_state_at(&path, root.path(), &anthropic, SLOW)
+            ..opencode_state_refreshing_after(
+                &path,
+                root.path(),
+                &anthropic,
+                SLOW,
+                std::time::Duration::ZERO,
+            )
         });
         let response = router
             .clone()
@@ -12506,11 +12540,11 @@ mod tests {
             root.path(),
             chrono::Utc::now() - chrono::TimeDelta::minutes(1),
         );
-        put_tracked(&router, "opencode", true).await;
+        request(&router, "/api/subscriptions?refresh=1").await;
         assert_eq!(next_subscription_change(&mut events).await, source);
         let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
         assert_eq!(row["unavailable"]["kind"], "token_expired");
-        put_tracked(&router, "opencode", true).await;
+        request(&router, "/api/subscriptions?refresh=1").await;
         assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
     }
 
