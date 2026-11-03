@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, TimeDelta, Utc};
+use clap::ValueEnum;
 use rusqlite::{Connection, OpenFlags};
 use tokio::sync::broadcast;
 use vibetrace_core::model::SourceKind;
@@ -234,6 +235,24 @@ pub fn channel_of(source: crate::Source) -> Option<(SourceKind, MeasurementChann
     }
 }
 
+/// The Sources that have a Measurement channel, in the order of the API:
+/// Claude Code then OpenCode.
+pub fn measured_sources() -> Vec<crate::Source> {
+    crate::Source::value_variants()
+        .iter()
+        .copied()
+        .filter(|source| channel_of(*source).is_some())
+        .collect()
+}
+
+/// The Sources measured through `channel`.
+fn sources_of(channel: MeasurementChannel) -> Vec<crate::Source> {
+    measured_sources()
+        .into_iter()
+        .filter(|source| channel_of(*source).is_some_and(|(_, of)| of == channel))
+        .collect()
+}
+
 /// The freshness rules at `now`. Only a cache measurement can be stale: a
 /// token measurement is as of Anthropic's answer, and is kept through a
 /// pause on purpose.
@@ -278,9 +297,10 @@ struct Poller {
     /// of a `429`). Not an `Entry`'s: untracking and tracking again does not
     /// lift it.
     paused_until: Option<DateTime<Utc>>,
-    /// The token check under way, on its own thread: the poller never waits
-    /// for Anthropic, so the API never waits for it either.
-    token_check: Option<Receiver<TokenCheck>>,
+    /// The token check under way and its Source, on its own thread: the
+    /// poller never waits for Anthropic, so the API never waits for it
+    /// either.
+    token_check: Option<(crate::Source, Receiver<TokenCheck>)>,
 }
 
 /// How often the poller looks whether the token check under way is done.
@@ -329,11 +349,11 @@ impl Poller {
                 Ok(Request::Refresh) => self.refresh(),
                 Err(RecvTimeoutError::Timeout) => {
                     if next_cache_poll <= Instant::now() {
-                        self.poll(crate::Source::ClaudeCode);
+                        self.poll_channel(MeasurementChannel::Cache);
                         next_cache_poll = Instant::now() + self.config.cache_interval;
                     }
                     if next_token_poll <= Instant::now() {
-                        self.poll(crate::Source::OpenCode);
+                        self.poll_channel(MeasurementChannel::Token);
                         next_token_poll = Instant::now() + self.config.token_interval;
                     }
                 }
@@ -343,14 +363,27 @@ impl Poller {
         }
     }
 
-    /// Checks the token channel's Source again if it is tracked and its last
-    /// measurement is older than the refresh threshold. A refusal is not asked
-    /// again before the next scheduled check; `Retry-After` and the token's
-    /// expiry are respected as in any check.
+    fn poll_channel(&mut self, channel: MeasurementChannel) {
+        for source in sources_of(channel) {
+            self.poll(source);
+        }
+    }
+
+    /// Checks the token channel's Sources again if they are tracked and their
+    /// last measurement is older than the refresh threshold. A refusal is not
+    /// asked again before the next scheduled check; `Retry-After` and the
+    /// token's expiry are respected as in any check.
     fn refresh(&mut self) {
-        let source = crate::Source::OpenCode;
+        for source in sources_of(MeasurementChannel::Token) {
+            if self.refresh_due(source) {
+                self.poll(source);
+            }
+        }
+    }
+
+    fn refresh_due(&self, source: crate::Source) -> bool {
         let Some(entry) = self.entries.get(source.adapter().name()) else {
-            return;
+            return false;
         };
         let refused = matches!(
             entry.measured,
@@ -366,9 +399,7 @@ impl Poller {
                 .read_at
                 .is_none_or(|read_at| read_at.elapsed() > self.config.refresh_after),
         };
-        if old && !refused {
-            self.poll(source);
-        }
+        old && !refused
     }
 
     /// Reads `source` if it is tracked: the cache at once, the token channel
@@ -378,18 +409,21 @@ impl Poller {
         let Some(entry) = self.entries.get_mut(name) else {
             return;
         };
-        let measured = match (self.paused_until, source) {
-            (_, crate::Source::Omp) => return,
-            (_, crate::Source::ClaudeCode) => read_claude_code_cache(&self.config.claude_json),
+        let Some((_, channel)) = channel_of(source) else {
+            return;
+        };
+        let measured = match (self.paused_until, channel) {
+            // The cache channel is Claude Code's.
+            (_, MeasurementChannel::Cache) => read_claude_code_cache(&self.config.claude_json),
             // Nothing is asked of Anthropic: what is kept stays, and a Source
             // with nothing kept says when it will be asked again.
-            (Some(retry_at), crate::Source::OpenCode) if retry_at > Utc::now() => {
+            (Some(retry_at), MeasurementChannel::Token) if retry_at > Utc::now() => {
                 if entry.measured.is_some() {
                     return;
                 }
                 Err(SubscriptionUnavailable::RateLimited { retry_at })
             }
-            (_, crate::Source::OpenCode) => {
+            (_, MeasurementChannel::Token) => {
                 if self.token_check.is_some() {
                     return;
                 }
@@ -400,7 +434,7 @@ impl Poller {
                 thread::spawn(move || {
                     let _ = done.send(measure_with_token(&config, kept));
                 });
-                self.token_check = Some(check);
+                self.token_check = Some((source, check));
                 return;
             }
         };
@@ -410,9 +444,10 @@ impl Poller {
     /// Takes the result of the token check under way, once it is done. A
     /// Source untracked meanwhile drops it; a pause applies anyway.
     fn collect_token_check(&mut self) {
-        let Some(check) = &self.token_check else {
+        let Some((source, check)) = &self.token_check else {
             return;
         };
+        let source = *source;
         let result = match check.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -425,7 +460,6 @@ impl Poller {
         if result.pause_until.is_some() {
             self.paused_until = result.pause_until;
         }
-        let source = crate::Source::OpenCode;
         let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
             return;
         };

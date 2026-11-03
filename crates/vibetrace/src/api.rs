@@ -1780,7 +1780,7 @@ async fn list_subscriptions(
         state.subscriptions.refresh();
     }
     let now = chrono::Utc::now();
-    let rows: Vec<SubscriptionRow> = [crate::Source::ClaudeCode, crate::Source::OpenCode]
+    let rows: Vec<SubscriptionRow> = crate::subscription::measured_sources()
         .into_iter()
         .filter(|source| state.sources.contains(source))
         .filter_map(|source| {
