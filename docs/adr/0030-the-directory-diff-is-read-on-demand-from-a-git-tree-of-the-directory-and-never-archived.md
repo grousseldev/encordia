@@ -18,3 +18,5 @@ The session page shows the Directory diff of the session's `cwd`: `git diff` bet
 - A session whose directory is gone has no Directory diff, and nothing recomputes it later.
 - Ignored files and files outside the repository are invisible.
 - A diff over 5 s is not shown; its files over 400 changed lines start collapsed in the interface, with no byte cap.
+
+Amended by [ADR 0039](0039-a-step-terminal-shows-its-units-step-diff-by-default-the-directory-diff-behind-a-switch-a-launched-sessions-terminal-keeps-the-directory-diff.md): in a Step terminal the Diff tab shows the unit's Step diff by default, this Directory diff behind a switch; the session page and a launched session's Terminal keep it alone.
