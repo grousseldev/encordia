@@ -3,7 +3,7 @@ import type { SubscriptionUnavailable } from '../bindings/SubscriptionUnavailabl
 import { subscriptionLimit, subscriptionRow } from '../test-data'
 import {
   accountText,
-  limitReading,
+  limitGauge,
   rowContent,
   unavailableText,
   OPENCODE_TRACKING_CONSENT,
@@ -106,14 +106,14 @@ describe('accountText', () => {
   })
 })
 
-describe('limitReading', () => {
+describe('limitGauge', () => {
   it('reads a window as a whole percentage with its reset time, coloured by thirds of the fraction used', () => {
-    const reading = limitReading(
+    const gauge = limitGauge(
       subscriptionLimit({ used_fraction: 0.25, resets_at: local(10, 30, 14, 30) }),
       NOW,
     )
 
-    expect(reading).toEqual({
+    expect(gauge).toEqual({
       label: '5-hour window',
       figure: '25%',
       fill: 25,
@@ -130,17 +130,17 @@ describe('limitReading', () => {
     [0.67, 'error'],
     [1, 'error'],
   ] as const)('puts a window used at %s in the %s third', (used_fraction, level) => {
-    expect(limitReading(subscriptionLimit({ used_fraction }), NOW).level).toBe(level)
+    expect(limitGauge(subscriptionLimit({ used_fraction }), NOW).level).toBe(level)
   })
 
   it('names the day of a reset that is not today', () => {
-    const reading = limitReading(subscriptionLimit({ resets_at: local(11, 2, 9, 0) }), NOW)
+    const gauge = limitGauge(subscriptionLimit({ resets_at: local(11, 2, 9, 0) }), NOW)
 
-    expect(reading.note).toBe('resets 2026-11-02 09:00')
+    expect(gauge.note).toBe('resets 2026-11-02 09:00')
   })
 
   it('reads a spend as an amount over its limit in its currency, with no reset time when the data gives none', () => {
-    const reading = limitReading(
+    const gauge = limitGauge(
       subscriptionLimit({
         id: 'extra_usage',
         label: 'Monthly spend',
@@ -154,18 +154,18 @@ describe('limitReading', () => {
       NOW,
     )
 
-    expect(reading).toMatchObject({
+    expect(gauge).toMatchObject({
       label: 'Monthly spend',
       figure: '$352.63 / $400.00',
       level: 'error',
       note: null,
       faded: false,
     })
-    expect(reading.fill).toBeCloseTo(88.1575, 4)
+    expect(gauge.fill).toBeCloseTo(88.1575, 4)
   })
 
   it('writes a currency other than the dollar after the amounts', () => {
-    const reading = limitReading(
+    const gauge = limitGauge(
       subscriptionLimit({
         kind: 'spend',
         used_fraction: null,
@@ -177,12 +177,12 @@ describe('limitReading', () => {
       NOW,
     )
 
-    expect(reading.figure).toBe('10.00 / 40.00 EUR')
-    expect(reading.level).toBe('success')
+    expect(gauge.figure).toBe('10.00 / 40.00 EUR')
+    expect(gauge.level).toBe('success')
   })
 
   it('greys out a limit that was reset since the measurement, with no figure and no bar', () => {
-    const reading = limitReading(
+    const gauge = limitGauge(
       subscriptionLimit({
         state: 'reset_since',
         used_fraction: null,
@@ -191,7 +191,7 @@ describe('limitReading', () => {
       NOW,
     )
 
-    expect(reading).toEqual({
+    expect(gauge).toEqual({
       label: '5-hour window',
       figure: null,
       fill: 0,

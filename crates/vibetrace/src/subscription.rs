@@ -83,16 +83,16 @@ impl SubscriptionConfig {
     }
 }
 
-/// What a Source gave at its last reading: a measurement or the reason there
+/// What a Source gave at its last check: a measurement or the reason there
 /// is none. As the Source reported it: the freshness rules apply when it is
 /// shown ([`Subscriptions::row`]).
 pub type Measured = Result<CacheMeasurement, SubscriptionUnavailable>;
 
-/// The last reading of each Tracked Source, by Source name; `None` for one
-/// not read yet.
-pub type Snapshot = BTreeMap<String, Option<Measured>>;
+/// The last measurement of each Tracked Source, by Source name; `None` for
+/// one not measured yet.
+pub type Measurements = BTreeMap<String, Option<Measured>>;
 
-/// What the user sees of a reading, to tell a new one from the previous:
+/// What the user sees of a measurement, to tell a new one from the previous:
 /// when it was measured and for which account, or why there is none.
 type Shown = Result<(DateTime<Utc>, Option<SubscriptionAccount>), SubscriptionUnavailable>;
 
@@ -102,8 +102,8 @@ enum Request {
         tracked: bool,
         reply: Sender<Option<Measured>>,
     },
-    Snapshot {
-        reply: Sender<Snapshot>,
+    Measurements {
+        reply: Sender<Measurements>,
     },
     Refresh,
 }
@@ -168,9 +168,9 @@ impl Subscriptions {
         })
     }
 
-    /// The last reading of each Tracked Source.
-    pub fn snapshot(&self) -> Result<Snapshot> {
-        self.ask(|reply| Request::Snapshot { reply })
+    /// The last measurement of each Tracked Source.
+    pub fn measurements(&self) -> Result<Measurements> {
+        self.ask(|reply| Request::Measurements { reply })
     }
 
     /// Asks for a new check of the token channel's Tracked Source whose last
@@ -280,7 +280,7 @@ struct Poller {
     paused_until: Option<DateTime<Utc>>,
     /// The token check under way, on its own thread: the poller never waits
     /// for Anthropic, so the API never waits for it either.
-    token_check: Option<Receiver<TokenReading>>,
+    token_check: Option<Receiver<TokenCheck>>,
 }
 
 /// How often the poller looks whether the token check under way is done.
@@ -318,7 +318,7 @@ impl Poller {
                         let _ = reply.send(None);
                     }
                 }
-                Ok(Request::Snapshot { reply }) => {
+                Ok(Request::Measurements { reply }) => {
                     let _ = reply.send(
                         self.entries
                             .iter()
@@ -413,8 +413,8 @@ impl Poller {
         let Some(check) = &self.token_check else {
             return;
         };
-        let reading = match check.try_recv() {
-            Ok(reading) => reading,
+        let result = match check.try_recv() {
+            Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.token_check = None;
@@ -422,15 +422,15 @@ impl Poller {
             }
         };
         self.token_check = None;
-        if reading.pause_until.is_some() {
-            self.paused_until = reading.pause_until;
+        if result.pause_until.is_some() {
+            self.paused_until = result.pause_until;
         }
         let source = crate::Source::OpenCode;
         let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
             return;
         };
-        entry.token_account = reading.account;
-        match (reading.measured, &entry.measured) {
+        entry.token_account = result.account;
+        match (result.measured, &entry.measured) {
             // The last measurement stays shown.
             (Err(SubscriptionUnavailable::RateLimited { .. }), Some(Ok(_))) => {}
             (measured, _) => self.record(source, measured),
@@ -474,7 +474,7 @@ fn read_claude_code_cache(path: &Path) -> Measured {
 /// How `opencode.db` is named in OpenCode's data directory.
 const OPENCODE_DB_FILE: &str = "opencode.db";
 
-/// How long the database may stay locked by OpenCode before the reading
+/// How long the database may stay locked by OpenCode before the check
 /// gives up.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -495,7 +495,7 @@ struct Credential {
 }
 
 /// What one check of the token channel gave.
-struct TokenReading {
+struct TokenCheck {
     measured: Measured,
     /// The account to keep for the token, see [`KeptAccount`].
     account: Option<KeptAccount>,
@@ -507,8 +507,8 @@ struct TokenReading {
 /// expired asks Anthropic for the usage with it (and, for a token not seen
 /// before, for the profile). `kept` is the account of the previous token,
 /// which the answer replaces when the token is new.
-fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) -> TokenReading {
-    let failed = |unavailable, kept| TokenReading {
+fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) -> TokenCheck {
+    let failed = |unavailable, kept| TokenCheck {
         pause_until: match &unavailable {
             SubscriptionUnavailable::RateLimited { retry_at } => Some(*retry_at),
             _ => None,
@@ -548,7 +548,7 @@ fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) ->
             Err(_) => Some((credential.expires, None)),
         },
     };
-    TokenReading {
+    TokenCheck {
         measured: Ok(CacheMeasurement {
             account: account.as_ref().and_then(|(_, account)| account.clone()),
             measured_at,
