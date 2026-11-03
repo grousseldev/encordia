@@ -210,7 +210,7 @@ impl Subscriptions {
             unavailable: None,
         };
         if let (true, Some(measured)) = (tracked, measured) {
-            match freshen(measured, now, self.cache_max_age) {
+            match freshen(measured, channel, now, self.cache_max_age) {
                 Ok(measurement) => {
                     row.account = measurement.account;
                     row.measured_at = Some(measurement.measured_at);
@@ -232,13 +232,23 @@ pub fn channel_of(source: crate::Source) -> Option<(SourceKind, MeasurementChann
     }
 }
 
+/// The freshness rules at `now`. Only a cache measurement can be stale: a
+/// token measurement is as of Anthropic's answer, and is kept through a
+/// pause on purpose.
 fn freshen(
     measured: &Measured,
+    channel: MeasurementChannel,
     now: DateTime<Utc>,
     max_age: TimeDelta,
 ) -> Result<CacheMeasurement, SubscriptionUnavailable> {
-    measured.clone().and_then(|measurement| {
-        vibetrace_core::subscription::apply_freshness(measurement, now, max_age)
+    measured.clone().and_then(|measurement| match channel {
+        MeasurementChannel::Cache => {
+            vibetrace_core::subscription::apply_freshness(measurement, now, max_age)
+        }
+        MeasurementChannel::Token => Ok(CacheMeasurement {
+            limits: vibetrace_core::subscription::reset_limits(measurement.limits, now),
+            ..measurement
+        }),
     })
 }
 
@@ -367,7 +377,10 @@ impl Poller {
                 None => return,
             },
         };
-        let shown = freshen(&measured, Utc::now(), self.config.cache_max_age)
+        let Some((kind, channel)) = channel_of(source) else {
+            return;
+        };
+        let shown = freshen(&measured, channel, Utc::now(), self.config.cache_max_age)
             .map(|measurement| (measurement.measured_at, measurement.account));
         let Some(entry) = self.entries.get_mut(name) else {
             return;
@@ -375,7 +388,7 @@ impl Poller {
         let new = entry.shown.as_ref() != Some(&shown);
         entry.measured = Some(measured);
         entry.shown = Some(shown);
-        if let (true, Some((kind, _))) = (new, channel_of(source)) {
+        if new {
             let _ = self.changes.send(SubscriptionChange { source: kind });
         }
     }

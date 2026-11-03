@@ -12461,6 +12461,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_token_measurement_is_never_stale_whatever_its_age() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let state = opencode_state_at(&path, root.path(), &anthropic, SLOW);
+        let config = crate::subscription::SubscriptionConfig {
+            base_url: anthropic.base_url.clone(),
+            opencode_root: root.path().to_path_buf(),
+            token_interval: SLOW,
+            cache_max_age: chrono::TimeDelta::zero(),
+            ..crate::subscription::SubscriptionConfig::unavailable()
+        };
+        let router = router(AppState {
+            subscriptions: crate::subscription::Subscriptions::start(
+                config,
+                &path,
+                &state.sources,
+                state.subscription_changes.clone(),
+            ),
+            ..state
+        });
+
+        put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+
+        assert_eq!(row["unavailable"], Value::Null);
+        assert_eq!(listed[1]["unavailable"], Value::Null);
+        assert_eq!(listed[1]["measured_at"], row["measured_at"]);
+    }
+
+    #[tokio::test]
     async fn tracking_a_tracked_opencode_again_makes_no_call_and_sends_no_subscription_change() {
         let (_temp, path) = temp_archive();
         let anthropic = FakeAnthropic::start();
