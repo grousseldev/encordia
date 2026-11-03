@@ -1746,11 +1746,20 @@ async fn set_project_hidden(
     }
 }
 
-/// `GET /api/subscriptions`: a row per Source this `serve` indexes that has
+/// Query of `GET /api/subscriptions`.
+#[derive(Debug, Deserialize)]
+struct SubscriptionsQuery {
+    refresh: Option<String>,
+}
+
+/// `GET /api/subscriptions[?refresh=1]`: a row per Source this `serve` indexes that has
 /// a Measurement channel, Claude Code then OpenCode (spec #353), with what
 /// the poller last read of each Tracked Source, the freshness rules applied
 /// at the time of the request.
-async fn list_subscriptions(State(state): State<AppState>) -> Response {
+async fn list_subscriptions(
+    State(state): State<AppState>,
+    Query(query): Query<SubscriptionsQuery>,
+) -> Response {
     let db_path = state.db_path.clone();
     let subscriptions = state.subscriptions.clone();
     let read = run_blocking(move || {
@@ -1765,6 +1774,11 @@ async fn list_subscriptions(State(state): State<AppState>) -> Response {
         Ok(read) => read,
         Err(response) => return *response,
     };
+    // After the snapshot, which the poller must answer before it starts: the
+    // route does not wait for the new measurement.
+    if query.refresh.as_deref() == Some("1") {
+        state.subscriptions.refresh();
+    }
     let now = chrono::Utc::now();
     let rows: Vec<SubscriptionRow> = [crate::Source::ClaudeCode, crate::Source::OpenCode]
         .into_iter()
@@ -11976,12 +11990,22 @@ mod tests {
         headers: std::collections::BTreeMap<String, String>,
     }
 
+    /// What the fake Anthropic answers on a path.
+    #[derive(Clone)]
+    struct FakeReply {
+        status: u16,
+        body: String,
+        retry_after: Option<String>,
+    }
+
+    type FakeReplies = std::sync::Mutex<std::collections::BTreeMap<String, FakeReply>>;
+
     /// A fake Anthropic on a local socket: it records each request and
     /// answers the status and body set for its path (`404` for any other).
     struct FakeAnthropic {
         base_url: String,
         seen: Arc<std::sync::Mutex<Vec<SeenRequest>>>,
-        replies: Arc<std::sync::Mutex<std::collections::BTreeMap<String, (u16, String)>>>,
+        replies: Arc<FakeReplies>,
     }
 
     impl FakeAnthropic {
@@ -12025,10 +12049,23 @@ mod tests {
         }
 
         fn answer_text(&self, path: &str, status: u16, body: String) {
-            self.replies
-                .lock()
-                .unwrap()
-                .insert(path.to_string(), (status, body));
+            self.reply(path, status, body, None);
+        }
+
+        /// From now on `path` answers `429` with a `Retry-After` header.
+        fn answer_rate_limited(&self, path: &str, retry_after: &str) {
+            self.reply(path, 429, "{}".to_string(), Some(retry_after.to_string()));
+        }
+
+        fn reply(&self, path: &str, status: u16, body: String, retry_after: Option<String>) {
+            self.replies.lock().unwrap().insert(
+                path.to_string(),
+                FakeReply {
+                    status,
+                    body,
+                    retry_after,
+                },
+            );
         }
 
         fn requests_to(&self, path: &str) -> Vec<SeenRequest> {
@@ -12049,7 +12086,7 @@ mod tests {
     fn serve_fake_anthropic(
         stream: std::net::TcpStream,
         seen: &std::sync::Mutex<Vec<SeenRequest>>,
-        replies: &std::sync::Mutex<std::collections::BTreeMap<String, (u16, String)>>,
+        replies: &FakeReplies,
     ) {
         use std::io::{BufRead, Write};
         stream
@@ -12079,17 +12116,27 @@ mod tests {
             path: path.clone(),
             headers,
         });
-        let (status, body) = replies
+        let reply = replies
             .lock()
             .unwrap()
             .get(&path)
             .cloned()
-            .unwrap_or((404, "{}".to_string()));
+            .unwrap_or(FakeReply {
+                status: 404,
+                body: "{}".to_string(),
+                retry_after: None,
+            });
+        let retry_after = reply
+            .retry_after
+            .map(|value| format!("retry-after: {value}\r\n"))
+            .unwrap_or_default();
         let mut stream = stream;
         let _ = write!(
             stream,
-            "HTTP/1.1 {status} Fake\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 {} Fake\r\ncontent-type: application/json\r\n{retry_after}content-length: {}\r\nconnection: close\r\n\r\n{}",
+            reply.status,
+            reply.body.len(),
+            reply.body
         );
     }
 
@@ -12128,11 +12175,24 @@ mod tests {
         anthropic: &FakeAnthropic,
         interval: std::time::Duration,
     ) -> AppState {
+        opencode_state_refreshing_after(path, root, anthropic, interval, SLOW)
+    }
+
+    /// `opencode_state_at` whose `?refresh=1` measures again a reading older
+    /// than `refresh_after`.
+    fn opencode_state_refreshing_after(
+        path: &Path,
+        root: &Path,
+        anthropic: &FakeAnthropic,
+        interval: std::time::Duration,
+        refresh_after: std::time::Duration,
+    ) -> AppState {
         let subscription_changes = broadcast::channel(16).0;
         let config = crate::subscription::SubscriptionConfig {
             base_url: anthropic.base_url.clone(),
             opencode_root: root.to_path_buf(),
             token_interval: interval,
+            refresh_after,
             ..crate::subscription::SubscriptionConfig::unavailable()
         };
         let sources = vec![crate::Source::ClaudeCode, crate::Source::OpenCode];
@@ -12452,6 +12512,355 @@ mod tests {
         assert_eq!(row["unavailable"]["kind"], "token_expired");
         put_tracked(&router, "opencode", true).await;
         assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+    }
+
+    // --- Subscriptions (ticket #361): Anthropic's `429` and refusals, and
+    // `?refresh=1`.
+
+    /// The usage calls the fake Anthropic has received.
+    fn usage_calls(anthropic: &FakeAnthropic) -> usize {
+        anthropic.requests_to("/api/oauth/usage").len()
+    }
+
+    #[tokio::test]
+    async fn a_429_with_retry_after_keeps_the_last_measurement_and_no_call_is_made_before_the_delay()
+     {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+        put_tracked(&router, "opencode", true).await;
+        let measured = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        anthropic.answer_rate_limited("/api/oauth/usage", "1");
+        let calls_before = usage_calls(&anthropic);
+        while usage_calls(&anthropic) == calls_before {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let calls = usage_calls(&anthropic);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let during = row_when(&router, "opencode", |_| true).await;
+
+        assert_eq!(calls, calls_before + 1);
+        assert_eq!(usage_calls(&anthropic), calls, "a call before Retry-After");
+        assert_eq!(during["unavailable"], Value::Null);
+        assert_eq!(during["measured_at"], measured["measured_at"]);
+        assert_eq!(during["limits"], measured["limits"]);
+
+        // Once the delay is over, the checks go on.
+        anthropic.answer("/api/oauth/usage", 200, "usage-response-pro.json");
+        row_when(&router, "opencode", |row| {
+            row["measured_at"] != measured["measured_at"]
+        })
+        .await;
+        assert!(usage_calls(&anthropic) > calls);
+    }
+
+    #[tokio::test]
+    async fn a_429_with_no_measurement_kept_says_when_to_retry_and_no_call_is_made_before() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        // An HTTP date, an hour from now.
+        let retry_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        anthropic.answer_rate_limited(
+            "/api/oauth/usage",
+            &retry_at.format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+        );
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(2));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+
+        put_tracked(&router, "opencode", true).await;
+        let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+
+        assert_eq!(row["unavailable"]["kind"], "rate_limited");
+        assert_eq!(
+            instant_ms(&row["unavailable"]["retry_at"]),
+            retry_at.timestamp() * 1000
+        );
+        assert_eq!(row["limits"], serde_json::json!([]));
+        assert_eq!(row["measured_at"], Value::Null);
+        assert_eq!(usage_calls(&anthropic), 1);
+        assert_eq!(anthropic.requests_to("/api/oauth/profile").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pause_asked_by_anthropic_outlasts_untracking_and_tracking_again() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer_rate_limited("/api/oauth/usage", "3600");
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(2));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+
+        put_tracked(&router, "opencode", false).await;
+        put_tracked(&router, "opencode", true).await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+
+        assert_eq!(usage_calls(&anthropic), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_401_or_403_says_so_with_its_status_and_is_not_tried_again_before_the_next_check()
+     {
+        for status in [401, 403] {
+            let (_temp, path) = temp_archive();
+            let anthropic = FakeAnthropic::start();
+            anthropic.answer("/api/oauth/usage", status, "usage-response-pro.json");
+            let root =
+                opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+            let router = router(opencode_state_refreshing_after(
+                &path,
+                root.path(),
+                &anthropic,
+                SLOW,
+                std::time::Duration::ZERO,
+            ));
+
+            put_tracked(&router, "opencode", true).await;
+            let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+            // Not even a request to see the state of the Source tries again.
+            request(&router, "/api/subscriptions?refresh=1").await;
+            tokio::time::sleep(SEVERAL_READINGS).await;
+
+            assert_eq!(
+                row["unavailable"],
+                serde_json::json!({ "kind": "refused", "status": status })
+            );
+            assert_eq!(row["limits"], serde_json::json!([]));
+            assert_no_token_in_the_api(&router).await;
+            // One call, as vibetrace says it is, and nothing else tried.
+            let seen = anthropic.seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1, "{status}: {seen:?}");
+            assert_eq!(seen[0].path, "/api/oauth/usage");
+            assert_eq!(
+                seen[0].headers["user-agent"],
+                format!("vibetrace/{}", env!("CARGO_PKG_VERSION"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_check_after_a_refusal_asks_again() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer("/api/oauth/usage", 403, "usage-response-pro.json");
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+
+        anthropic.answer("/api/oauth/usage", 200, "usage-response-pro.json");
+        let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        assert_eq!(row["unavailable"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_and_a_rate_limit_send_one_subscription_change_each_not_one_per_check() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        anthropic.answer("/api/oauth/usage", 401, "usage-response-pro.json");
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let router = router(AppState {
+            shutdown: shutdown_rx,
+            ..opencode_state_at(&path, root.path(), &anthropic, FAST)
+        });
+        let response = router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let mut events = response.into_body();
+        let source = serde_json::json!({ "source": "opencode" });
+
+        put_tracked(&router, "opencode", true).await;
+        // The toggle, then the refusal, said once however many checks follow.
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+
+        // The refusal becomes a request to wait.
+        anthropic.answer_rate_limited("/api/oauth/usage", "1");
+        assert_eq!(next_subscription_change(&mut events).await, source);
+        let row = row_when(&router, "opencode", |row| {
+            row["unavailable"]["kind"] == "rate_limited"
+        })
+        .await;
+        assert_eq!(row["limits"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_that_changes_shape_makes_the_source_unknown_never_an_error() {
+        for body in ["not json", "[1, 2]", "42", "", r#"{"five_hour": "soon"}"#] {
+            let (_temp, path) = temp_archive();
+            let anthropic = FakeAnthropic::start();
+            anthropic.answer_text("/api/oauth/usage", 200, body.to_string());
+            let root =
+                opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+            let router = router(opencode_state_at(&path, root.path(), &anthropic, SLOW));
+
+            let (status, _) = put_tracked(&router, "opencode", true).await;
+            let row = row_when(&router, "opencode", |row| {
+                !row["unavailable"].is_null() || !row["measured_at"].is_null()
+            })
+            .await;
+            let (listed_status, _) = request(&router, "/api/subscriptions").await;
+
+            assert_eq!(status, StatusCode::OK, "{body:?}");
+            assert_eq!(listed_status, StatusCode::OK, "{body:?}");
+            assert_eq!(row["limits"], serde_json::json!([]), "{body:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_measures_a_token_source_whose_last_measurement_is_older_than_the_threshold_but_not_a_newer_one()
+     {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_refreshing_after(
+            &path,
+            root.path(),
+            &anthropic,
+            SLOW,
+            std::time::Duration::from_millis(1500),
+        ));
+        put_tracked(&router, "opencode", true).await;
+        let first = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        // A recent measurement is left alone.
+        request(&router, "/api/subscriptions?refresh=1").await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        assert_eq!(usage_calls(&anthropic), 1);
+
+        // An old one is measured again; the request does not wait for it and
+        // the new measurement is what the next request reads.
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        let (status, listed) = request(&router, "/api/subscriptions?refresh=1").await;
+        let answered = listed[1].clone();
+        let second = row_when(&router, "opencode", |row| {
+            row["measured_at"] != first["measured_at"]
+        })
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answered["measured_at"], first["measured_at"]);
+        assert_eq!(usage_calls(&anthropic), 2);
+        assert!(instant_ms(&second["measured_at"]) > instant_ms(&first["measured_at"]));
+    }
+
+    #[tokio::test]
+    async fn refresh_respects_retry_after() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_refreshing_after(
+            &path,
+            root.path(),
+            &anthropic,
+            SLOW,
+            std::time::Duration::ZERO,
+        ));
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+
+        // Anthropic asked to wait: the kept measurement stays, no call.
+        anthropic.answer_rate_limited("/api/oauth/usage", "3600");
+        request(&router, "/api/subscriptions?refresh=1").await;
+        while usage_calls(&anthropic) < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        request(&router, "/api/subscriptions?refresh=1").await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        assert_eq!(usage_calls(&anthropic), 2);
+    }
+
+    #[tokio::test]
+    async fn refresh_respects_the_expiry_of_the_token() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let router = router(opencode_state_refreshing_after(
+            &path,
+            root.path(),
+            &anthropic,
+            SLOW,
+            std::time::Duration::ZERO,
+        ));
+        put_tracked(&router, "opencode", true).await;
+        row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        set_credential_expiry(
+            root.path(),
+            chrono::Utc::now() - chrono::TimeDelta::minutes(1),
+        );
+        request(&router, "/api/subscriptions?refresh=1").await;
+        let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+
+        assert_eq!(row["unavailable"]["kind"], "token_expired");
+        assert_eq!(usage_calls(&anthropic), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_does_nothing_for_an_untracked_source_or_for_the_cache_channel() {
+        let (_temp, path) = temp_archive();
+        let anthropic = FakeAnthropic::start();
+        let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
+        let home = tempfile::tempdir().unwrap();
+        write_fresh_claude_json(home.path(), "claude-code-pro.json");
+        let subscription_changes = broadcast::channel(16).0;
+        let config = crate::subscription::SubscriptionConfig {
+            base_url: anthropic.base_url.clone(),
+            opencode_root: root.path().to_path_buf(),
+            claude_json: home.path().join(".claude.json"),
+            token_interval: SLOW,
+            cache_interval: SLOW,
+            refresh_after: std::time::Duration::ZERO,
+            ..crate::subscription::SubscriptionConfig::unavailable()
+        };
+        let sources = vec![crate::Source::ClaudeCode, crate::Source::OpenCode];
+        let router = router(AppState {
+            sources: Arc::new(sources.clone()),
+            subscriptions: crate::subscription::Subscriptions::start(
+                config,
+                &path,
+                &sources,
+                subscription_changes.clone(),
+            ),
+            subscription_changes,
+            ..state_with_writer_at(&path, None)
+        });
+
+        // Nothing is tracked: no call, no reading.
+        let (_, listed) = request(&router, "/api/subscriptions?refresh=1").await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        assert_eq!(
+            listed,
+            serde_json::json!([
+                untracked_row("claude-code", "cache"),
+                untracked_row("opencode", "token"),
+            ])
+        );
+        assert_eq!(anthropic.request_count(), 0);
+
+        // Claude Code's cache is read at its own cadence, not on request.
+        put_tracked(&router, "claude-code", true).await;
+        let first = row_when(&router, "claude-code", |row| !row["measured_at"].is_null()).await;
+        write_claude_json(
+            home.path(),
+            "claude-code-pro.json",
+            chrono::Utc::now() - chrono::TimeDelta::minutes(1),
+            chrono::Utc::now() + chrono::TimeDelta::hours(3),
+        );
+        request(&router, "/api/subscriptions?refresh=1").await;
+        tokio::time::sleep(SEVERAL_READINGS).await;
+        let (_, listed) = request(&router, "/api/subscriptions").await;
+
+        assert_eq!(listed[0]["measured_at"], first["measured_at"]);
+        assert_eq!(anthropic.request_count(), 0);
     }
 
     /// One request to `uri` with exactly `headers` (no implicit `Host` or

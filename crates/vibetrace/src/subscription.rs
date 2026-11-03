@@ -45,7 +45,6 @@ pub struct SubscriptionConfig {
     /// How often the token channel measures.
     pub token_interval: Duration,
     /// How old a token measurement must be for the modal to ask a new one.
-    #[expect(dead_code, reason = "read by `?refresh=1`, ticket #361")]
     pub refresh_after: Duration,
     /// How old a cache measurement may be and still be the current state.
     pub cache_max_age: TimeDelta,
@@ -105,6 +104,7 @@ enum Request {
     Snapshot {
         reply: Sender<Snapshot>,
     },
+    Refresh,
 }
 
 /// The handle on the poller thread, which ends once every clone is dropped.
@@ -146,6 +146,7 @@ impl Subscriptions {
             config,
             entries,
             changes,
+            paused_until: None,
         };
         thread::spawn(move || poller.run(inbox));
         Subscriptions {
@@ -168,6 +169,14 @@ impl Subscriptions {
     /// The last reading of each Tracked Source.
     pub fn snapshot(&self) -> Result<Snapshot> {
         self.ask(|reply| Request::Snapshot { reply })
+    }
+
+    /// Asks for a new check of the token channel's Tracked Source whose last
+    /// reading is older than the refresh threshold, and does not wait for it:
+    /// the new measurement arrives as a `subscription-change`. Nothing for
+    /// the cache channel or a Source that is not tracked.
+    pub fn refresh(&self) {
+        let _ = self.requests.send(Request::Refresh);
     }
 
     fn ask<T>(&self, make_request: impl FnOnce(Sender<T>) -> Request) -> Result<T> {
@@ -236,6 +245,8 @@ fn freshen(
 #[derive(Default)]
 struct Entry {
     measured: Option<Measured>,
+    /// When the token channel last tried this Source.
+    read_at: Option<Instant>,
     shown: Option<Shown>,
     /// The account read for the token whose `expires` this is, until the
     /// next token (OpenCode's token channel).
@@ -251,6 +262,10 @@ struct Poller {
     /// The Tracked Sources, by name.
     entries: BTreeMap<String, Entry>,
     changes: broadcast::Sender<SubscriptionChange>,
+    /// Until when Anthropic asked the token channel to wait (`Retry-After`
+    /// of a `429`). Not an `Entry`'s: untracking and tracking again does not
+    /// lift it.
+    paused_until: Option<DateTime<Utc>>,
 }
 
 impl Poller {
@@ -285,6 +300,7 @@ impl Poller {
                             .collect(),
                     );
                 }
+                Ok(Request::Refresh) => self.refresh(),
                 Err(RecvTimeoutError::Timeout) => {
                     if next_cache_poll <= Instant::now() {
                         self.poll(crate::Source::ClaudeCode);
@@ -300,14 +316,51 @@ impl Poller {
         }
     }
 
+    /// Checks the token channel's Source again if it is tracked and its last
+    /// reading is older than the refresh threshold. A refusal is not asked
+    /// again before the next scheduled check; `Retry-After` and the token's
+    /// expiry are respected as in any check.
+    fn refresh(&mut self) {
+        let source = crate::Source::OpenCode;
+        let Some(entry) = self.entries.get(source.adapter().name()) else {
+            return;
+        };
+        let refused = matches!(
+            entry.measured,
+            Some(Err(SubscriptionUnavailable::Refused { .. }))
+        );
+        let old = entry
+            .read_at
+            .is_none_or(|read_at| read_at.elapsed() > self.config.refresh_after);
+        if old && !refused {
+            self.poll(source);
+        }
+    }
+
+    /// Until when the token channel must not call Anthropic, if it must not.
+    fn paused(&self, source: crate::Source) -> Option<DateTime<Utc>> {
+        let (_, channel) = channel_of(source)?;
+        self.paused_until
+            .filter(|until| channel == MeasurementChannel::Token && *until > Utc::now())
+    }
+
     /// Reads `source` if it is tracked.
     fn poll(&mut self, source: crate::Source) {
         let name = source.adapter().name();
-        if !self.entries.contains_key(name) {
+        let Some(entry) = self.entries.get(name) else {
             return;
-        }
-        let Some(measured) = self.measure(source) else {
-            return;
+        };
+        let measured = match self.paused(source) {
+            // Nothing is asked of Anthropic: what is kept stays, and a Source
+            // with nothing kept says when it will be asked again.
+            Some(retry_at) if entry.measured.is_none() => {
+                Err(SubscriptionUnavailable::RateLimited { retry_at })
+            }
+            Some(_) => return,
+            None => match self.measure(source) {
+                Some(measured) => measured,
+                None => return,
+            },
         };
         let shown = freshen(&measured, Utc::now(), self.config.cache_max_age)
             .map(|measurement| (measurement.measured_at, measurement.account));
@@ -329,10 +382,17 @@ impl Poller {
             crate::Source::ClaudeCode => Some(read_claude_code_cache(&self.config.claude_json)),
             crate::Source::OpenCode => {
                 let entry = self.entries.get_mut(source.adapter().name())?;
-                let (measured, account) =
-                    measure_with_token(&self.config, entry.token_account.take());
-                entry.token_account = account;
-                Some(measured)
+                entry.read_at = Some(Instant::now());
+                let reading = measure_with_token(&self.config, entry.token_account.take());
+                entry.token_account = reading.account;
+                if reading.pause_until.is_some() {
+                    self.paused_until = reading.pause_until;
+                }
+                match (reading.measured, &entry.measured) {
+                    // The last measurement stays shown.
+                    (Err(SubscriptionUnavailable::RateLimited { .. }), Some(Ok(_))) => None,
+                    (measured, _) => Some(measured),
+                }
             }
             crate::Source::Omp => None,
         }
@@ -376,51 +436,69 @@ struct Credential {
     expires: i64,
 }
 
+/// What one check of the token channel gave.
+struct TokenReading {
+    measured: Measured,
+    /// The account to keep for the token, see [`KeptAccount`].
+    account: Option<KeptAccount>,
+    /// Set when Anthropic asked for a pause.
+    pause_until: Option<DateTime<Utc>>,
+}
+
 /// One check of OpenCode's Subscription: reads its token, and unless it has
 /// expired asks Anthropic for the usage with it (and, for a token not seen
 /// before, for the profile). `kept` is the account of the previous token,
 /// which the answer replaces when the token is new.
-fn measure_with_token(
-    config: &SubscriptionConfig,
-    kept: Option<KeptAccount>,
-) -> (Measured, Option<KeptAccount>) {
+fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) -> TokenReading {
+    let failed = |unavailable, kept| TokenReading {
+        pause_until: match &unavailable {
+            SubscriptionUnavailable::RateLimited { retry_at } => Some(*retry_at),
+            _ => None,
+        },
+        measured: Err(unavailable),
+        account: kept,
+    };
     let credential = match read_opencode_credential(&config.opencode_root) {
         Ok(credential) => credential,
-        Err(unavailable) => return (Err(unavailable), kept),
+        Err(unavailable) => return failed(unavailable, kept),
     };
     let Some(expired_at) = DateTime::from_timestamp_millis(credential.expires) else {
-        return (
-            Err(unreadable("the credential's expires is not a date")),
-            kept,
-        );
+        return failed(unreadable("the credential's expires is not a date"), kept);
     };
     if expired_at <= Utc::now() {
-        return (
-            Err(SubscriptionUnavailable::TokenExpired { expired_at }),
-            kept,
-        );
+        return failed(SubscriptionUnavailable::TokenExpired { expired_at }, kept);
     }
     let limits = match call_anthropic(config, "/api/oauth/usage", &credential.access)
         .and_then(|body| parse_usage_response(&body))
     {
         Ok(limits) => limits,
-        Err(unavailable) => return (Err(unavailable), kept),
+        Err(unavailable) => return failed(unavailable, kept),
     };
     let measured_at = Utc::now();
+    let mut pause_until = None;
     let account = match kept {
-        Some((expires, account)) if expires == credential.expires => account,
-        _ => call_anthropic(config, "/api/oauth/profile", &credential.access)
+        Some((expires, account)) if expires == credential.expires => Some((expires, account)),
+        _ => match call_anthropic(config, "/api/oauth/profile", &credential.access)
             .and_then(|body| parse_profile(&body))
-            .ok(),
+        {
+            Ok(account) => Some((credential.expires, Some(account))),
+            // Asked again after the pause.
+            Err(SubscriptionUnavailable::RateLimited { retry_at }) => {
+                pause_until = Some(retry_at);
+                None
+            }
+            Err(_) => Some((credential.expires, None)),
+        },
     };
-    (
-        Ok(CacheMeasurement {
-            account: account.clone(),
+    TokenReading {
+        measured: Ok(CacheMeasurement {
+            account: account.as_ref().and_then(|(_, account)| account.clone()),
             measured_at,
             limits,
         }),
-        Some((credential.expires, account)),
-    )
+        account,
+        pause_until,
+    }
 }
 
 /// OpenCode's Claude OAuth credential, read only: the database is opened
@@ -485,6 +563,17 @@ fn call_anthropic(
         .call()
         .map_err(|_| unreadable("cannot reach Anthropic"))?;
     let status = response.status();
+    if status.as_u16() == 429 {
+        return Err(SubscriptionUnavailable::RateLimited {
+            retry_at: retry_at(response.headers().get("retry-after"), Utc::now()),
+        });
+    }
+    // A refusal is accepted: no other `User-Agent`, no renewed token.
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(SubscriptionUnavailable::Refused {
+            status: status.as_u16(),
+        });
+    }
     if !status.is_success() {
         return Err(unreadable(&format!(
             "Anthropic answered {}",
@@ -497,6 +586,24 @@ fn call_anthropic(
         .limit(BODY_LIMIT)
         .read_to_string()
         .map_err(|_| unreadable("cannot read Anthropic's answer"))
+}
+
+/// How long to wait when a `429` gives no usable `Retry-After`.
+const DEFAULT_RETRY_AFTER: TimeDelta = TimeDelta::seconds(60);
+
+/// The instant a `Retry-After` header names: a number of seconds, or an HTTP
+/// date. Without a usable header, [`DEFAULT_RETRY_AFTER`] from `now`.
+fn retry_at(header: Option<&ureq::http::HeaderValue>, now: DateTime<Utc>) -> DateTime<Utc> {
+    let value = header.and_then(|value| value.to_str().ok()).map(str::trim);
+    let named = value.and_then(|value| match value.parse::<i64>() {
+        Ok(seconds) => {
+            TimeDelta::try_seconds(seconds.max(0)).and_then(|delay| now.checked_add_signed(delay))
+        }
+        Err(_) => DateTime::parse_from_rfc2822(value)
+            .ok()
+            .map(|date| date.with_timezone(&Utc)),
+    });
+    named.map_or(now + DEFAULT_RETRY_AFTER, |at| at.max(now))
 }
 
 fn unreadable(detail: &str) -> SubscriptionUnavailable {
