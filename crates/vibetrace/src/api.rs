@@ -1766,15 +1766,15 @@ async fn list_subscriptions(
         let conn = archive::open_read_only(&db_path)?;
         Ok((
             archive::read_tracked_sources(&conn)?,
-            subscriptions.snapshot()?,
+            subscriptions.measurements()?,
         ))
     })
     .await;
-    let (tracked, snapshot) = match read {
+    let (tracked, measurements) = match read {
         Ok(read) => read,
         Err(response) => return *response,
     };
-    // After the snapshot, which the poller must answer before it starts: the
+    // After the measurements, which the poller must answer before it starts: the
     // route does not wait for the new measurement.
     if query.refresh.as_deref() == Some("1") {
         state.subscriptions.refresh();
@@ -1785,7 +1785,7 @@ async fn list_subscriptions(
         .filter(|source| state.sources.contains(source))
         .filter_map(|source| {
             let name = source.adapter().name();
-            let measured = snapshot.get(name).and_then(Option::as_ref);
+            let measured = measurements.get(name).and_then(Option::as_ref);
             state
                 .subscriptions
                 .row(source, tracked.iter().any(|t| t == name), measured, now)
@@ -11828,7 +11828,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         write_fresh_claude_json(home.path(), "claude-code-pro.json");
         let router = router(claude_code_state_at(&path, home.path()));
-        // Longer than several readings of the cache.
+        // Longer than several reads of the cache.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let (_, listed) = request(&router, "/api/subscriptions").await;
         assert_eq!(listed[0], untracked_row("claude-code", "cache"));
@@ -12190,7 +12190,7 @@ mod tests {
         opencode_state_refreshing_after(path, root, anthropic, interval, SLOW)
     }
 
-    /// `opencode_state_at` whose `?refresh=1` measures again a reading older
+    /// `opencode_state_at` whose `?refresh=1` measures again a measurement older
     /// than `refresh_after`.
     fn opencode_state_refreshing_after(
         path: &Path,
@@ -12221,8 +12221,8 @@ mod tests {
         }
     }
 
-    /// Longer than every reading of a poller that reads every 50 ms.
-    const SEVERAL_READINGS: std::time::Duration = std::time::Duration::from_millis(400);
+    /// Longer than several checks of a poller that checks every 50 ms.
+    const SEVERAL_CHECKS: std::time::Duration = std::time::Duration::from_millis(400);
     const SLOW: std::time::Duration = std::time::Duration::from_secs(60);
     const FAST: std::time::Duration = std::time::Duration::from_millis(50);
 
@@ -12293,7 +12293,7 @@ mod tests {
 
         put_tracked(&router, "opencode", true).await;
         let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
 
         assert_eq!(row["unavailable"]["kind"], "token_expired");
         assert_eq!(
@@ -12456,7 +12456,7 @@ mod tests {
         let anthropic = FakeAnthropic::start();
         let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
         let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(anthropic.request_count(), 0);
 
         put_tracked(&router, "opencode", true).await;
@@ -12466,7 +12466,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_body(&text), untracked_row("opencode", "token"));
         let calls = anthropic.request_count();
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(anthropic.request_count(), calls);
         let (_, listed) = request(&router, "/api/subscriptions").await;
         assert_eq!(listed[1], untracked_row("opencode", "token"));
@@ -12522,7 +12522,7 @@ mod tests {
 
         put_tracked(&router, "opencode", true).await;
         let row = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         let (_, listed) = request(&router, "/api/subscriptions").await;
 
         assert_eq!(row["unavailable"], Value::Null);
@@ -12554,7 +12554,7 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_body(&text)["measured_at"], first["measured_at"]);
-        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+        assert!(no_subscription_change_within(&mut events, SEVERAL_CHECKS).await);
         assert_eq!(anthropic.requests_to("/api/oauth/usage").len(), 1);
     }
 
@@ -12615,7 +12615,7 @@ mod tests {
         let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
         assert_eq!(row["unavailable"]["kind"], "token_expired");
         request(&router, "/api/subscriptions?refresh=1").await;
-        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+        assert!(no_subscription_change_within(&mut events, SEVERAL_CHECKS).await);
     }
 
     // --- Subscriptions (ticket #361): Anthropic's `429` and refusals, and
@@ -12675,7 +12675,7 @@ mod tests {
 
         put_tracked(&router, "opencode", true).await;
         let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
 
         assert_eq!(row["unavailable"]["kind"], "rate_limited");
         assert_eq!(
@@ -12700,7 +12700,7 @@ mod tests {
 
         put_tracked(&router, "opencode", false).await;
         put_tracked(&router, "opencode", true).await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
 
         assert_eq!(usage_calls(&anthropic), 1);
     }
@@ -12726,7 +12726,7 @@ mod tests {
             let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
             // Not even a request to see the state of the Source tries again.
             request(&router, "/api/subscriptions?refresh=1").await;
-            tokio::time::sleep(SEVERAL_READINGS).await;
+            tokio::time::sleep(SEVERAL_CHECKS).await;
 
             assert_eq!(
                 row["unavailable"],
@@ -12784,7 +12784,7 @@ mod tests {
         // The toggle, then the refusal, said once however many checks follow.
         assert_eq!(next_subscription_change(&mut events).await, source);
         assert_eq!(next_subscription_change(&mut events).await, source);
-        assert!(no_subscription_change_within(&mut events, SEVERAL_READINGS).await);
+        assert!(no_subscription_change_within(&mut events, SEVERAL_CHECKS).await);
 
         // The refusal becomes a request to wait.
         anthropic.answer_rate_limited("/api/oauth/usage", "1");
@@ -12837,7 +12837,7 @@ mod tests {
 
         // A recent measurement is left alone.
         request(&router, "/api/subscriptions?refresh=1").await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(usage_calls(&anthropic), 1);
 
         // An old one is measured again; the request does not wait for it and
@@ -12914,7 +12914,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         request(&router, "/api/subscriptions?refresh=1").await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(usage_calls(&anthropic), 2);
     }
 
@@ -12938,7 +12938,7 @@ mod tests {
         );
         request(&router, "/api/subscriptions?refresh=1").await;
         let row = row_when(&router, "opencode", |row| !row["unavailable"].is_null()).await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
 
         assert_eq!(row["unavailable"]["kind"], "token_expired");
         assert_eq!(usage_calls(&anthropic), 1);
@@ -12974,9 +12974,9 @@ mod tests {
             ..state_with_writer_at(&path, None)
         });
 
-        // Nothing is tracked: no call, no reading.
+        // Nothing is tracked: no call, no read.
         let (_, listed) = request(&router, "/api/subscriptions?refresh=1").await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(
             listed,
             serde_json::json!([
@@ -12996,7 +12996,7 @@ mod tests {
             chrono::Utc::now() + chrono::TimeDelta::hours(3),
         );
         request(&router, "/api/subscriptions?refresh=1").await;
-        tokio::time::sleep(SEVERAL_READINGS).await;
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         let (_, listed) = request(&router, "/api/subscriptions").await;
 
         assert_eq!(listed[0]["measured_at"], first["measured_at"]);

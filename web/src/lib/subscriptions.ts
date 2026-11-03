@@ -92,7 +92,7 @@ export function accountText(account: SubscriptionAccount | null): string | null 
 }
 
 /** What one gauge shows. */
-export interface LimitReading {
+export interface LimitGauge {
   label: string
   /** `25%` for a window, `$352.63 / $400.00` for a spend; `null` for a limit
    * reset since the measurement, whose figure is stale. */
@@ -120,7 +120,7 @@ function spendFigure(limit: SubscriptionLimit): string {
   return `${used} / ${allowed}${suffix}`
 }
 
-export function limitReading(limit: SubscriptionLimit, now: Date): LimitReading {
+export function limitGauge(limit: SubscriptionLimit, now: Date): LimitGauge {
   if (limit.state === 'reset_since') {
     const since = limit.resets_at === null ? '' : ` ${formatInstant(limit.resets_at, now)}`
     return {

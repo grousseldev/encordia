@@ -5,11 +5,11 @@
 // a spend its amount over its limit, and both the time they reset when the
 // data gives one. A limit reset since the measurement is greyed out, with no
 // figure: the number it had no longer holds. The figures and texts come from
-// `limitReading`; times are in the browser's time zone.
+// `limitGauge`; times are in the browser's time zone.
 
 import type { SubscriptionLimit } from '../bindings/SubscriptionLimit'
 import { BAR, TEXT } from '../lib/gaugeColors'
-import { limitReading } from '../lib/subscriptions'
+import { limitGauge } from '../lib/subscriptions'
 
 export interface SubscriptionGaugesProps {
   limits: SubscriptionLimit[]
@@ -21,30 +21,30 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
   return (
     <ul className="space-y-2">
       {limits.map((limit) => {
-        const reading = limitReading(limit, now)
+        const gauge = limitGauge(limit, now)
         return (
           <li
             key={limit.id}
-            data-faded={reading.faded}
-            className={reading.faded ? 'text-neutral-400' : undefined}
+            data-faded={gauge.faded}
+            className={gauge.faded ? 'text-neutral-400' : undefined}
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-              <span className={reading.faded ? undefined : 'text-neutral-500'}>{reading.label}</span>
-              {reading.figure !== null && (
-                <span className={reading.level === null ? undefined : TEXT[reading.level]}>
-                  {reading.figure}
+              <span className={gauge.faded ? undefined : 'text-neutral-500'}>{gauge.label}</span>
+              {gauge.figure !== null && (
+                <span className={gauge.level === null ? undefined : TEXT[gauge.level]}>
+                  {gauge.figure}
                 </span>
               )}
             </div>
             <div className="mt-1 h-1 overflow-hidden rounded bg-neutral-200">
-              {reading.level !== null && (
+              {gauge.level !== null && (
                 <div
-                  className={`h-full ${BAR[reading.level]}`}
-                  style={{ width: `${reading.fill}%` }}
+                  className={`h-full ${BAR[gauge.level]}`}
+                  style={{ width: `${gauge.fill}%` }}
                 />
               )}
             </div>
-            {reading.note !== null && <p className="mt-0.5 text-xs">{reading.note}</p>}
+            {gauge.note !== null && <p className="mt-0.5 text-xs">{gauge.note}</p>}
           </li>
         )
       })}
