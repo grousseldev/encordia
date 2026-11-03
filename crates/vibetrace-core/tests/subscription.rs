@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use vibetrace_core::subscription::{
-    CacheMeasurement, SubscriptionLimit, SubscriptionLimitState, SubscriptionUnavailable,
-    apply_freshness, parse_claude_code_cache,
+    CacheMeasurement, SubscriptionAccount, SubscriptionLimit, SubscriptionLimitState,
+    SubscriptionUnavailable, apply_freshness, parse_claude_code_cache, parse_profile,
+    parse_usage_response,
 };
 
 fn fixture(name: &str) -> String {
@@ -213,4 +214,103 @@ fn a_reset_window_leaves_the_other_limits_alone() {
         ]
     );
     assert_eq!(fresh.limits[1].used_fraction, Some(0.125));
+}
+
+// --- Anthropic's answers (the token channel) -------------------------------
+
+#[test]
+fn a_usage_response_gives_its_two_windows_and_ignores_the_rest() {
+    let limits = parse_usage_response(&fixture("usage-response-pro.json"));
+    insta::assert_yaml_snapshot!(limits);
+}
+
+#[test]
+fn a_usage_response_gives_the_weekly_opus_and_sonnet_windows_in_the_order_of_the_list() {
+    let limits = parse_usage_response(&fixture("usage-response-opus-sonnet.json"));
+    let limits_ref = limits.as_ref().unwrap();
+    let figures: Vec<(&str, Option<f64>)> = limits_ref
+        .iter()
+        .map(|limit| (limit.label.as_str(), limit.used_fraction))
+        .collect();
+    assert_eq!(
+        figures,
+        [
+            ("5-hour window", Some(0.8)),
+            ("Weekly", Some(0.45)),
+            ("Weekly (Opus)", Some(0.625)),
+            ("Weekly (Sonnet)", Some(0.2)),
+        ]
+    );
+    insta::assert_yaml_snapshot!(limits);
+}
+
+#[test]
+fn a_usage_response_with_extra_usage_disabled_leaves_the_monthly_spend_out() {
+    let limits =
+        parse_usage_response(&fixture("usage-response-extra-usage-disabled.json")).unwrap();
+    let ids: Vec<&str> = limits.iter().map(|limit| limit.id.as_str()).collect();
+    assert_eq!(ids, ["seven_day"]);
+}
+
+#[test]
+fn a_usage_response_with_extra_usage_enabled_gives_the_monthly_spend_in_its_currency() {
+    let limits = parse_usage_response(&fixture("usage-response-enterprise.json")).unwrap();
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].label, "Monthly spend");
+    assert_eq!(limits[0].used_amount, Some(352.63));
+    assert_eq!(limits[0].limit_amount, Some(400.0));
+    assert_eq!(limits[0].currency.as_deref(), Some("USD"));
+    assert_eq!(limits[0].resets_at, None);
+}
+
+#[test]
+fn a_usage_response_that_is_not_an_object_is_unreadable_and_an_empty_one_has_no_limit() {
+    for text in ["", "not json", "[]", "null", "12"] {
+        let limits = parse_usage_response(text);
+        assert!(
+            matches!(limits, Err(SubscriptionUnavailable::Unreadable { .. })),
+            "{text}: {limits:?}"
+        );
+    }
+    assert_eq!(parse_usage_response("{}"), Ok(Vec::new()));
+}
+
+#[test]
+fn a_usage_response_and_the_cache_read_the_same_limits_the_same_way() {
+    let from_cache = parse_claude_code_cache(&fixture("claude-code-pro.json"))
+        .unwrap()
+        .limits;
+    let from_response = parse_usage_response(&fixture("usage-response-pro.json")).unwrap();
+    assert_eq!(from_response, from_cache);
+}
+
+#[test]
+fn a_profile_gives_the_email_the_organization_and_its_type_and_no_account_id() {
+    assert_eq!(
+        parse_profile(&fixture("profile.json")),
+        Ok(SubscriptionAccount {
+            email: Some("opencode.user@example.com".to_string()),
+            organization_name: Some("Demo Personal".to_string()),
+            organization_type: Some("claude_pro".to_string()),
+        })
+    );
+}
+
+#[test]
+fn a_profile_that_is_not_an_object_is_unreadable_and_a_missing_key_is_left_out() {
+    for text in ["", "not json", "[]", "null"] {
+        let account = parse_profile(text);
+        assert!(
+            matches!(account, Err(SubscriptionUnavailable::Unreadable { .. })),
+            "{text}: {account:?}"
+        );
+    }
+    assert_eq!(
+        parse_profile(r#"{"account": {"email": "a@example.com"}}"#),
+        Ok(SubscriptionAccount {
+            email: Some("a@example.com".to_string()),
+            organization_name: None,
+            organization_type: None,
+        })
+    );
 }

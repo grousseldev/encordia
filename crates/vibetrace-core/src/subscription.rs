@@ -138,16 +138,7 @@ const WINDOWS: [(&str, &str); 4] = [
 /// (`cachedUsageUtilization`). Never panics: a text that is not JSON, or a
 /// key the measurement needs that is missing, gives the reason.
 pub fn parse_claude_code_cache(text: &str) -> Result<CacheMeasurement, SubscriptionUnavailable> {
-    let root: Value = serde_json::from_str(text).map_err(|error| {
-        unreadable(&format!(
-            "not valid JSON ({:?} at line {})",
-            error.classify(),
-            error.line()
-        ))
-    })?;
-    if !root.is_object() {
-        return Err(unreadable("not a JSON object"));
-    }
+    let root = parse_object(text)?;
     let cache = &root["cachedUsageUtilization"];
     if cache.is_null() {
         return Err(SubscriptionUnavailable::NoCache);
@@ -160,16 +151,58 @@ pub fn parse_claude_code_cache(text: &str) -> Result<CacheMeasurement, Subscript
     if !utilization.is_object() {
         return Err(unreadable("cachedUsageUtilization has no utilization"));
     }
+    Ok(CacheMeasurement {
+        account: account(&root["oauthAccount"]),
+        measured_at,
+        limits: recognised_limits(utilization),
+    })
+}
+
+/// Reads the answer of `GET /api/oauth/usage`: the limits it reports, the
+/// same closed list as the cache's `utilization`, which has its shape. Never
+/// panics: a text that is not a JSON object gives the reason, and an object
+/// with no recognised limit gives an empty list.
+pub fn parse_usage_response(text: &str) -> Result<Vec<SubscriptionLimit>, SubscriptionUnavailable> {
+    let root = parse_object(text)?;
+    Ok(recognised_limits(&root))
+}
+
+/// Reads the answer of `GET /api/oauth/profile`: the account's email and its
+/// organization's name and type. The account's id is not read. Never panics.
+pub fn parse_profile(text: &str) -> Result<SubscriptionAccount, SubscriptionUnavailable> {
+    let root = parse_object(text)?;
+    let text_of = |value: &Value| value.as_str().map(str::to_string);
+    Ok(SubscriptionAccount {
+        email: text_of(&root["account"]["email"]),
+        organization_name: text_of(&root["organization"]["name"]),
+        organization_type: text_of(&root["organization"]["organization_type"]),
+    })
+}
+
+fn parse_object(text: &str) -> Result<Value, SubscriptionUnavailable> {
+    let root: Value = serde_json::from_str(text).map_err(|error| {
+        unreadable(&format!(
+            "not valid JSON ({:?} at line {})",
+            error.classify(),
+            error.line()
+        ))
+    })?;
+    if root.is_object() {
+        Ok(root)
+    } else {
+        Err(unreadable("not a JSON object"))
+    }
+}
+
+/// The limits of the closed list that `utilization` reports, in the order of
+/// the list.
+fn recognised_limits(utilization: &Value) -> Vec<SubscriptionLimit> {
     let mut limits: Vec<SubscriptionLimit> = WINDOWS
         .iter()
         .filter_map(|(id, label)| window(utilization, id, label))
         .collect();
     limits.extend(monthly_spend(&utilization["extra_usage"]));
-    Ok(CacheMeasurement {
-        account: account(&root["oauthAccount"]),
-        measured_at,
-        limits,
-    })
+    limits
 }
 
 /// How old a cache measurement may be and still be the current state.
