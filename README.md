@@ -7,8 +7,9 @@ in a terminal shown in the browser, with its live usage.
 
 > Status: early work in progress. Every milestone of the [Roadmap](#roadmap)
 > is done except 4b (critical path of sessions) and 7d (subagent statistics):
-> the CLI and a local web UI with a Home (workflows in progress and the
-> activity of all projects), the project list, sessions and their agent graph,
+> the CLI and a local web UI with a Home (workflows in progress, the
+> activity of all projects and the Subscription limits of the Sources you
+> track), the project list, sessions and their agent graph,
 > launching and resuming sessions in a browser terminal, workflow templates,
 > running them (autonomous and interactive steps, items in parallel, retry,
 > resume, cancel) with each step's diff, the repository status and the cost,
@@ -1061,6 +1062,39 @@ sessions and workflows of a hidden project count in every total but are listed
 nowhere on the Home, so the shares of the top may not add up to 100 %. The
 Home refreshes live as sessions and workflows change.
 
+The **Subscriptions** button, at the right of the menu on every page, opens a
+modal (closing it leaves the page as it was) that shows, as an **indication
+only**, the state of the Subscription each Source consumes. It has one row per
+Source your `serve` indexes and whose Subscription vibetrace can read, Claude
+Code and OpenCode (oh-my-pi has none), with the connected account (email,
+organization, account type), how the measurement was obtained (its channel,
+`cache` or `token`), "as of" the time it was measured, a gauge per
+**Subscription limit** (the "5-hour window", "Weekly", "Weekly (Opus)" and
+"Weekly (Sonnet)" limits as a percentage used and the time they reset, and an
+Enterprise account's "Monthly spend" as an amount over its limit, such as
+`$352.63 / $400.00`; a limit the account does not have is not listed), coloured
+green, orange and red by thirds like the "Context window" gauge, and a **Track
+subscription** switch. Nothing is tracked by default: a Source that is not
+tracked is never read. Turning a Source on measures it at once; turning it off
+stops reading it and forgets its measurement; your choice survives a restart of
+`serve`. Claude Code is read from the cache Claude Code keeps itself
+(`~/.claude.json`), with no confirmation; OpenCode keeps no such state, so
+turning it on first asks you to confirm what vibetrace will do (it reads
+OpenCode's Claude OAuth access token from `opencode.db` on each check and
+sends it to Anthropic, and never stores, refreshes or writes it). When there is
+no measurement, it is too old (a Claude Code cache that Claude Code has not
+refreshed for over 24 hours) or Anthropic refuses the call, the row says
+"unknown: <reason>", never 0 %; a window whose reset time has passed since the
+measurement is greyed out with "reset since <time>, no newer measurement", and
+no figure. Times are in your browser's time zone. Opening the modal asks for a
+new OpenCode measurement when the last one is more than 2 minutes old; the
+cache is read again every minute and OpenCode is measured at startup, then
+every 5 minutes. The Home shows the same gauges in a **Subscriptions** block,
+after "Top projects by cost", for the tracked Sources only; it is absent when
+you track none. Both refresh live. Measurements are kept in memory by `serve`,
+never archived (only your choice of tracked Sources is), and nothing is
+blocked, delayed or alerted because of them.
+
 `/projects` is the project list: one row per project (name, root path,
 sessions, last activity, total cost, `~$` as soon as part of it is estimated)
 that refreshes live as `serve` indexes new activity; type an absolute
@@ -1645,6 +1679,16 @@ answers `403`, a missing or wrong token `401`):
   data: {"workflow_id":7,"project_id":3}
   ```
 
+  and one `subscription-change` event whenever the Subscription shown for a
+  Source changes: a new measurement (another time or account), a change of the
+  reason there is none, or you turn its tracking on or off. It is not sent every
+  minute when nothing changed:
+
+  ```text
+  event: subscription-change
+  data: {"source":"claude-code"}
+  ```
+
   A `resync` event (`event: resync`, `data: {}`) means your connection
   fell behind the stream (of sessions, Terminals or Workflows): refetch
   `/api/sessions`, `/api/projects`, `/api/terminals` and the Workflows you
@@ -2013,6 +2057,75 @@ answers `403`, a missing or wrong token `401`):
   }
   ```
 
+- `GET /api/subscriptions[?refresh=1]`: the Subscription of each Source your
+  `serve` indexes that vibetrace can read (Claude Code, then OpenCode;
+  oh-my-pi has none, so `serve --source omp` returns `[]`). `channel` is
+  `cache` (Claude Code's `~/.claude.json`) or `token` (OpenCode's access token
+  sent to Anthropic). A Source that is not tracked has `account` and
+  `measured_at` `null`, `limits` `[]` and `unavailable` `null`. A window limit
+  has `used_fraction` (0 to 1) and `resets_at`; a spend limit has
+  `used_amount`, `limit_amount` and `currency` (in the currency's unit), and
+  `resets_at` only when the data gives one. A limit whose `resets_at` has
+  passed since the measurement is `state: "reset_since"` with its figures
+  `null`. `unavailable` says why there is no measurement, as instants and
+  never text: `stale` (a cache measurement over 24 hours old), `token_expired`,
+  `refused` (Anthropic's `401` or `403`), `rate_limited` (only while no
+  measurement is kept), `no_cache`, `no_credential` and `unreadable`. A Source
+  that is tracked but not measured yet has `unavailable`, `measured_at` `null`
+  and `limits` `[]`. The freshness rules apply at the time of the request.
+  `refresh=1` asks for a new OpenCode measurement when the last is over 2
+  minutes old, without waiting for it (it arrives as a `subscription-change`),
+  and does nothing for Claude Code or an untracked Source. The token is in no
+  response:
+
+  ```json
+  [
+    {
+      "source": "claude-code",
+      "tracked": true,
+      "channel": "cache",
+      "account": {
+        "email": "enterprise.user@example.com",
+        "organization_name": "Demo Corp",
+        "organization_type": "claude_enterprise"
+      },
+      "measured_at": "2026-11-02T12:00:00Z",
+      "limits": [
+        {
+          "id": "extra_usage",
+          "label": "Monthly spend",
+          "kind": "spend",
+          "used_fraction": null,
+          "resets_at": null,
+          "used_amount": 352.63,
+          "limit_amount": 400.0,
+          "currency": "USD",
+          "state": "current"
+        }
+      ],
+      "unavailable": null
+    },
+    {
+      "source": "opencode",
+      "tracked": false,
+      "channel": "token",
+      "account": null,
+      "measured_at": null,
+      "limits": [],
+      "unavailable": null
+    }
+  ]
+  ```
+
+- `PUT /api/subscriptions/{source}` with `{"tracked": true}` or
+  `{"tracked": false}`: tracks the Source's Subscription or stops tracking
+  it, and answers its row (`200`, same shape). A newly tracked Source is
+  measured at once; an untracked one is forgotten. `404` for an unknown Source
+  name, a Source your `serve` does not index or one vibetrace cannot read
+  (`omp`), `400` for a body that is not a JSON object with a boolean `tracked`.
+  Sending the same value again changes nothing. The choice is kept in the
+  Archive; nothing else about a Subscription is.
+
 - `GET /api/workflows/{workflow_id}`: one Workflow with its steps in the
   frozen template's order (`404` for an unknown id). `step` is the same
   object as a template's step above, read from the frozen text; `status` is
@@ -2345,7 +2458,9 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    use the cost of each workflow step), started: 4a the Home, at `/`, with
    the workflows in progress of all projects, the Activity of the last 7 or
    30 days and the top five projects by cost (done; the project list moved
-   to `/projects`); 4b the critical path of sessions comes later.
+   to `/projects`); 4c the Subscription of each Source you track, as an
+   indication: a "Subscriptions" button and modal, and a block on the Home
+   (done); 4b the critical path of sessions comes later.
 5. Workflow templates: the YAML format, its strict validation
    (`vibetrace template check`) and the planned workflow as a graph in the UI
    (done).
@@ -2428,6 +2543,21 @@ template grants (`all` lets a step run any command unattended), and
 a template comes from the repository, so review templates like code. Keep
 the token file, and any link `serve` printed,
 private; if it leaks, run `vibetrace token rotate` and restart `serve`.
+
+The one thing that leaves your machine is the access token of a Source whose
+Subscription you track, and only for OpenCode: if you turn on "Track
+subscription" for OpenCode, after you confirm, vibetrace reads OpenCode's
+Claude OAuth access token from `opencode.db` (read only, the `access` and
+`expires` fields and nothing else) on each check and sends it to
+`api.anthropic.com/api/oauth/usage` and `api.anthropic.com/api/oauth/profile`,
+under a `User-Agent` that says `vibetrace`. It never stores, renews, logs or
+writes that token, never returns it from the API, and makes no call once it has
+expired. Those endpoints are not documented by Anthropic, who may change them or
+refuse the call, and the use of a subscription token there is your call to
+make. Claude Code's Subscription is read from the cache it keeps in
+`~/.claude.json`, with no network and no token (vibetrace never reads the macOS
+Keychain or `~/.claude/.credentials.json`). A Source you do not track is never
+read. Your transcripts are still sent nowhere.
 
 ## License
 
