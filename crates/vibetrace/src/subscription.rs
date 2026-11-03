@@ -93,9 +93,16 @@ pub type Measured = Result<SubscriptionMeasurement, SubscriptionUnavailable>;
 /// one not measured yet.
 pub type Measurements = BTreeMap<String, Option<Measured>>;
 
-/// What the user sees of a measurement, to tell a new one from the previous:
-/// when it was measured and for which account, or why there is none.
-type Shown = Result<(DateTime<Utc>, Option<SubscriptionAccount>), SubscriptionUnavailable>;
+/// What the user sees of a measurement, to tell a new one from the previous,
+/// or why there is none.
+type Shown = Result<ShownMeasurement, SubscriptionUnavailable>;
+
+/// When a measurement was made and for which account.
+#[derive(PartialEq)]
+struct ShownMeasurement {
+    measured_at: DateTime<Utc>,
+    account: Option<SubscriptionAccount>,
+}
 
 enum Request {
     SetTracked {
@@ -284,9 +291,12 @@ struct Entry {
     token_account: Option<KeptAccount>,
 }
 
-/// An account and the `expires` of the token it was read with, which names
-/// that token without being it.
-type KeptAccount = (i64, Option<SubscriptionAccount>);
+/// An account and the token it was read with.
+struct KeptAccount {
+    /// The token's `expires`, which names it without being it.
+    token_expires: i64,
+    account: Option<SubscriptionAccount>,
+}
 
 struct Poller {
     config: SubscriptionConfig,
@@ -477,8 +487,13 @@ impl Poller {
         let Some((kind, channel)) = channel_of(source) else {
             return;
         };
-        let shown = freshen(&measured, channel, Utc::now(), self.config.cache_max_age)
-            .map(|measurement| (measurement.measured_at, measurement.account));
+        let shown =
+            freshen(&measured, channel, Utc::now(), self.config.cache_max_age).map(|measurement| {
+                ShownMeasurement {
+                    measured_at: measurement.measured_at,
+                    account: measurement.account,
+                }
+            });
         let Some(entry) = self.entries.get_mut(source.adapter().name()) else {
             return;
         };
@@ -573,22 +588,28 @@ fn measure_with_token(config: &SubscriptionConfig, kept: Option<KeptAccount>) ->
     let measured_at = Utc::now();
     let mut pause_until = None;
     let account = match kept {
-        Some((expires, account)) if expires == credential.expires => Some((expires, account)),
+        Some(kept) if kept.token_expires == credential.expires => Some(kept),
         _ => match call_anthropic(config, "/api/oauth/profile", &credential.access)
             .and_then(|body| parse_profile(&body))
         {
-            Ok(account) => Some((credential.expires, Some(account))),
+            Ok(account) => Some(KeptAccount {
+                token_expires: credential.expires,
+                account: Some(account),
+            }),
             // Asked again after the pause.
             Err(SubscriptionUnavailable::RateLimited { retry_at }) => {
                 pause_until = Some(retry_at);
                 None
             }
-            Err(_) => Some((credential.expires, None)),
+            Err(_) => Some(KeptAccount {
+                token_expires: credential.expires,
+                account: None,
+            }),
         },
     };
     TokenCheck {
         measured: Ok(SubscriptionMeasurement {
-            account: account.as_ref().and_then(|(_, account)| account.clone()),
+            account: account.as_ref().and_then(|kept| kept.account.clone()),
             measured_at,
             limits,
         }),
