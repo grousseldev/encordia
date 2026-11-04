@@ -178,7 +178,7 @@ pub fn read_lost_work(git: &Git, path: &Path) -> anyhow::Result<LostWork> {
 }
 
 /// Removes the worktree `path` of the repository rooted at `root` (with
-/// `--force` for [`Removal::Forced`], never twice), then the
+/// `--force` for [`Removal::Forced`], never twice, never a prune), then the
 /// project's folder `<root>/<project id>` it leaves empty when `path` was
 /// directly under the Session worktree root or the Workflow worktree root;
 /// the parent of a worktree anywhere else is never touched, and a tidy-up
@@ -194,7 +194,7 @@ pub fn remove(
 ) -> anyhow::Result<()> {
     match removal {
         Removal::Plain => git.remove_worktree(root, path)?,
-        Removal::Forced => git.remove_worktree_force(root, path)?,
+        Removal::Forced => git.remove_worktree_with_changes(root, path)?,
     }
     let project_id = project_id.to_string();
     if data_roots
@@ -454,5 +454,66 @@ mod tests {
         assert!(!needs_lost_work(wt, &WorktreeUse::default(), true));
         assert!(!needs_lost_work(wt, &busy(), false));
         assert!(!needs_lost_work(wt, &busy(), true));
+    }
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn a_forced_removal_of_a_vanished_worktree_forgets_it_alone() {
+        let repo = tempfile::TempDir::new().unwrap();
+        let root = repo.path();
+        run_git(root, &["init", "--quiet"]);
+        run_git(root, &["config", "user.name", "Test"]);
+        run_git(root, &["config", "user.email", "test@example.com"]);
+        run_git(root, &["config", "commit.gpgsign", "false"]);
+        run_git(
+            root,
+            &["commit", "--quiet", "--allow-empty", "-m", "initial"],
+        );
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let gone = elsewhere.path().join("gone");
+        let other = elsewhere.path().join("other");
+        for (dir, branch) in [(&gone, "gone"), (&other, "other")] {
+            run_git(
+                root,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    branch,
+                    dir.to_str().unwrap(),
+                ],
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        let git = Git::new(std::env::var_os("PATH"));
+        let data_root = elsewhere.path().join("data");
+
+        let result = remove(
+            &git,
+            root,
+            &gone,
+            1,
+            [&data_root, &data_root],
+            Removal::Forced,
+        );
+
+        result.unwrap();
+        let list = run_git(root, &["worktree", "list", "--porcelain"]);
+        assert!(!list.contains("/gone\n"), "{list}");
+        assert!(list.contains("/other\n"), "{list}");
     }
 }
