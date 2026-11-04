@@ -1,35 +1,55 @@
 // A command the user pastes in their own terminal (milestone 6m, ADR 0040,
 // spec #371): an icon button that opens a popover just below it, with the
-// command on one line. It knows nothing about `cd` or Workflows: the caller
-// passes the text and the button's accessible name. The popover is a
-// non-modal `role="dialog"` (no focus trap, the focus stays on the button),
-// hand-made: no library, no `popover` attribute, no `Dialog` shell.
+// command on one line and a Copy button. It knows nothing about `cd` or
+// Workflows: the caller passes the text and the button's accessible name. The
+// popover is a non-modal `role="dialog"` (no focus trap, the focus stays on
+// the button), hand-made: no library, no `popover` attribute, no `Dialog`
+// shell. No `document.execCommand('copy')` fallback: when the browser refuses,
+// the command stays selectable.
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+
+const COPIED_MS = 2000
 
 export interface CopyCommandProps {
-  /** The text to show. */
+  /** The text to show and to copy. */
   command: string
   /** The accessible name of the button, and of the popover. */
   label: string
 }
 
+type CopyState = 'idle' | 'copied' | 'failed'
+
 export function CopyCommand({ command, label }: CopyCommandProps) {
   const popoverId = useId()
   const [open, setOpen] = useState(false)
+  const [copy, setCopy] = useState<CopyState>('idle')
   const wrapper = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  // Bumped on every attempt and on close, so a write that settles late is dropped.
+  const attempt = useRef(0)
+  const cancel = useCallback(() => {
+    attempt.current += 1
+    clearTimeout(timer.current)
+  }, [])
+  const close = useCallback(() => {
+    cancel()
+    setCopy('idle')
+    setOpen(false)
+  }, [cancel])
+  useEffect(() => cancel, [cancel])
   // The document listeners exist only while the popover is open.
   useEffect(() => {
     if (!open) return
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return
-      setOpen(false)
+      close()
       button.current?.focus()
     }
     function onPointerDown(event: PointerEvent) {
       if (event.target instanceof Node && wrapper.current?.contains(event.target)) return
-      setOpen(false)
+      close()
     }
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', onPointerDown)
@@ -37,7 +57,21 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [open])
+  }, [open, close])
+  async function copyCommand() {
+    cancel()
+    const current = attempt.current
+    setCopy('idle')
+    try {
+      await navigator.clipboard.writeText(command)
+    } catch {
+      if (attempt.current === current) setCopy('failed')
+      return
+    }
+    if (attempt.current !== current) return
+    setCopy('copied')
+    timer.current = setTimeout(() => setCopy('idle'), COPIED_MS)
+  }
   return (
     <span ref={wrapper} className="relative inline-block align-middle">
       <button
@@ -46,7 +80,7 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
         aria-label={label}
         aria-expanded={open}
         aria-controls={popoverId}
-        onClick={() => setOpen((wasOpen) => !wasOpen)}
+        onClick={() => (open ? close() : setOpen(true))}
         className="rounded p-0.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
       >
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
@@ -63,6 +97,20 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
         >
           <div title={command} className="overflow-hidden text-ellipsis whitespace-pre font-mono text-xs text-neutral-900">
             {command}
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void copyCommand()}
+              className="rounded border border-neutral-300 px-2 py-0.5 text-xs text-neutral-900 hover:bg-neutral-100"
+            >
+              {copy === 'copied' ? 'Copied' : 'Copy'}
+            </button>
+            {copy === 'failed' && (
+              <p role="alert" className="text-xs text-red-700">
+                Copy failed: select the command and copy it
+              </p>
+            )}
           </div>
         </div>
       )}
