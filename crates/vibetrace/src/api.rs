@@ -934,11 +934,10 @@ async fn project_repository(
 }
 
 /// The body of `POST /api/projects/{project_id}/worktrees/remove`. `force`
-/// is accepted and changes nothing yet.
+/// is the user's explicit confirmation to throw away what the removal would.
 #[derive(Deserialize)]
 struct RemoveWorktreeBody {
     path: String,
-    #[allow(dead_code)]
     force: bool,
 }
 
@@ -953,9 +952,14 @@ struct RemoveWorktreeBody {
 /// refused); `409` with the JSON [`worktree_removal::WorktreeRemovalRefusal`]
 /// (`blocked`: a running Terminal in the worktree or under it, a Workflow in
 /// progress in it, a lock, listed in that order) even with `force`: those are
-/// never forced, a lock never lifted; `500` with git's message when the
-/// removal fails. `204` once removed, the project's folder it leaves empty under the Session or the
-/// Workflow worktree root removed with it. Writes nothing to the Archive.
+/// never forced, a lock never lifted. Then, when nothing blocks and `force`
+/// is false, `409` with `discardable` and the counts of what the removal would
+/// throw away (Uncommitted files; for a detached `HEAD`, commits no branch,
+/// tag or remote keeps): nothing is counted when something blocks or `force`
+/// is true, and then `git worktree remove --force` runs. `500` with git's
+/// message when a read or the removal fails. `204` once removed, the project's
+/// folder it leaves empty under the Session or the Workflow worktree root
+/// removed with it. Writes nothing to the Archive.
 async fn remove_project_worktree(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -1074,16 +1078,38 @@ async fn remove_project_worktree(
         workflows,
         lock,
     };
-    if let Err(refusal) = worktree_removal::check(&path, &in_use) {
-        return (StatusCode::CONFLICT, Json(refusal)).into_response();
-    }
+    let lost = if worktree_removal::needs_lost_work(&path, &in_use, body.force) {
+        let (git, path) = (git.clone(), path.clone());
+        let read = run_blocking(move || {
+            Ok(worktree_removal::read_lost_work(&git, &path).map_err(|err| format!("{err:#}")))
+        })
+        .await;
+        match read {
+            Ok(Ok(lost)) => Some(lost),
+            Ok(Err(message)) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
+            }
+            Err(response) => return *response,
+        }
+    } else {
+        None
+    };
+    let removal = match worktree_removal::check(&path, &in_use, body.force, lost) {
+        Ok(removal) => removal,
+        Err(refusal) => return (StatusCode::CONFLICT, Json(refusal)).into_response(),
+    };
     let session_root = state.session_worktree_root.as_ref().clone();
     let workflow_root = state.workflow_worktree_root.as_ref().clone();
     let removed = run_blocking(move || {
-        Ok(
-            worktree_removal::remove(&git, &root, &path, id, [&session_root, &workflow_root])
-                .map_err(|err| format!("{err:#}")),
+        Ok(worktree_removal::remove(
+            &git,
+            &root,
+            &path,
+            id,
+            [&session_root, &workflow_root],
+            removal,
         )
+        .map_err(|err| format!("{err:#}")))
     })
     .await;
     match removed {
@@ -10572,6 +10598,146 @@ mod tests {
                 .join(setup.project_id.to_string())
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_with_uncommitted_files_answers_409_discardable_then_204_with_force()
+     {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("dirty");
+        std::fs::write(dir.join("staged.txt"), "staged\n").unwrap();
+        git_in(&dir, &["add", "staged.txt"]);
+        std::fs::write(dir.join("README"), "edited\n").unwrap();
+        std::fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
+        // Ignored files leave with the directory, uncounted.
+        std::fs::write(setup.repo.join(".git/info/exclude"), "target/\n").unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("target/out.bin"), "built\n").unwrap();
+        let before = (setup.on_disk(), setup.registered());
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert_eq!(
+            json_body(&text),
+            serde_json::json!({
+                "kind": "discardable",
+                "uncommitted_files": 3,
+                "unkept_commits": 0,
+            })
+        );
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+        assert!(dir.join("untracked.txt").exists());
+
+        let (status, text) = setup
+            .remove_in(&setup.project_id.to_string(), &dir, true)
+            .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert!(!setup.registered().contains(dir.to_str().unwrap()));
+        assert_eq!(
+            git_in(
+                &setup.repo,
+                &["branch", "--list", "vibetrace/session/dirty"]
+            )
+            .trim(),
+            "vibetrace/session/dirty"
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_a_detached_worktree_with_a_commit_on_no_branch_answers_409_discardable_then_204_with_force()
+     {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+        std::fs::write(dir.join("work.txt"), "work\n").unwrap();
+        git_in(&dir, &["add", "work.txt"]);
+        git_in(&dir, &["commit", "--quiet", "-m", "lonely"]);
+        let before = (setup.on_disk(), setup.registered());
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert_eq!(
+            json_body(&text),
+            serde_json::json!({
+                "kind": "discardable",
+                "uncommitted_files": 0,
+                "unkept_commits": 1,
+            })
+        );
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+
+        let (status, text) = setup
+            .remove_in(&setup.project_id.to_string(), &dir, true)
+            .await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert!(!setup.registered().contains(dir.to_str().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_commit_a_tag_keeps_is_not_a_commit_on_no_branch() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+        std::fs::write(dir.join("work.txt"), "work\n").unwrap();
+        git_in(&dir, &["add", "work.txt"]);
+        git_in(&dir, &["commit", "--quiet", "-m", "tagged"]);
+        git_in(&dir, &["tag", "kept"]);
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_worktree_on_a_branch_counts_no_lost_commit() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("ahead");
+        std::fs::write(dir.join("work.txt"), "work\n").unwrap();
+        git_in(&dir, &["add", "work.txt"]);
+        git_in(&dir, &["commit", "--quiet", "-m", "on the branch"]);
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert_eq!(
+            git_in(
+                &setup.repo,
+                &["rev-list", "--count", "vibetrace/session/ahead"]
+            )
+            .trim(),
+            "2"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocker_wins_over_uncommitted_files_even_with_force() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("busy");
+        std::fs::write(dir.join("untracked.txt"), "untracked\n").unwrap();
+        git_in(&setup.repo, &["worktree", "lock", dir.to_str().unwrap()]);
+
+        for force in [false, true] {
+            let (status, text) = setup
+                .remove_in(&setup.project_id.to_string(), &dir, force)
+                .await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "force {force}: {text}");
+            assert_eq!(
+                json_body(&text),
+                serde_json::json!({
+                    "kind": "blocked",
+                    "blockers": [{ "kind": "locked", "reason": null }],
+                })
+            );
+        }
+
+        assert!(dir.join("untracked.txt").exists());
     }
 
     #[tokio::test]

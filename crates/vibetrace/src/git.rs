@@ -365,6 +365,26 @@ impl Git {
         self.run_read(dir, &args, budget)
     }
 
+    /// How many commits reachable from `HEAD` no branch, tag or remote ref
+    /// keeps (`git rev-list --count HEAD --not --branches --tags
+    /// --remotes`). Call it with a `HEAD` that has a commit.
+    pub fn read_unkept_commits(&self, dir: &Path, budget: &ReadBudget) -> Result<u32> {
+        let args = [
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--not",
+            "--branches",
+            "--tags",
+            "--remotes",
+        ];
+        let output = self.run_read(dir, &args, budget)?;
+        output
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("git rev-list --count: unexpected output"))
+    }
+
     /// The root of the working tree `dir` is in, as git writes it (a
     /// worktree's own root for a worktree). An error for a bare repository
     /// and for a directory outside git.

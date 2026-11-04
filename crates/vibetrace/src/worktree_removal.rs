@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use vibetrace_core::execution::WorkflowStatus;
+use vibetrace_core::repository::parse_status;
 
 use crate::git::{Git, WorktreeLock};
 use crate::worktree;
@@ -19,6 +20,12 @@ pub enum WorktreeRemovalRefusal {
     /// Never forced: the worktree is in use or locked.
     Blocked {
         blockers: Vec<WorktreeRemovalBlocker>,
+    },
+    /// Forced by an explicit confirmation (`force: true`): removing the
+    /// worktree would throw this work away.
+    Discardable {
+        uncommitted_files: u32,
+        unkept_commits: u32,
     },
 }
 
@@ -67,9 +74,27 @@ pub struct WorktreeUse {
     pub lock: Option<WorktreeLock>,
 }
 
-/// Whether the worktree at `worktree` may be removed given what uses it:
-/// `Ok` to remove it, else the refusal.
-pub fn check(worktree: &Path, in_use: &WorktreeUse) -> Result<(), WorktreeRemovalRefusal> {
+/// What removing a worktree would throw away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostWork {
+    /// Uncommitted files, as the Repository status counts them.
+    pub uncommitted_files: u32,
+    /// Commits no branch, tag or remote keeps: only for a detached `HEAD`.
+    pub unkept_commits: u32,
+}
+
+/// How a removal that is allowed goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// `git worktree remove`: nothing is thrown away.
+    Plain,
+    /// `git worktree remove --force`: the user confirmed the loss.
+    Forced,
+}
+
+/// The blockers of the worktree at `worktree`, in order: Terminals,
+/// Workflows, the lock.
+fn blockers(worktree: &Path, in_use: &WorktreeUse) -> Vec<WorktreeRemovalBlocker> {
     let mut blockers: Vec<WorktreeRemovalBlocker> = in_use
         .terminals
         .iter()
@@ -96,14 +121,64 @@ pub fn check(worktree: &Path, in_use: &WorktreeUse) -> Result<(), WorktreeRemova
             reason: lock.reason.clone(),
         });
     }
-    if blockers.is_empty() {
-        Ok(())
-    } else {
-        Err(WorktreeRemovalRefusal::Blocked { blockers })
+    blockers
+}
+
+/// Whether [`check`] needs the [`LostWork`] counts: only when nothing blocks
+/// and the user has not forced the removal. Read them only then.
+pub fn needs_lost_work(worktree: &Path, in_use: &WorktreeUse, force: bool) -> bool {
+    !force && blockers(worktree, in_use).is_empty()
+}
+
+/// Whether the worktree at `worktree` may be removed given what uses it,
+/// `force` and, when [`needs_lost_work`], what removal would throw away:
+/// how to remove it, else the refusal. A blocker refuses even with `force`;
+/// the counts are ignored when something blocks or `force` is true.
+pub fn check(
+    worktree: &Path,
+    in_use: &WorktreeUse,
+    force: bool,
+    lost: Option<LostWork>,
+) -> Result<Removal, WorktreeRemovalRefusal> {
+    let blockers = blockers(worktree, in_use);
+    if !blockers.is_empty() {
+        return Err(WorktreeRemovalRefusal::Blocked { blockers });
+    }
+    if force {
+        return Ok(Removal::Forced);
+    }
+    match lost {
+        Some(lost) if lost.uncommitted_files > 0 || lost.unkept_commits > 0 => {
+            Err(WorktreeRemovalRefusal::Discardable {
+                uncommitted_files: lost.uncommitted_files,
+                unkept_commits: lost.unkept_commits,
+            })
+        }
+        _ => Ok(Removal::Plain),
     }
 }
 
-/// Removes the worktree `path` of the repository rooted at `root`, then the
+/// What removing the worktree `path` would throw away: its Uncommitted
+/// files (the Repository status's read and rule) and, for a detached `HEAD`
+/// only, the commits no branch, tag or remote keeps. Runs `git`: call it off
+/// the async runtime.
+pub fn read_lost_work(git: &Git, path: &Path) -> anyhow::Result<LostWork> {
+    let budget = git.read_budget();
+    let report = parse_status(&git.read_status(path, &budget)?);
+    let detached = report.head.branch.is_none() && report.head.sha.is_some();
+    let unkept_commits = if detached {
+        git.read_unkept_commits(path, &budget)?
+    } else {
+        0
+    };
+    Ok(LostWork {
+        uncommitted_files: u32::try_from(report.files.len()).unwrap_or(u32::MAX),
+        unkept_commits,
+    })
+}
+
+/// Removes the worktree `path` of the repository rooted at `root` (with
+/// `--force` for [`Removal::Forced`], never twice), then the
 /// project's folder `<root>/<project id>` it leaves empty when `path` was
 /// directly under the Session worktree root or the Workflow worktree root;
 /// the parent of a worktree anywhere else is never touched, and a tidy-up
@@ -115,8 +190,12 @@ pub fn remove(
     path: &Path,
     project_id: i64,
     data_roots: [&Path; 2],
+    removal: Removal,
 ) -> anyhow::Result<()> {
-    git.remove_worktree(root, path)?;
+    match removal {
+        Removal::Plain => git.remove_worktree(root, path)?,
+        Removal::Forced => git.remove_worktree_force(root, path)?,
+    }
     let project_id = project_id.to_string();
     if data_roots
         .iter()
@@ -169,7 +248,10 @@ mod tests {
 
     #[test]
     fn a_worktree_nothing_uses_is_removed() {
-        assert_eq!(check(Path::new("/wt"), &WorktreeUse::default()), Ok(()));
+        assert_eq!(
+            check(Path::new("/wt"), &WorktreeUse::default(), false, None),
+            Ok(Removal::Plain)
+        );
     }
 
     #[test]
@@ -184,7 +266,7 @@ mod tests {
         };
 
         assert_eq!(
-            check(Path::new("/wt"), &in_use),
+            check(Path::new("/wt"), &in_use, false, None),
             Err(blocked_by(&["t1", "t2"]))
         );
     }
@@ -201,7 +283,10 @@ mod tests {
             lock: None,
         };
 
-        assert_eq!(check(Path::new("/wt"), &in_use), Ok(()));
+        assert_eq!(
+            check(Path::new("/wt"), &in_use, false, None),
+            Ok(Removal::Plain)
+        );
     }
 
     #[test]
@@ -218,7 +303,7 @@ mod tests {
             };
 
             assert_eq!(
-                check(Path::new("/wt"), &in_use),
+                check(Path::new("/wt"), &in_use, false, None),
                 Err(WorktreeRemovalRefusal::Blocked {
                     blockers: vec![workflow_blocker(7, status)]
                 }),
@@ -246,7 +331,10 @@ mod tests {
             lock: None,
         };
 
-        assert_eq!(check(Path::new("/wt"), &in_use), Ok(()));
+        assert_eq!(
+            check(Path::new("/wt"), &in_use, false, None),
+            Ok(Removal::Plain)
+        );
     }
 
     #[test]
@@ -263,7 +351,7 @@ mod tests {
         };
 
         assert_eq!(
-            check(Path::new("/wt"), &in_use),
+            check(Path::new("/wt"), &in_use, false, None),
             Err(WorktreeRemovalRefusal::Blocked {
                 blockers: vec![
                     WorktreeRemovalBlocker::Terminal {
@@ -290,11 +378,81 @@ mod tests {
             };
 
             assert_eq!(
-                check(Path::new("/wt"), &in_use),
+                check(Path::new("/wt"), &in_use, false, None),
                 Err(WorktreeRemovalRefusal::Blocked {
                     blockers: vec![WorktreeRemovalBlocker::Locked { reason }]
                 })
             );
         }
+    }
+
+    fn lost(uncommitted_files: u32, unkept_commits: u32) -> Option<LostWork> {
+        Some(LostWork {
+            uncommitted_files,
+            unkept_commits,
+        })
+    }
+
+    fn busy() -> WorktreeUse {
+        WorktreeUse {
+            terminals: vec![terminal("t1", "/wt", true)],
+            ..WorktreeUse::default()
+        }
+    }
+
+    #[test]
+    fn work_that_would_be_lost_is_refused_with_its_counts_when_nothing_blocks() {
+        for (files, commits) in [(3, 0), (0, 2), (1, 1)] {
+            assert_eq!(
+                check(
+                    Path::new("/wt"),
+                    &WorktreeUse::default(),
+                    false,
+                    lost(files, commits)
+                ),
+                Err(WorktreeRemovalRefusal::Discardable {
+                    uncommitted_files: files,
+                    unkept_commits: commits
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_to_lose_removes_the_worktree_without_force() {
+        assert_eq!(
+            check(Path::new("/wt"), &WorktreeUse::default(), false, lost(0, 0)),
+            Ok(Removal::Plain)
+        );
+    }
+
+    #[test]
+    fn force_removes_with_force_whatever_the_counts() {
+        for counts in [None, lost(0, 0), lost(4, 2)] {
+            assert_eq!(
+                check(Path::new("/wt"), &WorktreeUse::default(), true, counts),
+                Ok(Removal::Forced)
+            );
+        }
+    }
+
+    #[test]
+    fn a_blocker_wins_over_the_counts_with_or_without_force() {
+        for force in [false, true] {
+            assert_eq!(
+                check(Path::new("/wt"), &busy(), force, lost(5, 5)),
+                Err(blocked_by(&["t1"])),
+                "force {force}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_counts_are_needed_only_when_nothing_blocks_and_force_is_false() {
+        let wt = Path::new("/wt");
+        assert!(needs_lost_work(wt, &WorktreeUse::default(), false));
+        assert!(!needs_lost_work(wt, &WorktreeUse::default(), true));
+        assert!(!needs_lost_work(wt, &busy(), false));
+        assert!(!needs_lost_work(wt, &busy(), true));
     }
 }
