@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import { projectKeys } from '../lib/api'
@@ -20,15 +21,17 @@ function stubFetch(response: () => Response) {
 
 function renderRepository(statuses: RepositoryStatus[], client = new QueryClient()) {
   render(
-    <QueryClientProvider client={client}>
-      <ProjectRepository
-        projectId={4}
-        statuses={statuses}
-        error={null}
-        refreshing={false}
-        onRefresh={() => {}}
-      />
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ProjectRepository
+          projectId={4}
+          statuses={statuses}
+          error={null}
+          refreshing={false}
+          onRefresh={() => {}}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
   )
   return client
 }
@@ -164,5 +167,79 @@ describe('ProjectRepository, Remove worktree confirmation', () => {
     expect(keys).toContainEqual(projectKeys.detail('4'))
     expect(keys).toContainEqual(projectKeys.repository(4))
     expect(keys).toContainEqual(projectKeys.startPoints(4))
+  })
+})
+
+describe('ProjectRepository, Remove worktree refusals that block', () => {
+  const BLOCKED = {
+    kind: 'blocked',
+    blockers: [
+      { kind: 'terminal', terminal_id: 'term-9' },
+      { kind: 'workflow', workflow_id: 7, name: 'ship it', status: 'stopped' },
+      { kind: 'locked', reason: 'on a USB drive' },
+    ],
+  }
+
+  function blockedResponse() {
+    return new Response(JSON.stringify(BLOCKED), {
+      status: 409,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  function confirm() {
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree' }))
+  }
+
+  it('shows one message per blocker, with links to the Terminal and the Workflow, and no checkbox', async () => {
+    stubFetch(blockedResponse)
+    renderRepository([ROOT, ALPHA])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+
+    confirm()
+
+    const terminal = await screen.findByRole('link', {
+      name: 'A Terminal runs in this worktree: close it first',
+    })
+    expect(terminal.getAttribute('href')).toBe('/terminals/term-9')
+    const workflow = screen.getByRole('link', {
+      name: 'Workflow ship it is stopped in this worktree: cancel it first',
+    })
+    expect(workflow.getAttribute('href')).toBe('/workflows/7')
+    expect(
+      screen.getByText(
+        'This worktree is locked (on a USB drive): unlock it with `git worktree unlock`',
+      ),
+    ).toBeDefined()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('stays open and sends the removal again, still not forced, when confirmed again', async () => {
+    const fetchStub = stubFetch(blockedResponse)
+    renderRepository([ROOT, ALPHA])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+    confirm()
+    await screen.findByRole('link', { name: /A Terminal runs/ })
+
+    confirm()
+
+    await waitFor(() => expect(fetchStub).toHaveBeenCalledTimes(2))
+    await screen.findByRole('link', { name: /A Terminal runs/ })
+    expect(screen.getByRole('dialog')).toBeDefined()
+    const [, init] = fetchStub.mock.calls[1] as unknown as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ path: '/code/my-app-alpha', force: false })
+  })
+
+  it('closes once the second confirmation goes through', async () => {
+    let answers = [blockedResponse(), new Response(null, { status: 204 })]
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(answers.shift() as Response)))
+    renderRepository([ROOT, ALPHA])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+    confirm()
+    await screen.findByRole('link', { name: /A Terminal runs/ })
+
+    confirm()
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

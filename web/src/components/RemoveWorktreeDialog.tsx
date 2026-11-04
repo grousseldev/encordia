@@ -1,14 +1,19 @@
 // The confirmation of a Worktree removal (milestone 6n, ADR 0041, spec #372),
 // opened by a worktree block's "Remove worktree" button. It owns the request:
-// the first send is never forced. A refusal the server explains in text shows
-// inside, the dialog staying open; the dialog closes on a `204` only. Whatever
+// the first send is never forced. A refusal that blocks (a Terminal, a
+// Workflow in progress, a lock) lists its messages inside, with no checkbox
+// since it is never forced, and a refusal in text shows as an error; the
+// dialog stays open, so the user can confirm again once they fixed things,
+// and closes on a `204` only. Whatever
 // the answer, the page's reads of the project (detail, which carries its
 // worktrees, Repository status and Start points) are refetched, since a `400`
 // means the list the page shows is stale and a `204` that a worktree is gone.
 // The dialog is mounted while it is open, so each opening starts afresh.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { projectKeys, removeWorktree } from '../lib/api'
+import { blockerMessages } from '../lib/worktreeRemoval'
 import { ConfirmDialog } from './ConfirmDialog'
 
 export interface RemoveWorktreeDialogProps {
@@ -35,8 +40,11 @@ export function RemoveWorktreeDialog({ projectId, worktree, onClose }: RemoveWor
   })
 
   let error: string | null = null
-  if (remove.data?.ok === false) error = remove.data.message
-  else if (remove.isError) error = 'Could not remove the worktree. Try again.'
+  let blockers: ReturnType<typeof blockerMessages> = []
+  if (remove.data?.ok === false) {
+    if ('refusal' in remove.data) blockers = blockerMessages(remove.data.refusal)
+    else error = remove.data.message
+  } else if (remove.isError) error = 'Could not remove the worktree. Try again.'
 
   return (
     <ConfirmDialog
@@ -50,6 +58,22 @@ export function RemoveWorktreeDialog({ projectId, worktree, onClose }: RemoveWor
       error={error}
       onConfirm={() => remove.mutate()}
       onDismiss={onClose}
-    />
+    >
+      {blockers.length > 0 && (
+        <ul className="list-disc space-y-1 px-8 pb-3 text-sm text-red-600">
+          {blockers.map((blocker, index) => (
+            <li key={index}>
+              {blocker.to === null ? (
+                blocker.text
+              ) : (
+                <Link to={blocker.to} className="underline">
+                  {blocker.text}
+                </Link>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </ConfirmDialog>
   )
 }
