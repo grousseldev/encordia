@@ -4,4 +4,4 @@ import type { WorktreeRemovalBlocker } from "./WorktreeRemovalBlocker";
 /**
  * Why a removal is refused (the body of the route's `409`).
  */
-export type WorktreeRemovalRefusal = { "kind": "blocked", blockers: Array<WorktreeRemovalBlocker>, };
+export type WorktreeRemovalRefusal = { "kind": "blocked", blockers: Array<WorktreeRemovalBlocker>, } | { "kind": "discardable", uncommitted_files: number, unkept_commits: number, };
