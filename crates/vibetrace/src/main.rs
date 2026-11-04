@@ -21,6 +21,7 @@ mod watch;
 mod workflow_worktree;
 mod workflows;
 mod worktree;
+mod worktree_removal;
 mod writer;
 
 use std::fs;
