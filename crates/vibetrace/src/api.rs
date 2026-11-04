@@ -12465,6 +12465,8 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_body(&text), untracked_row("opencode", "token"));
+        // A call already in flight when the source is untracked may still land.
+        tokio::time::sleep(SEVERAL_CHECKS).await;
         let calls = anthropic.request_count();
         tokio::time::sleep(SEVERAL_CHECKS).await;
         assert_eq!(anthropic.request_count(), calls);
