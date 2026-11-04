@@ -25,23 +25,23 @@ type CopyState = 'idle' | 'copied' | 'failed'
 export function CopyCommand({ command, label }: CopyCommandProps) {
   const popoverId = useId()
   const [open, setOpen] = useState(false)
-  const [copy, setCopy] = useState<CopyState>('idle')
+  const [copyState, setCopyState] = useState<CopyState>('idle')
   const [room, setRoom] = useState<number | undefined>(undefined)
   const wrapper = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // Bumped on every attempt and on close, so a write that settles late is dropped.
   const attempt = useRef(0)
-  const cancel = useCallback(() => {
+  const dropPendingCopy = useCallback(() => {
     attempt.current += 1
     clearTimeout(timer.current)
   }, [])
   const close = useCallback(() => {
-    cancel()
-    setCopy('idle')
+    dropPendingCopy()
+    setCopyState('idle')
     setOpen(false)
-  }, [cancel])
-  useEffect(() => cancel, [cancel])
+  }, [dropPendingCopy])
+  useEffect(() => dropPendingCopy, [dropPendingCopy])
   // The popover is left-aligned on the button, which may sit far right in the
   // header: its width is capped at the room left before the window's edge.
   useLayoutEffect(() => {
@@ -69,18 +69,18 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
     }
   }, [open, close])
   async function copyCommand() {
-    cancel()
+    dropPendingCopy()
     const current = attempt.current
-    setCopy('idle')
+    setCopyState('idle')
     try {
       await navigator.clipboard.writeText(command)
     } catch {
-      if (attempt.current === current) setCopy('failed')
+      if (attempt.current === current) setCopyState('failed')
       return
     }
     if (attempt.current !== current) return
-    setCopy('copied')
-    timer.current = setTimeout(() => setCopy('idle'), COPIED_MS)
+    setCopyState('copied')
+    timer.current = setTimeout(() => setCopyState('idle'), COPIED_MS)
   }
   return (
     <span ref={wrapper} className="relative inline-block align-middle">
@@ -115,9 +115,9 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
               onClick={() => void copyCommand()}
               className="rounded border border-neutral-300 px-2 py-0.5 text-xs text-neutral-900 hover:bg-neutral-100"
             >
-              {copy === 'copied' ? 'Copied' : 'Copy'}
+              {copyState === 'copied' ? 'Copied' : 'Copy'}
             </button>
-            {copy === 'failed' && (
+            {copyState === 'failed' && (
               <p role="alert" className="text-xs text-red-700">
                 Copy failed: select the command and copy it
               </p>
