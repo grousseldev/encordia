@@ -140,6 +140,10 @@ _Avoid_: main (that is a name), trunk, base branch (it would be confused with Di
 A file no commit has recorded yet, whether staged, modified, untracked or conflicted.
 _Avoid_: dirty file, change, pending change
 
+**Worktree removal**:
+The user asking vibetrace to remove one of a project's worktrees (never its root, never an Item worktree) with `git worktree remove`, from the "Remove worktree" button of the Repository section. The worktree must be used by no running Terminal and no Workflow in progress, and must not be locked; its branch is kept. What would be lost (Uncommitted files, commits no branch keeps) is thrown away only after an explicit confirmation that counts it.
+_Avoid_: delete, prune (that is `git worktree prune`), clean up, discard (that is the internal undo of a failed launch)
+
 ### Workflows
 
 **Template**:
@@ -228,14 +232,14 @@ _Avoid_: concurrent step, fan-out, batch
 
 **Item worktree**:
 The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
-_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and vibetrace never removes it)
+_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and vibetrace never removes it on its own)
 
 **Session worktree**:
-The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it once its session runs: the user does. The one exception is a launch whose Terminal fails to start right after the worktree was made: vibetrace then removes that worktree and its branch, so a failed launch leaves nothing.
+The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it on its own once its session runs: the user may ask for its Worktree removal. The one exception is a launch whose Terminal fails to start right after the worktree was made: vibetrace then removes that worktree and its branch, so a failed launch leaves nothing.
 _Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it; a Workflow worktree is another thing too: it has no branch of vibetrace's and belongs to a workflow)
 
 **Workflow worktree**:
-The git worktree vibetrace creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. vibetrace never merges or removes it, except to undo its own creation when the launch fails right after it. The Item worktrees of its parallel steps start from it and are merged into it.
+The git worktree vibetrace creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. vibetrace never merges it and never removes it on its own, except to undo its own creation when the launch fails right after it; the user may ask for its Worktree removal. The Item worktrees of its parallel steps start from it and are merged into it.
 _Avoid_: sandbox, copy, checkout, clone, isolated directory (an Item worktree and a Session worktree are other things)
 
 **Start point**:

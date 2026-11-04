@@ -405,9 +405,10 @@ Template, use the `vibetrace-template` skill
   just made, the worktree (`--force`), the branch (`-D`) and the empty
   `<project id>` directory, never what a `409` named; a removal that fails
   is logged at `warn` and the launch's own error is still the answer. That is
-  the only removal: vibetrace never merges, removes or prunes a Session
-  worktree once its session runs, they pile up until the user removes them
-  with `git`, and a Terminal started leaves its worktree and branch in place.
+  the only removal vibetrace makes on its own: it never merges, removes or
+  prunes a Session worktree once its session runs, and a Terminal started
+  leaves its worktree and branch in place; the user may remove one from the
+  Repository section (milestone 6n, ADR 0041).
   A Session worktree has none of the repository's untracked files, as an Item
   worktree. A launch with `source: "opencode"`
   (milestone 9b, ADR 0025, spec #263, ticket #265) works as for the other
@@ -1221,12 +1222,14 @@ Template, use the `vibetrace-template` skill
   (`git worktree remove --force`, or `git worktree prune` when the directory
   is already gone, then the `<project id>` directory when empty; no branch to
   delete); a removal that fails is logged at `warn` and the launch's own
-  error is the answer. That is the only removal: once the Workflow is
-  recorded nothing removes its worktree, a step that cannot start fails as
-  today, and vibetrace never merges, removes, prunes or cleans up a Workflow
-  worktree, whatever the Workflow becomes (`done`, `failed`, `stopped`,
-  `cancelled`), so Workflow worktrees pile up on disk until the user removes
-  them with `git worktree remove`. Every step, item and Terminal runs in it;
+  error is the answer. That is the only removal vibetrace makes on its own:
+  once the Workflow is recorded nothing removes its worktree unasked, a step
+  that cannot start fails as today, and vibetrace never merges, removes on its
+  own, prunes or cleans up a Workflow worktree, whatever the Workflow becomes
+  (`done`, `failed`, `stopped`, `cancelled`), so Workflow worktrees pile up on
+  disk until the user removes them, from the Repository section (milestone 6n,
+  ADR 0041: refused while the Workflow is in progress, `stopped` included,
+  cancel it first) or with `git worktree remove`. Every step, item and Terminal runs in it;
   the items of a parallel step keep their Item worktrees
   (`<data dir>/vibetrace/worktrees/<workflow id>/<item id>`, ADR 0013), which
   start from the `HEAD` of the Workflow's directory (here the Workflow
@@ -1243,12 +1246,51 @@ Template, use the `vibetrace-template` skill
   which fails while `main` is checked out at the root; `feature-impl`'s
   wrap-up switches no branch, and `feature-spec` is unchanged. Known limits:
   a template that creates no branch commits on a detached `HEAD` (kept,
-  since the worktree is never removed, and shown by the Repository section);
+  since vibetrace never removes the worktree on its own, and shown by the
+  Repository section);
   while the worktree is on the dev branch that branch cannot be checked out at
   the root; the first build in a fresh worktree starts from scratch (no
   `target/`, `node_modules`, local settings); `--max-parallel-items` stays
   global, the items of Workflows in several Workflow worktrees share its
   places; nothing stops two Workflows from sharing an existing directory.
+  The **Worktree removal** (milestone 6n, ADR 0041, spec #372): the user asks
+  vibetrace to remove one of a project's worktrees, with `git worktree
+  remove`, from the "Remove worktree" button of the Repository section's
+  worktree blocks (never the root's, never an Item worktree's, which are not
+  in the section). The `worktree_removal` module of the binary has the pure
+  rule `check` (no I/O: running Terminals in or under the worktree, the
+  project's Workflows in progress in it, its lock, and, only when nothing
+  blocks and `force` is false, the counts of what would be lost) and
+  `remove`; `git::Git` gains `worktree_lock` (from `git worktree list
+  --porcelain`, run at the root) and `read_unkept_commits` (`git rev-list
+  --count HEAD --not --branches --tags --remotes`, detached `HEAD` only); the
+  Uncommitted files are counted with the Repository status's read and rule.
+  `POST /api/projects/{id}/worktrees/remove` with `{path, force}` writes
+  nothing before every check passed, in this order: `404` unknown project or
+  `none`; `400` `path` is not one of `project_worktrees` (path equality, as
+  `allowed_cwd`; the list's path is the one used, never the request's); `422`
+  no `git` on `serve`'s `PATH` or no repository (a bare root is not refused);
+  `409` with the JSON `WorktreeRemovalRefusal` (ts-rs, `kind`): `blocked`
+  (`terminal`, `workflow` with `running`, `waiting` or `stopped`, `locked`,
+  listed in that order, never forced, even with `force`), then `discardable`
+  `{uncommitted_files, unkept_commits}` when `force` is false; `500` git's or
+  the Archive's message; `204` once removed (only the `409` is JSON). It runs
+  `Git::remove_worktree`, or `remove_worktree_force` when `force` is true,
+  from the project's root inside `run_blocking`; never `-f -f` (a lock is
+  never lifted), never a deleted branch, and `git worktree prune` only inside
+  `remove_worktree_force` when the directory is already gone. Then
+  `worktree::remove_empty_project_dir` removes the project's folder it leaves
+  empty under the Session or Workflow worktree root, those two roots only.
+  No Archive table or migration, no SSE event, no CLI command (ADR 0024).
+  On the web, `removeWorktree` (`lib/api.ts`), the pure rule
+  `lib/worktreeRemoval.ts` (messages of the blockers, the "Discard N
+  uncommitted files and M commits on no branch" label, shown only for
+  `discardable`), `ConfirmDialog` with its optional content (the checkbox) and
+  its disableable confirm button, and `ProjectRepository`'s button, which
+  opens `RemoveWorktreeDialog`: the first send is never forced, the second
+  carries `force: true` once the checkbox is checked, and every answer
+  invalidates `projectKeys.detail`, `projectKeys.repository` and
+  `projectKeys.startPoints`.
   The Status history (ADR 0019, spec #214, ticket #223) is what the engine
   writes into `workflow_unit_states`: for each step that does not repeat and
   each item (a repeated step has no row of its own), the dated intervals it
