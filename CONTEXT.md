@@ -116,6 +116,10 @@ _Avoid_: repo, workspace, folder
 The interactive terminal, shown in vibetrace's interface, in which vibetrace runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode, only the session it was launched or resumed on is followed; a session begun there with `/new` or opened in another tab is not.
 _Avoid_: console, shell, PTY (that is the mechanism)
 
+**Directory command**:
+The `cd` command to a directory, its path quoted for a POSIX shell when it needs to be, that vibetrace shows and copies so the user can paste it into their own terminal. It never runs anything.
+_Avoid_: shortcut, link, open command, terminal command (a Terminal is vibetrace's own)
+
 **Launched session**:
 A session that ran in one of vibetrace's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal is not one.
 _Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
@@ -145,6 +149,10 @@ _Avoid_: workflow (that is one execution of a template), pipeline, definition
 **Workflow**:
 One execution of a template, launched by vibetrace: the sessions linked together, one or more per step (one per item of a repeated step, a new one when a failed step is run again).
 _Avoid_: run, execution, pipeline, job
+
+**Workflow directory**:
+The directory a Workflow's steps run in: the project root, one of its worktrees, or its Workflow worktree. The items of a parallel step run in their Item worktree instead.
+_Avoid_: cwd, working dir
 
 **Workflow name**:
 The label of a workflow, given by the user when launching it or generated from the template name and the launch date and time. Two workflows can share a name.
