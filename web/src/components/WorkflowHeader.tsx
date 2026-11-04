@@ -12,10 +12,12 @@ import { Link } from 'react-router'
 import type { StopReason } from '../bindings/StopReason'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowStats } from '../bindings/WorkflowStats'
+import { cdCommand } from '../lib/cdCommand'
 import { formatDurationMs, formatTimestamp, projectPath, templatePath } from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
 import { ConfirmDialog } from './ConfirmDialog'
+import { CopyCommand } from './CopyCommand'
 import { StatusBadge } from './StatusBadge'
 
 const STOP_REASONS: Record<StopReason, string> = {
@@ -144,6 +146,8 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
         <span>
           {'Directory '}
           <span className="font-mono text-xs">{workflow.cwd}</span>
+          {' '}
+          <CopyCommand command={cdCommand(workflow.cwd)} label="Copy cd command" />
         </span>
         {workflow.start !== null && (
           <span title={workflow.start.commit}>
