@@ -238,6 +238,15 @@ impl Git {
         Ok(())
     }
 
+    /// Like [`Git::remove_worktree`], even when it holds uncommitted changes
+    /// (`--force`, once: a lock is never lifted). Unlike
+    /// [`Git::remove_worktree_force`], never a prune: when the directory is
+    /// already gone, git forgets that worktree alone, never the others.
+    pub fn remove_worktree_with_changes(&self, dir: &Path, path: &Path) -> Result<()> {
+        self.run(dir, &["worktree", "remove", "--force", path_arg(path)?])?;
+        Ok(())
+    }
+
     /// The lock of the worktree `path`, read from the repository `dir`
     /// belongs to: `None` when it is not locked (or not a worktree of the
     /// repository).

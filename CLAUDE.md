@@ -1275,10 +1275,10 @@ Template, use the `vibetrace-template` skill
   listed in that order, never forced, even with `force`), then `discardable`
   `{uncommitted_files, unkept_commits}` when `force` is false; `500` git's or
   the Archive's message; `204` once removed (only the `409` is JSON). It runs
-  `Git::remove_worktree`, or `remove_worktree_force` when `force` is true,
+  `Git::remove_worktree`, or `remove_worktree_with_changes` (`--force`, with
+  no prune fallback, unlike `remove_worktree_force`) when `force` is true,
   from the project's root inside `run_blocking`; never `-f -f` (a lock is
-  never lifted), never a deleted branch, and `git worktree prune` only inside
-  `remove_worktree_force` when the directory is already gone. Then
+  never lifted), never a deleted branch, never a `git worktree prune`. Then
   `worktree::remove_empty_project_dir` removes the project's folder it leaves
   empty under the Session or Workflow worktree root, those two roots only.
   No Archive table or migration, no SSE event, no CLI command (ADR 0024).
