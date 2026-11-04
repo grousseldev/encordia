@@ -41,6 +41,19 @@ describe('WorkflowHeader', () => {
     expect(markup).toContain(new Date('2026-01-01T10:00:00Z').toLocaleString())
   })
 
+  it.each(['running', 'waiting', 'stopped', 'failed', 'done', 'cancelled'] as const)(
+    'puts a closed "Copy cd command" button right after the directory of a %s Workflow',
+    (status) => {
+      const markup = render(workflowDetail({ status, cwd: '/Users/demo/code/my-app-feat-x' }))
+
+      expect(markup).toMatch(
+        /Directory <span class="font-mono text-xs">\/Users\/demo\/code\/my-app-feat-x<\/span>.*?<button[^>]*aria-label="Copy cd command"[^>]*aria-expanded="false"/,
+      )
+      expect(markup).not.toContain('cd /Users/demo')
+      expect(markup).not.toContain('>Copy<')
+    },
+  )
+
   it('says where a Workflow worktree started, with the short sha and the full one as title', () => {
     const commit = '1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b'
     const markup = render(workflowDetail({ start: { ref: 'origin/main', commit } }))
