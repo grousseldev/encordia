@@ -7,6 +7,7 @@
 
 import type { WorktreeRemovalBlocker } from '../bindings/WorktreeRemovalBlocker'
 import type { WorktreeRemovalRefusal } from '../bindings/WorktreeRemovalRefusal'
+import { plural } from './format'
 
 export interface BlockerMessage {
   text: string
@@ -41,10 +42,6 @@ export function blockerMessages(refusal: WorktreeRemovalRefusal): BlockerMessage
   return refusal.kind === 'blocked' ? refusal.blockers.map(blockerMessage) : []
 }
 
-function plural(count: number, singular: string, rest: string): string {
-  return `${count} ${count === 1 ? singular : `${singular}s`}${rest}`
-}
-
 /** The label of the checkbox that confirms discarding work, or `null` when
  * the refusal gets none (only a `discardable` one does). A zero count is
  * left out with its part. */
@@ -52,10 +49,10 @@ export function discardLabel(refusal: WorktreeRemovalRefusal): string | null {
   if (refusal.kind !== 'discardable') return null
   const parts: string[] = []
   if (refusal.uncommitted_files > 0) {
-    parts.push(plural(refusal.uncommitted_files, 'uncommitted file', ''))
+    parts.push(plural(refusal.uncommitted_files, 'uncommitted file'))
   }
   if (refusal.unkept_commits > 0) {
-    parts.push(plural(refusal.unkept_commits, 'commit', ' on no branch'))
+    parts.push(`${plural(refusal.unkept_commits, 'commit')} on no branch`)
   }
   return `Discard ${parts.join(' and ')}`
 }
