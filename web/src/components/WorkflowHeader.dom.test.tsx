@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import { cdCommand } from '../lib/cdCommand'
 import { workflowDetail } from '../test-data'
@@ -128,4 +128,175 @@ describe('WorkflowHeader, the Directory command popover', () => {
       expect(trigger()).toBeTruthy()
     },
   )
+})
+
+const FAILURE = 'Copy failed: select the command and copy it'
+
+function openPopover() {
+  renderHeader()
+  fireEvent.click(trigger())
+}
+
+async function clickCopy() {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /^Copy$|^Copied$/ }))
+  })
+}
+
+describe('WorkflowHeader, copying the Directory command', () => {
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+
+  function stubClipboard(writeText: (text: string) => Promise<void>) {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  })
+
+  it('puts exactly the displayed command in the clipboard, once', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    stubClipboard(writeText)
+    openPopover()
+
+    await clickCopy()
+
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText).toHaveBeenCalledWith(cdCommand(CWD))
+    expect(writeText.mock.calls[0][0]).not.toMatch(/\n$/)
+  })
+
+  it('says Copied for 2 s then Copy again, with the popover still open', async () => {
+    stubClipboard(vi.fn().mockResolvedValue(undefined))
+    openPopover()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+    await clickCopy()
+
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(1999)
+    })
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('restarts the 2 s on a new copy', async () => {
+    stubClipboard(vi.fn().mockResolvedValue(undefined))
+    openPopover()
+    await clickCopy()
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+
+    await clickCopy()
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('shows the failure message and never Copied when writeText rejects', async () => {
+    stubClipboard(vi.fn().mockRejectedValue(new Error('denied')))
+    openPopover()
+
+    await clickCopy()
+
+    expect(screen.getByRole('alert').textContent).toBe(FAILURE)
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+    expect(screen.getByTitle(cdCommand(CWD))).toBeTruthy()
+  })
+
+  it('shows the failure message without navigator.clipboard, and nothing throws', async () => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    openPopover()
+
+    await clickCopy()
+
+    expect(screen.getByRole('alert').textContent).toBe(FAILURE)
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+  })
+
+  it('shows the failure message when writeText is missing', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {} })
+    openPopover()
+
+    await clickCopy()
+
+    expect(screen.getByRole('alert').textContent).toBe(FAILURE)
+  })
+
+  it('clears the failure message on the next attempt', async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('denied')).mockResolvedValue(undefined)
+    stubClipboard(writeText)
+    openPopover()
+    await clickCopy()
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    await clickCopy()
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
+  })
+
+  it('starts again from Copy when the popover is reopened', async () => {
+    stubClipboard(vi.fn().mockResolvedValue(undefined))
+    openPopover()
+    await clickCopy()
+    fireEvent.click(trigger())
+    fireEvent.click(trigger())
+
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+  })
+
+  it('starts again without the failure message when the popover is reopened', async () => {
+    stubClipboard(vi.fn().mockRejectedValue(new Error('denied')))
+    openPopover()
+    await clickCopy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(trigger())
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  })
+
+  it('cancels the timer when the popover closes', async () => {
+    stubClipboard(vi.fn().mockResolvedValue(undefined))
+    openPopover()
+    await clickCopy()
+    fireEvent.click(trigger())
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels the timer when it unmounts', async () => {
+    stubClipboard(vi.fn().mockResolvedValue(undefined))
+    const { unmount } = renderHeader()
+    fireEvent.click(trigger())
+    await clickCopy()
+
+    unmount()
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
