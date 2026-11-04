@@ -120,14 +120,44 @@ describe('WorkflowHeader, the Directory command popover', () => {
     vi.restoreAllMocks()
   })
 
-  it('caps its width at the room left between the button and the right edge of the window', () => {
+  // jsdom has no layout: the button sits at `buttonLeft` (18 px wide, the
+  // wrapper starts with it), the popover is 300 px wide, the window 1280 px.
+  function openAt(buttonLeft: number) {
     renderHeader()
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1280)
-    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue(new DOMRect(900, 40, 18, 18))
-
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300)
+    const rect = new DOMRect(buttonLeft, 40, 18, 18)
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue(rect)
+    vi.spyOn(trigger().parentElement!, 'getBoundingClientRect').mockReturnValue(rect)
     fireEvent.click(trigger())
+    const popover = screen.getByRole('dialog')
+    const arrow = popover.querySelector<HTMLElement>('[data-arrow]')!
+    return { popover, arrow }
+  }
 
-    expect(screen.getByRole('dialog').style.maxWidth).toBe('min(32rem, 372px)')
+  it('is centred on its button, its arrow pointing at the button', () => {
+    const { popover, arrow } = openAt(600)
+
+    // The button's centre is at 609: the popover runs from 459 to 759.
+    expect(popover.style.left).toBe('-141px')
+    expect(arrow.style.left).toBe('150px')
+    vi.restoreAllMocks()
+  })
+
+  it('stays inside the window near its right edge, its arrow still on the button', () => {
+    const { popover, arrow } = openAt(1250)
+
+    // Centred it would end at 1409: it ends 8 px before the edge, at 1272.
+    expect(popover.style.left).toBe('-278px')
+    expect(arrow.style.left).toBe('287px')
+    vi.restoreAllMocks()
+  })
+
+  it('stays inside the window near its left edge', () => {
+    const { popover } = openAt(20)
+
+    // Centred it would start at -121: it starts 8 px after the edge.
+    expect(popover.style.left).toBe('-12px')
     vi.restoreAllMocks()
   })
 

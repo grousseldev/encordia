@@ -1,7 +1,8 @@
 // A command the user pastes in their own terminal (milestone 6m, ADR 0040,
-// spec #371): an icon button that opens a popover just below it, with the
-// command on one line and a Copy button. It knows nothing about `cd` or
-// Workflows: the caller passes the text and the button's accessible name. The
+// spec #371): an icon button that opens a speech-bubble popover centred just
+// below it, with the command and a Copy button on one line. It knows nothing
+// about `cd` or Workflows: the caller passes the text and the button's
+// accessible name. The
 // popover is a non-modal `role="dialog"` (no focus trap, the focus stays on
 // the button), hand-made: no library, no `popover` attribute, no `Dialog`
 // shell. No `document.execCommand('copy')` fallback: when the browser refuses,
@@ -10,8 +11,10 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 const COPIED_MS = 2000
-// The gap kept between the popover and the right edge of the window.
+// The gap kept between the popover and either edge of the window.
 const EDGE_PX = 8
+// The arrow keeps this far from the popover's corners.
+const ARROW_INSET_PX = 12
 
 export interface CopyCommandProps {
   /** The text to show and to copy. */
@@ -22,13 +25,24 @@ export interface CopyCommandProps {
 
 type CopyState = 'idle' | 'copied' | 'failed'
 
+/** Where the popover sits, in px: `left` from the wrapper, `arrow` from the popover. */
+interface Placement {
+  left: number
+  arrow: number
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(value, max))
+}
+
 export function CopyCommand({ command, label }: CopyCommandProps) {
   const popoverId = useId()
   const [open, setOpen] = useState(false)
   const [copyState, setCopyState] = useState<CopyState>('idle')
-  const [room, setRoom] = useState<number | undefined>(undefined)
+  const [placement, setPlacement] = useState<Placement | undefined>(undefined)
   const wrapper = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
+  const popover = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // Bumped on every attempt and on close, so a write that settles late is dropped.
   const attempt = useRef(0)
@@ -42,13 +56,20 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
     setOpen(false)
   }, [dropPendingCopy])
   useEffect(() => dropPendingCopy, [dropPendingCopy])
-  // The popover is left-aligned on the button, which may sit far right in the
-  // header: its width is capped at the room left before the window's edge.
+  // The popover is centred on its button, its arrow pointing at it, and
+  // shifted to stay inside the window when the button is near an edge. Its
+  // width can change with the Copy state (Copied, the failure message).
   useLayoutEffect(() => {
-    if (!open || !button.current) return
-    const left = button.current.getBoundingClientRect().left
-    setRoom(Math.max(0, Math.floor(window.innerWidth - left - EDGE_PX)))
-  }, [open])
+    if (!open || !button.current || !wrapper.current || !popover.current) return
+    const width = popover.current.offsetWidth
+    const target = button.current.getBoundingClientRect()
+    const centre = target.left + target.width / 2
+    const left = clamp(centre - width / 2, EDGE_PX, Math.max(EDGE_PX, window.innerWidth - EDGE_PX - width))
+    setPlacement({
+      left: left - wrapper.current.getBoundingClientRect().left,
+      arrow: clamp(centre - left, ARROW_INSET_PX, width - ARROW_INSET_PX),
+    })
+  }, [open, copyState, command])
   // The document listeners exist only while the popover is open.
   useEffect(() => {
     if (!open) return
@@ -100,12 +121,19 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
       </button>
       {open && (
         <div
+          ref={popover}
           id={popoverId}
           role="dialog"
           aria-label={label}
-          style={room === undefined ? undefined : { maxWidth: `min(32rem, ${room}px)` }}
-          className="absolute left-0 top-full z-20 mt-1 w-max max-w-[min(32rem,90vw)] rounded border border-neutral-300 bg-white p-2 shadow-md"
+          style={{ left: placement?.left ?? 0 }}
+          className="absolute top-full z-20 mt-2 w-max max-w-[min(32rem,calc(100vw-16px))] rounded-lg border border-neutral-300 bg-white p-2 shadow-md"
         >
+          <span
+            data-arrow
+            aria-hidden="true"
+            style={{ left: placement?.arrow ?? ARROW_INSET_PX }}
+            className="absolute -top-[6px] -ml-[5px] h-2.5 w-2.5 rotate-45 border-l border-t border-neutral-300 bg-white"
+          />
           <div className="flex items-center gap-2">
             <div
               title={command}
