@@ -57,6 +57,7 @@ use crate::terminal::{self, Terminals};
 use crate::workflow_worktree;
 use crate::workflows::{self, Workflows};
 use crate::worktree;
+use crate::worktree_removal;
 use crate::writer::WriterRequest;
 
 /// What every handler needs to answer a request: the Archive path (each
@@ -131,6 +132,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}/start-points",
             get(project_start_points),
+        )
+        .route(
+            "/api/projects/{project_id}/worktrees/remove",
+            post(remove_project_worktree),
         )
         .route("/api/projects/{project_id}/stats", get(project_stats))
         .route("/api/projects/{project_id}/templates", get(list_templates))
@@ -924,6 +929,111 @@ async fn project_repository(
     };
     match run_blocking(read).await {
         Ok(directories) => Json(directories).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// The body of `POST /api/projects/{project_id}/worktrees/remove`. `force`
+/// is accepted and changes nothing yet.
+#[derive(Deserialize)]
+struct RemoveWorktreeBody {
+    path: String,
+    #[allow(dead_code)]
+    force: bool,
+}
+
+/// `POST /api/projects/{project_id}/worktrees/remove` with `{path, force}`
+/// (milestone 6n, ADR 0041, spec #372): removes the worktree `path` of the
+/// project with `git worktree remove`, run from its root, and keeps its
+/// branch. The checks all run before anything is written: `404` for an
+/// unknown project or `none`; `400` when `path` is not the path of one of
+/// the project's worktrees ([`project_worktrees`]: neither the root nor an
+/// Item worktree), the path used being the list's; `422` when `git` is not
+/// on `serve`'s `PATH` or the project has no repository (a bare root is not
+/// refused); `500` with git's message when the removal fails. `204` once
+/// removed, the project's folder it leaves empty under the Session or the
+/// Workflow worktree root removed with it. Writes nothing to the Archive.
+async fn remove_project_worktree(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<RemoveWorktreeBody>,
+) -> Response {
+    let not_found = || (StatusCode::NOT_FOUND, "unknown project").into_response();
+    let Some(archive::ProjectKey::Id(id)) = parse_project_key(&project_id) else {
+        return not_found();
+    };
+    let (project, sessions) = match read_project_outcome(&state, archive::ProjectKey::Id(id)).await
+    {
+        Ok(archive::ProjectReadOutcome::Found { project, sessions }) => (project, sessions),
+        Ok(archive::ProjectReadOutcome::NotFound) => return not_found(),
+        Err(response) => return *response,
+    };
+    let root = project.root.clone().map(PathBuf::from);
+    let item_worktrees = state.workflows.worktree_root().to_path_buf();
+    let listed = {
+        let root = root.clone();
+        run_blocking(move || {
+            Ok(project_worktrees(
+                root.as_deref(),
+                &sessions,
+                &item_worktrees,
+            ))
+        })
+        .await
+    };
+    let worktrees = match listed {
+        Ok(worktrees) => worktrees,
+        Err(response) => return *response,
+    };
+    let requested = PathBuf::from(&body.path);
+    let Some(worktree) = worktrees
+        .iter()
+        .find(|worktree| std::path::Path::new(&worktree.path) == requested)
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "path must be one of the project's worktrees",
+        )
+            .into_response();
+    };
+    let path = PathBuf::from(&worktree.path);
+    let git = state.workflows.git().clone();
+    if !git.is_available() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "`git` was not found: removing a worktree needs it, and it must be on the PATH of the shell that started `vibetrace serve`",
+        )
+            .into_response();
+    }
+    let Some(root) = root else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the project has no root directory: removing a worktree needs a git repository",
+        )
+            .into_response();
+    };
+    if !project::has_repository(&root) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "the project {} has no git repository: removing a worktree needs one",
+                root.display()
+            ),
+        )
+            .into_response();
+    }
+    let session_root = state.session_worktree_root.as_ref().clone();
+    let workflow_root = state.workflow_worktree_root.as_ref().clone();
+    let removed = run_blocking(move || {
+        Ok(
+            worktree_removal::remove(&git, &root, &path, id, [&session_root, &workflow_root])
+                .map_err(|err| format!("{err:#}")),
+        )
+    })
+    .await;
+    match removed {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(message)) => (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
         Err(response) => *response,
     }
 }
@@ -9852,6 +9962,8 @@ mod tests {
         _temp: tempfile::TempDir,
         repo: PathBuf,
         session_root: PathBuf,
+        workflow_root: PathBuf,
+        archive: PathBuf,
         router: Router,
         project_id: i64,
         /// The commit `origin/main` names.
@@ -9879,6 +9991,9 @@ mod tests {
         let session_root = std::fs::canonicalize(temp.path())
             .unwrap()
             .join("session-worktrees");
+        let workflow_root = std::fs::canonicalize(temp.path())
+            .unwrap()
+            .join("workflow-worktrees");
         let state = state_with_writer_at(&path, None);
         let (step_events_tx, step_events_rx) = std::sync::mpsc::channel();
         let terminals = Terminals::start(
@@ -9903,6 +10018,7 @@ mod tests {
             terminals,
             workflows,
             session_worktree_root: Arc::new(session_root.clone()),
+            workflow_worktree_root: Arc::new(workflow_root.clone()),
             ..state
         });
         let (status, text) = json_request(
@@ -9917,6 +10033,8 @@ mod tests {
             _temp: temp,
             repo,
             session_root,
+            workflow_root,
+            archive: path,
             router,
             project_id: json_body(&text)["id"].as_i64().unwrap(),
             base,
@@ -9980,6 +10098,275 @@ mod tests {
             entries.sort();
             (entries, git_in(&self.repo, &["branch", "--list"]))
         }
+    }
+
+    impl SessionWorktreeSetup {
+        /// `POST /api/projects/{id}/worktrees/remove` for `project`, with
+        /// `{path, force}`.
+        async fn remove_in(&self, project: &str, path: &Path, force: bool) -> (StatusCode, String) {
+            json_request(
+                &self.router,
+                "POST",
+                &format!("/api/projects/{project}/worktrees/remove"),
+                serde_json::json!({ "path": path.to_str().unwrap(), "force": force }),
+            )
+            .await
+        }
+
+        async fn remove(&self, path: &Path) -> (StatusCode, String) {
+            self.remove_in(&self.project_id.to_string(), path, false)
+                .await
+        }
+
+        /// A clean Session worktree `slug`, as `POST /api/terminals` makes
+        /// one, without the Terminal.
+        fn add_session_worktree(&self, slug: &str) -> PathBuf {
+            let dir = self.worktree_dir(slug);
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            git_in(
+                &self.repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    &format!("vibetrace/session/{slug}"),
+                    dir.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+            dir
+        }
+
+        /// A clean Workflow worktree, detached, as a Workflow launch makes one.
+        fn add_workflow_worktree(&self, slug: &str) -> PathBuf {
+            let dir = self
+                .workflow_root
+                .join(self.project_id.to_string())
+                .join(slug);
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            git_in(
+                &self.repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    dir.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+            dir
+        }
+
+        /// The directories git registers as worktrees of the repository.
+        fn registered(&self) -> String {
+            git_in(&self.repo, &["worktree", "list", "--porcelain"])
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_a_clean_session_worktree_answers_204_and_keeps_its_branch() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("merged");
+        let other = setup.add_session_worktree("other");
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(text.is_empty());
+        assert!(!dir.exists());
+        assert!(!setup.registered().contains(dir.to_str().unwrap()));
+        assert_eq!(
+            git_in(
+                &setup.repo,
+                &["branch", "--list", "vibetrace/session/merged"]
+            )
+            .trim(),
+            "vibetrace/session/merged"
+        );
+        // The project's folder still holds the other worktree.
+        assert!(other.exists());
+        assert!(setup.registered().contains(other.to_str().unwrap()));
+
+        let (status, text) = setup.remove(&other).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!other.exists());
+        assert!(
+            !setup
+                .session_root
+                .join(setup.project_id.to_string())
+                .exists()
+        );
+        assert!(setup.session_root.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_clean_workflow_worktree_answers_204_and_tidies_its_project_folder() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert!(!setup.registered().contains(dir.to_str().unwrap()));
+        assert!(
+            !setup
+                .workflow_root
+                .join(setup.project_id.to_string())
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_a_hand_made_worktree_keeps_its_parent_folder() {
+        let setup = session_worktree_setup().await;
+        let parent = setup._temp.path().canonicalize().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&parent).unwrap();
+        let dir = parent.join("wt");
+        git_in(
+            &setup.repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "mine",
+                dir.to_str().unwrap(),
+            ],
+        );
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert!(parent.is_dir());
+        assert_eq!(
+            git_in(&setup.repo, &["branch", "--list", "mine"]).trim(),
+            "mine"
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_the_root_or_a_path_outside_the_project_s_worktrees_answers_400_and_touches_nothing()
+     {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("kept");
+        let stranger = setup._temp.path().canonicalize().unwrap().join("stranger");
+        std::fs::create_dir_all(&stranger).unwrap();
+        let before = (setup.on_disk(), setup.registered());
+
+        for path in [
+            setup.repo.clone(),
+            stranger.clone(),
+            dir.join("nested"),
+            dir.join("../kept"),
+        ] {
+            let (status, text) = setup.remove(&path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}: {text}");
+        }
+
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+        assert!(setup.repo.join("README").exists());
+        assert!(dir.exists() && stranger.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_of_an_unknown_project_or_of_none_answers_404() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("kept");
+
+        for project in ["9999", "none", "abc"] {
+            let (status, text) = setup.remove_in(project, &dir, false).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{project}: {text}");
+        }
+
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_without_git_on_the_path_answers_422_and_removes_nothing() {
+        let no_git = session_worktree_setup_with(crate::git::Git::new(None)).await;
+        let dir = no_git.add_session_worktree("kept");
+
+        let (status, text) = no_git.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("`git` was not found"), "{text}");
+        assert!(dir.exists());
+        assert!(no_git.registered().contains(dir.to_str().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_of_a_project_with_no_repository_answers_422() {
+        let setup = session_worktree_setup().await;
+        let plain = setup._temp.path().canonicalize().unwrap().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let plain_id = setup.declare(&plain).await;
+        let insert = Connection::open(&setup.archive).unwrap();
+        let elsewhere = setup._temp.path().canonicalize().unwrap().join("wt-plain");
+        make_worktree(&setup.repo, &elsewhere, "wt-plain");
+        insert_project_session(&insert, &plain, "s-plain", &elsewhere, Some("wt-plain"));
+        drop(insert);
+
+        let (status, text) = setup
+            .remove_in(&plain_id.to_string(), &elsewhere, false)
+            .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+        assert!(text.contains("no git repository"), "{text}");
+        assert!(elsewhere.exists());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_removal_body_answers_422() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("kept");
+
+        let (status, _) = json_request(
+            &setup.router,
+            "POST",
+            &format!("/api/projects/{}/worktrees/remove", setup.project_id),
+            serde_json::json!({ "force": false }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_leaves_the_archive_as_it_was() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("ran");
+        let conn = Connection::open(&setup.archive).unwrap();
+        insert_project_session(&conn, &setup.repo, "s-ran", &dir, Some("ran"));
+        drop(conn);
+        let sessions_before = request(&setup.router, "/api/sessions").await;
+        let workflows_before = request(
+            &setup.router,
+            &format!("/api/projects/{}/workflows", setup.project_id),
+        )
+        .await;
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+        assert_eq!(
+            request(&setup.router, "/api/sessions").await,
+            sessions_before
+        );
+        assert_eq!(
+            request(
+                &setup.router,
+                &format!("/api/projects/{}/workflows", setup.project_id)
+            )
+            .await,
+            workflows_before
+        );
+        assert_eq!(sessions_before.1.as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -13043,7 +13430,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 37] = [
+    const API_ROUTES: [(&str, &str); 38] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -13064,6 +13451,8 @@ mod tests {
         ("GET", "/api/projects/1"),
         ("GET", "/api/projects/none"),
         ("GET", "/api/projects/1/repository"),
+        // An empty body: the request ends at the `422`, it removes nothing.
+        ("POST", "/api/projects/1/worktrees/remove"),
         ("PATCH", "/api/projects/1"),
         ("GET", "/api/projects/1/templates"),
         ("GET", "/api/projects/1/templates/some-template"),
