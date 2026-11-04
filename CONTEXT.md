@@ -142,7 +142,7 @@ _Avoid_: dirty file, change, pending change
 
 **Worktree removal**:
 The user asking vibetrace to remove one of a project's worktrees (never its root, never an Item worktree) with `git worktree remove`, from the "Remove worktree" button of the Repository section. The worktree must be used by no running Terminal and no Workflow in progress, and must not be locked; its branch is kept. What would be lost (Uncommitted files, commits no branch keeps) is thrown away only after an explicit confirmation that counts it.
-_Avoid_: delete, prune (that is `git worktree prune`), clean up, discard (that is the internal undo of a failed launch)
+_Avoid_: delete, prune (that is `git worktree prune`), clean up, discard for the removal itself (that is the internal undo of a failed launch; "discard" only names throwing away the work that would be lost, as in the Discard checkbox and the `discardable` refusal)
 
 ### Workflows
 
