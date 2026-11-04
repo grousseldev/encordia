@@ -106,23 +106,26 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
           style={room === undefined ? undefined : { maxWidth: `min(32rem, ${room}px)` }}
           className="absolute left-0 top-full z-20 mt-1 w-max max-w-[min(32rem,90vw)] rounded border border-neutral-300 bg-white p-2 shadow-md"
         >
-          <div title={command} className="overflow-hidden text-ellipsis whitespace-pre font-mono text-xs text-neutral-900">
-            {command}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
+          <div className="flex items-center gap-2">
+            <div
+              title={command}
+              className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre rounded bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-900"
+            >
+              {command}
+            </div>
             <button
               type="button"
               onClick={() => void copyCommand()}
-              className="rounded border border-neutral-300 px-2 py-0.5 text-xs text-neutral-900 hover:bg-neutral-100"
+              className="shrink-0 rounded border border-neutral-300 px-2 py-0.5 text-xs text-neutral-900 hover:bg-neutral-100"
             >
               {copyState === 'copied' ? 'Copied' : 'Copy'}
             </button>
-            {copyState === 'failed' && (
-              <p role="alert" className="text-xs text-red-700">
-                Copy failed: select the command and copy it
-              </p>
-            )}
           </div>
+          {copyState === 'failed' && (
+            <p role="alert" className="mt-2 text-xs text-red-700">
+              Copy failed: select the command and copy it
+            </p>
+          )}
         </div>
       )}
     </span>
