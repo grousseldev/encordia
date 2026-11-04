@@ -7,12 +7,16 @@
 // the Default branch line, the last commit and the files, collapsed and
 // grouped by kind. An unavailable directory shows its reason, nothing else.
 // The read and Refresh belong to the page around it (`ProjectPage`); `null`
-// is a first read not answered yet.
+// is a first read not answered yet. Each worktree's block, never the root's,
+// has a "Remove worktree" button (milestone 6n, ADR 0041) that opens its
+// confirmation, kept here so it outlives the block it was opened from.
 
+import { useState } from 'react'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { UncommittedKind } from '../bindings/UncommittedKind'
+import { RemoveWorktreeDialog } from './RemoveWorktreeDialog'
 
-export interface ProjectRepositoryProps {
+export interface ProjectRepositoryState {
   /** One status per directory, root first; `null` until the first read. */
   statuses: RepositoryStatus[] | null
   /** Why the route could not be read, if it could not. */
@@ -22,14 +26,21 @@ export interface ProjectRepositoryProps {
   onRefresh: () => void
 }
 
+export interface ProjectRepositoryProps extends ProjectRepositoryState {
+  /** The numeric id of the project, for the worktrees' removal. */
+  projectId: number
+}
+
 const KINDS: UncommittedKind[] = ['staged', 'modified', 'untracked', 'conflicted']
 
 export function ProjectRepository({
+  projectId,
   statuses,
   error,
   refreshing,
   onRefresh,
 }: ProjectRepositoryProps) {
+  const [removing, setRemoving] = useState<{ name: string; path: string } | null>(null)
   return (
     <section className="mt-6">
       <div className="flex items-center justify-between gap-4">
@@ -47,18 +58,52 @@ export function ProjectRepository({
       {statuses === null && error === null && (
         <p className="mt-2 text-sm text-neutral-500">Reading repository…</p>
       )}
-      {statuses?.map((status) => <DirectoryBlock key={status.path} status={status} />)}
+      {statuses?.map((status, index) => (
+        <DirectoryBlock
+          key={status.path}
+          status={status}
+          onRemove={
+            index === 0 ? null : () => setRemoving({ name: status.name, path: status.path })
+          }
+        />
+      ))}
+      {removing !== null && (
+        <RemoveWorktreeDialog
+          projectId={projectId}
+          worktree={removing}
+          onClose={() => setRemoving(null)}
+        />
+      )}
     </section>
   )
 }
 
-function DirectoryBlock({ status }: { status: RepositoryStatus }) {
+/** `onRemove` is `null` for the root, which is never removed. */
+function DirectoryBlock({
+  status,
+  onRemove,
+}: {
+  status: RepositoryStatus
+  onRemove: (() => void) | null
+}) {
   return (
     <div className="mt-3 rounded border border-neutral-200 p-3 text-sm">
-      <p>
-        <span className="font-medium">{status.name}</span>{' '}
-        <span className="font-mono text-xs text-neutral-500">{status.path}</span>
-      </p>
+      <div className="flex items-start justify-between gap-4">
+        <p>
+          <span className="font-medium">{status.name}</span>{' '}
+          <span className="font-mono text-xs text-neutral-500">{status.path}</span>
+        </p>
+        {onRemove !== null && (
+          <button
+            type="button"
+            aria-label={`Remove worktree ${status.name}`}
+            onClick={onRemove}
+            className="shrink-0 rounded border border-neutral-300 px-2 py-0.5 text-xs hover:bg-neutral-50"
+          >
+            Remove worktree
+          </button>
+        )}
+      </div>
       {status.state === 'unavailable' ? (
         <p className="mt-1 text-neutral-500">
           unavailable{status.reason !== null && <>: {status.reason}</>}

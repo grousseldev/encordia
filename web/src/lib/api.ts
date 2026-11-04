@@ -864,6 +864,34 @@ export async function cancelWorkflow(workflowId: number): Promise<CancelResult> 
   return { ok: true }
 }
 
+/** A `400` (the path is not one of the project's worktrees any more), `404`
+ * (the project is gone), `422` (no `git`, or no repository) or `500` (git
+ * failed) is the user's to read, not a failure: its plain-text message is
+ * shown in the confirmation. */
+export type RemoveWorktreeResult = { ok: true } | { ok: false; message: string }
+
+/** `POST /api/projects/{id}/worktrees/remove` (milestone 6n, ADR 0041): `204`
+ * once the worktree at `path` is removed, its branch kept. */
+export async function removeWorktree(
+  projectId: number,
+  path: string,
+  force: boolean,
+): Promise<RemoveWorktreeResult> {
+  const url = `/api/projects/${projectId}/worktrees/remove`
+  const response = await apiFetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path, force }),
+  })
+  if ([400, 404, 422, 500].includes(response.status)) {
+    return { ok: false, message: await response.text() }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}
+
 /** A `404` (the Workflow is gone), `409` (it is not stopped, or its stop is
  * still ending) or `422` (a directory, Source or skill the resume needs is
  * missing) is the user's to read, not a failure: its plain-text message is

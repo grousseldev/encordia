@@ -20,7 +20,7 @@ import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
 import { NewSessionForm } from './NewSessionForm'
 import { ProjectTemplates } from './ProjectTemplates'
-import { ProjectRepository, type ProjectRepositoryProps } from './ProjectRepository'
+import { ProjectRepository, type ProjectRepositoryState } from './ProjectRepository'
 import { ProjectStatsTab, type ProjectStatsTabProps } from './ProjectStatsTab'
 import { PROJECT_TABS, type ProjectTab } from '../lib/projectTab'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
@@ -31,7 +31,7 @@ import { SessionTable } from './SessionTable'
 import { Tabs } from './Tabs'
 
 /** The Repository section's read and its Refresh, owned by the page. */
-export type RepositoryState = ProjectRepositoryProps
+export type RepositoryState = ProjectRepositoryState
 
 /** The launch form's state, owned by the page. */
 export interface LaunchState {
@@ -173,7 +173,9 @@ export function ProjectView({
         project.root !== null && <ProjectWorkflows workflows={workflows} />
       ) : (
         <>
-          {project.root !== null && <ProjectRepository {...repository} />}
+          {project.root !== null && project.id !== null && (
+            <ProjectRepository {...repository} projectId={project.id} />
+          )}
           {project.root !== null && (
             <section className="mt-6">
               <div className="flex items-center justify-between gap-4">

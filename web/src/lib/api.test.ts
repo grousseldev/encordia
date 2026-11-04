@@ -18,6 +18,7 @@ import {
   launchTerminal,
   launchWorkflow,
   markStepDone,
+  removeWorktree,
   reopenStepTerminal,
   resumeTerminal,
   resumeWorkflow,
@@ -490,6 +491,36 @@ describe('cancelWorkflow', () => {
     stubFetch(new Response('boom', { status: 500 }))
 
     await expect(cancelWorkflow(7)).rejects.toThrow('500')
+  })
+})
+
+describe('removeWorktree', () => {
+  it('posts the path and force to the project and reports it done on a 204', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    const result = await removeWorktree(12, '/Users/demo/code/my-app-alpha', false)
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/projects/12/worktrees/remove')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toEqual({ 'content-type': 'application/json' })
+    expect(JSON.parse(init.body)).toEqual({ path: '/Users/demo/code/my-app-alpha', force: false })
+    expect(result).toEqual({ ok: true })
+  })
+
+  it.each([400, 404, 422, 500])("returns the server's message on a %i", async (status) => {
+    stubFetch(new Response('git said no', { status }))
+
+    expect(await removeWorktree(12, '/code/alpha', false)).toEqual({
+      ok: false,
+      message: 'git said no',
+    })
+  })
+
+  it('fails on any other status', async () => {
+    stubFetch(new Response('teapot', { status: 418 }))
+
+    await expect(removeWorktree(12, '/code/alpha', false)).rejects.toThrow('418')
   })
 })
 
