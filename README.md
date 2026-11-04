@@ -142,9 +142,10 @@ branches `vibetrace/<workflow id>/<item id>` and `vibetrace/session/<name>`
 they used stay in your repositories until you delete them with git (and
 `git worktree prune` forgets the entries of the directories that are gone).
 Unlike an item's, a Session worktree and a Workflow worktree are yours:
-vibetrace never merges, removes or prunes them, and what you did not commit
-there is lost with the directory. Workflow worktrees pile up on disk; remove
-one with `git worktree remove <path>` when its work is safe to drop. The
+vibetrace never merges, prunes or removes them on its own, and what you did
+not commit there is lost with the directory. Remove one with "Remove
+worktree" in the project page's Repository section, or with `git worktree
+remove <path>`, when its work is safe to drop. The
 Archive keeps sessions that
 Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 
@@ -759,8 +760,10 @@ items of a parallel step keep their own worktrees, start from the Workflow
 worktree's `HEAD` and are merged back into it, so the root is never touched.
 The Workflow's page says "Workflow worktree from <ref> (<sha7>)", and the
 worktree is listed with the project's worktrees (Repository section, "New
-session", Run box). vibetrace never merges or removes it, whatever the
-Workflow becomes: you remove it with `git worktree remove`. If it is removed
+session", Run box). vibetrace never merges it and never removes it on its
+own, whatever the Workflow becomes: you remove it from the Repository section
+("Remove worktree", once the Workflow is no longer in progress: cancel a
+stopped one first) or with `git worktree remove`. If it is removed
 while its Workflow can still be retried, taken over or resumed, those answer
 `422` (`directory <path> does not exist`) and nothing is recreated.
 
@@ -1155,6 +1158,35 @@ The section is read when the page opens, again when a session of any
 project, or a Terminal or Workflow of this project, changes, when the browser
 window gets the focus back, and when you click "Refresh".
 
+**Worktree removal in the UI.** Each worktree block of the Repository
+section, never the project's root, has a "Remove worktree" button, also on an
+"unavailable" block (the Item worktrees are not in the section). It opens a
+confirmation naming the worktree and its path, and saying that its branch is
+kept with its commits: vibetrace runs `git worktree remove` from the project's
+root and never deletes a branch. The focus starts on "Keep worktree", which
+removes nothing; Escape and a click outside do the same. The server decides
+when you confirm, so the page reads nothing ahead:
+
+- a running Terminal in the worktree (or under it), a Workflow in progress
+  there (`running`, `waiting` or `stopped`: cancel it first) and a locked
+  worktree (`git worktree lock`) refuse the removal, all at once, with a link
+  to the Terminal or the Workflow. These are never forced: close the
+  Terminal, cancel the Workflow, or unlock the worktree yourself;
+- Uncommitted files, or commits no branch, tag or remote keeps (only on a
+  detached `HEAD`), refuse it first and are counted. The dialog then shows an
+  unchecked "Discard N uncommitted files and M commits on no branch" checkbox,
+  and "Remove worktree" stays disabled until it is checked; the second send
+  runs `git worktree remove --force`. Ignored files (`target/`,
+  `node_modules`) leave with the directory without being counted, and the
+  commits of a detached `HEAD` that you discard stay only in the reflog;
+- a clean worktree is removed in one confirmation.
+
+Once removed, the worktree leaves the Repository section, "New session", the
+Run dialog and the accepted directories, and the Archive is unchanged: its
+sessions and Workflows keep their page (a Retry, Resume or Takeover of such a
+Workflow answers `directory <path> does not exist`). The CLI has no such
+command.
+
 **Templates in the UI.** A project page's "Templates" section lists the
 templates found in the project's root (the main repository, even when
 the project's sessions ran in worktrees): one row per template with its
@@ -1389,10 +1421,11 @@ is not read yet; it is offered in "New session" only, not in the Run
 dialog. If the Terminal fails to start right after the worktree is made
 (the program is not on the `PATH`, say), vibetrace removes the worktree and
 the branch it just made, so a failed launch leaves nothing. Once the session
-runs, the worktree is yours: vibetrace never merges, removes or prunes it,
-and it stays, listed in "New session", the Run dialog and the Repository
-section, until you remove it with `git worktree remove` and delete the
-branch with git.
+runs, the worktree is yours: vibetrace never merges, removes or prunes it on
+its own, and it stays, listed in "New session", the Run dialog and the
+Repository section, until you remove it with "Remove worktree" in the
+Repository section or with `git worktree remove`; the branch stays until you
+delete it with git.
 
 What runs is `claude`, `omp` or `opencode`, found in the `PATH` of the shell that
 started `serve` (it is looked up at each launch, so installing it while
@@ -1760,6 +1793,19 @@ answers `403`, a missing or wrong token `401`):
   hides or unhides a project, nothing else changes and its sessions stay in
   the Archive and in `/api/sessions`. `200` with the project row; `404` for
   an unknown id; `400` for `none`, which cannot be hidden.
+- `POST /api/projects/{project_id}/worktrees/remove` (JSON `{"path": "...",
+  "force": false}`): removes the worktree `path` of the project with `git
+  worktree remove`, run from its root, and keeps its branch. `path` must be one
+  of the project's `worktrees` (never the root or an Item worktree). All the
+  checks come before anything is written: `404` for an unknown id and for
+  `none`; `400` when `path` is not one of the project's worktrees; `422`
+  without `git` on the `PATH` of `serve` or without a git repository; `409`
+  with a JSON body when the removal is refused, `{"kind": "blocked",
+  "blockers": [...]}` (a running Terminal, a Workflow in progress, a locked
+  worktree: never forced, even with `force`) or `{"kind": "discardable",
+  "uncommitted_files": 3, "unkept_commits": 0}` (work the removal would throw
+  away; `force: true` removes anyway, with `--force`); `500` with git's
+  message when git fails; `204` once removed. Only the `409` is JSON.
 - `GET /api/projects/{project_id}/start-points`: the refs a Workflow worktree
   can start from, read from git at each request, never fetching (`404` for an
   unknown id and for `none`; `200 []` when the project has no git repository,
@@ -2413,7 +2459,7 @@ answers `403`, a missing or wrong token `401`):
   worktree and whose Terminal then fails to start (`422` or `500`) removes the
   worktree and the branch it just made and answers its own error; once a
   Terminal runs, the Session worktree and its branch stay: vibetrace never
-  merges, removes or prunes one. Error messages are plain text.
+  merges, removes or prunes one on its own. Error messages are plain text.
 - `GET /api/terminals[?project_id=3]`: the project's Terminals (every
   Terminal without `project_id`), most recently started first; `GET
   /api/terminals/{terminal_id}` one of them, `404` if unknown:

@@ -23,7 +23,8 @@ It lives in `<data dir>/vibetrace/workflow-worktrees/<project id>/<YYYYMMDD-HHMM
 ## Consequences
 
 - vibetrace writes one more worktree, without a branch, into the user's repository. ADR 0015 still holds for the Repository status and the Start points, which only read.
-- Workflow worktrees pile up on disk; the user removes them with `git worktree remove` when their work is safe to drop.
+- Workflow worktrees pile up on disk until the user removes them, with `git worktree remove` or, since ADR 0041, from the Repository section, when their work is safe to drop.
+- Amended by ADR 0041: the user may ask vibetrace to remove this worktree (Worktree removal); vibetrace still never removes it on its own.
 - A commit on a detached `HEAD` is possible when the template creates no branch; it is kept, since the worktree is never removed, and the Repository section shows it.
 - While the worktree is on the dev branch, that branch cannot be checked out at the root.
 - Templates must create their branch and must not switch to `main` inside a linked worktree (`main` is checked out at the root): the `branch` step of `feature-impl`, `improvement` and `bugfix` creates it from the current `HEAD`, and the cleanup steps of `improvement` and `bugfix` detach and delete the branch inside a linked worktree.
