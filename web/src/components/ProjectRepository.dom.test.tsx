@@ -243,3 +243,90 @@ describe('ProjectRepository, Remove worktree refusals that block', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })
+
+describe('ProjectRepository, Remove worktree refusal that would discard work', () => {
+  const DISCARDABLE = { kind: 'discardable', uncommitted_files: 3, unkept_commits: 1 }
+
+  function discardableResponse() {
+    return new Response(JSON.stringify(DISCARDABLE), {
+      status: 409,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  function confirm() {
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree' }))
+  }
+
+  async function openAndGetRefused() {
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+    confirm()
+    return screen.findByRole('checkbox', {
+      name: 'Discard 3 uncommitted files and 1 commit on no branch',
+    })
+  }
+
+  it('shows the unchecked checkbox, counting what would be lost, and keeps the dialog open', async () => {
+    stubFetch(discardableResponse)
+    renderRepository([ROOT, ALPHA])
+
+    const checkbox = (await openAndGetRefused()) as HTMLInputElement
+
+    expect(checkbox.checked).toBe(false)
+    expect(screen.getByRole('dialog')).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the confirm button disabled until the box is checked', async () => {
+    stubFetch(discardableResponse)
+    renderRepository([ROOT, ALPHA])
+    const checkbox = await openAndGetRefused()
+    const confirmButton = screen.getByRole('button', { name: 'Remove worktree' }) as HTMLButtonElement
+    expect(confirmButton.disabled).toBe(true)
+
+    fireEvent.click(checkbox)
+    expect(confirmButton.disabled).toBe(false)
+
+    fireEvent.click(checkbox)
+    expect(confirmButton.disabled).toBe(true)
+  })
+
+  it('sends the second removal with force true, then closes and refreshes the three queries', async () => {
+    const answers = [discardableResponse(), new Response(null, { status: 204 })]
+    const fetchStub = vi.fn(() => Promise.resolve(answers.shift() as Response))
+    vi.stubGlobal('fetch', fetchStub)
+    const client = new QueryClient()
+    const invalidated = vi.spyOn(client, 'invalidateQueries')
+    renderRepository([ROOT, ALPHA], client)
+    fireEvent.click(await openAndGetRefused())
+
+    confirm()
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const [, first] = fetchStub.mock.calls[0] as unknown as [string, RequestInit]
+    const [, second] = fetchStub.mock.calls[1] as unknown as [string, RequestInit]
+    expect(JSON.parse(first.body as string)).toEqual({ path: '/code/my-app-alpha', force: false })
+    expect(JSON.parse(second.body as string)).toEqual({ path: '/code/my-app-alpha', force: true })
+    const keys = invalidated.mock.calls.map(([filter]) => filter?.queryKey)
+    expect(keys).toContainEqual(projectKeys.detail('4'))
+    expect(keys).toContainEqual(projectKeys.repository(4))
+    expect(keys).toContainEqual(projectKeys.startPoints(4))
+  })
+
+  it('shows no checkbox for a worktree that is blocked, even if work would also be lost', async () => {
+    stubFetch(
+      () =>
+        new Response(
+          JSON.stringify({ kind: 'blocked', blockers: [{ kind: 'locked', reason: null }] }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        ),
+    )
+    renderRepository([ROOT, ALPHA])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove worktree alpha' }))
+
+    confirm()
+
+    await screen.findByText(/This worktree is locked/)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+})
