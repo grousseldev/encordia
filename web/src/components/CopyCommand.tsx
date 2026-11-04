@@ -7,9 +7,11 @@
 // shell. No `document.execCommand('copy')` fallback: when the browser refuses,
 // the command stays selectable.
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 const COPIED_MS = 2000
+// The gap kept between the popover and the right edge of the window.
+const EDGE_PX = 8
 
 export interface CopyCommandProps {
   /** The text to show and to copy. */
@@ -24,6 +26,7 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
   const popoverId = useId()
   const [open, setOpen] = useState(false)
   const [copy, setCopy] = useState<CopyState>('idle')
+  const [room, setRoom] = useState<number | undefined>(undefined)
   const wrapper = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -39,6 +42,13 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
     setOpen(false)
   }, [cancel])
   useEffect(() => cancel, [cancel])
+  // The popover is left-aligned on the button, which may sit far right in the
+  // header: its width is capped at the room left before the window's edge.
+  useLayoutEffect(() => {
+    if (!open || !button.current) return
+    const left = button.current.getBoundingClientRect().left
+    setRoom(Math.max(0, Math.floor(window.innerWidth - left - EDGE_PX)))
+  }, [open])
   // The document listeners exist only while the popover is open.
   useEffect(() => {
     if (!open) return
@@ -93,6 +103,7 @@ export function CopyCommand({ command, label }: CopyCommandProps) {
           id={popoverId}
           role="dialog"
           aria-label={label}
+          style={room === undefined ? undefined : { maxWidth: `min(32rem, ${room}px)` }}
           className="absolute left-0 top-full z-20 mt-1 w-max max-w-[min(32rem,90vw)] rounded border border-neutral-300 bg-white p-2 shadow-md"
         >
           <div title={command} className="overflow-hidden text-ellipsis whitespace-pre font-mono text-xs text-neutral-900">
