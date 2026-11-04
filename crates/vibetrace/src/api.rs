@@ -1031,16 +1031,10 @@ async fn remove_project_worktree(
     }
     let lock = {
         let (git, root, path) = (git.clone(), root.clone(), path.clone());
-        run_blocking(move || {
-            Ok(git
-                .worktree_lock(&root, &path)
-                .map_err(|err| format!("{err:#}")))
-        })
-        .await
+        run_git_blocking(move || git.worktree_lock(&root, &path)).await
     };
     let lock = match lock {
-        Ok(Ok(lock)) => lock,
-        Ok(Err(message)) => return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+        Ok(lock) => lock,
         Err(response) => return *response,
     };
     let db_path = Arc::clone(&state.db_path);
@@ -1080,15 +1074,8 @@ async fn remove_project_worktree(
     };
     let lost = if worktree_removal::needs_lost_work(&path, &in_use, body.force) {
         let (git, path) = (git.clone(), path.clone());
-        let read = run_blocking(move || {
-            Ok(worktree_removal::read_lost_work(&git, &path).map_err(|err| format!("{err:#}")))
-        })
-        .await;
-        match read {
-            Ok(Ok(lost)) => Some(lost),
-            Ok(Err(message)) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
-            }
+        match run_git_blocking(move || worktree_removal::read_lost_work(&git, &path)).await {
+            Ok(lost) => Some(lost),
             Err(response) => return *response,
         }
     } else {
@@ -1100,8 +1087,8 @@ async fn remove_project_worktree(
     };
     let session_root = state.session_worktree_root.as_ref().clone();
     let workflow_root = state.workflow_worktree_root.as_ref().clone();
-    let removed = run_blocking(move || {
-        Ok(worktree_removal::remove(
+    let removed = run_git_blocking(move || {
+        worktree_removal::remove(
             &git,
             &root,
             &path,
@@ -1109,12 +1096,10 @@ async fn remove_project_worktree(
             [&session_root, &workflow_root],
             removal,
         )
-        .map_err(|err| format!("{err:#}")))
     })
     .await;
     match removed {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(message)) => (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(response) => *response,
     }
 }
@@ -5531,6 +5516,20 @@ async fn run_blocking<T: Send + 'static>(
         Ok(Ok(value)) => Ok(value),
         Ok(Err(err)) => Err(Box::new(internal_error(err))),
         Err(join_err) => Err(Box::new(internal_error(anyhow::anyhow!(join_err)))),
+    }
+}
+
+/// Like [`run_blocking`], for `git` work whose failure is shown to the user:
+/// `Err` is then a `500` carrying git's message, not a bare "internal
+/// server error".
+async fn run_git_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Box<Response>> {
+    match run_blocking(move || Ok(work().map_err(|err| format!("{err:#}")))).await? {
+        Ok(value) => Ok(value),
+        Err(message) => Err(Box::new(
+            (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+        )),
     }
 }
 
