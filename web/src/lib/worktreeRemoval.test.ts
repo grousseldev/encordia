@@ -1,11 +1,57 @@
 import { describe, expect, it } from 'vitest'
 import type { WorktreeRemovalBlocker } from '../bindings/WorktreeRemovalBlocker'
 import type { WorktreeRemovalRefusal } from '../bindings/WorktreeRemovalRefusal'
-import { blockerMessages } from './worktreeRemoval'
+import { blockerMessages, discardLabel } from './worktreeRemoval'
 
 function blocked(...blockers: WorktreeRemovalBlocker[]): WorktreeRemovalRefusal {
   return { kind: 'blocked', blockers }
 }
+
+function discardable(uncommittedFiles: number, unkeptCommits: number): WorktreeRemovalRefusal {
+  return { kind: 'discardable', uncommitted_files: uncommittedFiles, unkept_commits: unkeptCommits }
+}
+
+describe('discardLabel', () => {
+  it('counts the uncommitted files and the commits on no branch', () => {
+    expect(discardLabel(discardable(3, 2))).toBe(
+      'Discard 3 uncommitted files and 2 commits on no branch',
+    )
+  })
+
+  it('omits the commits when there are none', () => {
+    expect(discardLabel(discardable(3, 0))).toBe('Discard 3 uncommitted files')
+  })
+
+  it('omits the files when there are none', () => {
+    expect(discardLabel(discardable(0, 4))).toBe('Discard 4 commits on no branch')
+  })
+
+  it('uses the singular for one file and for one commit', () => {
+    expect(discardLabel(discardable(1, 0))).toBe('Discard 1 uncommitted file')
+    expect(discardLabel(discardable(0, 1))).toBe('Discard 1 commit on no branch')
+    expect(discardLabel(discardable(1, 1))).toBe(
+      'Discard 1 uncommitted file and 1 commit on no branch',
+    )
+  })
+
+  it('gives no checkbox for a refusal that blocks, even one with blockers of every kind', () => {
+    expect(
+      discardLabel(
+        blocked(
+          { kind: 'terminal', terminal_id: 'a' },
+          { kind: 'workflow', workflow_id: 3, name: 'deploy', status: 'running' },
+          { kind: 'locked', reason: null },
+        ),
+      ),
+    ).toBeNull()
+  })
+})
+
+describe('blockerMessages of a discardable refusal', () => {
+  it('has none, the checkbox says it all', () => {
+    expect(blockerMessages(discardable(2, 0))).toEqual([])
+  })
+})
 
 describe('blockerMessages', () => {
   it('tells to close a Terminal, linking to its screen', () => {
