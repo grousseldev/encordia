@@ -120,6 +120,17 @@ describe('WorkflowHeader, the Directory command popover', () => {
     vi.restoreAllMocks()
   })
 
+  it('caps its width at the room left between the button and the right edge of the window', () => {
+    renderHeader()
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1280)
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue(new DOMRect(900, 40, 18, 18))
+
+    fireEvent.click(trigger())
+
+    expect(screen.getByRole('dialog').style.maxWidth).toBe('min(32rem, 372px)')
+    vi.restoreAllMocks()
+  })
+
   it.each(['running', 'waiting', 'stopped', 'failed', 'done', 'cancelled'] as const)(
     'offers the button on a %s Workflow',
     (status) => {
