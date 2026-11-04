@@ -950,8 +950,11 @@ struct RemoveWorktreeBody {
 /// the project's worktrees ([`project_worktrees`]: neither the root nor an
 /// Item worktree), the path used being the list's; `422` when `git` is not
 /// on `serve`'s `PATH` or the project has no repository (a bare root is not
-/// refused); `500` with git's message when the removal fails. `204` once
-/// removed, the project's folder it leaves empty under the Session or the
+/// refused); `409` with the JSON [`worktree_removal::WorktreeRemovalRefusal`]
+/// (`blocked`: a running Terminal in the worktree or under it, a Workflow in
+/// progress in it, a lock, listed in that order) even with `force`: those are
+/// never forced, a lock never lifted; `500` with git's message when the
+/// removal fails. `204` once removed, the project's folder it leaves empty under the Session or the
 /// Workflow worktree root removed with it. Writes nothing to the Archive.
 async fn remove_project_worktree(
     State(state): State<AppState>,
@@ -1021,6 +1024,58 @@ async fn remove_project_worktree(
             ),
         )
             .into_response();
+    }
+    let lock = {
+        let (git, root, path) = (git.clone(), root.clone(), path.clone());
+        run_blocking(move || {
+            Ok(git
+                .worktree_lock(&root, &path)
+                .map_err(|err| format!("{err:#}")))
+        })
+        .await
+    };
+    let lock = match lock {
+        Ok(Ok(lock)) => lock,
+        Ok(Err(message)) => return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+        Err(response) => return *response,
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let workflows = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        archive::list_workflows(&conn, id)?
+            .iter()
+            .map(|stored| {
+                Ok(worktree_removal::WorkflowUse {
+                    workflow_id: stored.id,
+                    name: stored.name.clone(),
+                    status: workflows::view(stored)?.status,
+                    directory: PathBuf::from(&stored.cwd),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+    })
+    .await;
+    let workflows = match workflows {
+        Ok(workflows) => workflows,
+        Err(response) => return *response,
+    };
+    let in_use = worktree_removal::WorktreeUse {
+        terminals: state
+            .terminals
+            .list(None)
+            .await
+            .into_iter()
+            .map(|info| worktree_removal::TerminalUse {
+                terminal_id: info.id,
+                cwd: info.cwd,
+                running: info.exit.is_none(),
+            })
+            .collect(),
+        workflows,
+        lock,
+    };
+    if let Err(refusal) = worktree_removal::check(&path, &in_use) {
+        return (StatusCode::CONFLICT, Json(refusal)).into_response();
     }
     let session_root = state.session_worktree_root.as_ref().clone();
     let workflow_root = state.workflow_worktree_root.as_ref().clone();
@@ -10163,6 +10218,306 @@ mod tests {
         fn registered(&self) -> String {
             git_in(&self.repo, &["worktree", "list", "--porcelain"])
         }
+
+        /// Opens an `omp` Terminal that runs in `dir`: its id.
+        async fn open_terminal_in(&self, dir: &Path) -> String {
+            let (status, text) = self
+                .launch_body(serde_json::json!({
+                    "project_id": self.project_id,
+                    "source": "omp",
+                    "cwd": dir.to_str().unwrap(),
+                }))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{text}");
+            json_body(&text)["terminal_id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    }
+
+    /// The Workflow `insert_workflow_with_status` records: one pending
+    /// step of a template frozen with it.
+    const ONE_STEP_TEMPLATE: &str = "version: 1\nsteps:\n  - id: build\n    source: omp\n    model: m\n    effort: low\n    interactive: false\n    prompt: Build.\n";
+
+    /// Records a Workflow of `project` named `name` that runs in `cwd`,
+    /// stopped by the user when `stopped`, cancelled when `cancelled`
+    /// (`running` otherwise): its id.
+    fn insert_workflow_with_status(
+        path: &Path,
+        project: i64,
+        name: &str,
+        cwd: &Path,
+        stopped: bool,
+        cancelled: bool,
+    ) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "INSERT INTO workflows (project_id, template_name, template_text, name, cwd, started_at, stop_reason, cancelled_at)
+             VALUES (?1, 'flow', ?2, ?3, ?4, '2026-09-20T09:00:00Z', ?5, ?6)",
+            rusqlite::params![
+                project,
+                ONE_STEP_TEMPLATE,
+                name,
+                cwd.to_str().unwrap(),
+                stopped.then_some("user"),
+                cancelled.then_some("2026-09-20T10:00:00Z"),
+            ],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, source, status) VALUES (?1, 'build', 'omp', 'pending')",
+            [id],
+        )
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_where_a_terminal_runs_answers_409_blocked_even_with_force() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("busy");
+        let terminal_id = setup.open_terminal_in(&dir).await;
+        let before = (setup.on_disk(), setup.registered());
+
+        for force in [false, true] {
+            let (status, text) = setup
+                .remove_in(&setup.project_id.to_string(), &dir, force)
+                .await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "force {force}: {text}");
+            assert_eq!(
+                json_body(&text),
+                serde_json::json!({
+                    "kind": "blocked",
+                    "blockers": [{ "kind": "terminal", "terminal_id": terminal_id }],
+                })
+            );
+        }
+
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_where_a_terminal_runs_in_a_sub_directory_answers_409_blocked() {
+        // A resumed `omp` gets arguments `cat` would refuse and exit on.
+        let program = fixture_root("terminal/args-and-cat.sh");
+        let setup = session_worktree_setup_running(
+            crate::git::Git::new(std::env::var_os("PATH")),
+            program.to_str().unwrap(),
+        )
+        .await;
+        let dir = setup.add_session_worktree("busy");
+        let sub = dir.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let conn = Connection::open(&setup.archive).unwrap();
+        insert_project_session(&conn, &setup.repo, "s-sub", &sub, Some("busy"));
+        drop(conn);
+        let (status, text) = json_request(
+            &setup.router,
+            "POST",
+            "/api/terminals",
+            serde_json::json!({ "resume": { "source": "omp", "session_id": "s-sub" } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let terminal_id = json_body(&text)["terminal_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        assert_eq!(
+            json_body(&text),
+            serde_json::json!({
+                "kind": "blocked",
+                "blockers": [{ "kind": "terminal", "terminal_id": terminal_id }],
+            })
+        );
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_the_worktree_of_a_stopped_workflow_answers_409_blocked_even_with_force() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+        let workflow_id = insert_workflow_with_status(
+            &setup.archive,
+            setup.project_id,
+            "ship it",
+            &dir,
+            true,
+            false,
+        );
+        let before = (setup.on_disk(), setup.registered());
+
+        for force in [false, true] {
+            let (status, text) = setup
+                .remove_in(&setup.project_id.to_string(), &dir, force)
+                .await;
+
+            assert_eq!(status, StatusCode::CONFLICT, "force {force}: {text}");
+            assert_eq!(
+                json_body(&text),
+                serde_json::json!({
+                    "kind": "blocked",
+                    "blockers": [{
+                        "kind": "workflow",
+                        "workflow_id": workflow_id,
+                        "name": "ship it",
+                        "status": "stopped",
+                    }],
+                })
+            );
+        }
+
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn removing_a_locked_worktree_answers_409_blocked_with_its_reason_even_with_force() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("locked");
+        let bare = setup.add_session_worktree("locked-bare");
+        let other = setup.add_session_worktree("free");
+        git_in(
+            &setup.repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "on a usb stick",
+                dir.to_str().unwrap(),
+            ],
+        );
+        git_in(&setup.repo, &["worktree", "lock", bare.to_str().unwrap()]);
+        let before = (setup.on_disk(), setup.registered());
+
+        for force in [false, true] {
+            for (path, reason) in [
+                (&dir, serde_json::json!("on a usb stick")),
+                (&bare, Value::Null),
+            ] {
+                let (status, text) = setup
+                    .remove_in(&setup.project_id.to_string(), path, force)
+                    .await;
+
+                assert_eq!(status, StatusCode::CONFLICT, "force {force}: {text}");
+                assert_eq!(
+                    json_body(&text),
+                    serde_json::json!({
+                        "kind": "blocked",
+                        "blockers": [{ "kind": "locked", "reason": reason }],
+                    })
+                );
+            }
+        }
+
+        assert_eq!((setup.on_disk(), setup.registered()), before);
+        assert!(dir.exists() && bare.exists());
+        // A worktree next to the locked ones is not refused.
+        let (status, text) = setup.remove(&other).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    }
+
+    #[tokio::test]
+    async fn every_blocker_is_listed_at_once_terminals_then_workflows_then_the_lock() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+        let first = setup.open_terminal_in(&dir).await;
+        let second = setup.open_terminal_in(&dir).await;
+        let workflow_id = insert_workflow_with_status(
+            &setup.archive,
+            setup.project_id,
+            "ship it",
+            &dir,
+            false,
+            false,
+        );
+        git_in(
+            &setup.repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "keep",
+                dir.to_str().unwrap(),
+            ],
+        );
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
+        let blockers = json_body(&text)["blockers"].clone();
+        let kinds: Vec<&str> = blockers
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|blocker| blocker["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["terminal", "terminal", "workflow", "locked"]);
+        let mut terminals = vec![
+            blockers[0]["terminal_id"].as_str().unwrap().to_string(),
+            blockers[1]["terminal_id"].as_str().unwrap().to_string(),
+        ];
+        terminals.sort();
+        let mut opened = vec![first, second];
+        opened.sort();
+        assert_eq!(terminals, opened);
+        assert_eq!(
+            blockers[2],
+            serde_json::json!({
+                "kind": "workflow",
+                "workflow_id": workflow_id,
+                "name": "ship it",
+                "status": "running",
+            })
+        );
+        assert_eq!(
+            blockers[3],
+            serde_json::json!({ "kind": "locked", "reason": "keep" })
+        );
+        assert!(dir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_workflow_in_the_worktree_does_not_block_its_removal() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_workflow_worktree("20260101-101010-abcd");
+        // Stopped, then cancelled: the cancel wins.
+        insert_workflow_with_status(&setup.archive, setup.project_id, "gone", &dir, true, true);
+
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_closed_in_the_worktree_no_longer_blocks_its_removal() {
+        let setup = session_worktree_setup().await;
+        let dir = setup.add_session_worktree("busy");
+        let terminal_id = setup.open_terminal_in(&dir).await;
+        let (status, _) = setup.remove(&dir).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (status, text) = json_request(
+            &setup.router,
+            "DELETE",
+            &format!("/api/terminals/{terminal_id}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        let (status, text) = setup.remove(&dir).await;
+
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+        assert!(!dir.exists());
     }
 
     #[tokio::test]

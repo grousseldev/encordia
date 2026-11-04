@@ -53,6 +53,12 @@ impl ReadBudget {
     }
 }
 
+/// A worktree locked with `git worktree lock`, and the reason it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeLock {
+    pub reason: Option<String>,
+}
+
 /// The `git` found on `path`, looked up at each call, so installing it
 /// while `serve` runs is enough.
 #[derive(Debug, Clone)]
@@ -230,6 +236,31 @@ impl Git {
     pub fn remove_worktree(&self, dir: &Path, path: &Path) -> Result<()> {
         self.run(dir, &["worktree", "remove", path_arg(path)?])?;
         Ok(())
+    }
+
+    /// The lock of the worktree `path`, read from the repository `dir`
+    /// belongs to: `None` when it is not locked (or not a worktree of the
+    /// repository).
+    pub fn worktree_lock(&self, dir: &Path, path: &Path) -> Result<Option<WorktreeLock>> {
+        let list = self.run(dir, &["worktree", "list", "--porcelain"])?;
+        let physical = std::fs::canonicalize(path).ok();
+        let mut listed_here = false;
+        for line in list.lines() {
+            if let Some(listed) = line.strip_prefix("worktree ") {
+                let listed = Path::new(listed);
+                listed_here = listed == path
+                    || physical.as_ref().is_some_and(|physical| {
+                        std::fs::canonicalize(listed).ok().as_ref() == Some(physical)
+                    });
+            } else if listed_here && line == "locked" {
+                return Ok(Some(WorktreeLock { reason: None }));
+            } else if listed_here && let Some(reason) = line.strip_prefix("locked ") {
+                return Ok(Some(WorktreeLock {
+                    reason: Some(reason.to_string()),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Deletes `branch`, which must be merged.
