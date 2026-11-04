@@ -5,7 +5,10 @@
 // both buttons are disabled, the confirm one shows `pendingLabel`, and
 // Escape and a click outside are ignored. A refusal (`error`) shows inside,
 // the dialog staying open; the caller closes it once the action succeeded.
+// Optional `children` show between the message and the error, and
+// `confirmDisabled` disables the confirm button alone.
 
+import type { ReactNode } from 'react'
 import { Dialog, DIALOG_SAFE_ATTRIBUTE } from './Dialog'
 
 export interface ConfirmDialogProps {
@@ -19,6 +22,10 @@ export interface ConfirmDialogProps {
   pending: boolean
   /** The server's refusal, if any. */
   error: string | null
+  /** Disables the confirm button on top of `pending` (a box not yet checked). */
+  confirmDisabled?: boolean
+  /** Extra content, shown between the message and the error. */
+  children?: ReactNode
   onConfirm: () => void
   onDismiss: () => void
 }
@@ -37,6 +44,8 @@ export function ConfirmDialog({
   tone,
   pending,
   error,
+  confirmDisabled = false,
+  children,
   onConfirm,
   onDismiss,
 }: ConfirmDialogProps) {
@@ -49,6 +58,7 @@ export function ConfirmDialog({
       }}
     >
       <p className="px-4 py-3 text-sm">{message}</p>
+      {children}
       {error !== null && (
         <p role="alert" className="px-4 pb-3 text-sm text-red-600">
           {error}
@@ -66,7 +76,7 @@ export function ConfirmDialog({
         </button>
         <button
           type="button"
-          disabled={pending}
+          disabled={pending || confirmDisabled}
           onClick={onConfirm}
           className={`rounded px-3 py-1 text-white disabled:opacity-50 ${CONFIRM_CLASSES[tone]}`}
         >

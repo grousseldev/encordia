@@ -77,4 +77,35 @@ describe('ConfirmDialog', () => {
   it('shows no alert without an error', () => {
     expect(render()).not.toContain('role="alert"')
   })
+
+  it('renders the optional content between the message and the error', () => {
+    const markup = render({
+      children: <label>Discard 3 uncommitted files</label>,
+      error: 'git refused',
+    })
+
+    const message = markup.indexOf('It can no longer be resumed.')
+    const content = markup.indexOf('Discard 3 uncommitted files')
+    const error = markup.indexOf('git refused')
+    expect(message).toBeGreaterThan(-1)
+    expect(content).toBeGreaterThan(message)
+    expect(error).toBeGreaterThan(content)
+  })
+
+  it('renders nothing extra without optional content', () => {
+    expect(render()).not.toContain('Discard')
+  })
+
+  it('disables the confirm button, and only it, when confirmDisabled', () => {
+    const markup = render({ confirmDisabled: true })
+
+    expect(buttonTag(markup, 'Cancel workflow')).toContain('disabled=""')
+    expect(buttonTag(markup, 'Keep workflow')).not.toContain('disabled=""')
+  })
+
+  it('keeps the confirm button enabled when confirmDisabled is false', () => {
+    const markup = render({ confirmDisabled: false })
+
+    expect(buttonTag(markup, 'Cancel workflow')).not.toContain('disabled=""')
+  })
 })
