@@ -1789,7 +1789,16 @@ Template, use the `vibetrace-template` skill
   `invalidateWithoutCancelling`: a read in flight is neither cancelled nor
   doubled. The Workflow page's `WorkflowHeader` shows "Workflow worktree from
   <ref> (<sha7>)" when `start` is set, the full sha as its `title`, and
-  nothing otherwise.
+  nothing otherwise. Its "Directory" line carries `CopyCommand`
+  (`command={cdCommand(workflow.cwd)}`, `label="Copy cd command"`), always
+  shown (whatever the status, the directory gone or not). `cdCommand` leaves
+  the path bare when it only holds `A-Za-z0-9/._-+@%:,=`, else puts it in
+  POSIX single quotes (`'` written `'\''`), with no `--` and no trailing
+  newline; the popover (non-modal `role="dialog"`) copies it with
+  `navigator.clipboard.writeText` ("Copied" for 2 s, a failure message, no
+  `execCommand` fallback), closes on Escape, an outside click or a second
+  click on the button, and stays open after a copy (ADR 0040, spec #371).
+  Never a shell, never an application opened.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
   (listing it too stays valid), so every consumer of `needs` (cycles, the
