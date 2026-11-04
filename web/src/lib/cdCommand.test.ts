@@ -1,22 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { cdCommand } from './cdCommand'
 
+const MACOS_WORKTREE = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
+const EVERY_ALLOWED = '/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/0123456789/._-+@%:,='
+
 describe('cdCommand', () => {
   it('leaves a simple path bare', () => {
     expect(cdCommand('/Users/demo/code/my-app')).toBe('cd /Users/demo/code/my-app')
   })
 
   it('leaves a path made of every allowed character bare', () => {
-    const path = '/abcxyzABCXYZ0189/._-+@%:,=/x'
+    const path = EVERY_ALLOWED
     expect(cdCommand(path)).toBe(`cd ${path}`)
   })
 
   it('puts the path of a macOS Workflow worktree, which has a space, in single quotes', () => {
-    expect(
-      cdCommand(
-        '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2',
-      ),
-    ).toBe(
+    expect(cdCommand(MACOS_WORKTREE)).toBe(
       "cd '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'",
     )
   })
@@ -47,10 +46,17 @@ describe('cdCommand', () => {
   it('never ends with a newline nor holds a double dash', () => {
     const paths = [
       '/Users/demo/code/my-app',
-      '/Users/demo/Library/Application Support/x',
+      EVERY_ALLOWED,
+      MACOS_WORKTREE,
       "/Users/o'neil/app",
-      '/tmp/a\nb',
       '~/app',
+      '/tmp/$HOME',
+      '/tmp/hey!',
+      '/tmp/a\nb',
+      '/tmp/a\n',
+      '/Users/demo/café',
+      '/Users/demo/日本',
+      '',
     ]
     for (const path of paths) {
       const command = cdCommand(path)
