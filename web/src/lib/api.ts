@@ -26,6 +26,7 @@ import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
+import type { WorktreeRemovalRefusal } from '../bindings/WorktreeRemovalRefusal'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
 
@@ -864,11 +865,15 @@ export async function cancelWorkflow(workflowId: number): Promise<CancelResult> 
   return { ok: true }
 }
 
-/** A `400` (the path is not one of the project's worktrees any more), `404`
- * (the project is gone), `422` (no `git`, or no repository) or `500` (git
- * failed) is the user's to read, not a failure: its plain-text message is
- * shown in the confirmation. */
-export type RemoveWorktreeResult = { ok: true } | { ok: false; message: string }
+/** A `409` is a refusal the server explains in JSON (a Terminal or Workflow
+ * uses the worktree, or it is locked). A `400` (the path is not one of the
+ * project's worktrees any more), `404` (the project is gone), `422` (no
+ * `git`, or no repository) or `500` (git failed) answers in plain text. All
+ * are the user's to read, not failures: they show in the confirmation. */
+export type RemoveWorktreeResult =
+  | { ok: true }
+  | { ok: false; refusal: WorktreeRemovalRefusal }
+  | { ok: false; message: string }
 
 /** `POST /api/projects/{id}/worktrees/remove` (milestone 6n, ADR 0041): `204`
  * once the worktree at `path` is removed, its branch kept. */
@@ -883,6 +888,9 @@ export async function removeWorktree(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ path, force }),
   })
+  if (response.status === 409) {
+    return { ok: false, refusal: (await response.json()) as WorktreeRemovalRefusal }
+  }
   if ([400, 404, 422, 500].includes(response.status)) {
     return { ok: false, message: await response.text() }
   }

@@ -517,6 +517,24 @@ describe('removeWorktree', () => {
     })
   })
 
+  it('returns the refusal the server explains in JSON on a 409', async () => {
+    const refusal = {
+      kind: 'blocked',
+      blockers: [
+        { kind: 'terminal', terminal_id: 't-1' },
+        { kind: 'locked', reason: null },
+      ],
+    }
+    stubFetch(
+      new Response(JSON.stringify(refusal), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    expect(await removeWorktree(12, '/code/alpha', false)).toEqual({ ok: false, refusal })
+  })
+
   it('fails on any other status', async () => {
     stubFetch(new Response('teapot', { status: 418 }))
 
