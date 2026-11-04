@@ -1195,9 +1195,10 @@ directory (a button next to it opens a popover with its `cd` command, the
 path in single quotes when it needs them, for example a Workflow worktree
 under `~/Library/Application Support` on macOS, and a "Copy" button: you
 paste the command in your own terminal, it has no trailing newline so it
-does not run, and vibetrace opens no terminal), the status (with the stop reason when stopped), the dates, a
-"Stop" button while it runs or waits and a "Resume" button in its place
-once it is stopped (the server's `409` or `422` message shows next to it),
+does not run, and vibetrace opens no terminal), the status (with the stop
+reason when stopped), the dates, a "Stop" button while it runs or waits
+and a "Resume" button in its place once it is stopped (the server's `409`
+or `422` message shows next to it),
 and a "Cancel workflow" button next to them (alone once it failed) that asks
 for confirmation first (see Cancel above; a refusal shows in the
 confirmation); a cancelled Workflow shows "cancelled <date>" instead, and

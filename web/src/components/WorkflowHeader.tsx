@@ -1,5 +1,6 @@
 // The Workflow page's header (milestone 6, spec #97): project link, name,
-// template (a link to its page), directory, status (with the stop reason
+// template (a link to its page), directory (with its Directory command in a
+// `CopyCommand`, milestone 6m, spec #371), status (with the stop reason
 // when stopped), dates, a Stop button while the Workflow is running
 // or waiting, and a Resume button in its place once it is stopped (spec
 // #123), a "Cancel workflow" button next to them (and alone once it failed)
