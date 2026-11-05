@@ -49,12 +49,12 @@ use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::directory_diff;
+use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRefusal, LaunchRequest};
 use crate::project;
 use crate::repository;
 use crate::session_worktree;
 use crate::template::{self, TemplateReport};
 use crate::terminal::{self, Terminals};
-use crate::workflow_worktree;
 use crate::workflows::{self, Workflows};
 use crate::worktree;
 use crate::worktree_removal;
@@ -108,6 +108,19 @@ pub struct AppState {
     /// The poller that reads the Subscription of each Tracked Source and
     /// keeps the last measurement in memory (milestone 4c).
     pub subscriptions: crate::subscription::Subscriptions,
+}
+
+impl AppState {
+    /// What the shared launch path ([`crate::launch`]) takes of `serve`.
+    pub fn launch_context(&self) -> LaunchContext {
+        LaunchContext {
+            db_path: Arc::clone(&self.db_path),
+            prices: Arc::clone(&self.prices),
+            workflows: self.workflows.clone(),
+            sources: Arc::clone(&self.sources),
+            workflow_worktree_root: Arc::clone(&self.workflow_worktree_root),
+        }
+    }
 }
 
 /// Builds the API router from `state`, plus the embedded front's fallback
@@ -611,16 +624,7 @@ struct ProjectDetail {
     /// Directories a Terminal may run in besides the project root, known
     /// from the project's sessions and still on disk; `[]` for "No
     /// project" (ticket #75).
-    worktrees: Vec<Worktree>,
-}
-
-/// A git worktree of a project: `name` is the worktree name stored for its
-/// sessions, `path` the directory holding its `.git` file.
-#[derive(Debug, Serialize, ts_rs::TS)]
-#[ts(export)]
-struct Worktree {
-    name: String,
-    path: String,
+    worktrees: Vec<project::Worktree>,
 }
 
 /// Body of `GET /api/sessions/{source}/{session_id}`: `session` is the
@@ -865,7 +869,7 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
             let root = project.root.clone().map(PathBuf::from);
             let worktree_root = state.workflows.worktree_root().to_path_buf();
             let worktrees = match run_blocking(move || {
-                Ok(project_worktrees(
+                Ok(project::project_worktrees(
                     root.as_deref(),
                     &for_worktrees,
                     &worktree_root,
@@ -892,7 +896,7 @@ async fn project_detail(State(state): State<AppState>, Path(project_id): Path<St
 
 /// `GET /api/projects/{project_id}/repository`: the Repository status of
 /// the project's directories (ADR 0015), read from git at each request:
-/// `RepositoryStatus[]`, the root, then the worktrees [`project_worktrees`]
+/// `RepositoryStatus[]`, the root, then the worktrees [`project::project_worktrees`]
 /// lists (the order of `ProjectDetail.worktrees`),
 /// read one after the other. `200` whatever git says (an unreadable
 /// directory is `unavailable` with its reason); `404` for `none` and an
@@ -918,7 +922,9 @@ async fn project_repository(
     let item_worktrees = state.workflows.worktree_root().to_path_buf();
     let read = move || {
         let mut directories = vec![repository::read_root(&git, &PathBuf::from(&root))];
-        for worktree in project_worktrees(Some(&PathBuf::from(&root)), &sessions, &item_worktrees) {
+        for worktree in
+            project::project_worktrees(Some(&PathBuf::from(&root)), &sessions, &item_worktrees)
+        {
             directories.push(repository::read_worktree(
                 &git,
                 &worktree.name,
@@ -946,7 +952,7 @@ struct RemoveWorktreeBody {
 /// project with `git worktree remove`, run from its root, and keeps its
 /// branch. The checks all run before anything is written: `404` for an
 /// unknown project or `none`; `400` when `path` is not the path of one of
-/// the project's worktrees ([`project_worktrees`]: neither the root nor an
+/// the project's worktrees ([`project::project_worktrees`]: neither the root nor an
 /// Item worktree), the path used being the list's; `422` when `git` is not
 /// on `serve`'s `PATH` or the project has no repository (a bare root is not
 /// refused); `409` with the JSON [`worktree_removal::WorktreeRemovalRefusal`]
@@ -980,7 +986,7 @@ async fn remove_project_worktree(
     let listed = {
         let root = root.clone();
         run_blocking(move || {
-            Ok(project_worktrees(
+            Ok(project::project_worktrees(
                 root.as_deref(),
                 &sessions,
                 &item_worktrees,
@@ -1689,74 +1695,8 @@ async fn template_detail(
     }
 }
 
-/// The directories a Terminal may run in besides the project root, the one
-/// list of `ProjectDetail.worktrees`, "New session", the Run dialog, the
-/// accepted `cwd` and the Repository section (ADR 0029): the worktrees the
-/// project's sessions ran in (for each session attached with a worktree
-/// name, the directory holding its worktree's `.git` file,
-/// [`project::worktree_dir`], under the Archive's name), then those the
-/// repository at `root` registers ([`project::registered_worktrees`], files
-/// only, named after their registry entry) that no session gave. Only
-/// directories that still exist, one entry per path, sorted by name (then
-/// path). An Item worktree, anything under `item_worktrees` (ADR 0013), is
-/// never one: vibetrace removes it once its item is merged. Paths come from
-/// the repository and the Archive only. Reads the filesystem, so it runs in
-/// [`run_blocking`].
-fn project_worktrees(
-    root: Option<&std::path::Path>,
-    sessions: &[SessionSummary],
-    item_worktrees: &std::path::Path,
-) -> Vec<Worktree> {
-    let mut worktrees: Vec<Worktree> = Vec::new();
-    // A Source records the physical directory it ran in.
-    let physical_root = std::fs::canonicalize(item_worktrees).ok();
-    let is_item_worktree = |dir: &std::path::Path| {
-        dir.starts_with(item_worktrees)
-            || physical_root
-                .as_ref()
-                .is_some_and(|root| dir.starts_with(root))
-    };
-    for session in sessions {
-        let Some(name) = session
-            .project
-            .as_ref()
-            .and_then(|project| project.worktree.clone())
-        else {
-            continue;
-        };
-        let Some(dir) = session
-            .cwd
-            .as_deref()
-            .and_then(|cwd| project::worktree_dir(std::path::Path::new(cwd)))
-        else {
-            continue;
-        };
-        if is_item_worktree(&dir) {
-            continue;
-        }
-        let path = dir.to_string_lossy().into_owned();
-        if worktrees.iter().all(|known| known.path != path) {
-            worktrees.push(Worktree { name, path });
-        }
-    }
-    for registered in root.map(project::registered_worktrees).unwrap_or_default() {
-        if is_item_worktree(&registered.dir) {
-            continue;
-        }
-        let path = registered.dir.to_string_lossy().into_owned();
-        if worktrees.iter().all(|known| known.path != path) {
-            worktrees.push(Worktree {
-                name: registered.name,
-                path,
-            });
-        }
-    }
-    worktrees.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-    worktrees
-}
-
 /// `cwd` when it is the project's root or one of its worktrees (the ones
-/// [`project_worktrees`] lists), as a Terminal or a
+/// [`project::project_worktrees`] lists), as a Terminal or a
 /// Workflow may run there; `Err` is the `400` to send.
 async fn allowed_cwd(
     project: &archive::ProjectSummary,
@@ -1767,7 +1707,7 @@ async fn allowed_cwd(
     let item_worktrees = item_worktrees.to_path_buf();
     let root = project.root.clone().map(PathBuf::from);
     let worktrees = run_blocking(move || {
-        Ok(project_worktrees(
+        Ok(project::project_worktrees(
             root.as_deref(),
             &sessions,
             &item_worktrees,
@@ -1775,13 +1715,7 @@ async fn allowed_cwd(
     })
     .await?;
     let cwd = PathBuf::from(cwd);
-    let allowed = project
-        .root
-        .iter()
-        .map(|root| root.as_str())
-        .chain(worktrees.iter().map(|worktree| worktree.path.as_str()))
-        .any(|allowed| std::path::Path::new(allowed) == cwd);
-    if allowed {
+    if project::is_allowed_dir(project.root.as_deref(), &worktrees, &cwd) {
         Ok(cwd)
     } else {
         Err(Box::new(
@@ -3702,19 +3636,6 @@ fn parse_workflow_id(segment: &str) -> Option<i64> {
     segment.parse().ok()
 }
 
-/// The message of the `422` for an invalid template: its name, then one
-/// line per error, as `template check` prints them.
-fn invalid_template_message(name: &str, errors: &[TemplateError]) -> String {
-    let mut message = format!("template {name:?} is invalid");
-    for error in errors {
-        match error.line {
-            Some(line) => message.push_str(&format!("\n  line {line}: {}", error.message)),
-            None => message.push_str(&format!("\n  {}", error.message)),
-        }
-    }
-    message
-}
-
 /// Body of `POST /api/projects/{project_id}/workflows`: a body with both a
 /// `cwd` and a `new_worktree`, or with neither, is malformed (`422`, as for
 /// a missing field).
@@ -3780,14 +3701,6 @@ impl TryFrom<RawLaunchWorkflowBody> for LaunchWorkflowBody {
     }
 }
 
-/// Answer of `POST /api/projects/{project_id}/workflows`: the Workflow's
-/// id and its directory (the `cwd` given, or the new Workflow worktree).
-#[derive(Debug, Serialize)]
-struct LaunchedWorkflow {
-    id: i64,
-    cwd: String,
-}
-
 /// `POST /api/projects/{project_id}/workflows` `{"template", "name"?,
 /// "inputs"?, "workflow_inputs"?, "cwd" | "new_worktree": {"from"}}`:
 /// records a Workflow of the project's template, frozen as it is now with
@@ -3834,228 +3747,46 @@ async fn launch_workflow(
     let Some(archive::ProjectKey::Id(project_id)) = parse_project_key(&project_segment) else {
         return (StatusCode::NOT_FOUND, "unknown project").into_response();
     };
-    let name = match terminal::validate_name(body.name.as_deref().unwrap_or("")) {
-        Ok(name) => name,
-        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
-    };
-    let (project, sessions) =
-        match read_project_outcome(&state, archive::ProjectKey::Id(project_id)).await {
-            Ok(archive::ProjectReadOutcome::Found { project, sessions }) => (project, sessions),
-            Ok(archive::ProjectReadOutcome::NotFound) => {
-                return (StatusCode::NOT_FOUND, "unknown project").into_response();
-            }
-            Err(response) => return *response,
-        };
-    // The directory the checks run on: the one asked for, or the project's
-    // root for a Workflow worktree that does not exist yet.
-    let (cwd, new_worktree) = match body.place {
-        WorkflowPlace::Cwd(cwd) => {
-            match allowed_cwd(&project, sessions, &cwd, state.workflows.worktree_root()).await {
-                Ok(cwd) => (cwd, None),
-                Err(response) => return *response,
-            }
-        }
-        WorkflowPlace::NewWorktree(worktree) => match project.root.as_deref() {
-            Some(root) => (PathBuf::from(root), Some(worktree)),
-            None => return (StatusCode::NOT_FOUND, "unknown project").into_response(),
+    let request = LaunchRequest {
+        project_id,
+        template: body.template,
+        name: body.name,
+        place: match body.place {
+            WorkflowPlace::Cwd(cwd) => LaunchPlace::Cwd(cwd),
+            WorkflowPlace::NewWorktree(worktree) => LaunchPlace::NewWorktree(worktree.from),
         },
+        inputs: body.inputs,
+        workflow_inputs: body.workflow_inputs,
     };
-    let is_dir = {
-        let cwd = cwd.clone();
-        run_blocking(move || Ok(cwd.is_dir())).await
-    };
-    match is_dir {
-        Ok(true) => {}
-        Ok(false) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("directory {} does not exist", cwd.display()),
-            )
-                .into_response();
-        }
-        Err(response) => return *response,
-    }
-
-    let reports = match read_project_templates(&state, &project_segment).await {
-        Ok(reports) => reports,
-        Err(response) => return *response,
-    };
-    let Some(report) = reports
-        .into_iter()
-        .find(|report| report.name == body.template)
-    else {
-        return (StatusCode::NOT_FOUND, "unknown template").into_response();
-    };
-    let (steps, declared_inputs) = match report.result {
-        Ok(template) => (template.steps, template.inputs),
-        Err(errors) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                invalid_template_message(&report.name, &errors),
-            )
-                .into_response();
-        }
-    };
-    if let Some(message) = workflows::unindexed_steps(&steps, &state.sources) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response();
-    }
-    let template_text = report
-        .text
-        .expect("a valid template was read from its file");
-    let Some(project_root) = project.root else {
-        return (StatusCode::NOT_FOUND, "unknown project").into_response();
-    };
-    let skill_paths = {
-        let steps = steps.clone();
-        let project_root = project_root.clone();
-        run_blocking(move || {
-            Ok(workflows::step_skill_paths(
-                std::path::Path::new(&project_root),
-                &steps,
-            ))
-        })
-        .await
-    };
-    let skill_paths = match skill_paths {
-        Ok(Ok(paths)) => paths,
-        Ok(Err(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
-        Err(response) => return *response,
-    };
-    let parallel_refusal = {
-        let workflows = state.workflows.clone();
-        let steps = steps.clone();
-        let cwd = cwd.clone();
-        let project_root = project_root.clone();
-        run_blocking(move || {
-            Ok(workflows.parallel_refusal(&steps, &cwd, std::path::Path::new(&project_root)))
-        })
-        .await
-    };
-    match parallel_refusal {
-        Ok(None) => {}
-        Ok(Some(message)) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
-        Err(response) => return *response,
-    }
-    if let Some(message) = workflows::invalid_inputs(
-        &declared_inputs,
-        &steps,
-        &body.workflow_inputs,
-        &body.inputs,
-    ) {
-        return (StatusCode::BAD_REQUEST, message).into_response();
-    }
-
-    let name = name.unwrap_or_else(|| workflows::default_name(&report.name, chrono::Local::now()));
-    // The last refusals, and the only writes before the Workflow's own:
-    // the Workflow worktree, if one was asked for.
-    let created = match new_worktree {
-        Some(worktree) => {
-            match create_workflow_worktree(&state, project_id, &project_root, worktree.from).await {
-                Ok(created) => Some(created),
-                Err(response) => return *response,
-            }
-        }
-        None => None,
-    };
-    let (cwd, start) = match &created {
-        Some(worktree) => (
-            worktree.dir.clone(),
-            Some(archive::WorkflowStart::from(&worktree.start)),
-        ),
-        None => (cwd, None),
-    };
-    let cwd_text = cwd.to_string_lossy().into_owned();
-    let launched = state
-        .workflows
-        .launch(workflows::LaunchWorkflow {
-            workflow: archive::NewWorkflow {
-                project_id,
-                template_name: report.name,
-                template_text,
-                name,
-                cwd: cwd_text.clone(),
-                start,
-                workflow_inputs: body.workflow_inputs,
-                steps: steps
-                    .iter()
-                    .map(|step| archive::NewWorkflowStep {
-                        step_id: step.id.clone(),
-                        source: workflows::source_name(step.source).to_string(),
-                        input: body.inputs.get(&step.id).cloned(),
-                    })
-                    .collect(),
-            },
-            skill_paths,
-        })
-        .await;
-    match launched {
-        Ok(id) => (
-            StatusCode::CREATED,
-            Json(LaunchedWorkflow { id, cwd: cwd_text }),
-        )
-            .into_response(),
-        Err(err) => {
-            // Not recorded: the worktree this launch just made goes too.
-            if let Some(worktree) = created {
-                discard_workflow_worktree(&state, &project_root, worktree).await;
-            }
-            internal_error(err)
-        }
+    match launch::launch_workflow(&state.launch_context(), request).await {
+        Ok(launched) => (StatusCode::CREATED, Json(launched)).into_response(),
+        Err(refusal) => launch_refusal_response(refusal),
     }
 }
 
-/// Creates the Workflow worktree of the project `project_id` rooted at
-/// `project_root`, detached at the Start point `from`
-/// ([`workflow_worktree::create`]) in `serve`'s Workflow worktree root, in
-/// `spawn_blocking`: the worktree, or the response to send (`422`, `400`,
-/// `409`, `500`).
-async fn create_workflow_worktree(
-    state: &AppState,
-    project_id: i64,
-    project_root: &str,
-    from: String,
-) -> Result<workflow_worktree::WorkflowWorktree, Box<Response>> {
-    let root = PathBuf::from(project_root);
-    let git = state.workflows.git().clone();
-    let worktree_root = state.workflow_worktree_root.as_ref().clone();
-    let created = run_blocking(move || {
-        let slug = workflow_worktree::slug(Utc::now())?;
-        Ok(workflow_worktree::create(
-            &git,
-            Some(&root),
-            &worktree_root,
-            project_id,
-            &from,
-            &slug,
-        ))
-    })
-    .await?;
-    created.map_err(|refusal| {
-        Box::new(match refusal {
-            workflow_worktree::Refusal::UnknownStart(message) => {
-                (StatusCode::BAD_REQUEST, message).into_response()
-            }
-            workflow_worktree::Refusal::Shared(refusal) => worktree_refusal_response(refusal),
-        })
-    })
-}
-
-/// Removes the Workflow worktree that [`create_workflow_worktree`] just
-/// made for a Workflow that was not recorded
-/// ([`workflow_worktree::discard`]), in `spawn_blocking`. Never fails: a
-/// removal that does not work is logged.
-async fn discard_workflow_worktree(
-    state: &AppState,
-    project_root: &str,
-    worktree: workflow_worktree::WorkflowWorktree,
-) {
-    let root = PathBuf::from(project_root);
-    let git = state.workflows.git().clone();
-    let _ = run_blocking(move || {
-        workflow_worktree::discard(&git, &root, &worktree);
-        Ok(())
-    })
-    .await;
+/// The response to a launch that was refused: `400` for a name that is not
+/// valid, a directory that is not allowed, texts that do not match the
+/// template or a Start point that does not exist; `404` for an unknown
+/// project or template; `409` for what is taken or not clean; `422` for
+/// the rest; `500` for a failure.
+fn launch_refusal_response(refusal: LaunchRefusal) -> Response {
+    let message = refusal.to_string();
+    let status = match refusal {
+        LaunchRefusal::InvalidName(_)
+        | LaunchRefusal::DirectoryNotAllowed
+        | LaunchRefusal::InvalidInputs(_)
+        | LaunchRefusal::UnknownStartPoint(_) => StatusCode::BAD_REQUEST,
+        LaunchRefusal::UnknownProject | LaunchRefusal::UnknownTemplate => StatusCode::NOT_FOUND,
+        LaunchRefusal::WorktreeConflict(_) => StatusCode::CONFLICT,
+        LaunchRefusal::DirectoryGone(_)
+        | LaunchRefusal::InvalidTemplate(_)
+        | LaunchRefusal::UnindexedSources(_)
+        | LaunchRefusal::SkillNotFound(_)
+        | LaunchRefusal::ParallelRefused(_)
+        | LaunchRefusal::WorktreeUnprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        LaunchRefusal::Failed(err) => return internal_error(err),
+    };
+    (status, message).into_response()
 }
 
 /// `GET /api/projects/{project_id}/workflows`: the project's Workflows,

@@ -8,6 +8,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use serde::Serialize;
+
+use crate::archive::SessionSummary;
+
 /// A working directory resolved to its project: `root` is the git
 /// repository's root (worktrees resolve to their main repository, a bare
 /// repository's worktree to the bare repository itself), or the working
@@ -254,6 +258,90 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     result
+}
+
+/// A git worktree of a project: `name` is the worktree name stored for its
+/// sessions, `path` the directory holding its `.git` file.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Worktree {
+    pub name: String,
+    pub path: String,
+}
+
+/// The directories a Terminal may run in besides the project root, the one
+/// list of `ProjectDetail.worktrees`, "New session", the Run dialog, the
+/// accepted `cwd` and the Repository section (ADR 0029): the worktrees the
+/// project's sessions ran in (for each session attached with a worktree
+/// name, the directory holding its worktree's `.git` file,
+/// [`worktree_dir`], under the Archive's name), then those the
+/// repository at `root` registers ([`registered_worktrees`], files
+/// only, named after their registry entry) that no session gave. Only
+/// directories that still exist, one entry per path, sorted by name (then
+/// path). An Item worktree, anything under `item_worktrees` (ADR 0013), is
+/// never one: vibetrace removes it once its item is merged. Paths come from
+/// the repository and the Archive only. Reads the filesystem, so it runs in
+/// `spawn_blocking`.
+pub fn project_worktrees(
+    root: Option<&Path>,
+    sessions: &[SessionSummary],
+    item_worktrees: &Path,
+) -> Vec<Worktree> {
+    let mut worktrees: Vec<Worktree> = Vec::new();
+    // A Source records the physical directory it ran in.
+    let physical_root = std::fs::canonicalize(item_worktrees).ok();
+    let is_item_worktree = |dir: &Path| {
+        dir.starts_with(item_worktrees)
+            || physical_root
+                .as_ref()
+                .is_some_and(|root| dir.starts_with(root))
+    };
+    for session in sessions {
+        let Some(name) = session
+            .project
+            .as_ref()
+            .and_then(|project| project.worktree.clone())
+        else {
+            continue;
+        };
+        let Some(dir) = session
+            .cwd
+            .as_deref()
+            .and_then(|cwd| worktree_dir(Path::new(cwd)))
+        else {
+            continue;
+        };
+        if is_item_worktree(&dir) {
+            continue;
+        }
+        let path = dir.to_string_lossy().into_owned();
+        if worktrees.iter().all(|known| known.path != path) {
+            worktrees.push(Worktree { name, path });
+        }
+    }
+    for registered in root.map(registered_worktrees).unwrap_or_default() {
+        if is_item_worktree(&registered.dir) {
+            continue;
+        }
+        let path = registered.dir.to_string_lossy().into_owned();
+        if worktrees.iter().all(|known| known.path != path) {
+            worktrees.push(Worktree {
+                name: registered.name,
+                path,
+            });
+        }
+    }
+    worktrees.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+    worktrees
+}
+
+/// Whether `dir` is the project's root or one of its `worktrees` (the ones
+/// [`project_worktrees`] lists), compared as exact paths: where a Terminal
+/// or a Workflow may run.
+pub fn is_allowed_dir(root: Option<&str>, worktrees: &[Worktree], dir: &Path) -> bool {
+    root.into_iter()
+        .chain(worktrees.iter().map(|worktree| worktree.path.as_str()))
+        .any(|allowed| Path::new(allowed) == dir)
 }
 
 #[cfg(test)]
