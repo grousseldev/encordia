@@ -195,6 +195,8 @@ struct Setup {
     repo: PathBuf,
     project_id: i64,
     router: Router,
+    /// The router's state, for what a test calls without HTTP.
+    state: AppState,
     /// Sending `true` is `serve`'s shutdown signal; kept alive otherwise,
     /// as an SSE stream ends when its shutdown sender is gone.
     shutdown: watch::Sender<bool>,
@@ -461,7 +463,7 @@ impl Setup {
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
-        let router = api::router(state);
+        let router = api::router(state.clone());
         // The engine stops the Workflows left in progress before it reads its
         // first request: a request answered means that sweep is over, so a
         // test that seeds the Archive next is never swept as one left behind.
@@ -476,6 +478,7 @@ impl Setup {
             git_bin,
             worktrees,
             router,
+            state,
             workflow_worktrees,
             shutdown: shutdown_tx,
             serving,
@@ -17870,4 +17873,278 @@ async fn retry_takeover_and_resume_answer_422_once_the_workflow_worktree_is_gone
         before
     );
     assert_eq!(setup.worktree_paths(), [setup.repo.to_str().unwrap()]);
+}
+
+// --- The shared launch path (milestone 10, spec #387, ticket #388): the
+// function the Run box's route and the trigger manager both call, driven
+// without HTTP.
+
+use crate::launch::{self, LaunchPlace, LaunchRefusal, LaunchRequest};
+
+impl Setup {
+    /// A request to launch `template` in `place`, with nothing else.
+    fn launch_request(&self, template: &str, place: LaunchPlace) -> LaunchRequest {
+        LaunchRequest {
+            project_id: self.project_id,
+            template: template.to_string(),
+            name: None,
+            place,
+            inputs: Default::default(),
+            workflow_inputs: Default::default(),
+        }
+    }
+
+    fn at_root(&self) -> LaunchPlace {
+        LaunchPlace::Cwd(self.repo.to_str().unwrap().to_string())
+    }
+
+    /// Refuses `request` through the route and through the function:
+    /// asserts the route's `status` and that its body is the function's
+    /// reason, and returns the reason for the caller to check its kind.
+    async fn refused_alike(&self, request: LaunchRequest, status: StatusCode) -> LaunchRefusal {
+        let mut body = json!({ "template": request.template });
+        match &request.place {
+            LaunchPlace::Cwd(cwd) => body["cwd"] = json!(cwd),
+            LaunchPlace::NewWorktree(from) => body["new_worktree"] = json!({ "from": from }),
+        }
+        if let Some(name) = &request.name {
+            body["name"] = json!(name);
+        }
+        body["inputs"] = json!(request.inputs);
+        body["workflow_inputs"] = json!(request.workflow_inputs);
+        let (answered, text) = self
+            .send(
+                "POST",
+                &format!("/api/projects/{}/workflows", request.project_id),
+                Some(body),
+            )
+            .await;
+
+        let refusal = match launch::launch_workflow(&self.state.launch_context(), request).await {
+            Ok(launched) => panic!("launched {launched:?}, the route answered {answered}: {text}"),
+            Err(refusal) => refusal,
+        };
+
+        assert_eq!(answered, status, "{refusal:?}: {text}");
+        assert_eq!(text, refusal.to_string());
+        refusal
+    }
+}
+
+#[tokio::test]
+async fn launching_without_http_records_the_workflow_in_the_project_root() {
+    let setup = Setup::faked().await;
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let mut request = setup.launch_request("flow", setup.at_root());
+    request.name = Some("by hand".to_string());
+
+    let launched = launch::launch_workflow(&setup.state.launch_context(), request)
+        .await
+        .unwrap();
+
+    assert_eq!(launched.cwd, setup.repo.to_str().unwrap());
+    let detail = setup.finished(launched.id).await;
+    assert_eq!(detail["status"], "done", "{detail:#}");
+    assert_eq!(detail["name"], "by hand");
+    assert_eq!(detail["template_name"], "flow");
+    assert_eq!(detail["cwd"], setup.repo.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn launching_without_http_in_a_new_workflow_worktree_records_it_with_its_start() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+    let request = setup.launch_request("flow", LaunchPlace::NewWorktree("origin/main".into()));
+
+    let launched = launch::launch_workflow(&setup.state.launch_context(), request)
+        .await
+        .unwrap();
+
+    let dir = PathBuf::from(&launched.cwd);
+    assert_eq!(
+        dir.parent().unwrap(),
+        setup.workflow_worktrees.join(setup.project_id.to_string())
+    );
+    assert_eq!(setup.git_in(&dir, &["rev-parse", "HEAD"]).trim(), main);
+    let detail = setup.finished(launched.id).await;
+    assert_eq!(detail["cwd"], launched.cwd.as_str());
+    assert_eq!(
+        detail["start"],
+        json!({ "ref": "origin/main", "commit": main })
+    );
+}
+
+#[tokio::test]
+async fn the_function_gives_the_reasons_the_route_answers_for_the_request_itself() {
+    let setup = Setup::new().await;
+    setup.write_template("flow", TWO_STEPS);
+
+    let mut too_long = setup.launch_request("flow", setup.at_root());
+    too_long.name = Some("n".repeat(101));
+    let refusal = setup.refused_alike(too_long, StatusCode::BAD_REQUEST).await;
+    assert!(
+        matches!(refusal, LaunchRefusal::InvalidName(_)),
+        "{refusal:?}"
+    );
+
+    let outside = LaunchPlace::Cwd(setup.repo.parent().unwrap().to_str().unwrap().to_string());
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", outside),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::DirectoryNotAllowed),
+        "{refusal:?}"
+    );
+
+    let mut unknown_project = setup.launch_request("flow", setup.at_root());
+    unknown_project.project_id += 100;
+    let refusal = setup
+        .refused_alike(unknown_project, StatusCode::NOT_FOUND)
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::UnknownProject),
+        "{refusal:?}"
+    );
+
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("missing", setup.at_root()),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::UnknownTemplate),
+        "{refusal:?}"
+    );
+
+    let mut wrong_inputs = setup.launch_request("flow", setup.at_root());
+    wrong_inputs
+        .workflow_inputs
+        .insert("ghost".to_string(), "boo".to_string());
+    let refusal = setup
+        .refused_alike(wrong_inputs, StatusCode::BAD_REQUEST)
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::InvalidInputs(message) if message.contains("ghost")),
+        "{refusal:?}"
+    );
+
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn the_function_gives_the_reasons_the_route_answers_for_the_template_and_the_directory() {
+    let setup = Setup::indexing(&[Source::Omp]).await;
+    setup.write_template("broken", &template_of(&[step("a", "needs: [missing]")]));
+    setup.write_template(
+        "flow",
+        &template_of(&[step_with("tickets", "claude-code", "Split.", "")]),
+    );
+
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("broken", setup.at_root()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::InvalidTemplate(message) if message.contains("broken")),
+        "{refusal:?}"
+    );
+
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", setup.at_root()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::UnindexedSources(message) if message.contains("claude-code")),
+        "{refusal:?}"
+    );
+
+    std::fs::remove_dir_all(&setup.repo).unwrap();
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", setup.at_root()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::DirectoryGone(_)),
+        "{refusal:?}"
+    );
+
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn the_function_gives_the_reasons_the_route_answers_for_a_parallel_step_without_git() {
+    let setup = Setup::faked().await;
+    setup.git_init();
+    setup.write_template("flow", &template_of(&parallel_template()));
+    setup.take_git_off_the_path();
+
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", setup.at_root()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+
+    assert!(
+        matches!(&refusal, LaunchRefusal::ParallelRefused(message) if message.contains("`git` was not found")),
+        "{refusal:?}"
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn the_function_gives_the_reasons_the_route_answers_for_a_workflow_worktree() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("flow", &template_of(&[step("only", "")]));
+
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", LaunchPlace::NewWorktree("nope".into())),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::UnknownStartPoint(_)),
+        "{refusal:?}"
+    );
+
+    setup.push_branch("feat");
+    setup.git(&["switch", "--quiet", "feat"]);
+    std::fs::write(setup.repo.join("scratch.txt"), "half done\n").unwrap();
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", LaunchPlace::NewWorktree("feat".into())),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    assert!(
+        matches!(&refusal, LaunchRefusal::WorktreeConflict(message) if message.contains("uncommitted files")),
+        "{refusal:?}"
+    );
+
+    setup.take_git_off_the_path();
+    let refusal = setup
+        .refused_alike(
+            setup.launch_request("flow", LaunchPlace::NewWorktree("origin/main".into())),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    assert!(
+        matches!(refusal, LaunchRefusal::WorktreeUnprocessable(_)),
+        "{refusal:?}"
+    );
+
+    setup.assert_no_workflow_worktree_made().await;
 }

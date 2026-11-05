@@ -6,6 +6,7 @@ mod blob;
 mod directory_diff;
 mod front;
 mod git;
+mod launch;
 #[cfg(test)]
 mod opencode_store;
 mod prices;
