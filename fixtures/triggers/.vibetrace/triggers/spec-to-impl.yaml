@@ -1,0 +1,10 @@
+version: 1
+description: Implement each spec as soon as feature-spec has published it
+when:
+  workflow_end:
+    template: feature-spec
+    status: [done]
+template: feature-impl
+name: "impl — {{workflow-name}}"
+inputs:
+  spec-issue: "{{deliverable-spec}}"

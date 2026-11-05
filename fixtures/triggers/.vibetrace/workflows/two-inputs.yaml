@@ -1,0 +1,13 @@
+version: 1
+inputs:
+  - id: first
+    question: First?
+  - id: second
+    question: Second?
+steps:
+  - id: only
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    prompt: Use {{first}} and {{second}}.

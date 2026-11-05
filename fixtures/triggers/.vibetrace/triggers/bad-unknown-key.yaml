@@ -1,0 +1,7 @@
+version: 1
+schedule: nightly
+when:
+  workflow_end:
+    template: feature-spec
+    every: 1h
+template: no-inputs

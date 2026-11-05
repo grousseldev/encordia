@@ -159,7 +159,7 @@ The directory a Workflow's steps run in: the project root, one of its worktrees,
 _Avoid_: cwd, working dir
 
 **Workflow name**:
-The label of a workflow, given by the user when launching it or generated from the template name and the launch date and time. Two workflows can share a name.
+The label of a workflow, given by the user when launching it, by the Trigger that launched it, or generated from the template name and the launch date and time. Two workflows can share a name.
 _Avoid_: title, run name
 
 **Workflow status**:
@@ -315,6 +315,52 @@ _Avoid_: idle time, pause
 **Status history**:
 The dated intervals during which a step or an item was running, resolving a merge conflict, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
 _Avoid_: timeline (that is an agent's), log, events
+
+### Triggers
+
+**Trigger**:
+A versioned file of a project (`.vibetrace/triggers/<name>.yaml`) that tells vibetrace when to launch a Workflow of one Template, with which Workflow inputs and name. It does nothing on a machine until armed there.
+_Avoid_: hook, schedule, automation, rule, watcher (Watching is indexing), event (that names SSE)
+
+**Trigger kind**:
+What a Trigger watches: cron, Workflow end, command or agent.
+_Avoid_: type, source (a Source is a coding agent), sensor, plugin
+
+**Arming**:
+The user accepting a Trigger on one machine, as its file, its template, its skills' `SKILL.md` and its command script are now, together with the local choice of the Workflow directory or of a Workflow worktree and its Start point. Any later change to those texts makes the trigger "needs review" until it is armed again.
+_Avoid_: enable, activate, allow, trust, subscribe
+
+**Trigger check**:
+One evaluation of an armed Trigger's condition: a cron due time is reached, a Workflow ends, its command runs, or its agent session runs. An agent's check is a session, counted out of workflow.
+_Avoid_: poll, run, probe, scan, execution
+
+**Baseline check**:
+The Trigger check made at Arming, which consumes the occurrences present at that time without launching anything.
+_Avoid_: dry run, initial run, warm-up
+
+**Occurrence**:
+One thing a Trigger check found that may launch a Workflow: a key, an optional Subject and values.
+_Avoid_: event, match, hit, signal
+
+**Occurrence key**:
+The stable identity of an Occurrence. Once consumed, it never launches again.
+_Avoid_: id, cursor, dedup key
+
+**Subject**:
+What an Occurrence is about (a PR, or the ended Workflow). A Trigger has at most one Workflow running or waiting per Subject, and one launch consumes all the pending keys of its Subject.
+_Avoid_: target, topic, scope
+
+**Firing**:
+What vibetrace decided and recorded for one Occurrence: launched, deferred or refused.
+_Avoid_: run, trigger event, launch (that is the Workflow's), execution
+
+**Trigger check failure**:
+A Trigger check that could not produce occurrences (missing program, timeout, unreadable output, no Marked reply). It is recorded on the Trigger without disarming it.
+_Avoid_: error, Step warning, Template warning
+
+**Trigger pause**:
+The global switch that suspends every Trigger check.
+_Avoid_: disable, stop (Stop belongs to a Workflow), mute
 
 ### Home
 

@@ -1,0 +1,547 @@
+//! Trigger files (milestone 10, spec #387, ADR 0044): `check` and the pure
+//! rules of the `trigger` module, on values.
+
+use std::time::Duration;
+
+use vibetrace_core::trigger::{
+    Edge, EndStatus, MAX_VALUE_BYTES, TemplateFacts, Trigger, When, cap_value, check,
+    closing_cycle, edge_of, parse_duration, sanitize_name, substitute,
+};
+use vibetrace_core::workflow::TemplateError;
+
+/// A repository with a `feature-spec` template (input `idea`, steps `grill`
+/// and `spec`), a `feature-impl` one (input `spec-issue`), a `no-inputs` one,
+/// a `step-input` one (it asks a Step input) and a `broken` one (invalid).
+fn templates() -> Vec<TemplateFacts> {
+    vec![
+        facts("feature-spec", &["idea"], &["grill", "spec"]),
+        facts("feature-impl", &["spec-issue"], &["implement"]),
+        facts("no-inputs", &[], &["only"]),
+        TemplateFacts {
+            uses_step_input: true,
+            ..facts("step-input", &[], &["only"])
+        },
+        TemplateFacts::invalid("broken"),
+    ]
+}
+
+fn facts(name: &str, inputs: &[&str], steps: &[&str]) -> TemplateFacts {
+    TemplateFacts {
+        name: name.to_string(),
+        valid: true,
+        inputs: inputs.iter().map(|id| id.to_string()).collect(),
+        steps: steps.iter().map(|id| id.to_string()).collect(),
+        uses_step_input: false,
+    }
+}
+
+/// A valid trigger text: `feature-spec` ends, `feature-impl` starts. `extra`
+/// is appended after the `template` line.
+fn trigger_text(when_template: &str, template: &str, rest: &str) -> String {
+    format!(
+        "version: 1\nwhen:\n  workflow_end:\n    template: {when_template}\ntemplate: {template}\n{rest}"
+    )
+}
+
+fn valid(text: &str) -> Trigger {
+    check("t", text, &templates(), &[])
+        .unwrap_or_else(|errors| panic!("{}", render(&errors).join("\n")))
+}
+
+fn errors_of(text: &str) -> Vec<String> {
+    render(&check("t", text, &templates(), &[]).unwrap_err())
+}
+
+fn render(errors: &[TemplateError]) -> Vec<String> {
+    errors
+        .iter()
+        .map(|error| match error.line {
+            Some(line) => format!("line {line}: {}", error.message),
+            None => error.message.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_trigger_gives_its_template_inputs_and_name() {
+    let trigger = valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "name: \"impl {{workflow-name}}\"\ninputs:\n  spec-issue: \"{{deliverable-spec}}\"\n",
+    ));
+
+    assert_eq!(trigger.kind(), "workflow_end");
+    assert_eq!(trigger.template, "feature-impl");
+    assert_eq!(trigger.name.as_deref(), Some("impl {{workflow-name}}"));
+    assert_eq!(
+        trigger.inputs,
+        [("spec-issue".to_string(), "{{deliverable-spec}}".to_string())]
+    );
+}
+
+#[test]
+fn a_template_that_takes_no_input_takes_an_empty_inputs_or_none() {
+    valid(&trigger_text("feature-spec", "no-inputs", "inputs: {}\n"));
+    valid(&trigger_text("feature-spec", "no-inputs", ""));
+}
+
+#[test]
+fn an_unknown_or_invalid_template_is_refused_on_its_line() {
+    assert_eq!(
+        errors_of(&trigger_text("feature-spec", "ghost", "")),
+        ["line 5: template \"ghost\" is not a template of this repository"]
+    );
+    assert_eq!(
+        errors_of(&trigger_text("feature-spec", "broken", "")),
+        ["line 5: template \"broken\" is invalid, fix its errors first"]
+    );
+}
+
+#[test]
+fn a_watched_template_must_exist_and_be_valid_too() {
+    assert_eq!(
+        errors_of(&trigger_text("ghost", "no-inputs", "")),
+        ["line 4: workflow_end: template \"ghost\" is not a template of this repository"]
+    );
+    assert_eq!(
+        errors_of(&trigger_text("broken", "no-inputs", "")),
+        ["line 4: workflow_end: template \"broken\" is invalid, fix its errors first"]
+    );
+}
+
+#[test]
+fn a_template_that_asks_a_step_input_cannot_be_launched() {
+    assert_eq!(
+        errors_of(&trigger_text("feature-spec", "step-input", "")),
+        [
+            "line 5: template \"step-input\" asks a Step input, which a trigger cannot give: declare Workflow inputs instead"
+        ]
+    );
+}
+
+#[test]
+fn every_input_must_be_given_and_none_may_be_unknown() {
+    assert_eq!(
+        errors_of(&trigger_text("feature-spec", "feature-impl", "")),
+        ["line 5: missing input \"spec-issue\", template \"feature-impl\" asks for it"]
+    );
+    assert_eq!(
+        errors_of(&trigger_text(
+            "feature-spec",
+            "feature-impl",
+            "inputs:\n  spec-issue: \"1\"\n  extra: x\n"
+        )),
+        ["line 8: unknown input \"extra\", template \"feature-impl\" declares spec-issue"]
+    );
+    assert_eq!(
+        errors_of(&trigger_text(
+            "feature-spec",
+            "no-inputs",
+            "inputs:\n  extra: x\n"
+        )),
+        ["line 7: unknown input \"extra\", template \"no-inputs\" declares no input"]
+    );
+}
+
+#[test]
+fn an_input_that_is_not_a_string_is_refused() {
+    assert_eq!(
+        errors_of(&trigger_text(
+            "feature-spec",
+            "feature-impl",
+            "inputs:\n  spec-issue: 42\n"
+        )),
+        [
+            "line 7: input \"spec-issue\" must be a string, found the number 42 (quote it to use it as text)"
+        ]
+    );
+}
+
+#[test]
+fn the_markers_of_the_kind_and_the_occurrence_are_known_in_the_name_and_the_inputs() {
+    valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "name: \"{{key}} {{subject}} {{workflow-id}} {{workflow-name}} {{workflow-status}}\"\ninputs:\n  spec-issue: \"{{ deliverable-grill }}/{{deliverable-spec}}\"\n",
+    ));
+}
+
+#[test]
+fn a_marker_naming_no_value_is_refused_once_per_name_on_its_line() {
+    assert_eq!(
+        errors_of(&trigger_text(
+            "feature-spec",
+            "feature-impl",
+            "name: \"{{nope}} and {{nope}}\"\ninputs:\n  spec-issue: \"{{scheduled-at}}\"\n"
+        )),
+        [
+            "line 6: \"name\" uses {{nope}}, which names no value of the workflow_end kind",
+            "line 8: input \"spec-issue\" uses {{scheduled-at}}, which names no value of the workflow_end kind",
+        ]
+    );
+}
+
+#[test]
+fn a_deliverable_marker_must_name_a_step_of_the_watched_template() {
+    assert_eq!(
+        errors_of(&trigger_text(
+            "feature-spec",
+            "feature-impl",
+            "inputs:\n  spec-issue: \"{{deliverable-ghost}}\"\n"
+        )),
+        [
+            "line 7: input \"spec-issue\" uses {{deliverable-ghost}}, but template \"feature-spec\" has no step \"ghost\""
+        ]
+    );
+}
+
+#[test]
+fn text_that_only_looks_like_a_marker_is_plain_text() {
+    valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "inputs:\n  spec-issue: \"{{ Nope }} {{a b}} {x}\"\n",
+    ));
+}
+
+fn statuses_of(trigger: &Trigger) -> Vec<EndStatus> {
+    let When::WorkflowEnd { statuses, .. } = &trigger.when;
+    statuses.clone()
+}
+
+/// A trigger whose `when` is `when` (indented under `when:`), launching
+/// `no-inputs`.
+fn with_when(when: &str) -> String {
+    let when: String = when.lines().map(|line| format!("  {line}\n")).collect();
+    format!("version: 1\nwhen:\n{when}template: no-inputs\n")
+}
+
+#[test]
+fn the_status_is_done_by_default_and_done_and_failed_are_allowed() {
+    let default = valid(&trigger_text("feature-spec", "no-inputs", ""));
+    assert_eq!(statuses_of(&default), [EndStatus::Done]);
+
+    let both = valid(&with_when(
+        "workflow_end:\n  template: feature-spec\n  status: [failed, done]",
+    ));
+    assert_eq!(statuses_of(&both), [EndStatus::Failed, EndStatus::Done]);
+}
+
+#[test]
+fn a_bad_status_list_is_refused_on_its_line() {
+    let cases = [
+        (
+            "status: []",
+            "line 5: workflow_end: \"status\" must not be empty",
+        ),
+        (
+            "status: [done, done]",
+            "line 5: workflow_end: status \"done\" is listed twice",
+        ),
+        (
+            "status: [cancelled]",
+            "line 5: workflow_end: status \"cancelled\" is refused, a cancelled Workflow never triggers",
+        ),
+        (
+            "status: [running]",
+            "line 5: workflow_end: unknown status \"running\", expected done or failed",
+        ),
+        (
+            "status: done",
+            "line 5: workflow_end: \"status\" must be a list, found the string \"done\"",
+        ),
+        (
+            "status: [7]",
+            "line 5: workflow_end: \"status\" must hold strings, found the number 7 (quote it to use it as text)",
+        ),
+    ];
+    for (status, expected) in cases {
+        let text = with_when(&format!(
+            "workflow_end:\n  template: feature-spec\n  {status}"
+        ));
+        assert_eq!(errors_of(&text), [expected], "{status}");
+    }
+}
+
+#[test]
+fn an_unknown_key_is_refused_at_the_top_level_and_in_the_kind() {
+    let text = "version: 1\nschedule: nightly\nwhen:\n  workflow_end:\n    template: feature-spec\n    every: 1h\ntemplate: no-inputs\n";
+    assert_eq!(
+        errors_of(text),
+        [
+            "line 2: unknown key \"schedule\" at the top level, expected version, description, when, template, name, inputs",
+            "line 6: workflow_end: unknown key \"every\", expected template, status",
+        ]
+    );
+}
+
+#[test]
+fn a_key_spelled_on_is_the_string_on_never_a_boolean() {
+    let text = "version: 1\non: push\nwhen:\n  workflow_end:\n    template: feature-spec\ntemplate: no-inputs\n";
+    assert_eq!(
+        errors_of(text),
+        [
+            "line 2: unknown key \"on\" at the top level, expected version, description, when, template, name, inputs"
+        ]
+    );
+}
+
+#[test]
+fn the_version_and_the_required_keys_are_checked() {
+    assert_eq!(
+        errors_of("version: 2\nwhen: {}\n"),
+        ["line 1: unsupported version: found the number 2, only version 1 is supported"]
+    );
+    assert_eq!(
+        errors_of("description: x\n"),
+        [
+            "missing required key \"version\"",
+            "missing required key \"when\"",
+            "missing required key \"template\"",
+        ]
+    );
+}
+
+#[test]
+fn when_names_exactly_one_kind() {
+    assert_eq!(
+        errors_of(&with_when("{}")),
+        ["line 2: \"when\" names no kind, available kinds: workflow_end"]
+    );
+    assert_eq!(
+        errors_of(&with_when(
+            "workflow_end:\n  template: feature-spec\ncommand:\n  run: [true]"
+        )),
+        ["line 2: \"when\" names 2 kinds (workflow_end, command), name exactly one"]
+    );
+    assert_eq!(
+        errors_of("version: 1\nwhen: workflow_end\ntemplate: no-inputs\n"),
+        ["line 2: \"when\" must be a mapping naming one kind, found the string \"workflow_end\""]
+    );
+}
+
+#[test]
+fn a_kind_not_available_yet_or_unknown_is_refused_with_the_available_kinds() {
+    for kind in ["cron", "command", "agent"] {
+        assert_eq!(
+            errors_of(&with_when(&format!("{kind}: x"))),
+            [format!(
+                "line 3: kind \"{kind}\" is not available yet, available kinds: workflow_end"
+            )]
+        );
+    }
+    assert_eq!(
+        errors_of(&with_when("webhook: x")),
+        ["line 3: unknown kind \"webhook\", available kinds: workflow_end"]
+    );
+}
+
+#[test]
+fn the_values_a_refused_kind_declares_still_follow_the_id_rule() {
+    let text = with_when("command:\n  mode: structured\n  values: [pr, Bad Id, key, pr, subject]");
+    assert_eq!(
+        errors_of(&text),
+        [
+            "line 3: kind \"command\" is not available yet, available kinds: workflow_end",
+            "line 5: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"",
+            "line 5: values: \"key\" is provided by every Occurrence, declare another id",
+            "line 5: values: \"pr\" is declared twice",
+            "line 5: values: \"subject\" is provided by every Occurrence, declare another id",
+        ]
+    );
+}
+
+fn edge(trigger: &str, watched: &str, launched: &str) -> Edge {
+    Edge {
+        trigger: trigger.to_string(),
+        watched: watched.to_string(),
+        launched: launched.to_string(),
+    }
+}
+
+#[test]
+fn a_trigger_is_an_edge_from_its_watched_template_to_its_launched_one() {
+    let text = trigger_text("feature-spec", "feature-impl", "");
+
+    assert_eq!(
+        edge_of("spec-to-impl", &text),
+        Some(edge("spec-to-impl", "feature-spec", "feature-impl"))
+    );
+    assert_eq!(edge_of("t", &with_when("command:\n  run: [true]")), None);
+    assert_eq!(edge_of("t", "not: [a trigger"), None);
+}
+
+#[test]
+fn an_edge_closing_a_cycle_is_named_with_the_cycle() {
+    let edges = [
+        edge("a", "x", "y"),
+        edge("b", "y", "z"),
+        edge("c", "z", "x"),
+    ];
+
+    assert_eq!(closing_cycle(&edges, "a"), None);
+    assert_eq!(closing_cycle(&edges, "b"), None);
+    assert_eq!(
+        closing_cycle(&edges, "c"),
+        Some(vec![
+            "z".to_string(),
+            "x".to_string(),
+            "y".to_string(),
+            "z".to_string()
+        ])
+    );
+}
+
+#[test]
+fn a_trigger_that_launches_what_it_watches_is_a_cycle_by_itself() {
+    let edges = [edge("a", "x", "x")];
+
+    assert_eq!(
+        closing_cycle(&edges, "a"),
+        Some(vec!["x".to_string(), "x".to_string()])
+    );
+}
+
+#[test]
+fn triggers_are_added_in_file_name_order_so_the_last_name_closes_the_cycle() {
+    // Given in any order, `a` comes first: `b` is the one that closes it.
+    let edges = [edge("b", "y", "x"), edge("a", "x", "y")];
+
+    assert_eq!(closing_cycle(&edges, "a"), None);
+    assert!(closing_cycle(&edges, "b").is_some());
+}
+
+#[test]
+fn an_edge_that_closed_a_cycle_does_not_make_the_triggers_after_it_cyclic() {
+    // `b` closes x -> y -> x; `c` (y -> z) is only cyclic if `b` counted.
+    let edges = [
+        edge("a", "x", "y"),
+        edge("b", "y", "x"),
+        edge("c", "y", "z"),
+    ];
+
+    assert!(closing_cycle(&edges, "b").is_some());
+    assert_eq!(closing_cycle(&edges, "c"), None);
+}
+
+#[test]
+fn the_cycle_is_an_error_on_the_workflow_end_line_of_the_trigger_that_closes_it() {
+    let edges = [edge("a-first", "feature-spec", "feature-impl")];
+    // `feature-impl` ends, `feature-spec` starts: `t` sorts after `a-first`.
+    let text = trigger_text("feature-impl", "feature-spec", "inputs:\n  idea: x\n");
+
+    let errors = render(&check("t", &text, &templates(), &edges).unwrap_err());
+
+    assert_eq!(
+        errors,
+        [
+            "line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl"
+        ]
+    );
+}
+
+#[test]
+fn a_trigger_launching_the_template_it_watches_is_refused_on_its_workflow_end_line() {
+    let text = trigger_text("feature-impl", "feature-impl", "inputs:\n  spec-issue: x\n");
+
+    assert_eq!(
+        errors_of(&text),
+        ["line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl"]
+    );
+}
+
+#[test]
+fn the_edge_of_the_checked_text_replaces_the_one_given_for_the_same_trigger() {
+    // The repository holds an older `t` that watched the other way round.
+    let edges = [
+        edge("a-first", "feature-spec", "feature-impl"),
+        edge("t", "feature-spec", "feature-impl"),
+    ];
+    let text = trigger_text("feature-spec", "no-inputs", "");
+
+    assert!(check("t", &text, &templates(), &edges).is_ok());
+}
+
+#[test]
+fn a_name_loses_its_control_characters_and_is_cut_to_100_characters() {
+    assert_eq!(sanitize_name("  impl\nspec\t7\u{7}  "), "impl spec 7 ");
+    let long = "é".repeat(130);
+    assert_eq!(sanitize_name(&long), "é".repeat(100));
+    assert_eq!(sanitize_name("   "), "");
+}
+
+#[test]
+fn a_value_past_64_kib_is_cut_on_a_character_boundary_and_marked() {
+    assert_eq!(cap_value("short"), "short");
+    let exact = "a".repeat(MAX_VALUE_BYTES);
+    assert_eq!(cap_value(&exact), exact);
+
+    // 'é' is two bytes: the cut must not split the last one.
+    let long = "é".repeat(MAX_VALUE_BYTES);
+    let capped = cap_value(&long);
+    assert!(
+        capped.ends_with("… [truncated]"),
+        "{}",
+        &capped[capped.len() - 20..]
+    );
+    let kept = capped.strip_suffix("… [truncated]").unwrap();
+    assert_eq!(kept.len(), MAX_VALUE_BYTES);
+    assert!(kept.chars().all(|c| c == 'é'));
+}
+
+fn values(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+#[test]
+fn markers_are_replaced_in_one_pass_and_an_inserted_text_is_never_read_again() {
+    let values = values(&[("key", "{{subject}}"), ("subject", "pr-7")]);
+
+    assert_eq!(
+        substitute("{{key}} / {{ subject }} / {{other}} / {{Key}}", &values),
+        "{{subject}} / pr-7 / {{other}} / {{Key}}"
+    );
+}
+
+#[test]
+fn a_substituted_value_is_capped() {
+    let values = values(&[("key", &"x".repeat(MAX_VALUE_BYTES + 1))]);
+
+    let text = substitute("[{{key}}]", &values);
+
+    assert_eq!(
+        text,
+        format!("[{}… [truncated]]", "x".repeat(MAX_VALUE_BYTES))
+    );
+}
+
+#[test]
+fn a_duration_is_a_positive_integer_and_one_unit() {
+    assert_eq!(parse_duration("90s"), Ok(Duration::from_secs(90)));
+    assert_eq!(parse_duration("30m"), Ok(Duration::from_secs(1800)));
+    assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
+    for bad in [
+        "", "m", "0s", "-5m", "1.5h", "10", "10d", "1h30m", " 5m", "5 m", "+5m",
+    ] {
+        let message = parse_duration(bad).unwrap_err();
+        assert!(
+            message.starts_with(&format!("malformed duration {bad:?}")),
+            "{bad}: {message}"
+        );
+    }
+    assert!(parse_duration("99999999999999999999s").is_err());
+}
+
+#[test]
+fn an_unsupported_version_is_the_only_error_even_for_a_trigger_that_would_close_a_cycle() {
+    let text =
+        "version: 2\nwhen:\n  workflow_end:\n    template: feature-impl\ntemplate: feature-impl\n";
+
+    assert_eq!(
+        render(&check("t", text, &templates(), &[]).unwrap_err()),
+        ["line 1: unsupported version: found the number 2, only version 1 is supported"]
+    );
+}

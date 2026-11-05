@@ -310,27 +310,27 @@ pub fn description_of(text: &str) -> Option<String> {
 }
 
 /// The text read leniently, with booleans only `true` and `false`.
-fn parse(text: &str) -> Result<Spanned<Node>, serde_saphyr::Error> {
+pub(crate) fn parse(text: &str) -> Result<Spanned<Node>, serde_saphyr::Error> {
     let options = serde_saphyr::options! { strict_booleans: true };
     serde_saphyr::from_str_with_options::<Spanned<Node>>(text, options)
 }
 
 /// The error for a text serde-saphyr cannot read at all.
-fn invalid_yaml(err: &serde_saphyr::Error) -> TemplateError {
+pub(crate) fn invalid_yaml(err: &serde_saphyr::Error) -> TemplateError {
     TemplateError {
         line: err.location().and_then(|location| line_of(&location)),
         message: format!("invalid YAML: {}", UserMessageFormatter.format_message(err)),
     }
 }
 
-fn line_of(location: &serde_saphyr::Location) -> Option<u32> {
+pub(crate) fn line_of(location: &serde_saphyr::Location) -> Option<u32> {
     u32::try_from(location.line()).ok().filter(|line| *line > 0)
 }
 
 /// What a YAML value is, without its meaning for a template. Scalars keep
 /// the type YAML gives them (`maybe` is a string, `true` a boolean).
 #[derive(Debug)]
-enum Node {
+pub(crate) enum Node {
     Null,
     Bool(bool),
     Int(i128),
@@ -341,9 +341,9 @@ enum Node {
 }
 
 #[derive(Debug)]
-struct Entry {
-    key: Spanned<String>,
-    value: Spanned<Node>,
+pub(crate) struct Entry {
+    pub(crate) key: Spanned<String>,
+    pub(crate) value: Spanned<Node>,
 }
 
 impl<'de> Deserialize<'de> for Node {
@@ -416,7 +416,7 @@ impl<'de> Deserialize<'de> for Node {
 }
 
 /// How a value is named in a message: `the string "maybe"`, `a list`...
-fn describe(node: &Node) -> String {
+pub(crate) fn describe(node: &Node) -> String {
     match node {
         Node::Null => "an empty value".to_string(),
         Node::Bool(value) => value.to_string(),
@@ -437,7 +437,7 @@ fn describe(node: &Node) -> String {
 /// A string's text. A number is not text, even where a string is expected:
 /// YAML reads `0x10` as 16 and `007` as 7, so taking it as text would
 /// silently change what the template says (ADR 0007).
-fn text_of(node: &Node) -> Option<String> {
+pub(crate) fn text_of(node: &Node) -> Option<String> {
     match node {
         Node::Str(text) => Some(text.clone()),
         _ => None,
@@ -446,7 +446,7 @@ fn text_of(node: &Node) -> Option<String> {
 
 /// [`describe`] for a value found where text is expected, with the way
 /// out for a number: quoting it.
-fn describe_as_text(node: &Node) -> String {
+pub(crate) fn describe_as_text(node: &Node) -> String {
     match node {
         Node::Int(_) | Node::Float => {
             format!("{} (quote it to use it as text)", describe(node))
@@ -455,7 +455,7 @@ fn describe_as_text(node: &Node) -> String {
     }
 }
 
-fn find<'a>(entries: &'a [Entry], key: &str) -> Option<&'a Entry> {
+pub(crate) fn find<'a>(entries: &'a [Entry], key: &str) -> Option<&'a Entry> {
     entries.iter().find(|entry| entry.key.value == key)
 }
 

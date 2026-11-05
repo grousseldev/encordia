@@ -1,0 +1,7 @@
+version: 1
+when:
+  command:
+    run: [true]
+    mode: structured
+    values: [pr, Bad Id, key, pr]
+template: no-inputs

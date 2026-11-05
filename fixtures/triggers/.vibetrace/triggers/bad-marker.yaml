@@ -1,0 +1,8 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-spec
+template: feature-impl
+name: "impl {{scheduled-at}}"
+inputs:
+  spec-issue: "{{deliverable-spec}} {{nope}}"

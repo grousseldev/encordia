@@ -1,0 +1,4 @@
+version: 1
+when:
+  webhook: /hook
+template: no-inputs

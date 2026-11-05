@@ -1,0 +1,8 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-impl
+    status: [failed]
+template: feature-impl
+inputs:
+  spec-issue: retry

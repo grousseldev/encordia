@@ -8,6 +8,7 @@
 //! - [`opencode`]: the OpenCode adapter (a database, read only).
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
+//! - [`trigger`]: trigger parsing and validation.
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
 //! - [`execution`]: the rules of a Workflow's execution (startable steps,
 //!   Workflow status, step prompt).
@@ -30,6 +31,7 @@ pub mod source;
 pub mod stats;
 pub mod subscription;
 mod tool_result;
+pub mod trigger;
 pub mod workflow;
 
 pub use model::{Agent, Session, SourceKind, TimelineEntry, ToolCall, ToolResult, Usage};

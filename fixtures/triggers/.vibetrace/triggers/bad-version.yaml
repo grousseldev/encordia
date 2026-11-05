@@ -1,0 +1,5 @@
+version: 2
+when:
+  workflow_end:
+    template: feature-spec
+template: no-inputs

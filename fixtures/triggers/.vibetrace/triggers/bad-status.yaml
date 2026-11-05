@@ -1,0 +1,6 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-spec
+    status: [done, cancelled, done, running]
+template: no-inputs
