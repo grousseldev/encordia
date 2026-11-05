@@ -65,7 +65,6 @@ steps:
     skills: [implement, tdd]
     interactive: false
     permissions: all
-    gate: true
     prompt: |
       Implement the ticket of the Item section, following the implement
       skill and the tdd skill. Red first: write the failing test at the seam
