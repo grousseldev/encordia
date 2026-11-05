@@ -1,0 +1,21 @@
+version: 1
+description: Settle an idea, then publish its spec
+inputs:
+  - id: idea
+    question: What is the idea?
+steps:
+  - id: grill
+    source: omp
+    model: model-large
+    effort: high
+    interactive: false
+    prompt: Settle every question about {{idea}}.
+    deliverable: Every decision taken.
+  - id: spec
+    needs: [grill]
+    source: omp
+    model: model-medium
+    effort: medium
+    interactive: false
+    prompt: Write the spec from the decisions.
+    deliverable: The spec issue number.

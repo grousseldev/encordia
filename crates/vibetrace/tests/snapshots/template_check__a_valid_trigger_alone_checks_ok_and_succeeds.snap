@@ -1,0 +1,7 @@
+---
+source: crates/vibetrace/tests/template_check.rs
+expression: stdout(&output)
+---
+trigger spec-to-impl:
+  ok (workflow_end, launches feature-impl)
+1 trigger(s) checked, 0 invalid

@@ -1,0 +1,7 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-spec
+template: feature-impl
+inputs:
+  spec-issue: "{{deliverable-ghost}}"

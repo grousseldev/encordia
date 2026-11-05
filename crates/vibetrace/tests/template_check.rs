@@ -65,6 +65,87 @@ fn a_valid_template_alone_checks_ok_and_succeeds() {
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
+/// Spec #387, ticket #390: every template, then every trigger under its
+/// `trigger <name>:` heading, one invalid trigger per error family.
+#[test]
+fn the_trigger_fixture_repository_output_matches_a_snapshot_and_fails() {
+    let output = check(&fixtures_dir(), &["--project", "triggers"]);
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(!output.status.success());
+}
+
+/// Spec #387, ticket #390: a trigger file given as `<file>` is checked as a
+/// trigger because it has a top-level `when`.
+#[test]
+fn a_valid_trigger_alone_checks_ok_and_succeeds() {
+    let output = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/triggers/spec-to-impl.yaml",
+        ],
+    );
+
+    insta::assert_snapshot!(stdout(&output));
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+/// The repository's other triggers are still read for the cycle rule when a
+/// single trigger is checked.
+#[test]
+fn a_single_invalid_trigger_is_checked_against_the_other_triggers_of_the_repository() {
+    let output = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/triggers/z-cycle-back.yaml",
+        ],
+    );
+
+    assert_eq!(
+        stdout(&output),
+        "trigger z-cycle-back:\n  line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl\n1 trigger(s) checked, 1 invalid\n"
+    );
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_file_without_when_is_still_checked_as_a_template() {
+    let output = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/workflows/broken.yaml",
+        ],
+    );
+
+    assert!(stdout(&output).contains("1 template(s) checked, 1 invalid"));
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_repository_with_triggers_and_no_template_checks_them_and_fails() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let triggers = temp.path().join(".vibetrace/triggers");
+    fs::create_dir_all(&triggers).unwrap();
+    fs::write(
+        triggers.join("orphan.yaml"),
+        "version: 1\nwhen:\n  workflow_end:\n    template: a\ntemplate: b\n",
+    )
+    .unwrap();
+
+    let output = check(temp.path(), &["--project", "."]);
+
+    assert!(!output.status.success());
+    let out = stdout(&output);
+    assert!(out.contains("trigger orphan:"), "{out}");
+    assert!(out.ends_with("1 trigger(s) checked, 1 invalid\n"), "{out}");
+}
+
 #[test]
 fn an_invalid_file_outside_the_workflows_directory_is_checked_under_its_own_stem() {
     let temp = tempfile::TempDir::new().unwrap();

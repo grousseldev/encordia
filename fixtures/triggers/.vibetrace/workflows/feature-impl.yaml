@@ -1,0 +1,12 @@
+version: 1
+description: Implement a published spec
+inputs:
+  - id: spec-issue
+    question: Which spec issue?
+steps:
+  - id: implement
+    source: omp
+    model: model-medium
+    effort: high
+    interactive: false
+    prompt: Implement the spec of issue {{spec-issue}}.

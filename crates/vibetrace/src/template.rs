@@ -9,10 +9,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use vibetrace_core::trigger::{self, Edge, TemplateFacts, Trigger};
 use vibetrace_core::workflow::{self, Template, TemplateError};
 
 /// Where a repository keeps its templates, relative to its root.
 const WORKFLOWS_DIR: &str = ".vibetrace/workflows";
+
+/// Where a repository keeps its triggers, relative to its root (ADR 0044).
+const TRIGGERS_DIR: &str = ".vibetrace/triggers";
 
 /// Where a repository keeps its skills, relative to its root, in lookup
 /// order.
@@ -68,23 +72,47 @@ pub fn check(project: Option<PathBuf>, file: Option<PathBuf>, cwd: &Path) -> Res
         })?,
     };
     let skills = list_skills(&repo)?;
-    let files = match file {
-        Some(file) => vec![file],
+    let template_files = list_files(&repo)?;
+    let trigger_files = list_trigger_files(&repo)?;
+    let (templates, triggers) = match file {
+        // A file with a top-level `when` is a trigger, any other a template.
+        Some(file) => match fs::read_to_string(&file) {
+            Ok(text) if trigger::is_trigger(&text) => {
+                let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+                (Vec::new(), vec![check_trigger_file(&file, &context)])
+            }
+            _ => (vec![check_file(&file, &skills)], Vec::new()),
+        },
         None => {
-            let files = list_files(&repo)?;
-            if files.is_empty() {
+            if template_files.is_empty() && trigger_files.is_empty() {
                 bail!(
                     "no template found in {}",
                     repo.join(WORKFLOWS_DIR).display()
                 );
             }
-            files
+            let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+            let triggers = trigger_files
+                .iter()
+                .map(|path| check_trigger_file(path, &context))
+                .collect();
+            let templates = template_files
+                .iter()
+                .map(|path| check_file(path, &skills))
+                .collect();
+            (templates, triggers)
         }
     };
-    let reports: Vec<TemplateReport> = files.iter().map(|path| check_file(path, &skills)).collect();
+    let mut output = String::new();
+    if !templates.is_empty() {
+        output.push_str(&render(&templates));
+    }
+    if !triggers.is_empty() {
+        output.push_str(&render_triggers(&triggers));
+    }
     Ok(CheckOutcome {
-        output: render(&reports),
-        all_valid: reports.iter().all(|report| report.result.is_ok()),
+        output,
+        all_valid: templates.iter().all(|report| report.result.is_ok())
+            && triggers.iter().all(|report| report.result.is_ok()),
     })
 }
 
@@ -128,8 +156,13 @@ fn working_tree_root(cwd: &Path) -> Option<PathBuf> {
 /// The `*.yaml` files directly in the repository's templates directory,
 /// sorted by name (the file name without `.yaml`). No directory, no template.
 fn list_files(repo: &Path) -> Result<Vec<PathBuf>> {
-    let dir = repo.join(WORKFLOWS_DIR);
-    let entries = match fs::read_dir(&dir) {
+    list_yaml(&repo.join(WORKFLOWS_DIR))
+}
+
+/// The `*.yaml` files directly in `dir`, sorted by stem. No directory, no
+/// file.
+fn list_yaml(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err).with_context(|| format!("cannot read {}", dir.display())),
@@ -145,6 +178,85 @@ fn list_files(repo: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort_by_key(|path| path.file_stem().map(|stem| stem.to_os_string()));
     Ok(files)
+}
+
+/// The `*.yaml` files directly in the repository's triggers directory,
+/// sorted by name. No directory, no trigger.
+fn list_trigger_files(repo: &Path) -> Result<Vec<PathBuf>> {
+    list_yaml(&repo.join(TRIGGERS_DIR))
+}
+
+/// What the validation of a trigger needs of its repository: its templates
+/// and the `workflow_end` edges of its triggers.
+struct TriggerContext {
+    templates: Vec<TemplateFacts>,
+    edges: Vec<Edge>,
+}
+
+impl TriggerContext {
+    fn read(
+        template_files: &[PathBuf],
+        trigger_files: &[PathBuf],
+        skills: &HashSet<String>,
+    ) -> Self {
+        let templates = template_files
+            .iter()
+            .map(|path| check_file(path, skills))
+            .map(|report| match &report.result {
+                Ok(template) => TemplateFacts::of(&report.name, template),
+                Err(_) => TemplateFacts::invalid(&report.name),
+            })
+            .collect();
+        let edges = trigger_files
+            .iter()
+            .filter_map(|path| {
+                let text = fs::read_to_string(path).ok()?;
+                trigger::edge_of(&stem_of(path), &text)
+            })
+            .collect();
+        TriggerContext { templates, edges }
+    }
+}
+
+fn stem_of(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// One trigger file, read and validated.
+pub struct TriggerReport {
+    /// The file's stem.
+    pub name: String,
+    pub result: Result<Trigger, Vec<TemplateError>>,
+}
+
+/// Reads and validates one trigger file. Its stem is the trigger's name: it
+/// must follow the id rule, otherwise the trigger is invalid (its other
+/// errors are still reported). A file that cannot be read is invalid with one
+/// error without a line.
+fn check_trigger_file(path: &Path, context: &TriggerContext) -> TriggerReport {
+    let name = stem_of(path);
+    let result = match fs::read_to_string(path) {
+        Ok(text) => {
+            let result = trigger::check(&name, &text, &context.templates, &context.edges);
+            if workflow::is_valid_id(&name) {
+                result
+            } else {
+                let mut errors = result.err().unwrap_or_default();
+                errors.push(TemplateError {
+                    line: None,
+                    message: format!("malformed trigger name {name:?}, {}", workflow::ID_RULE),
+                });
+                Err(errors)
+            }
+        }
+        Err(err) => Err(vec![TemplateError {
+            line: None,
+            message: format!("cannot read the file: {err}"),
+        }]),
+    };
+    TriggerReport { name, result }
 }
 
 /// Reads and validates one file. Its stem is the template's name: it must
@@ -229,6 +341,40 @@ fn render(reports: &[TemplateReport]) -> String {
         .count();
     out.push_str(&format!(
         "{} template(s) checked, {invalid} invalid\n",
+        reports.len()
+    ));
+    out
+}
+
+/// One block per trigger under a `trigger <name>:` heading: `ok` with its
+/// kind and the template it launches, or its errors, one per line; then the
+/// summary line.
+fn render_triggers(reports: &[TriggerReport]) -> String {
+    let mut out = String::new();
+    for report in reports {
+        out.push_str(&format!("trigger {}:\n", report.name));
+        match &report.result {
+            Ok(trigger) => out.push_str(&format!(
+                "  ok ({}, launches {})\n",
+                trigger.kind(),
+                trigger.template
+            )),
+            Err(errors) => {
+                for error in errors {
+                    match error.line {
+                        Some(line) => out.push_str(&format!("  line {line}: {}\n", error.message)),
+                        None => out.push_str(&format!("  {}\n", error.message)),
+                    }
+                }
+            }
+        }
+    }
+    let invalid = reports
+        .iter()
+        .filter(|report| report.result.is_err())
+        .count();
+    out.push_str(&format!(
+        "{} trigger(s) checked, {invalid} invalid\n",
         reports.len()
     ));
     out

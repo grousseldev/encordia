@@ -1,0 +1,9 @@
+version: 1
+steps:
+  - id: only
+    source: omp
+    model: model-small
+    effort: low
+    interactive: false
+    input: What should be done?
+    prompt: Do {{input}}.

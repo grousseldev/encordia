@@ -1,0 +1,4 @@
+version: 1
+when:
+  cron: "0 3 * * *"
+template: no-inputs

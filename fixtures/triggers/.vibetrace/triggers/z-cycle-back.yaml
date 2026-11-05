@@ -1,0 +1,8 @@
+version: 1
+description: Closes the cycle spec-to-impl starts
+when:
+  workflow_end:
+    template: feature-impl
+template: feature-spec
+inputs:
+  idea: follow-up

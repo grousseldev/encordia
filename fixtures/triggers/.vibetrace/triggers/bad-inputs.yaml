@@ -1,0 +1,8 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-spec
+template: two-inputs
+inputs:
+  first: "{{key}}"
+  extra: unknown

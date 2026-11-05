@@ -1,0 +1,873 @@
+//! Triggers (milestone 10, spec #387, ADR 0044): [`check`] turns the YAML
+//! text of `.vibetrace/triggers/<name>.yaml` into the validated
+//! [`Trigger`], or into **every** error it has, each with its line when
+//! known (ADR 0007, extended).
+//!
+//! Pure: no I/O. Like the templates, the text is read leniently into the
+//! tree of [`Node`]s of [`crate::workflow`], then checked by hand, so one
+//! pass lists every error.
+
+use std::time::Duration;
+
+use serde_saphyr::Spanned;
+
+use crate::workflow::{
+    Entry, ID_RULE, Node, Template, TemplateError, describe, describe_as_text, find, invalid_yaml,
+    is_valid_id, line_of, parse, placeholders, text_of,
+};
+
+/// The kinds a Trigger can name under `when`, available or not yet.
+const KINDS: [&str; 4] = ["cron", "workflow_end", "command", "agent"];
+
+/// The kinds this version of vibetrace runs.
+pub const AVAILABLE_KINDS: [&str; 1] = ["workflow_end"];
+
+/// The values every Occurrence provides, whatever the kind.
+const OCCURRENCE_VALUES: [&str; 2] = ["key", "subject"];
+
+/// The values a `workflow_end` Occurrence adds, besides
+/// `deliverable-<step>`.
+const WORKFLOW_END_VALUES: [&str; 3] = ["workflow-id", "workflow-name", "workflow-status"];
+
+/// Each value a trigger inserts into the Workflow's name or inputs is cut
+/// past this many bytes.
+pub const MAX_VALUE_BYTES: usize = 64 * 1024;
+
+/// What a cut value ends with.
+const TRUNCATION_MARK: &str = "… [truncated]";
+
+/// The longest Workflow name a trigger gives (`validate_name`'s rule).
+const MAX_NAME_CHARS: usize = 100;
+
+const TOP_LEVEL_KEYS: [&str; 6] = [
+    "version",
+    "description",
+    "when",
+    "template",
+    "name",
+    "inputs",
+];
+const WORKFLOW_END_KEYS: [&str; 2] = ["template", "status"];
+
+/// A validated trigger: what the file says, defaults applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trigger {
+    pub description: Option<String>,
+    pub when: When,
+    /// The template the trigger launches.
+    pub template: String,
+    /// The Workflow's name, with its markers; `None` for the default.
+    pub name: Option<String>,
+    /// The text of each Workflow input, in the file's order.
+    pub inputs: Vec<(String, String)>,
+}
+
+impl Trigger {
+    /// The kind's name, as the file spells it.
+    pub fn kind(&self) -> &'static str {
+        match self.when {
+            When::WorkflowEnd { .. } => "workflow_end",
+        }
+    }
+}
+
+/// What a trigger watches, with the kind's own fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    WorkflowEnd {
+        /// The watched template.
+        template: String,
+        statuses: Vec<EndStatus>,
+    },
+}
+
+/// A status a Workflow end can fire on. `cancelled` is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndStatus {
+    Done,
+    Failed,
+}
+
+/// What the validation needs to know of one template of the repository: the
+/// names a trigger refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateFacts {
+    pub name: String,
+    /// Whether the template passes `workflow::check`; the other fields are
+    /// empty when it does not.
+    pub valid: bool,
+    /// Its Workflow input ids, in declaration order.
+    pub inputs: Vec<String>,
+    /// Its step ids.
+    pub steps: Vec<String>,
+    /// Whether a step declares the deprecated Step input.
+    pub uses_step_input: bool,
+}
+
+impl TemplateFacts {
+    pub fn of(name: &str, template: &Template) -> TemplateFacts {
+        TemplateFacts {
+            name: name.to_string(),
+            valid: true,
+            inputs: template
+                .inputs
+                .iter()
+                .map(|input| input.id.clone())
+                .collect(),
+            steps: template.steps.iter().map(|step| step.id.clone()).collect(),
+            uses_step_input: template.steps.iter().any(|step| step.input.is_some()),
+        }
+    }
+
+    /// A template that exists but fails its own validation.
+    pub fn invalid(name: &str) -> TemplateFacts {
+        TemplateFacts {
+            name: name.to_string(),
+            valid: false,
+            inputs: Vec::new(),
+            steps: Vec::new(),
+            uses_step_input: false,
+        }
+    }
+}
+
+/// Whether `text` is a trigger file rather than a template: a mapping with a
+/// top-level `when` key.
+pub fn is_trigger(text: &str) -> bool {
+    match parse(text) {
+        Ok(root) => match &root.value {
+            Node::Map(entries) => find(entries, "when").is_some(),
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// One `workflow_end` trigger as the cycle rule sees it: the Workflows of the
+/// `watched` template launch Workflows of the `launched` one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    /// The trigger's name (its file's stem).
+    pub trigger: String,
+    pub watched: String,
+    pub launched: String,
+}
+
+/// The edge of the trigger `trigger` whose text is `text`, when it is a
+/// `workflow_end` trigger that names both templates, even if it has other
+/// errors.
+pub fn edge_of(trigger: &str, text: &str) -> Option<Edge> {
+    let root = parse(text).ok()?;
+    edge_in(trigger, &root).map(|(edge, _)| edge)
+}
+
+/// The edge of a parsed trigger and the line of its `workflow_end` key.
+fn edge_in(trigger: &str, root: &Spanned<Node>) -> Option<(Edge, Option<u32>)> {
+    let Node::Map(entries) = &root.value else {
+        return None;
+    };
+    let Node::Map(kinds) = &find(entries, "when")?.value.value else {
+        return None;
+    };
+    let end = find(kinds, "workflow_end")?;
+    let Node::Map(body) = &end.value.value else {
+        return None;
+    };
+    let edge = Edge {
+        trigger: trigger.to_string(),
+        watched: text_of(&find(body, "template")?.value.value)?,
+        launched: text_of(&find(entries, "template")?.value.value)?,
+    };
+    Some((edge, line_of(&end.key.referenced)))
+}
+
+/// The cycle the edge of `trigger` closes among `edges`, as the templates
+/// along it (the first one repeated at the end), or `None` when it closes
+/// none. The triggers are added in name order, which is the order of their
+/// files; an edge that closes a cycle is left out, so a later trigger is
+/// judged without it.
+pub fn closing_cycle(edges: &[Edge], trigger: &str) -> Option<Vec<String>> {
+    let mut sorted = edges.to_vec();
+    sorted.sort_by(|a, b| a.trigger.cmp(&b.trigger));
+    let mut added: Vec<Edge> = Vec::new();
+    for edge in sorted {
+        match path(&added, &edge.launched, &edge.watched) {
+            Some(back) if edge.trigger == trigger => {
+                let mut cycle = vec![edge.watched.clone()];
+                cycle.extend(back);
+                return Some(cycle);
+            }
+            Some(_) => {}
+            None => added.push(edge),
+        }
+    }
+    None
+}
+
+/// The templates from `from` to `to` by following `edges` (`from` first,
+/// `to` last), the shortest way; `[from]` when they are the same.
+fn path(edges: &[Edge], from: &str, to: &str) -> Option<Vec<String>> {
+    let mut reached: Vec<(String, Option<String>)> = vec![(from.to_string(), None)];
+    let mut next = 0;
+    while next < reached.len() {
+        let node = reached[next].0.clone();
+        if node == to {
+            let mut way = vec![node];
+            let mut at = next;
+            while let Some(previous) = &reached[at].1 {
+                way.push(previous.clone());
+                at = reached.iter().position(|(name, _)| name == previous)?;
+            }
+            way.reverse();
+            return Some(way);
+        }
+        for edge in edges.iter().filter(|edge| edge.watched == node) {
+            if !reached.iter().any(|(name, _)| *name == edge.launched) {
+                reached.push((edge.launched.clone(), Some(node.clone())));
+            }
+        }
+        next += 1;
+    }
+    None
+}
+
+/// A Workflow name given by a trigger: control characters become spaces and
+/// the name is cut to 100 characters. Never a refusal. Empty when the name
+/// is blank: the default name applies.
+pub fn sanitize_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_NAME_CHARS)
+        .collect()
+}
+
+/// `value`, cut to [`MAX_VALUE_BYTES`] on a character boundary and ending
+/// with a truncation mark when it was longer.
+pub fn cap_value(value: &str) -> String {
+    if value.len() <= MAX_VALUE_BYTES {
+        return value.to_string();
+    }
+    let mut end = MAX_VALUE_BYTES;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{TRUNCATION_MARK}", &value[..end])
+}
+
+/// `text` with each marker that names one of `values` replaced by its
+/// (capped) value, in one pass: an inserted text is never read again. A
+/// marker that names no value stays as written.
+pub fn substitute(text: &str, values: &[(String, String)]) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    for placeholder in placeholders(text) {
+        let Some((_, value)) = values.iter().find(|(name, _)| *name == placeholder.name) else {
+            continue;
+        };
+        out.push_str(&text[from..placeholder.range.start]);
+        out.push_str(&cap_value(value));
+        from = placeholder.range.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// A duration as a trigger file writes it (`every`, `timeout`): a positive
+/// integer and one unit, `s`, `m` or `h`.
+pub fn parse_duration(text: &str) -> Result<Duration, String> {
+    let malformed = || {
+        format!(
+            "malformed duration {text:?}, use a positive integer and one unit s, m or h (90s, 30m, 2h)"
+        )
+    };
+    let digits = text.strip_suffix(['s', 'm', 'h']).ok_or_else(malformed)?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(malformed());
+    }
+    let count: u64 = digits.parse().map_err(|_| malformed())?;
+    let seconds = match text.chars().last() {
+        Some('m') => count.checked_mul(60),
+        Some('h') => count.checked_mul(3600),
+        _ => Some(count),
+    };
+    match seconds {
+        Some(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
+        _ => Err(malformed()),
+    }
+}
+
+/// Validates a trigger's text. A trigger with any error is invalid as a
+/// whole: the result is the trigger, or every error, sorted by line with the
+/// errors that have no line last. `name` is the trigger's name (its file's
+/// stem), `templates` are the repository's and `edges` those of its
+/// `workflow_end` triggers, for the cycle rule.
+pub fn check(
+    name: &str,
+    text: &str,
+    templates: &[TemplateFacts],
+    edges: &[Edge],
+) -> Result<Trigger, Vec<TemplateError>> {
+    let root = match parse(text) {
+        Ok(root) => root,
+        Err(err) => return Err(vec![invalid_yaml(&err)]),
+    };
+    let mut checker = Checker {
+        errors: Vec::new(),
+        templates: templates.to_vec(),
+        markers: None,
+    };
+    let trigger = checker.trigger(&root);
+    // A future format is not judged by version 1's rules.
+    let supported = matches!(&root.value, Node::Map(entries)
+        if matches!(find(entries, "version").map(|entry| &entry.value.value), Some(Node::Int(1))));
+    if supported && let Some((own, line)) = edge_in(name, &root) {
+        let mut all: Vec<Edge> = edges
+            .iter()
+            .filter(|edge| edge.trigger != name)
+            .cloned()
+            .collect();
+        all.push(own);
+        if let Some(cycle) = closing_cycle(&all, name) {
+            checker.error(
+                line,
+                format!(
+                    "workflow_end closes a cycle of triggers: {}",
+                    cycle.join(" -> ")
+                ),
+            );
+        }
+    }
+    let mut errors = checker.errors;
+    match trigger {
+        Some(trigger) if errors.is_empty() => Ok(trigger),
+        _ => {
+            errors.sort_by_key(|error| (error.line.is_none(), error.line));
+            Err(errors)
+        }
+    }
+}
+
+struct Checker {
+    errors: Vec<TemplateError>,
+    templates: Vec<TemplateFacts>,
+    /// The values the kind provides, once the kind is known.
+    markers: Option<Markers>,
+}
+
+/// The markers a trigger's texts may use, besides `key` and `subject`.
+struct Markers {
+    /// The kind's name, for the messages.
+    kind: &'static str,
+    /// The watched template, whose steps `deliverable-<step>` names. `None`
+    /// when it is unknown or invalid (already reported).
+    watched: Option<TemplateFacts>,
+}
+
+impl Checker {
+    fn error(&mut self, line: Option<u32>, message: String) {
+        self.errors.push(TemplateError { line, message });
+    }
+
+    fn trigger(&mut self, root: &Spanned<Node>) -> Option<Trigger> {
+        let Node::Map(entries) = &root.value else {
+            self.error(
+                line_of(&root.referenced),
+                format!(
+                    "a trigger must be a mapping with the keys {}, found {}",
+                    TOP_LEVEL_KEYS.join(", "),
+                    describe(&root.value)
+                ),
+            );
+            return None;
+        };
+
+        match find(entries, "version") {
+            None => self.error(None, "missing required key \"version\"".to_string()),
+            Some(entry) => {
+                if !matches!(entry.value.value, Node::Int(1)) {
+                    self.errors.clear();
+                    self.error(
+                        line_of(&entry.value.referenced),
+                        format!(
+                            "unsupported version: found {}, only version 1 is supported",
+                            describe(&entry.value.value)
+                        ),
+                    );
+                    return None;
+                }
+            }
+        }
+
+        for entry in entries {
+            if !TOP_LEVEL_KEYS.contains(&entry.key.value.as_str()) {
+                self.error(
+                    line_of(&entry.key.referenced),
+                    format!(
+                        "unknown key {:?} at the top level, expected {}",
+                        entry.key.value,
+                        TOP_LEVEL_KEYS.join(", ")
+                    ),
+                );
+            }
+        }
+
+        let description = self.optional_text(entries, "description");
+        let when = self.when(entries);
+        let template = self.required_text(entries, "template");
+        let target = template.as_deref().and_then(|template| {
+            let line = find(entries, "template").and_then(|e| line_of(&e.value.referenced));
+            self.target(template, line)
+        });
+        let name = self.optional_text(entries, "name");
+        if let (Some(Some(name)), Some(entry)) = (&name, find(entries, "name")) {
+            self.markers_of("\"name\"", name, line_of(&entry.value.referenced));
+        }
+        let inputs = self.inputs(entries, target.as_ref());
+        Some(Trigger {
+            description: description?,
+            when: when?,
+            template: template?,
+            name: name?,
+            inputs: inputs?,
+        })
+    }
+
+    /// A key that may be absent (`Some(None)`) and otherwise holds a string;
+    /// `None` when it holds something else.
+    fn optional_text(&mut self, entries: &[Entry], key: &str) -> Option<Option<String>> {
+        let Some(entry) = find(entries, key) else {
+            return Some(None);
+        };
+        match text_of(&entry.value.value) {
+            Some(text) => Some(Some(text)),
+            None => {
+                self.error(
+                    line_of(&entry.value.referenced),
+                    format!(
+                        "{key:?} must be a string, found {}",
+                        describe_as_text(&entry.value.value)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn required_text(&mut self, entries: &[Entry], key: &str) -> Option<String> {
+        if find(entries, key).is_none() {
+            self.error(None, format!("missing required key {key:?}"));
+            return None;
+        }
+        self.optional_text(entries, key)?
+    }
+
+    /// The facts of the template a trigger launches, when it can be launched.
+    fn target(&mut self, name: &str, line: Option<u32>) -> Option<TemplateFacts> {
+        let facts = self.known_template(name, line, "")?;
+        if facts.uses_step_input {
+            self.error(
+                line,
+                format!(
+                    "template {name:?} asks a Step input, which a trigger cannot give: declare Workflow inputs instead"
+                ),
+            );
+            return None;
+        }
+        Some(facts)
+    }
+
+    /// The facts of the repository's template `name`, or the error saying it
+    /// is unknown or invalid (`prefix` starts the message).
+    fn known_template(
+        &mut self,
+        name: &str,
+        line: Option<u32>,
+        prefix: &str,
+    ) -> Option<TemplateFacts> {
+        match self.templates.iter().find(|facts| facts.name == name) {
+            None => {
+                self.error(
+                    line,
+                    format!("{prefix}template {name:?} is not a template of this repository"),
+                );
+                None
+            }
+            Some(facts) if !facts.valid => {
+                self.error(
+                    line,
+                    format!("{prefix}template {name:?} is invalid, fix its errors first"),
+                );
+                None
+            }
+            Some(facts) => Some(facts.clone()),
+        }
+    }
+
+    /// Reports each marker of `text` that names no value of the kind, once
+    /// per name. `label` says which text it is. Nothing is checked while the
+    /// kind is not known.
+    fn markers_of(&mut self, label: &str, text: &str, line: Option<u32>) {
+        let Some(markers) = &self.markers else {
+            return;
+        };
+        let kind = markers.kind;
+        let mut problems: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for placeholder in placeholders(text) {
+            let name = placeholder.name;
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name.clone());
+            if OCCURRENCE_VALUES.contains(&name.as_str())
+                || WORKFLOW_END_VALUES.contains(&name.as_str())
+            {
+                continue;
+            }
+            match (name.strip_prefix("deliverable-"), &markers.watched) {
+                (Some(_), None) => {}
+                (Some(step), Some(watched)) if watched.steps.iter().any(|known| known == step) => {}
+                (Some(step), Some(watched)) => problems.push(format!(
+                    "{label} uses {{{{{name}}}}}, but template {:?} has no step {step:?}",
+                    watched.name
+                )),
+                (None, _) => problems.push(format!(
+                    "{label} uses {{{{{name}}}}}, which names no value of the {kind} kind"
+                )),
+            }
+        }
+        for problem in problems {
+            self.error(line, problem);
+        }
+    }
+
+    fn when(&mut self, entries: &[Entry]) -> Option<When> {
+        let Some(entry) = find(entries, "when") else {
+            self.error(None, "missing required key \"when\"".to_string());
+            return None;
+        };
+        let line = line_of(&entry.key.referenced);
+        let Node::Map(kinds) = &entry.value.value else {
+            self.error(
+                line,
+                format!(
+                    "\"when\" must be a mapping naming one kind, found {}",
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        let available = AVAILABLE_KINDS.join(", ");
+        match kinds.as_slice() {
+            [] => {
+                self.error(
+                    line,
+                    format!("\"when\" names no kind, available kinds: {available}"),
+                );
+                None
+            }
+            [kind] => self.kind(kind),
+            several => {
+                let names: Vec<&str> = several.iter().map(|k| k.key.value.as_str()).collect();
+                self.error(
+                    line,
+                    format!(
+                        "\"when\" names {} kinds ({}), name exactly one",
+                        several.len(),
+                        names.join(", ")
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    fn kind(&mut self, entry: &Entry) -> Option<When> {
+        let name = entry.key.value.as_str();
+        let line = line_of(&entry.key.referenced);
+        let available = AVAILABLE_KINDS.join(", ");
+        if !KINDS.contains(&name) {
+            self.error(
+                line,
+                format!("unknown kind {name:?}, available kinds: {available}"),
+            );
+            return None;
+        }
+        if !AVAILABLE_KINDS.contains(&name) {
+            self.error(
+                line,
+                format!("kind {name:?} is not available yet, available kinds: {available}"),
+            );
+            if let Node::Map(body) = &entry.value.value {
+                self.declared_values(body);
+            }
+            return None;
+        }
+        self.workflow_end(entry)
+    }
+
+    fn workflow_end(&mut self, entry: &Entry) -> Option<When> {
+        let line = line_of(&entry.key.referenced);
+        let Node::Map(body) = &entry.value.value else {
+            self.error(
+                line,
+                format!(
+                    "\"workflow_end\" must be a mapping with the keys {}, found {}",
+                    WORKFLOW_END_KEYS.join(", "),
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        for field in body {
+            if !WORKFLOW_END_KEYS.contains(&field.key.value.as_str()) {
+                self.error(
+                    line_of(&field.key.referenced),
+                    format!(
+                        "workflow_end: unknown key {:?}, expected {}",
+                        field.key.value,
+                        WORKFLOW_END_KEYS.join(", ")
+                    ),
+                );
+            }
+        }
+        self.markers = Some(Markers {
+            kind: "workflow_end",
+            watched: None,
+        });
+        let template = match find(body, "template") {
+            None => {
+                self.error(
+                    line,
+                    "workflow_end: missing required key \"template\"".to_string(),
+                );
+                None
+            }
+            Some(field) => match text_of(&field.value.value) {
+                Some(text) => {
+                    let watched = self.known_template(
+                        &text,
+                        line_of(&field.value.referenced),
+                        "workflow_end: ",
+                    );
+                    if let Some(markers) = &mut self.markers {
+                        markers.watched = watched;
+                    }
+                    Some(text)
+                }
+                None => {
+                    self.error(
+                        line_of(&field.value.referenced),
+                        format!(
+                            "workflow_end: \"template\" must be a string, found {}",
+                            describe_as_text(&field.value.value)
+                        ),
+                    );
+                    None
+                }
+            },
+        };
+        let statuses = self.statuses(body);
+        Some(When::WorkflowEnd {
+            template: template?,
+            statuses: statuses?,
+        })
+    }
+
+    /// The `status` list; `[done]` when absent.
+    fn statuses(&mut self, body: &[Entry]) -> Option<Vec<EndStatus>> {
+        let Some(field) = find(body, "status") else {
+            return Some(vec![EndStatus::Done]);
+        };
+        let Node::Seq(items) = &field.value.value else {
+            self.error(
+                line_of(&field.value.referenced),
+                format!(
+                    "workflow_end: \"status\" must be a list, found {}",
+                    describe(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        if items.is_empty() {
+            self.error(
+                line_of(&field.value.referenced),
+                "workflow_end: \"status\" must not be empty".to_string(),
+            );
+            return None;
+        }
+        let mut statuses = Vec::new();
+        let mut valid = true;
+        for item in items {
+            let line = line_of(&item.referenced);
+            let Some(text) = text_of(&item.value) else {
+                self.error(
+                    line,
+                    format!(
+                        "workflow_end: \"status\" must hold strings, found {}",
+                        describe_as_text(&item.value)
+                    ),
+                );
+                valid = false;
+                continue;
+            };
+            let status = match text.as_str() {
+                "done" => EndStatus::Done,
+                "failed" => EndStatus::Failed,
+                "cancelled" => {
+                    self.error(
+                        line,
+                        "workflow_end: status \"cancelled\" is refused, a cancelled Workflow never triggers"
+                            .to_string(),
+                    );
+                    valid = false;
+                    continue;
+                }
+                _ => {
+                    self.error(
+                        line,
+                        format!("workflow_end: unknown status {text:?}, expected done or failed"),
+                    );
+                    valid = false;
+                    continue;
+                }
+            };
+            if statuses.contains(&status) {
+                self.error(
+                    line,
+                    format!("workflow_end: status {text:?} is listed twice"),
+                );
+                valid = false;
+            } else {
+                statuses.push(status);
+            }
+        }
+        valid.then_some(statuses)
+    }
+
+    /// Reports the ids a kind declares in `values` that break the id rule,
+    /// repeat, or are provided by every Occurrence.
+    fn declared_values(&mut self, body: &[Entry]) {
+        let Some(field) = find(body, "values") else {
+            return;
+        };
+        let Node::Seq(items) = &field.value.value else {
+            self.error(
+                line_of(&field.value.referenced),
+                format!(
+                    "\"values\" must be a list of ids, found {}",
+                    describe(&field.value.value)
+                ),
+            );
+            return;
+        };
+        let mut seen: Vec<String> = Vec::new();
+        for item in items {
+            let line = line_of(&item.referenced);
+            let Some(id) = text_of(&item.value) else {
+                self.error(
+                    line,
+                    format!(
+                        "values: an id must be a string, found {}",
+                        describe_as_text(&item.value)
+                    ),
+                );
+                continue;
+            };
+            if !is_valid_id(&id) {
+                self.error(line, format!("values: malformed id {id:?}, {ID_RULE}"));
+            } else if OCCURRENCE_VALUES.contains(&id.as_str()) {
+                self.error(
+                    line,
+                    format!("values: {id:?} is provided by every Occurrence, declare another id"),
+                );
+            } else if seen.contains(&id) {
+                self.error(line, format!("values: {id:?} is declared twice"));
+            }
+            seen.push(id);
+        }
+    }
+
+    /// The `inputs` mapping, in the file's order; none when absent. Every
+    /// input of the launched template must be given and no other id may be.
+    fn inputs(
+        &mut self,
+        entries: &[Entry],
+        target: Option<&TemplateFacts>,
+    ) -> Option<Vec<(String, String)>> {
+        let mut inputs = Vec::new();
+        let mut line = find(entries, "template").and_then(|e| line_of(&e.value.referenced));
+        if let Some(entry) = find(entries, "inputs") {
+            line = line_of(&entry.value.referenced);
+            let Node::Map(fields) = &entry.value.value else {
+                self.error(
+                    line,
+                    format!(
+                        "\"inputs\" must be a mapping from each Workflow input id to a text, found {}",
+                        describe(&entry.value.value)
+                    ),
+                );
+                return None;
+            };
+            for field in fields {
+                let id = &field.key.value;
+                let field_line = line_of(&field.value.referenced);
+                if let Some(target) = target
+                    && !target.inputs.contains(id)
+                {
+                    let declared = if target.inputs.is_empty() {
+                        "declares no input".to_string()
+                    } else {
+                        format!("declares {}", target.inputs.join(", "))
+                    };
+                    self.error(
+                        line_of(&field.key.referenced),
+                        format!(
+                            "unknown input {id:?}, template {:?} {declared}",
+                            target.name
+                        ),
+                    );
+                }
+                match text_of(&field.value.value) {
+                    Some(text) => {
+                        self.markers_of(&format!("input {id:?}"), &text, field_line);
+                        inputs.push((id.clone(), text));
+                    }
+                    None => self.error(
+                        field_line,
+                        format!(
+                            "input {id:?} must be a string, found {}",
+                            describe_as_text(&field.value.value)
+                        ),
+                    ),
+                }
+            }
+        }
+        if let Some(target) = target {
+            for id in &target.inputs {
+                if !inputs.iter().any(|(given, _)| given == id)
+                    && !self.given_unreadable(entries, id)
+                {
+                    self.error(
+                        line,
+                        format!(
+                            "missing input {id:?}, template {:?} asks for it",
+                            target.name
+                        ),
+                    );
+                }
+            }
+        }
+        Some(inputs)
+    }
+
+    /// Whether `inputs` holds a key `id` whose value was refused (already
+    /// reported), so it is not missing as well.
+    fn given_unreadable(&self, entries: &[Entry], id: &str) -> bool {
+        match find(entries, "inputs").map(|entry| &entry.value.value) {
+            Some(Node::Map(fields)) => find(fields, id).is_some(),
+            _ => false,
+        }
+    }
+}

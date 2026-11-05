@@ -1750,6 +1750,31 @@ Template, use the `vibetrace-template` skill
   `cargo test` checks every template of this repository's
   `.vibetrace/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
   `improvement.yaml`, `bugfix.yaml`).
+  `template check` also validates Triggers (milestone 10, ADR 0044, spec #387,
+  ticket #390): without `<file>` it checks every template, then every
+  `.vibetrace/triggers/<name>.yaml` (directly in that directory, `.yaml` only)
+  under a `trigger <name>:` heading, with `ok (<kind>, launches <template>)` or
+  one `line <n>: <message>` per error, then a `<n> trigger(s) checked, <m>
+  invalid` line (printed only when there are triggers; a repository with
+  triggers and no template is no longer "no template found"); with `<file>`,
+  the file is a trigger when it has a top-level `when` key and a template
+  otherwise, and the repository's templates and other triggers are still read.
+  The exit status is non-zero when any template or trigger is invalid. The
+  rules are pure, in `vibetrace_core::trigger` (`check(name, text, templates,
+  edges)`, `TemplateFacts`, `Edge`): `version: 1`, the top-level keys
+  `version`, `description`, `when`, `template`, `name`, `inputs` and no others,
+  exactly one kind under `when` (only `workflow_end` is available: `cron`,
+  `command` and `agent` are refused with the list of available kinds, and a
+  refused kind's `values` still follow the id rule), the launched template
+  valid, of the same repository and with no Step input, every one of its
+  Workflow input ids given as a string and none unknown, markers in `name` and
+  the inputs (`{{key}}`, `{{subject}}`, `{{workflow-id}}`, `{{workflow-name}}`,
+  `{{workflow-status}}`, and `{{deliverable-<step>}}` naming a step of the
+  watched template), `status` (`[done]` by default, `done` and `failed`, never
+  `cancelled`, no repeat, not empty) and the cycle rule between `workflow_end`
+  triggers (X to X included, file name order, error on the `workflow_end`
+  line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
+  `substitute` (one pass) and `parse_duration` for the later tickets.
   A Template warning (milestone 6i, spec #314, ticket #317; `TemplateWarning
   {line, message}`, `Template.warnings` in line order) is what `check` reports
   on a valid template without refusing it, never `check_frozen` and never an

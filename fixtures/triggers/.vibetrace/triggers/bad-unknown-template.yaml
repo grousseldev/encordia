@@ -1,0 +1,5 @@
+version: 1
+when:
+  workflow_end:
+    template: ghost-watched
+template: ghost

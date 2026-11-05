@@ -8,3 +8,5 @@ A template is rejected as a whole when it has any error: unknown key, missing `v
 - A template that fails validation is still listed, with its errors, so the user sees why it has no graph.
 
 Supplemented by [ADR 0027](0027-an-effort-opencode-does-not-know-falls-back-to-the-models-default-configuration-with-a-step-warning.md): an OpenCode step's model shape and permissions are validated too ([ADR 0026](0026-an-opencode-step-runs-opencode-run-on-a-private-server-on-a-session-id-vibetrace-chooses-with-its-prompt-on-stdin.md)), and an Effort OpenCode does not know as a Model variant is not an error: the autonomous step runs on the model's default configuration, with a Step warning.
+
+Supplemented by [ADR 0044](0044-trigger-kinds-are-an-internal-extension-point-declared-under-one-when-key.md): trigger files are validated strictly too, by `template check`.

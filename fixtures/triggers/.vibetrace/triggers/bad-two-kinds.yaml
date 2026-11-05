@@ -1,0 +1,7 @@
+version: 1
+when:
+  workflow_end:
+    template: feature-spec
+  command:
+    run: [true]
+template: no-inputs
