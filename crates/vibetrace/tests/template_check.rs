@@ -112,6 +112,39 @@ fn a_single_invalid_trigger_is_checked_against_the_other_triggers_of_the_reposit
     assert!(!output.status.success());
 }
 
+/// Spec #387, ticket #391: a cron expression is accepted, or reported on its
+/// `cron` line.
+#[test]
+fn a_cron_trigger_is_checked_alone_and_an_invalid_expression_is_reported_on_its_line() {
+    let valid = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/triggers/nightly-deps.yaml",
+        ],
+    );
+    assert_eq!(
+        stdout(&valid),
+        "trigger nightly-deps:\n  ok (cron, launches no-inputs)\n1 trigger(s) checked, 0 invalid\n"
+    );
+    assert!(valid.status.success(), "{}", stderr(&valid));
+
+    let invalid = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/triggers/bad-cron.yaml",
+        ],
+    );
+    assert_eq!(
+        stdout(&invalid),
+        "trigger bad-cron:\n  line 3: cron: day of the week: names such as \"MON\" are not supported, use numbers\n1 trigger(s) checked, 1 invalid\n"
+    );
+    assert!(!invalid.status.success());
+}
+
 #[test]
 fn a_file_without_when_is_still_checked_as_a_template() {
     let output = check(

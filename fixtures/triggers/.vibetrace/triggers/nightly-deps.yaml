@@ -1,0 +1,6 @@
+version: 1
+description: Run the no-input template every weekday night
+when:
+  cron: "0 3 * * 1-5"
+template: no-inputs
+name: "nightly {{scheduled-at}}"

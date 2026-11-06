@@ -1,4 +1,4 @@
 version: 1
 when:
-  cron: "0 3 * * *"
+  agent: "every 30m"
 template: no-inputs

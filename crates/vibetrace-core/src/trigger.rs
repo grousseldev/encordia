@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_saphyr::Spanned;
 
+use crate::cron::{self, Cron};
 use crate::workflow::{
     Entry, ID_RULE, Node, Template, TemplateError, describe, describe_as_text, find, invalid_yaml,
     is_valid_id, line_of, parse, placeholders, text_of,
@@ -20,7 +21,7 @@ use crate::workflow::{
 const KINDS: [&str; 4] = ["cron", "workflow_end", "command", "agent"];
 
 /// The kinds this version of vibetrace runs.
-pub const AVAILABLE_KINDS: [&str; 1] = ["workflow_end"];
+pub const AVAILABLE_KINDS: [&str; 2] = ["cron", "workflow_end"];
 
 /// The values every Occurrence provides, whatever the kind.
 const OCCURRENCE_VALUES: [&str; 2] = ["key", "subject"];
@@ -28,6 +29,9 @@ const OCCURRENCE_VALUES: [&str; 2] = ["key", "subject"];
 /// The values a `workflow_end` Occurrence adds, besides
 /// `deliverable-<step>`.
 const WORKFLOW_END_VALUES: [&str; 3] = ["workflow-id", "workflow-name", "workflow-status"];
+
+/// The value a `cron` Occurrence adds.
+const CRON_VALUES: [&str; 1] = ["scheduled-at"];
 
 /// Each value a trigger inserts into the Workflow's name or inputs is cut
 /// past this many bytes.
@@ -66,6 +70,7 @@ impl Trigger {
     /// The kind's name, as the file spells it.
     pub fn kind(&self) -> &'static str {
         match self.when {
+            When::Cron { .. } => "cron",
             When::WorkflowEnd { .. } => "workflow_end",
         }
     }
@@ -74,6 +79,11 @@ impl Trigger {
 /// What a trigger watches, with the kind's own fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
+    Cron {
+        /// The expression as the file writes it.
+        expression: String,
+        rule: Cron,
+    },
     WorkflowEnd {
         /// The watched template.
         template: String,
@@ -359,6 +369,10 @@ struct Checker {
 struct Markers {
     /// The kind's name, for the messages.
     kind: &'static str,
+    /// The values the kind provides.
+    values: &'static [&'static str],
+    /// Whether the kind provides `deliverable-<step>`.
+    deliverables: bool,
     /// The watched template, whose steps `deliverable-<step>` names. `None`
     /// when it is unknown or invalid (already reported).
     watched: Option<TemplateFacts>,
@@ -520,12 +534,14 @@ impl Checker {
                 continue;
             }
             seen.push(name.clone());
-            if OCCURRENCE_VALUES.contains(&name.as_str())
-                || WORKFLOW_END_VALUES.contains(&name.as_str())
+            if OCCURRENCE_VALUES.contains(&name.as_str()) || markers.values.contains(&name.as_str())
             {
                 continue;
             }
-            match (name.strip_prefix("deliverable-"), &markers.watched) {
+            let step = name
+                .strip_prefix("deliverable-")
+                .filter(|_| markers.deliverables);
+            match (step, &markers.watched) {
                 (Some(_), None) => {}
                 (Some(step), Some(watched)) if watched.steps.iter().any(|known| known == step) => {}
                 (Some(step), Some(watched)) => problems.push(format!(
@@ -604,7 +620,37 @@ impl Checker {
             }
             return None;
         }
-        self.workflow_end(entry)
+        if name == "cron" {
+            self.cron(entry)
+        } else {
+            self.workflow_end(entry)
+        }
+    }
+
+    fn cron(&mut self, entry: &Entry) -> Option<When> {
+        self.markers = Some(Markers {
+            kind: "cron",
+            values: &CRON_VALUES,
+            deliverables: false,
+            watched: None,
+        });
+        let Some(expression) = text_of(&entry.value.value) else {
+            self.error(
+                line_of(&entry.key.referenced),
+                format!(
+                    "cron: must be a string, found {}",
+                    describe_as_text(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        match cron::parse(&expression) {
+            Ok(rule) => Some(When::Cron { expression, rule }),
+            Err(message) => {
+                self.error(line_of(&entry.value.referenced), format!("cron: {message}"));
+                None
+            }
+        }
     }
 
     fn workflow_end(&mut self, entry: &Entry) -> Option<When> {
@@ -634,6 +680,8 @@ impl Checker {
         }
         self.markers = Some(Markers {
             kind: "workflow_end",
+            values: &WORKFLOW_END_VALUES,
+            deliverables: true,
             watched: None,
         });
         let template = match find(body, "template") {
