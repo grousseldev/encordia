@@ -158,6 +158,185 @@ impl Reading {
     }
 }
 
+/// The line diff of one file between two texts, as a unified patch in the
+/// [`FileDiff`] shape. `None` is a file that does not exist (on that side);
+/// two equal texts, or two missing ones, give `None`.
+pub fn line_diff(path: &str, old: Option<&str>, new: Option<&str>) -> Option<FileDiff> {
+    if old == new {
+        return None;
+    }
+    let status = match (old, new) {
+        (None, _) => FileStatus::Added,
+        (_, None) => FileStatus::Deleted,
+        _ => FileStatus::Modified,
+    };
+    let old_lines = split_lines(old.unwrap_or_default());
+    let new_lines = split_lines(new.unwrap_or_default());
+    let script = edit_script(&old_lines, &new_lines);
+    let additions = script.iter().filter(|edit| **edit == Edit::Add).count();
+    let deletions = script.iter().filter(|edit| **edit == Edit::Remove).count();
+    Some(FileDiff {
+        path: path.to_string(),
+        old_path: None,
+        status,
+        new_blob: None,
+        binary: false,
+        additions: additions as u32,
+        deletions: deletions as u32,
+        patch: render_hunks(&script, &old_lines, &new_lines),
+    })
+}
+
+/// How many unchanged lines a hunk shows around a change, as `git diff`.
+const CONTEXT_LINES: usize = 3;
+
+/// The most cells of the table the line diff builds (2000 lines against
+/// 2000 lines). Past it the lines the two texts share only at their start
+/// and end are kept: the rest is shown as removed then added.
+const MAX_DIFF_CELLS: usize = 4_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    Keep,
+    Remove,
+    Add,
+}
+
+/// The lines of `text`, each with its newline when it has one.
+fn split_lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').collect()
+}
+
+/// The edits that turn `old` into `new`: a longest common subsequence of
+/// the lines between their common start and end.
+fn edit_script(old: &[&str], new: &[&str]) -> Vec<Edit> {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let shorter = old.len().min(new.len());
+    let end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(shorter - start);
+    let old_middle = &old[start..old.len() - end];
+    let new_middle = &new[start..new.len() - end];
+
+    let mut script = vec![Edit::Keep; start];
+    script.extend(middle_script(old_middle, new_middle));
+    script.extend(vec![Edit::Keep; end]);
+    script
+}
+
+fn middle_script(old: &[&str], new: &[&str]) -> Vec<Edit> {
+    let (rows, columns) = (old.len() + 1, new.len() + 1);
+    if rows.saturating_mul(columns) > MAX_DIFF_CELLS {
+        let mut script = vec![Edit::Remove; old.len()];
+        script.extend(vec![Edit::Add; new.len()]);
+        return script;
+    }
+    // `common[i][j]`: the longest common subsequence of old[i..] and
+    // new[j..], in one flat table.
+    let mut common = vec![0u32; rows * columns];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            common[i * columns + j] = if old[i] == new[j] {
+                common[(i + 1) * columns + j + 1] + 1
+            } else {
+                common[(i + 1) * columns + j].max(common[i * columns + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut script = Vec::new();
+    while i < old.len() && j < new.len() {
+        if old[i] == new[j] {
+            script.push(Edit::Keep);
+            i += 1;
+            j += 1;
+        } else if common[(i + 1) * columns + j] >= common[i * columns + j + 1] {
+            script.push(Edit::Remove);
+            i += 1;
+        } else {
+            script.push(Edit::Add);
+            j += 1;
+        }
+    }
+    script.extend(vec![Edit::Remove; old.len() - i]);
+    script.extend(vec![Edit::Add; new.len() - j]);
+    script
+}
+
+/// The hunks of `script`: each change with [`CONTEXT_LINES`] lines around
+/// it, the ones whose context meets in one hunk, as `git diff` writes them.
+fn render_hunks(script: &[Edit], old: &[&str], new: &[&str]) -> String {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (index, edit) in script.iter().enumerate() {
+        if *edit == Edit::Keep {
+            continue;
+        }
+        let from = index.saturating_sub(CONTEXT_LINES);
+        let to = (index + CONTEXT_LINES + 1).min(script.len());
+        match ranges.last_mut() {
+            Some(last) if from <= last.1 => last.1 = to,
+            _ => ranges.push((from, to)),
+        }
+    }
+
+    let mut patch = String::new();
+    let (mut old_before, mut new_before) = (0, 0);
+    let mut at = 0;
+    for (from, to) in ranges {
+        for edit in &script[at..from] {
+            if *edit != Edit::Add {
+                old_before += 1;
+            }
+            if *edit != Edit::Remove {
+                new_before += 1;
+            }
+        }
+        let (old_start, new_start) = (old_before, new_before);
+        let mut body = String::new();
+        for edit in &script[from..to] {
+            let (mark, line) = match edit {
+                Edit::Keep => (' ', old[old_before]),
+                Edit::Remove => ('-', old[old_before]),
+                Edit::Add => ('+', new[new_before]),
+            };
+            if *edit != Edit::Add {
+                old_before += 1;
+            }
+            if *edit != Edit::Remove {
+                new_before += 1;
+            }
+            body.push(mark);
+            body.push_str(line);
+            if !line.ends_with('\n') {
+                body.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+        patch.push_str(&format!(
+            "@@ -{} +{} @@\n",
+            hunk_range(old_start, old_before - old_start),
+            hunk_range(new_start, new_before - new_start)
+        ));
+        patch.push_str(&body);
+        at = to;
+    }
+    patch
+}
+
+/// A hunk header's range for the `count` lines after the `before` first
+/// ones: `start,count`, with `,count` left out for one line and the start
+/// being the line before for none.
+fn hunk_range(before: usize, count: usize) -> String {
+    match count {
+        0 => format!("{before},0"),
+        1 => format!("{}", before + 1),
+        _ => format!("{},{count}", before + 1),
+    }
+}
+
 /// The files of a unified diff as `git diff` writes it. Tolerant: a line it
 /// does not know is skipped, never an error; text with no file gives none.
 /// Paths come from the `diff --git`, `rename from`/`rename to` and

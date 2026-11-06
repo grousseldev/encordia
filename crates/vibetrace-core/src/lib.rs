@@ -8,6 +8,7 @@
 //! - [`opencode`]: the OpenCode adapter (a database, read only).
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
+//! - [`arming`]: the fingerprint and the state of a Trigger's Arming.
 //! - [`trigger`]: trigger parsing and validation.
 //! - [`cron`]: the cron rule of a trigger and its next due time.
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
@@ -19,6 +20,7 @@
 //! - [`subscription`]: the Subscription's shapes and the reading of the
 //!   state a Source caches of it.
 
+pub mod arming;
 pub mod claude_code;
 pub mod cron;
 pub mod diff;

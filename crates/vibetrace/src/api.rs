@@ -47,6 +47,8 @@ use vibetrace_core::workflow::{
 };
 use vibetrace_core::{Agent, Session, TimelineEntry, Usage};
 
+mod triggers;
+
 use crate::archive::{self, SessionReadOutcome, SessionSummary};
 use crate::directory_diff;
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRefusal, LaunchRequest};
@@ -108,6 +110,9 @@ pub struct AppState {
     /// The poller that reads the Subscription of each Tracked Source and
     /// keeps the last measurement in memory (milestone 4c).
     pub subscriptions: crate::subscription::Subscriptions,
+    /// Every `trigger-change` event `GET /api/events` forwards (milestone 10,
+    /// spec #387): a trigger changed state, fired or failed.
+    pub trigger_changes: broadcast::Sender<crate::trigger_store::TriggerChange>,
 }
 
 impl AppState {
@@ -149,6 +154,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}/worktrees/remove",
             post(remove_project_worktree),
+        )
+        .route(
+            "/api/projects/{project_id}/triggers",
+            get(triggers::list_triggers),
+        )
+        .route(
+            "/api/projects/{project_id}/triggers/{name}",
+            get(triggers::trigger_detail),
+        )
+        .route(
+            "/api/projects/{project_id}/triggers/{name}/arm",
+            post(triggers::arm_trigger),
+        )
+        .route(
+            "/api/projects/{project_id}/triggers/{name}/disarm",
+            post(triggers::disarm_trigger),
         )
         .route("/api/projects/{project_id}/stats", get(project_stats))
         .route("/api/projects/{project_id}/templates", get(list_templates))
@@ -5148,6 +5169,7 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
     let mut terminal_changes = state.terminals.subscribe();
     let mut workflow_changes = state.workflows.subscribe();
     let mut subscription_changes = state.subscription_changes.subscribe();
+    let mut trigger_changes = state.trigger_changes.subscribe();
     let mut shutdown = state.shutdown.clone();
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(16);
     tokio::spawn(async move {
@@ -5198,6 +5220,21 @@ async fn events(State(state): State<AppState>) -> impl IntoResponse {
                             .event("workflow-change")
                             .json_data(WorkflowChangeJson::from(change))
                             .expect("WorkflowChangeJson always serializes"),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            Event::default().event("resync").data("{}")
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        break;
+                    }
+                }
+                received = trigger_changes.recv() => {
+                    let event = match received {
+                        Ok(change) => Event::default()
+                            .event("trigger-change")
+                            .json_data(change)
+                            .expect("TriggerChange always serializes"),
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             Event::default().event("resync").data("{}")
                         }
@@ -5384,6 +5421,7 @@ mod tests {
                 &[],
                 subscription_changes,
             ),
+            trigger_changes: broadcast::channel(16).0,
         }
     }
 
@@ -6477,6 +6515,7 @@ mod tests {
                 &[],
                 subscription_changes,
             ),
+            trigger_changes: broadcast::channel(16).0,
         }
     }
 
@@ -8844,6 +8883,814 @@ mod tests {
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body.as_array().unwrap().len(), 3);
+    }
+
+    // --- Triggers: listing, detail, arming and disarming (spec #387, ticket
+    // #392, ADR 0042).
+
+    const DEPS_TEMPLATE: &str = "version: 1\ndescription: Update dependencies\nsteps:\n  - id: update\n    source: omp\n    model: m1\n    effort: low\n    interactive: false\n    skills: [grilling]\n    prompt: Update them.\n";
+    const NIGHTLY: &str =
+        "version: 1\ndescription: Every night\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: deps\n";
+    const BROKEN: &str = "version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: deps\nbogus: 1\n";
+
+    /// A router with a writer thread and the real `git`, over a project whose
+    /// root holds the template `deps`, the skill `grilling` and `triggers`
+    /// under `.vibetrace/triggers/`. Returns the router, the project's id and
+    /// the root.
+    async fn triggers_project(
+        temp: &tempfile::TempDir,
+        path: &Path,
+        triggers: &[(&str, &str)],
+    ) -> (Router, i64, PathBuf) {
+        let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        triggers_project_at(&repo, path, triggers).await
+    }
+
+    async fn triggers_project_at(
+        repo: &Path,
+        path: &Path,
+        triggers: &[(&str, &str)],
+    ) -> (Router, i64, PathBuf) {
+        std::fs::create_dir_all(repo.join(".agents/skills/grilling")).unwrap();
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\n").unwrap();
+        std::fs::create_dir_all(repo.join(".vibetrace/workflows")).unwrap();
+        std::fs::write(repo.join(".vibetrace/workflows/deps.yaml"), DEPS_TEMPLATE).unwrap();
+        std::fs::create_dir_all(repo.join(".vibetrace/triggers")).unwrap();
+        for (name, text) in triggers {
+            std::fs::write(repo.join(".vibetrace/triggers").join(name), text).unwrap();
+        }
+        Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (root) VALUES (?1)",
+                [repo.to_str().unwrap()],
+            )
+            .unwrap();
+        let state = state_with_writer_at(path, None);
+        let config = WorkflowConfig {
+            git: crate::git::Git::new(std::env::var_os("PATH")),
+            ..WorkflowConfig::unavailable()
+        };
+        let (terminals, workflows) = engine_with_at(path, &state.writer, config);
+        // A dropped shutdown sender ends every event stream at once: this
+        // one lives as long as the test process.
+        let (shutdown_tx, shutdown) = watch::channel(false);
+        Box::leak(Box::new(shutdown_tx));
+        let router = router(AppState {
+            terminals,
+            workflows,
+            shutdown,
+            ..state
+        });
+        let id = project_id_of(&router, repo.to_str().unwrap()).await;
+        (router, id, repo.to_path_buf())
+    }
+
+    async fn post_trigger(
+        router: &Router,
+        id: i64,
+        name: &str,
+        action: &str,
+        body: Value,
+    ) -> (StatusCode, String) {
+        json_request(
+            router,
+            "POST",
+            &format!("/api/projects/{id}/triggers/{name}/{action}"),
+            body,
+        )
+        .await
+    }
+
+    /// The detail's fingerprint, then the arm request for the project's root.
+    async fn arm_at_root(
+        router: &Router,
+        id: i64,
+        name: &str,
+        repo: &Path,
+    ) -> (StatusCode, String) {
+        let (_, detail) = request(router, &format!("/api/projects/{id}/triggers/{name}")).await;
+        post_trigger(
+            router,
+            id,
+            name,
+            "arm",
+            serde_json::json!({ "fingerprint": detail["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await
+    }
+
+    async fn state_of(router: &Router, id: i64, name: &str) -> String {
+        let (_, detail) = request(router, &format!("/api/projects/{id}/triggers/{name}")).await;
+        detail["state"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn listing_triggers_gives_every_yaml_file_in_name_order_with_its_kind_template_state_and_errors()
+     {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(
+            &temp,
+            &path,
+            &[("nightly.yaml", NIGHTLY), ("broken.yaml", BROKEN)],
+        )
+        .await;
+        std::fs::write(repo.join(".vibetrace/triggers/draft.yml"), NIGHTLY).unwrap();
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let rows = body.as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{body}");
+        assert_eq!(
+            rows[1],
+            serde_json::json!({
+                "name": "nightly", "description": "Every night", "kind": "cron",
+                "template": "deps", "state": "unarmed", "errors": [], "latest_failure": null,
+            })
+        );
+        assert_eq!(rows[0]["name"], "broken");
+        assert_eq!(rows[0]["state"], "invalid");
+        assert_eq!(rows[0]["kind"], "cron");
+        assert_eq!(rows[0]["template"], "deps");
+        assert!(
+            rows[0]["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|error| error["line"] == 5
+                    && error["message"].as_str().unwrap().contains("bogus")),
+            "{}",
+            rows[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_project_without_triggers_lists_none() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[]).await;
+        std::fs::remove_dir_all(repo.join(".vibetrace/triggers")).unwrap();
+
+        let (status, body) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
+    }
+
+    #[tokio::test]
+    async fn the_detail_of_an_unarmed_trigger_shows_every_text_as_added_with_a_fingerprint() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+
+        let (status, body) =
+            request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"], "unarmed");
+        assert_eq!(body["place"], Value::Null);
+        assert_eq!(body["armed_at"], Value::Null);
+        let texts = body["texts"].as_array().unwrap();
+        let found: Vec<(&str, &str)> = texts
+            .iter()
+            .map(|text| {
+                (
+                    text["role"].as_str().unwrap(),
+                    text["path"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("trigger", ".vibetrace/triggers/nightly.yaml"),
+                ("template", ".vibetrace/workflows/deps.yaml"),
+                ("skill", ".agents/skills/grilling/SKILL.md"),
+            ]
+        );
+        assert_eq!(texts[0]["current"], NIGHTLY);
+        assert_eq!(texts[2]["current"], "ask\n");
+        for text in texts {
+            assert_eq!(text["armed"], Value::Null);
+            assert_eq!(text["diff"]["status"], "added");
+            assert_eq!(text["diff"]["deletions"], 0);
+        }
+        assert_eq!(texts[2]["diff"]["patch"], "@@ -0,0 +1 @@\n+ask\n");
+        let fingerprint = body["fingerprint"].as_str().unwrap();
+        assert!(
+            fingerprint.len() == 16 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{fingerprint}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fingerprint_changes_with_any_text_and_not_with_a_second_read() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let uri = format!("/api/projects/{id}/triggers/nightly");
+        let fingerprint = |body: &Value| body["fingerprint"].as_str().unwrap().to_string();
+
+        let first = fingerprint(&request(&router, &uri).await.1);
+        let again = fingerprint(&request(&router, &uri).await.1);
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask twice\n").unwrap();
+        let changed = fingerprint(&request(&router, &uri).await.1);
+
+        assert_eq!(first, again);
+        assert_ne!(first, changed);
+    }
+
+    #[tokio::test]
+    async fn the_trigger_routes_are_404_for_an_unknown_project_none_and_an_unlisted_name() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        std::fs::write(repo.join(".vibetrace/secret.yaml"), NIGHTLY).unwrap();
+
+        for project in ["9999", "none", "abc"] {
+            for uri in [
+                format!("/api/projects/{project}/triggers"),
+                format!("/api/projects/{project}/triggers/nightly"),
+            ] {
+                let (status, _) = request(&router, &uri).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            }
+            for action in ["arm", "disarm"] {
+                let (status, _) = post_trigger(
+                    &router,
+                    9999,
+                    "nightly",
+                    action,
+                    serde_json::json!({ "fingerprint": "x", "cwd": "/" }),
+                )
+                .await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{project} {action}");
+            }
+        }
+        for name in [
+            "nope",
+            "nightly.yaml",
+            "..%2Fsecret",
+            "%2E%2E%2Fsecret",
+            "a%2Fb",
+        ] {
+            let (status, _) =
+                request(&router, &format!("/api/projects/{id}/triggers/{name}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+            for action in ["arm", "disarm"] {
+                let (status, _) = post_trigger(
+                    &router,
+                    id,
+                    name,
+                    action,
+                    serde_json::json!({ "fingerprint": "x", "cwd": repo.to_str().unwrap() }),
+                )
+                .await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{name} {action}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_detail_of_an_invalid_trigger_is_200_with_its_errors_and_arming_it_is_422() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("broken.yaml", BROKEN)]).await;
+
+        let (status, detail) =
+            request(&router, &format!("/api/projects/{id}/triggers/broken")).await;
+        let (arm, message) = post_trigger(
+            &router,
+            id,
+            "broken",
+            "arm",
+            serde_json::json!({ "fingerprint": detail["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(detail["state"], "invalid");
+        assert!(!detail["errors"].as_array().unwrap().is_empty());
+        assert_eq!(arm, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(message.contains("bogus"), "{message}");
+        assert_eq!(state_of(&router, id, "broken").await, "invalid");
+    }
+
+    #[tokio::test]
+    async fn arming_the_root_gives_the_detail_armed_with_what_was_read() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+
+        let (status, text) = arm_at_root(&router, id, "nightly", &repo).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let body = json_body(&text);
+        assert_eq!(body["state"], "armed");
+        assert_eq!(
+            body["place"],
+            serde_json::json!({ "cwd": repo.to_str().unwrap() })
+        );
+        assert!(body["armed_at"].is_string());
+        for armed in body["texts"].as_array().unwrap() {
+            assert_eq!(armed["armed"], armed["current"]);
+            assert_eq!(armed["diff"], Value::Null);
+        }
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+        assert_eq!(listed[0]["state"], "armed");
+        let (_, again) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        assert_eq!(again, body);
+    }
+
+    #[tokio::test]
+    async fn arming_with_a_stale_fingerprint_is_409_and_arms_nothing() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let (_, seen) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        std::fs::write(
+            repo.join(".agents/skills/grilling/SKILL.md"),
+            "changed after reading\n",
+        )
+        .unwrap();
+
+        let (status, _) = post_trigger(
+            &router,
+            id,
+            "nightly",
+            "arm",
+            serde_json::json!({ "fingerprint": seen["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
+    }
+
+    #[tokio::test]
+    async fn a_place_that_is_missing_doubled_or_not_the_project_s_is_422() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let (_, seen) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        let fingerprint = &seen["fingerprint"];
+        let elsewhere = std::fs::canonicalize(temp.path()).unwrap();
+        let gone = repo.join("no-such-worktree");
+
+        for body in [
+            serde_json::json!({ "fingerprint": fingerprint }),
+            serde_json::json!({
+                "fingerprint": fingerprint, "cwd": repo.to_str().unwrap(),
+                "new_worktree": { "from": "origin/main" },
+            }),
+            serde_json::json!({ "fingerprint": fingerprint, "cwd": elsewhere.to_str().unwrap() }),
+            serde_json::json!({ "fingerprint": fingerprint, "cwd": gone.to_str().unwrap() }),
+            serde_json::json!({ "cwd": repo.to_str().unwrap() }),
+            // A place that is wrong is a 422 whatever the fingerprint says.
+            serde_json::json!({ "fingerprint": "stale", "cwd": elsewhere.to_str().unwrap() }),
+            serde_json::json!({ "fingerprint": "stale", "new_worktree": { "from": "origin/main" } }),
+        ] {
+            let (status, message) = post_trigger(&router, id, "nightly", "arm", body.clone()).await;
+
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{body}: {message}"
+            );
+        }
+        assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
+    }
+
+    /// The project's root as a git repository with `origin/main` as its
+    /// Default branch, the trigger files committed.
+    async fn triggers_in_a_repository_with_origin(
+        temp: &tempfile::TempDir,
+        path: &Path,
+    ) -> (Router, i64, PathBuf, String) {
+        let (repo, first, _) = repository_with_origin(temp);
+        let (router, id, repo) =
+            triggers_project_at(&repo, path, &[("nightly.yaml", NIGHTLY)]).await;
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "--quiet", "-m", "triggers"]);
+        git_in(&repo, &["push", "--quiet", "origin", "main"]);
+        (router, id, repo, first)
+    }
+
+    #[tokio::test]
+    async fn arming_in_a_new_workflow_worktree_checks_the_start_point_is_known_and_clean() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo, first) = triggers_in_a_repository_with_origin(&temp, &path).await;
+        git_in(&repo, &["branch", "diverged", &commit_on(&repo, &first)]);
+        git_in(
+            &repo,
+            &["branch", "--set-upstream-to=origin/main", "diverged"],
+        );
+        let (_, seen) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        let arm = |from: &str| {
+            post_trigger(
+                &router,
+                id,
+                "nightly",
+                "arm",
+                serde_json::json!({ "fingerprint": seen["fingerprint"], "new_worktree": { "from": from } }),
+            )
+        };
+
+        let (unknown, _) = arm("origin/nope").await;
+        let (unclean, message) = arm("diverged").await;
+        let (clean, text) = arm("origin/main").await;
+
+        assert_eq!(unknown, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(unclean, StatusCode::CONFLICT, "{message}");
+        assert!(message.contains("diverged"), "{message}");
+        assert_eq!(clean, StatusCode::OK, "{text}");
+        assert_eq!(
+            json_body(&text)["place"],
+            serde_json::json!({ "new_worktree": { "from": "origin/main" } })
+        );
+        // Nothing was created: a Workflow worktree is made at each launch.
+        assert!(std::fs::read_dir(repo.join(".git/worktrees")).is_err());
+    }
+
+    #[tokio::test]
+    async fn arming_in_a_new_workflow_worktree_of_a_project_without_git_is_422() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let (_, seen) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+
+        let (status, message) = post_trigger(
+            &router,
+            id,
+            "nightly",
+            "arm",
+            serde_json::json!({ "fingerprint": seen["fingerprint"], "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_trigger_file_template_or_skill_needs_review_until_it_is_armed_again() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let trigger = repo.join(".vibetrace/triggers/nightly.yaml");
+        let template = repo.join(".vibetrace/workflows/deps.yaml");
+        let skill = repo.join(".agents/skills/grilling/SKILL.md");
+        let with_second_skill = DEPS_TEMPLATE.replace("[grilling]", "[grilling, tidy]");
+        std::fs::create_dir_all(repo.join(".agents/skills/tidy")).unwrap();
+        std::fs::write(repo.join(".agents/skills/tidy/SKILL.md"), "tidy\n").unwrap();
+
+        let changes: [(&str, &Path, String); 4] = [
+            (
+                "trigger file",
+                &trigger,
+                NIGHTLY.replace("Every night", "Nightly"),
+            ),
+            (
+                "template",
+                &template,
+                DEPS_TEMPLATE.replace("Update them.", "Update all."),
+            ),
+            ("SKILL.md", &skill, "ask twice\n".to_string()),
+            ("an added skill", &template, with_second_skill),
+        ];
+        for (what, file, text) in changes {
+            let (status, armed) = arm_at_root(&router, id, "nightly", &repo).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {armed}");
+            assert_eq!(state_of(&router, id, "nightly").await, "armed", "{what}");
+            let before = std::fs::read_to_string(file).unwrap();
+
+            std::fs::write(file, text).unwrap();
+
+            let (_, detail) =
+                request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+            assert_eq!(detail["state"], "needs_review", "{what}");
+            let diffs: Vec<&Value> = detail["texts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|text| !text["diff"].is_null())
+                .collect();
+            assert!(!diffs.is_empty(), "{what}: {detail}");
+            assert!(diffs.iter().any(|text| text["armed"].is_string()), "{what}");
+            std::fs::write(file, before).unwrap();
+            let (_, restored) =
+                request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+            assert_eq!(restored["state"], "armed", "{what} put back");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_diff_of_a_modified_text_is_a_line_diff_of_the_armed_text_against_the_current_one()
+    {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\nmore\n").unwrap();
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+
+        let skill = &detail["texts"][2];
+        assert_eq!(skill["armed"], "ask\n");
+        assert_eq!(skill["current"], "ask\nmore\n");
+        assert_eq!(skill["diff"]["status"], "modified");
+        assert_eq!(skill["diff"]["patch"], "@@ -1 +1,2 @@\n ask\n+more\n");
+        assert_eq!(detail["texts"][0]["diff"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_armed_trigger_that_becomes_invalid_is_invalid_and_needs_review_once_fixed() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        let file = repo.join(".vibetrace/triggers/nightly.yaml");
+
+        std::fs::write(&file, BROKEN).unwrap();
+        let broken = state_of(&router, id, "nightly").await;
+        std::fs::write(&file, NIGHTLY.replace("0 3", "0 4")).unwrap();
+        let fixed = state_of(&router, id, "nightly").await;
+
+        assert_eq!(broken, "invalid");
+        assert_eq!(fixed, "needs_review");
+    }
+
+    #[tokio::test]
+    async fn arming_again_replaces_the_armed_version_and_keeps_keys_history_and_pending() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        seed_trigger_history(&path, id, "nightly");
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask twice\n").unwrap();
+
+        let (status, text) = arm_at_root(&router, id, "nightly", &repo).await;
+
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let body = json_body(&text);
+        assert_eq!(body["state"], "armed");
+        assert_eq!(body["texts"][2]["armed"], "ask twice\n");
+        assert_eq!(trigger_history(&path, id, "nightly"), (1, 1, 1));
+    }
+
+    #[tokio::test]
+    async fn disarming_keeps_keys_and_history_and_drops_pending_occurrences() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        seed_trigger_history(&path, id, "nightly");
+
+        let (status, body) = post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+
+        assert_eq!((status, body.as_str()), (StatusCode::NO_CONTENT, ""));
+        assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
+        assert_eq!(trigger_history(&path, id, "nightly"), (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn disarming_a_trigger_that_is_not_armed_is_204_and_an_unknown_one_is_404() {
+        let (temp, path) = temp_archive();
+        let (router, id, _) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+
+        let (known, _) = post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+        let (unknown, _) = post_trigger(&router, id, "nope", "disarm", Value::Null).await;
+
+        assert_eq!(known, StatusCode::NO_CONTENT);
+        assert_eq!(unknown, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_file_disarms_its_trigger_which_stays_listed_as_removed_with_its_history() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        seed_trigger_history(&path, id, "nightly");
+        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+
+        let (status, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed[0]["name"], "nightly");
+        assert_eq!(listed[0]["state"], "removed");
+        assert_eq!(listed[0]["kind"], "cron");
+        assert_eq!(trigger_history(&path, id, "nightly"), (1, 1, 0));
+        let (detail_status, detail) =
+            request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        assert_eq!(detail_status, StatusCode::OK);
+        assert_eq!(detail["state"], "removed");
+        assert_eq!(detail["texts"], serde_json::json!([]));
+        let (arm, _) = post_trigger(
+            &router,
+            id,
+            "nightly",
+            "arm",
+            serde_json::json!({ "fingerprint": detail["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await;
+        let (disarm, _) = post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+        assert_eq!(arm, StatusCode::NOT_FOUND);
+        assert_eq!(disarm, StatusCode::NO_CONTENT);
+        assert_eq!(state_of(&router, id, "nightly").await, "removed");
+        // The same file written again is a new, unarmed trigger.
+        std::fs::write(repo.join(".vibetrace/triggers/nightly.yaml"), NIGHTLY).unwrap();
+        assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
+    }
+
+    #[tokio::test]
+    async fn the_latest_check_failure_is_on_the_row() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        {
+            let conn = Connection::open(&path).unwrap();
+            let at = |text: &str| text.parse().unwrap();
+            crate::trigger_store::record_check_failure(
+                &conn,
+                id,
+                "nightly",
+                "first",
+                at("2026-01-01T00:00:00Z"),
+            )
+            .unwrap();
+            crate::trigger_store::record_check_failure(
+                &conn,
+                id,
+                "nightly",
+                "second",
+                at("2026-01-02T00:00:00Z"),
+            )
+            .unwrap();
+        }
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!(listed[0]["latest_failure"]["reason"], "second");
+        assert_eq!(listed[0]["latest_failure"]["at"], "2026-01-02T00:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn a_project_root_that_cannot_be_read_disarms_nothing() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        let away = repo.with_file_name("repo-away");
+        std::fs::rename(&repo, &away).unwrap();
+
+        let (status, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        std::fs::rename(&away, &repo).unwrap();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed[0]["name"], "nightly");
+        assert_eq!(detail["state"], "removed");
+        // The Arming is intact: the root back, the trigger is armed again.
+        assert_eq!(state_of(&router, id, "nightly").await, "armed");
+    }
+
+    #[tokio::test]
+    async fn a_skill_that_cannot_be_read_makes_the_trigger_invalid_and_impossible_to_arm() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        std::fs::write(
+            repo.join(".agents/skills/grilling/SKILL.md"),
+            [0xff, 0xfe, 0x00],
+        )
+        .unwrap();
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        let (status, message) = post_trigger(
+            &router,
+            id,
+            "nightly",
+            "arm",
+            serde_json::json!({ "fingerprint": detail["fingerprint"], "cwd": repo.to_str().unwrap() }),
+        )
+        .await;
+
+        assert_eq!(detail["state"], "invalid");
+        let errors = detail["errors"].as_array().unwrap();
+        assert!(
+            errors.iter().any(|error| error["message"]
+                .as_str()
+                .unwrap()
+                .contains(".agents/skills/grilling/SKILL.md")),
+            "{errors:?}"
+        );
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{message}");
+    }
+
+    /// The `data` of the next event frame of `body`, or `None` when none
+    /// comes within a short while.
+    async fn next_event(body: &mut Body) -> Option<String> {
+        let frame = tokio::time::timeout(std::time::Duration::from_millis(400), body.frame())
+            .await
+            .ok()??
+            .ok()?;
+        Some(String::from_utf8(frame.into_data().ok()?.to_vec()).unwrap())
+    }
+
+    async fn open_event_stream(router: &Router) -> Body {
+        router
+            .clone()
+            .oneshot(authed().uri("/api/events").body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+            .into_body()
+    }
+
+    #[tokio::test]
+    async fn arming_disarming_and_seeing_a_deleted_file_each_send_a_trigger_change() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        let mut events = open_event_stream(&router).await;
+        let change = format!(r#""project_id":{id},"name":"nightly""#);
+
+        arm_at_root(&router, id, "nightly", &repo).await;
+        let armed = next_event(&mut events).await.unwrap();
+        post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+        let disarmed = next_event(&mut events).await.unwrap();
+        arm_at_root(&router, id, "nightly", &repo).await;
+        next_event(&mut events).await.unwrap();
+        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+        request(&router, &format!("/api/projects/{id}/triggers")).await;
+        let removed = next_event(&mut events).await.unwrap();
+
+        for frame in [armed, disarmed, removed] {
+            assert!(frame.contains("event: trigger-change"), "{frame}");
+            assert!(frame.contains(&change), "{frame}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_and_refused_requests_send_no_trigger_change() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(
+            &temp,
+            &path,
+            &[("nightly.yaml", NIGHTLY), ("broken.yaml", BROKEN)],
+        )
+        .await;
+        let mut events = open_event_stream(&router).await;
+
+        request(&router, &format!("/api/projects/{id}/triggers")).await;
+        request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+        // Not armed: nothing to disarm. Stale fingerprint, invalid file, bad place.
+        post_trigger(&router, id, "nightly", "disarm", Value::Null).await;
+        for (name, body) in [
+            (
+                "nightly",
+                serde_json::json!({ "fingerprint": "stale", "cwd": repo.to_str().unwrap() }),
+            ),
+            (
+                "broken",
+                serde_json::json!({ "fingerprint": "x", "cwd": repo.to_str().unwrap() }),
+            ),
+            (
+                "nightly",
+                serde_json::json!({ "fingerprint": "x", "cwd": "/" }),
+            ),
+        ] {
+            post_trigger(&router, id, name, "arm", body).await;
+        }
+
+        assert_eq!(next_event(&mut events).await, None);
+    }
+
+    /// One consumed key, one Firing and one pending Occurrence of the trigger.
+    fn seed_trigger_history(path: &Path, id: i64, name: &str) {
+        use crate::trigger_store::{FiringOutcome, NewFiring, Occurrence};
+        let mut conn = Connection::open(path).unwrap();
+        let occurrence = |key: &str| Occurrence {
+            key: key.to_string(),
+            subject: None,
+            values: Default::default(),
+        };
+        crate::trigger_store::record_firing(
+            &mut conn,
+            &NewFiring {
+                project_id: id,
+                name: name.to_string(),
+                occurrence: occurrence("2026-01-01T03:00:00+00:00"),
+                outcome: FiringOutcome::Launched,
+                reason: None,
+                workflow_id: None,
+                lapsed: false,
+                consumed_keys: vec!["2026-01-01T03:00:00+00:00".to_string()],
+                pending_add: vec![occurrence("later")],
+                pending_drop: Vec::new(),
+            },
+            "2026-01-01T03:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// How many consumed keys, Firings and pending Occurrences the trigger has.
+    fn trigger_history(path: &Path, id: i64, name: &str) -> (usize, usize, usize) {
+        let conn = Connection::open(path).unwrap();
+        (
+            crate::trigger_store::read_consumed_keys(&conn, id, name)
+                .unwrap()
+                .len(),
+            crate::trigger_store::read_firings(&conn, id, name)
+                .unwrap()
+                .len(),
+            crate::trigger_store::read_pending(&conn, id, name)
+                .unwrap()
+                .len(),
+        )
     }
 
     #[tokio::test]
@@ -13681,7 +14528,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 38] = [
+    const API_ROUTES: [(&str, &str); 42] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -13725,6 +14572,12 @@ mod tests {
         ("POST", "/api/workflows/1/steps/some-step/retry"),
         ("POST", "/api/workflows/1/stop"),
         ("POST", "/api/workflows/1/resume"),
+        ("GET", "/api/projects/1/triggers"),
+        ("GET", "/api/projects/1/triggers/some-trigger"),
+        // An unknown project: the request ends at the `404` (or the `422` of
+        // the body), it arms nothing.
+        ("POST", "/api/projects/1/triggers/some-trigger/arm"),
+        ("POST", "/api/projects/1/triggers/some-trigger/disarm"),
     ];
 
     fn host() -> (&'static str, String) {

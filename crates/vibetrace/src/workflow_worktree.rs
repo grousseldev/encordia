@@ -49,6 +49,34 @@ pub fn slug(now: DateTime<Utc>) -> anyhow::Result<String> {
     ))
 }
 
+/// The project's root and the Start point `from`, when a Workflow worktree
+/// can be made at it: the first three checks of [`create`], in its order
+/// and with its refusals, and nothing written. Arming a Trigger in a new
+/// Workflow worktree (ADR 0042) asks the same question. Runs `git`: call it
+/// off the async runtime.
+pub fn check_start<'a>(
+    git: &Git,
+    root: Option<&'a Path>,
+    from: &str,
+) -> Result<(&'a Path, StartPoint), Refusal> {
+    let root =
+        worktree::require_work_tree(git, root, "a Workflow worktree").map_err(Refusal::Shared)?;
+    let start = repository::read_start_points(git, root)
+        .map_err(|err| Refusal::Shared(SharedRefusal::Failed(err)))?
+        .into_iter()
+        .find(|point| point.reference == from)
+        .ok_or_else(|| {
+            Refusal::UnknownStart(format!("{from:?} is not a start point of this project"))
+        })?;
+    if !start.clean {
+        let reason = start.reason.as_deref().unwrap_or("not clean");
+        return Err(Refusal::Shared(SharedRefusal::Conflict(format!(
+            "the start point {from} is not clean: {reason}"
+        ))));
+    }
+    Ok((root, start))
+}
+
 /// Creates the Workflow worktree `slug` of the project `project_id` rooted
 /// at `root`, detached at the commit of the Start point `from`. In this
 /// order, a refusal is: one of [`worktree::require_work_tree`]'s,
@@ -65,21 +93,7 @@ pub fn create(
     from: &str,
     slug: &str,
 ) -> Result<WorkflowWorktree, Refusal> {
-    let root =
-        worktree::require_work_tree(git, root, "a Workflow worktree").map_err(Refusal::Shared)?;
-    let start = repository::read_start_points(git, root)
-        .map_err(|err| Refusal::Shared(SharedRefusal::Failed(err)))?
-        .into_iter()
-        .find(|point| point.reference == from)
-        .ok_or_else(|| {
-            Refusal::UnknownStart(format!("{from:?} is not a start point of this project"))
-        })?;
-    if !start.clean {
-        let reason = start.reason.as_deref().unwrap_or("not clean");
-        return Err(Refusal::Shared(SharedRefusal::Conflict(format!(
-            "the start point {from} is not clean: {reason}"
-        ))));
-    }
+    let (root, start) = check_start(git, root, from)?;
 
     let dir =
         worktree::free_dir(workflow_worktree_root, project_id, slug).map_err(Refusal::Shared)?;
