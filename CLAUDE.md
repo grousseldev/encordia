@@ -1787,7 +1787,9 @@ Template, use the `vibetrace-template` skill
   forever, with the Firing that consumed them, NULL for a Baseline check),
   `trigger_pending`, `trigger_firings` (outcome `launched | deferred |
   refused`, reason, Workflow id, `lapsed`, consumed keys),
-  `trigger_check_failures`, `trigger_pause` (one row means paused, with its
+  `trigger_check_failures`, `trigger_missed` (the Workflow ends a trigger
+  did not fire for, once per Workflow, with the cause and the date; added
+  to v19 by ticket #397), `trigger_pause` (one row means paused, with its
   `since`) and `trigger_check_sessions` (the link from an agent check's
   session to its trigger, 10c); `workflows` gains the nullable `firing_id`
   (NULL for every migrated row and every Run box launch). The module
@@ -1798,8 +1800,9 @@ Template, use the `vibetrace-template` skill
   keys and its pending changes in one transaction; a refusal becomes the
   last refusal, a launch forgets it), `ConsumeTriggerKeys` (a Baseline
   check's keys, `ends_baseline`), `UpdateTriggerPending`,
-  `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `SetTriggerPause` and
-  `RecordTriggerCheckSession`. `ArmTrigger` and `DisarmTrigger` are sent by
+  `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `RecordTriggerMissed`
+  (once per Workflow: a retried one keeps its first record), `SetTriggerPause`
+  and `RecordTriggerCheckSession`. `ArmTrigger` and `DisarmTrigger` are sent by
   the Arming routes below; `CreateWorkflow` carries an optional `firing` (a
   `NewFiring`) that the trigger manager's launches fill: the Workflow, its
   `launched` Firing (with the Workflow's id), its consumed keys and its
@@ -1862,8 +1865,18 @@ Template, use the `vibetrace-template` skill
   kept. `GET /api/events` sends `trigger-change {project_id, name}`
   (`trigger_store::TriggerChange`, `AppState.trigger_changes`) on every
   Arming, disarming, removal and launch seen; a read or a refusal sends
-  none. Not built yet: last check, next due time, Firings in the routes,
-  pending, missed ends, the pause route.
+  none. `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id,
+  cause: "paused" | "needs_review", at}`, newest first). Not built yet: last
+  check, next due time, Firings in the routes, pending.
+  Trigger pause (ticket #397, ADR 0043): `GET /api/trigger-pause` and `PUT`
+  `{paused}` give `{paused, since}` (`TriggerPause`; `since` is `null` when
+  not paused, and pausing again keeps the date it began), outside the project
+  prefix since the switch is global, with the same token, `Origin` and `Host`
+  checks (both in the security tests' route list). A body without a boolean
+  `paused` is `422`. The state is the `trigger_pause` table, so it survives a
+  restart of `serve`. When the pause changes, a `trigger-change` is sent for
+  every trigger that has an Arming (so open pages refresh and the manager
+  looks at each one again).
   The trigger manager (ticket #394, ADR 0042; `triggers.rs`) is one thread
   `serve` starts (`Triggers::start`, kept alive by its handle), with threads
   and channels and no shared lock: a listener thread forwards the Workflow
@@ -1890,7 +1903,19 @@ Template, use the `vibetrace-template` skill
   `launch::launch_workflow` with the Arming's place (`cwd`, or a new Workflow
   worktree from the armed ref) and a `NewFiring`, so the Workflow, its Firing
   and its consumed key are one write; the manager then sends `trigger-change`.
-  A refusal of the launch path is logged at `warn` and nothing more yet (a
+  While the Trigger pause is on, or the trigger needs review, a check
+  launches nothing: the Workflow end that would have given an Occurrence (not
+  already consumed) is recorded as missed (`trigger_missed`, `MissedCause`
+  `paused` or `needs_review`; the pause wins when both hold; an `invalid` or
+  `removed` trigger records nothing), and is not replayed once the pause is
+  lifted or the trigger armed again. Pending Occurrences stay pending then. A
+  second listener thread forwards `trigger-change` to the manager, which
+  (unless paused, and only for a trigger that is `armed`) launches each
+  pending Occurrence of that trigger: its key is consumed and leaves the
+  pending ones in the launch's transaction. The arming and pause routes send
+  that event, as the manager does after a launch. `LaunchContext` carries the
+  writer thread's sender for the manager's own writes. A refusal of the
+  launch path is logged at `warn` and nothing more yet (a
   blank input, such as `{{deliverable-<step>}}` of a step with no
   deliverable, is one). Triggered Workflows are ordinary Workflows: they cost
   and count in the Stats like any other. `WorkflowRow` and `WorkflowDetail`
@@ -1904,11 +1929,14 @@ Template, use the `vibetrace-template` skill
   diff through `DiffFiles`, the errors (Arm is off while there are any, or
   while a request is on its way), the place (`CwdSelect`, `StartFromSelect`,
   `workflowWorktreeChoice`, a new Workflow worktree from the Default branch by
-  default) and the team warning. The request (`armTrigger`) sends the
+  default) and the team warning. The section's header holds the "Pause all
+  triggers" switch (`PauseSwitch`, there even when the project has no trigger;
+  `fetchTriggerPause`, `setTriggerPause`, `triggerKeys.pause()`), with "Paused
+  since …" when on. The request (`armTrigger`) sends the
   detail's `fingerprint` and one place (`lib/triggerArming.ts`); a `409` is
   shown as a stale-files message and the detail is read again. `live.ts`
   invalidates the `triggers` queries (`triggerKeys`) on `trigger-change`
-  (that project's), on a `workflow-change` (that project's), and on `resync`
+  (that project's, and the pause), on a `workflow-change` (that project's), and on `resync`
   and reconnecting (all). The next due time and last check wait for the
   server fields.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the

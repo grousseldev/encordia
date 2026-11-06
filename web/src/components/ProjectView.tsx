@@ -28,7 +28,7 @@ import { PROJECT_TABS, type ProjectTab } from '../lib/projectTab'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
-import { ProjectTriggers } from './ProjectTriggers'
+import { ProjectTriggers, type TriggerPauseControl } from './ProjectTriggers'
 import { ArmTriggerDialog } from './ArmTriggerDialog'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
@@ -78,6 +78,8 @@ export interface TriggersState {
   actionError: string | null
   /** A Disarm is on its way. */
   busy: boolean
+  /** The Trigger pause and its switch. */
+  pause: TriggerPauseControl
   onDisarm: (name: string) => void
   /** The arming dialog: the trigger it is open for and its detail as read so
    * far, `null` when it is closed. */
@@ -261,6 +263,7 @@ export function ProjectView({
               error={triggers.error}
               actionError={triggers.actionError}
               busy={triggers.busy}
+              pause={triggers.pause}
               onArm={triggers.arm.onOpen}
               onDisarm={triggers.onDisarm}
             />

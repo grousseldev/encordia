@@ -25,10 +25,35 @@ use super::{
 };
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
-    self, ArmedPlace, NewArming, StoredArming, StoredCheckFailure, TriggerChange,
+    self, ArmedPlace, MissedCause, NewArming, StoredArming, StoredCheckFailure, StoredMissed,
+    StoredPause, TriggerChange,
 };
 use crate::writer::WriterRequest;
 use crate::{archive, project, workflow_worktree, worktree};
+
+/// Body of `GET` and `PUT /api/trigger-pause`: whether every Trigger check is
+/// suspended, and since when (`None` when it is not).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerPause {
+    paused: bool,
+    since: Option<DateTime<Utc>>,
+}
+
+impl From<StoredPause> for TriggerPause {
+    fn from(stored: StoredPause) -> TriggerPause {
+        TriggerPause {
+            paused: stored.paused,
+            since: stored.since,
+        }
+    }
+}
+
+/// Body of `PUT /api/trigger-pause`.
+#[derive(Debug, Deserialize)]
+pub(super) struct PauseBody {
+    paused: bool,
+}
 
 /// The last Trigger check failure of a trigger.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -67,6 +92,17 @@ struct TriggerText {
     diff: Option<FileDiff>,
 }
 
+/// A Workflow end the trigger produced no Occurrence for, because the Trigger
+/// pause was on or the trigger needed review: the trigger page says "missed:
+/// Workflow <id> ended while paused / needing review".
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct MissedEnd {
+    workflow_id: i64,
+    cause: MissedCause,
+    at: DateTime<Utc>,
+}
+
 /// The local choice of an Arming.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -90,6 +126,8 @@ struct TriggerDetail {
     fingerprint: String,
     armed_at: Option<DateTime<Utc>>,
     place: Option<TriggerPlace>,
+    /// The Workflow ends missed, newest first.
+    missed: Vec<MissedEnd>,
 }
 
 /// A trigger as the routes see it: its file (if it still exists), its Arming
@@ -99,6 +137,7 @@ struct Entry {
     file: Option<TriggerFile>,
     arming: Option<StoredArming>,
     failure: Option<StoredCheckFailure>,
+    missed: Vec<StoredMissed>,
 }
 
 impl Entry {
@@ -188,6 +227,15 @@ impl Entry {
                     TriggerPlace::NewWorktree { from: from.clone() }
                 }
             }),
+            missed: self
+                .missed
+                .iter()
+                .map(|missed| MissedEnd {
+                    workflow_id: missed.workflow_id,
+                    cause: missed.cause,
+                    at: missed.missed_at,
+                })
+                .collect(),
         }
     }
 }
@@ -247,6 +295,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     file: Some(file),
                     arming: None,
                     failure: None,
+                    missed: Vec::new(),
                 },
             );
         }
@@ -259,6 +308,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     file: None,
                     arming: None,
                     failure: None,
+                    missed: Vec::new(),
                 })
                 .arming = Some(arming);
         }
@@ -266,6 +316,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
             entry.failure = trigger_store::read_check_failures(&conn, project_id, &entry.name)?
                 .into_iter()
                 .next();
+            entry.missed = trigger_store::read_missed(&conn, project_id, &entry.name)?;
         }
         Ok(Some((
             PathBuf::from(root),
@@ -578,4 +629,56 @@ async fn disarm(
         publish(state, project_id, name);
     }
     Ok(Box::new(StatusCode::NO_CONTENT.into_response()))
+}
+
+/// `GET /api/trigger-pause`: the global Trigger pause, `{paused, since}`. It
+/// is outside the project prefix: one switch for every project.
+pub(super) async fn trigger_pause(State(state): State<AppState>) -> Response {
+    match read_pause(&state).await {
+        Ok(pause) => Json(pause).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `PUT /api/trigger-pause` `{"paused"}`: turns the Trigger pause on or off
+/// and answers `200` with the new `{paused, since}`. While it is on no
+/// Trigger check runs and nothing launches; pausing again keeps the date it
+/// began. The state survives a restart of `serve`. Every armed trigger is
+/// announced as changed, so the open pages refresh and the manager looks at
+/// the pending Occurrences again once the pause is lifted.
+pub(super) async fn set_trigger_pause(
+    State(state): State<AppState>,
+    Json(body): Json<PauseBody>,
+) -> Response {
+    match pause(&state, body.paused).await {
+        Ok(pause) => Json(pause).into_response(),
+        Err(response) => *response,
+    }
+}
+
+async fn pause(state: &AppState, paused: bool) -> Result<TriggerPause, Box<Response>> {
+    let changed = ask_writer(state, |reply| WriterRequest::SetTriggerPause {
+        paused,
+        reply,
+    })
+    .await?
+    .map_err(|err| Box::new(internal_error(err)))?;
+    if changed {
+        let db_path = Arc::clone(&state.db_path);
+        let armed =
+            run_blocking(move || trigger_store::read_armed(&archive::open_read_only(&db_path)?))
+                .await?;
+        for (project_id, name) in armed {
+            publish(state, project_id, &name);
+        }
+    }
+    read_pause(state).await
+}
+
+async fn read_pause(state: &AppState) -> Result<TriggerPause, Box<Response>> {
+    let db_path = Arc::clone(&state.db_path);
+    let stored =
+        run_blocking(move || trigger_store::read_pause(&archive::open_read_only(&db_path)?))
+            .await?;
+    Ok(stored.into())
 }

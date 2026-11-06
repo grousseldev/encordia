@@ -12,6 +12,14 @@
 //! already consumed are dropped, the Firing decision is applied. A launch
 //! goes through the shared launch path ([`crate::launch`]), which writes the
 //! Workflow, its Firing and the consumed keys in one transaction.
+//!
+//! While the Trigger pause is on or a trigger needs review nothing launches:
+//! a Workflow that ends then produces no Occurrence and is recorded as
+//! missed, and the pending Occurrences stay pending. A second listener
+//! forwards the `trigger-change` broadcast (the arming and the pause route
+//! send it, as the manager does itself): the manager then looks at the
+//! trigger's pending Occurrences again, which launch once nothing holds the
+//! trigger back.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,7 +27,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use chrono::{DateTime, Local, Utc};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -34,9 +42,10 @@ use crate::archive::{self, StoredWorkflow};
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRequest};
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
-    self, ArmedPlace, FiringOutcome, NewFiring, StoredArming, TriggerChange,
+    self, ArmedPlace, FiringOutcome, MissedCause, NewFiring, StoredArming, TriggerChange,
 };
 use crate::workflows::{self, WorkflowChange};
+use crate::writer::WriterRequest;
 
 /// What the manager reads the time from, injectable so a test fixes it
 /// instead of waiting for it.
@@ -67,6 +76,8 @@ impl Clock {
 enum Event {
     /// A Workflow was created or one of its steps changed.
     WorkflowChange(WorkflowChange),
+    /// A trigger changed: it was armed, the pause changed, a Firing was made.
+    TriggerChange(TriggerChange),
     /// The last [`Triggers`] handle is gone.
     Quit,
 }
@@ -113,6 +124,23 @@ impl Triggers {
                 }
             }
         });
+        let mut trigger_changes = changes.subscribe();
+        let sender = events.clone();
+        thread::spawn(move || {
+            loop {
+                match trigger_changes.blocking_recv() {
+                    Ok(change) => {
+                        if sender.send(Event::TriggerChange(change)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, "the triggers missed some trigger changes");
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
         let manager = Manager {
             launch,
             changes,
@@ -145,6 +173,14 @@ impl Manager {
                         );
                     }
                 }
+                Event::TriggerChange(change) => {
+                    if let Err(err) = self.retry_pending(change.project_id, &change.name) {
+                        tracing::warn!(
+                            trigger = change.name,
+                            "looking at the pending Occurrences failed: {err:#}"
+                        );
+                    }
+                }
                 Event::Quit => break,
             }
         }
@@ -174,8 +210,9 @@ impl Manager {
             return Ok(());
         };
         let files = template::read_triggers(Path::new(&root))?;
+        let paused = trigger_store::read_pause(&conn)?.paused;
         for arming in &armings {
-            let checked = self.check(&conn, arming, &files, &ended);
+            let checked = self.check(&conn, arming, &files, &ended, paused);
             if let Err(err) = checked {
                 tracing::warn!(trigger = arming.name, "the trigger check failed: {err:#}");
             }
@@ -183,14 +220,16 @@ impl Manager {
         Ok(())
     }
 
-    /// One check of the armed trigger `arming` against the Workflow that
-    /// ended.
+    /// One check of the trigger `arming` against the Workflow that ended.
+    /// While `paused` or while the trigger needs review the check launches
+    /// nothing: the end is recorded as missed instead.
     fn check(
         &self,
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
         ended: &EndedWorkflow,
+        paused: bool,
     ) -> Result<()> {
         let Some(file) = files.iter().find(|file| file.name == arming.name) else {
             return Ok(());
@@ -199,9 +238,15 @@ impl Manager {
             removed: arming.removed,
             texts: arming.texts.clone(),
         };
-        if trigger_state(true, file.is_valid(), Some(&armed), &file.texts) != TriggerState::Armed {
-            return Ok(());
-        }
+        let held_back = match (
+            trigger_state(true, file.is_valid(), Some(&armed), &file.texts),
+            paused,
+        ) {
+            (TriggerState::Armed | TriggerState::NeedsReview, true) => Some(MissedCause::Paused),
+            (TriggerState::NeedsReview, false) => Some(MissedCause::NeedsReview),
+            (TriggerState::Armed, false) => None,
+            _ => return Ok(()),
+        };
         let Some(trigger) = &file.trigger else {
             return Ok(());
         };
@@ -218,26 +263,117 @@ impl Manager {
                 .map(|key| key.key)
                 .collect();
         let remaining = firing::unconsumed(vec![found], &consumed);
+        if let Some(cause) = held_back {
+            for _ in &remaining {
+                self.record_missed(arming, ended.id, cause)?;
+            }
+            return Ok(());
+        }
         for decision in firing::decide(&remaining) {
             match decision {
                 FiringDecision::Launch {
                     occurrence,
                     consumed_keys,
-                } => self.launch(arming, trigger, occurrence, consumed_keys),
+                } => self.launch(arming, trigger, occurrence, consumed_keys, Vec::new()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that the end of Workflow `workflow_id` produced no Occurrence
+    /// of the trigger, and tells the open pages when it is new.
+    fn record_missed(
+        &self,
+        arming: &StoredArming,
+        workflow_id: i64,
+        cause: MissedCause,
+    ) -> Result<()> {
+        let (reply, answer) = mpsc::channel();
+        self.launch
+            .writer
+            .send(WriterRequest::RecordTriggerMissed {
+                project_id: arming.project_id,
+                name: arming.name.clone(),
+                workflow_id,
+                cause,
+                reply,
+            })
+            .map_err(|_| anyhow!("the writer thread is gone"))?;
+        let recorded = answer
+            .recv()
+            .map_err(|_| anyhow!("the writer thread dropped the request"))??;
+        if recorded {
+            let _ = self.changes.send(TriggerChange {
+                project_id: arming.project_id,
+                name: arming.name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Looks at the pending Occurrences of a trigger again: unless the
+    /// Trigger pause is on or the trigger no longer runs (disarmed, needs
+    /// review, invalid), each one launches and leaves the pending ones.
+    fn retry_pending(&self, project_id: i64, name: &str) -> Result<()> {
+        let conn = archive::open_read_only(&self.launch.db_path)?;
+        let pending = trigger_store::read_pending(&conn, project_id, name)?;
+        if pending.is_empty() || trigger_store::read_pause(&conn)?.paused {
+            return Ok(());
+        }
+        let Some(arming) = trigger_store::read_arming(&conn, project_id, name)? else {
+            return Ok(());
+        };
+        let Some(root) = archive::project_root(&conn, project_id)? else {
+            return Ok(());
+        };
+        let files = template::read_triggers(Path::new(&root))?;
+        let Some(file) = files.iter().find(|file| file.name == name) else {
+            return Ok(());
+        };
+        let armed = ArmedTexts {
+            removed: arming.removed,
+            texts: arming.texts.clone(),
+        };
+        if trigger_state(true, file.is_valid(), Some(&armed), &file.texts) != TriggerState::Armed {
+            return Ok(());
+        }
+        let Some(trigger) = &file.trigger else {
+            return Ok(());
+        };
+        let consumed: Vec<String> = trigger_store::read_consumed_keys(&conn, project_id, name)?
+            .into_iter()
+            .map(|key| key.key)
+            .collect();
+        let found = pending
+            .into_iter()
+            .map(|pending| pending.occurrence)
+            .collect();
+        let remaining = firing::unconsumed(found, &consumed);
+        for decision in firing::decide(&remaining) {
+            match decision {
+                FiringDecision::Launch {
+                    occurrence,
+                    consumed_keys,
+                } => {
+                    let leaves = vec![occurrence.key.clone()];
+                    self.launch(&arming, trigger, occurrence, consumed_keys, leaves);
+                }
             }
         }
         Ok(())
     }
 
     /// Launches the Workflow of `trigger` for `occurrence` through the shared
-    /// launch path; its Firing and `consumed_keys` are written with it. A
-    /// refusal is logged: recording it comes with a later ticket.
+    /// launch path; its Firing, `consumed_keys` and the `pending_drop` keys
+    /// that leave the pending Occurrences are written with it. A refusal is
+    /// logged: recording it comes with a later ticket.
     fn launch(
         &self,
         arming: &StoredArming,
         trigger: &Trigger,
         occurrence: Occurrence,
         consumed_keys: Vec<String>,
+        pending_drop: Vec<String>,
     ) {
         let texts = trigger::launch_texts(trigger, &occurrence);
         let name = texts.name.unwrap_or_else(|| {
@@ -264,7 +400,7 @@ impl Manager {
                 lapsed: false,
                 consumed_keys,
                 pending_add: Vec::new(),
-                pending_drop: Vec::new(),
+                pending_drop,
             }),
         };
         match self

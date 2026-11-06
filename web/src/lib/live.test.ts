@@ -47,14 +47,14 @@ function triggerChange(overrides: Partial<TriggerChange> = {}): TriggerChange {
 }
 
 describe('the trigger queries', () => {
-  it("a trigger-change touches the changed project's trigger list and details, and nothing else", () => {
+  it("a trigger-change touches the changed project's trigger list and details and the Trigger pause, and nothing else", () => {
     const keys = queryKeysForEvent(
       { type: 'trigger-change', change: triggerChange({ project_id: 12 }) },
       null,
       '13',
     )
 
-    expect(keys).toEqual([['triggers', 12]])
+    expect(keys).toEqual([['triggers', 12], ['triggers', 'pause']])
   })
 
   it("a workflow-change touches its project's triggers, since a Workflow's end changes their deferred state", () => {

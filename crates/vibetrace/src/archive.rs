@@ -635,6 +635,9 @@ CREATE TABLE subscription_sources (
 ///   due time lapsed or a refused one is lost, `consumed_keys` as a JSON
 ///   array.
 /// - `trigger_check_failures`: the Trigger check failures.
+/// - `trigger_missed`: the Workflow ends a trigger did not fire for because
+///   the Trigger pause was on or the trigger needed review (`cause`
+///   `paused` | `needs_review`), once per Workflow.
 /// - `trigger_pause`: the Trigger pause, at most one row (`id` 1); no row
 ///   means not paused.
 /// - `trigger_check_sessions`: the link from an agent check's session to its
@@ -714,6 +717,15 @@ CREATE TABLE trigger_check_failures (
 );
 
 CREATE INDEX trigger_check_failures_by_trigger ON trigger_check_failures (project_id, name);
+
+CREATE TABLE trigger_missed (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    workflow_id INTEGER NOT NULL,
+    cause TEXT NOT NULL,
+    missed_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, name, workflow_id)
+);
 
 CREATE TABLE trigger_pause (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -4765,6 +4777,7 @@ mod tests {
                 "trigger_check_sessions",
                 "trigger_consumed_keys",
                 "trigger_firings",
+                "trigger_missed",
                 "trigger_pause",
                 "trigger_pending",
                 "trigger_texts",
@@ -7830,7 +7843,8 @@ mod tests {
                  DROP TABLE trigger_armings; DROP TABLE trigger_texts; \
                  DROP TABLE trigger_consumed_keys; DROP TABLE trigger_pending; \
                  DROP TABLE trigger_firings; DROP TABLE trigger_check_failures; \
-                 DROP TABLE trigger_pause; DROP TABLE trigger_check_sessions;",
+                 DROP TABLE trigger_pause; DROP TABLE trigger_check_sessions; \
+                 DROP TABLE trigger_missed;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
@@ -9497,6 +9511,7 @@ mod tests {
                  DROP TABLE IF EXISTS trigger_pending;
                  DROP TABLE IF EXISTS trigger_firings;
                  DROP TABLE IF EXISTS trigger_check_failures;
+                 DROP TABLE IF EXISTS trigger_missed;
                  DROP TABLE IF EXISTS trigger_pause;
                  DROP TABLE IF EXISTS trigger_check_sessions;
                  PRAGMA user_version = 10;",
@@ -10375,13 +10390,14 @@ mod tests {
     // --- Schema v19 (spec #387, ticket #389, ADR 0042 and 0043): the user
     // data of Triggers.
 
-    const TRIGGER_TABLES: [&str; 8] = [
+    const TRIGGER_TABLES: [&str; 9] = [
         "trigger_armings",
         "trigger_texts",
         "trigger_consumed_keys",
         "trigger_pending",
         "trigger_firings",
         "trigger_check_failures",
+        "trigger_missed",
         "trigger_pause",
         "trigger_check_sessions",
     ];
@@ -10494,6 +10510,7 @@ mod tests {
         )
         .unwrap();
         store::record_check_failure(&conn, project, "chain", "timed out", at).unwrap();
+        store::record_missed(&conn, project, "chain", 3, store::MissedCause::Paused, at).unwrap();
         store::set_pause(&conn, true, at).unwrap();
         store::record_check_session(&conn, "claude-code", "s1", project, "chain", at).unwrap();
         let snapshot = |conn: &Connection| {
@@ -10503,6 +10520,7 @@ mod tests {
                 store::read_consumed_keys(conn, project, "chain").unwrap(),
                 store::read_pending(conn, project, "chain").unwrap(),
                 store::read_check_failures(conn, project, "chain").unwrap(),
+                store::read_missed(conn, project, "chain").unwrap(),
                 store::read_pause(conn).unwrap(),
                 store::read_check_session(conn, "claude-code", "s1").unwrap(),
             )

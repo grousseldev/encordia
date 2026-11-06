@@ -13,6 +13,7 @@ import {
   sessionRow,
   templateRow,
   terminalRow,
+  triggerPause,
   triggerRow,
   workflowRow,
 } from '../test-data'
@@ -53,6 +54,7 @@ function render(
           error: null,
           actionError: null,
           busy: false,
+          pause: { state: triggerPause(), error: null, busy: false, onSet: () => {} },
           onDisarm: () => {},
           arm: {
             open: null,

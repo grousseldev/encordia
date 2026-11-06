@@ -139,6 +139,16 @@ pub enum WriterRequest {
         result: trigger_store::EdgeResult,
         reply: Sender<Result<()>>,
     },
+    /// Record that the end of a Workflow produced no Occurrence of a trigger
+    /// ([`trigger_store::record_missed`], at now); the reply is whether it
+    /// was recorded now.
+    RecordTriggerMissed {
+        project_id: i64,
+        name: String,
+        workflow_id: i64,
+        cause: trigger_store::MissedCause,
+        reply: Sender<Result<bool>>,
+    },
     /// Turn the Trigger pause on or off ([`trigger_store::set_pause`], at
     /// now); the reply is whether the pause changed.
     #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
@@ -432,6 +442,22 @@ pub fn spawn(
                 } => {
                     let _ = reply.send(trigger_store::set_edge_result(
                         &conn, project_id, &name, result,
+                    ));
+                }
+                WriterRequest::RecordTriggerMissed {
+                    project_id,
+                    name,
+                    workflow_id,
+                    cause,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::record_missed(
+                        &conn,
+                        project_id,
+                        &name,
+                        workflow_id,
+                        cause,
+                        chrono::Utc::now(),
                     ));
                 }
                 WriterRequest::SetTriggerPause { paused, reply } => {
@@ -1147,8 +1173,8 @@ mod tests {
     // request, through the writer thread and the read-only connection.
 
     use crate::trigger_store::{
-        self, ArmedPlace, ArmingText, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence,
-        StoredPause,
+        self, ArmedPlace, ArmingText, EdgeResult, FiringOutcome, MissedCause, NewArming, NewFiring,
+        Occurrence, StoredPause,
     };
 
     fn ask<T>(
@@ -1846,6 +1872,46 @@ mod tests {
         assert_eq!(read(&db_path).since, Some(since), "survives a restart");
         assert!(set(&request_tx, false));
         assert!(!read(&db_path).paused);
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_missed_workflow_end_is_recorded_once_with_its_cause_and_date() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        let miss = |workflow_id: i64, cause: MissedCause| {
+            ask(&request_tx, |reply| WriterRequest::RecordTriggerMissed {
+                project_id: project,
+                name: "chain".to_string(),
+                workflow_id,
+                cause,
+                reply,
+            })
+        };
+
+        assert!(miss(7, MissedCause::Paused));
+        assert!(miss(9, MissedCause::NeedsReview));
+        assert!(!miss(7, MissedCause::NeedsReview), "once per Workflow");
+
+        let conn = archive::open_read_only(&db_path).unwrap();
+        let missed = trigger_store::read_missed(&conn, project, "chain").unwrap();
+        assert_eq!(
+            missed
+                .iter()
+                .map(|missed| (missed.workflow_id, missed.cause))
+                .collect::<Vec<_>>(),
+            [(9, MissedCause::NeedsReview), (7, MissedCause::Paused)]
+        );
+        assert!(age_seconds(missed[0].missed_at) < 60);
+        assert!(
+            trigger_store::read_missed(&conn, project, "other")
+                .unwrap()
+                .is_empty()
+        );
+
         drop(request_tx);
         handle.join().unwrap().unwrap();
     }

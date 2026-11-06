@@ -4,12 +4,27 @@
 // failure; an invalid trigger lists its errors. Arm, Re-arm and Disarm are
 // the row's actions (`triggerActions`): an invalid or removed trigger offers
 // none. The list and the requests belong to the page around it
-// (`ProjectPage`); `null` is a list not loaded yet.
+// (`ProjectPage`); `null` is a list not loaded yet. The section also holds
+// the "Pause all triggers" switch (ticket #397): the Trigger pause is global,
+// so the switch is there even when the project has no trigger.
 
 import type { TriggerKind } from '../bindings/TriggerKind'
+import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { formatTimestamp } from '../lib/format'
 import { triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
+
+/** The Trigger pause and its switch, owned by the page. */
+export interface TriggerPauseControl {
+  /** The pause as read, `null` until it is. */
+  state: TriggerPause | null
+  /** Why the last change failed, if it did. */
+  error: string | null
+  /** A change is on its way. */
+  busy: boolean
+  /** Turns the pause on (`true`) or off (`false`). */
+  onSet: (paused: boolean) => void
+}
 
 export interface ProjectTriggersProps {
   /** The project's triggers in name order, `null` while they load. */
@@ -20,6 +35,7 @@ export interface ProjectTriggersProps {
   actionError: string | null
   /** A Disarm is on its way. */
   busy: boolean
+  pause: TriggerPauseControl
   /** Opens the arming dialog (Arm and Re-arm). */
   onArm: (name: string) => void
   onDisarm: (name: string) => void
@@ -41,9 +57,38 @@ const LABELS: Record<TriggerAction, string> = {
 export function ProjectTriggers(props: ProjectTriggersProps) {
   return (
     <section className="mt-6">
-      <h2 className="text-lg font-semibold">Triggers</h2>
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <h2 className="text-lg font-semibold">Triggers</h2>
+        <PauseSwitch {...props.pause} />
+      </div>
       <TriggerList {...props} />
     </section>
+  )
+}
+
+function PauseSwitch({ state, error, busy, onSet }: TriggerPauseControl) {
+  const paused = state?.paused ?? false
+  return (
+    <>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={paused}
+          disabled={state === null || busy}
+          onChange={() => onSet(!paused)}
+        />
+        Pause all triggers
+      </label>
+      {state?.paused && state.since !== null && (
+        <span className="text-sm text-amber-700">{`Paused since ${formatTimestamp(state.since)}`}</span>
+      )}
+      {error !== null && (
+        <p role="alert" className="w-full text-sm text-red-600">
+          {error}
+        </p>
+      )}
+    </>
   )
 }
 

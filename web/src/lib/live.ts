@@ -104,7 +104,11 @@ export function queryKeysForEvent(
   openWorkflowId: number | null = null,
 ): QueryKey[] {
   if (event.type === 'subscription-change') return [subscriptionKeys.list()]
-  if (event.type === 'trigger-change') return [triggerKeys.project(event.change.project_id)]
+  if (event.type === 'trigger-change') {
+    // The pause is global: `serve` announces every armed trigger when it
+    // changes, so the switch follows a change made in another tab.
+    return [triggerKeys.project(event.change.project_id), triggerKeys.pause()]
+  }
   const keys: QueryKey[] = []
   if (event.type === 'workflow-change') {
     keys.push(workflowKeys.list(event.change.project_id))
