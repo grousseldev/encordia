@@ -6,7 +6,9 @@
 // #123), a "Cancel workflow" button next to them (and alone once it failed)
 // that asks first (milestone 6g, spec #238), "cancelled <date>" in their
 // place once it is cancelled, with the units that had failed, then the
-// Workflow's figures (milestone 7c, spec #214).
+// Workflow's figures (milestone 7c, spec #214). A Workflow a trigger launched
+// says so under the title, with the Occurrence key and Subject (milestone 10,
+// spec #387).
 
 import { type ReactNode, useState } from 'react'
 import { Link } from 'react-router'
@@ -14,7 +16,14 @@ import type { StopReason } from '../bindings/StopReason'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowStats } from '../bindings/WorkflowStats'
 import { cdCommand } from '../lib/cdCommand'
-import { formatDurationMs, formatTimestamp, projectPath, templatePath } from '../lib/format'
+import {
+  formatDurationMs,
+  formatTimestamp,
+  projectPath,
+  templatePath,
+  triggerPath,
+  workflowPath,
+} from '../lib/format'
 import { NOT_RECORDED, WAITING_CAUSES, waitingMs } from '../lib/waiting'
 import { CostText } from './CostText'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -28,6 +37,9 @@ const STOP_REASONS: Record<StopReason, string> = {
 
 export interface WorkflowHeaderProps {
   workflow: WorkflowDetail
+  /** The Workflow a Workflow-end trigger fired for, when it is known: the
+   * Subject of the line "Launched by trigger" links to it. */
+  endedWorkflowId?: number | null
   /** The project's name for the link back (the page knows it once the
    * project is loaded). */
   projectLabel: string
@@ -48,7 +60,14 @@ export interface WorkflowHeaderProps {
   }
 }
 
-export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }: WorkflowHeaderProps) {
+export function WorkflowHeader({
+  workflow,
+  endedWorkflowId = null,
+  projectLabel,
+  stop,
+  resume,
+  cancel,
+}: WorkflowHeaderProps) {
   const [confirming, setConfirming] = useState(false)
   const stoppable = workflow.status === 'running' || workflow.status === 'waiting'
   const stopped = workflow.status === 'stopped'
@@ -158,6 +177,30 @@ export function WorkflowHeader({ workflow, projectLabel, stop, resume, cancel }:
         <span>{`Started ${formatTimestamp(workflow.started_at)}`}</span>
         {workflow.ended_at !== null && <span>{`Ended ${formatTimestamp(workflow.ended_at)}`}</span>}
       </p>
+      {workflow.trigger !== null && (
+        <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">
+          <span>
+            {'Launched by trigger '}
+            <Link to={triggerPath(workflow.project_id, workflow.trigger.name)} className="underline">
+              {workflow.trigger.name}
+            </Link>
+            {' · key '}
+            <span className="font-mono text-xs">{workflow.trigger.key}</span>
+            {workflow.trigger.subject !== null && (
+              <>
+                {' · Subject '}
+                {endedWorkflowId === null ? (
+                  workflow.trigger.subject
+                ) : (
+                  <Link to={workflowPath(endedWorkflowId)} className="underline">
+                    {workflow.trigger.subject}
+                  </Link>
+                )}
+              </>
+            )}
+          </span>
+        </p>
+      )}
       <WorkflowFigures stats={workflow.stats} />
     </header>
   )

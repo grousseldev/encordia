@@ -101,6 +101,57 @@ describe('the trigger queries', () => {
   })
 })
 
+describe('the trigger queries kept in a QueryClient', () => {
+  function cachedTriggers() {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(triggerKeys.list(12), [])
+    queryClient.setQueryData(triggerKeys.detail(12, 'nightly'), null)
+    queryClient.setQueryData(triggerKeys.list(13), [])
+    queryClient.setQueryData(triggerKeys.detail(13, 'nightly'), null)
+    queryClient.setQueryData(triggerKeys.pause(), { paused: false, since: null })
+    return queryClient
+  }
+
+  function invalidated(queryClient: QueryClient) {
+    return [
+      triggerKeys.list(12),
+      triggerKeys.detail(12, 'nightly'),
+      triggerKeys.list(13),
+      triggerKeys.detail(13, 'nightly'),
+      triggerKeys.pause(),
+    ].map((key) => queryClient.getQueryState(key)?.isInvalidated)
+  }
+
+  it("a workflow-change refreshes the list and the pages of its project's triggers and no other project's", () => {
+    const queryClient = cachedTriggers()
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'workflow-change', change: workflowChange({ project_id: 12 }) },
+      null,
+      null,
+    )
+
+    expect(invalidated(queryClient)).toEqual([true, true, false, false, false])
+  })
+
+  it.each(['resync', 'reconnect'] as const)('%s refreshes every trigger query', (type) => {
+    const queryClient = cachedTriggers()
+
+    invalidateForEvent(queryClient, { type }, null, null)
+
+    expect(invalidated(queryClient)).toEqual([true, true, true, true, true])
+  })
+
+  it('a session-change leaves every trigger query alone', () => {
+    const queryClient = cachedTriggers()
+
+    invalidateForEvent(queryClient, { type: 'session-change', change: change() }, null, '12')
+
+    expect(invalidated(queryClient)).toEqual([false, false, false, false, false])
+  })
+})
+
 describe('queryKeysForEvent', () => {
   it('touches the session and project lists for a session-change with nothing open', () => {
     const keys = queryKeysForEvent({ type: 'session-change', change: change() }, null, null)

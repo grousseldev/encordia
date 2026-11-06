@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerPause } from '../bindings/TriggerPause'
 import { triggerPause, triggerRow } from '../test-data'
@@ -13,7 +14,9 @@ function open(
 ) {
   const onSet = vi.fn()
   render(
+    <MemoryRouter>
     <ProjectTriggers
+      projectId={12}
       triggers={overrides.noTriggers ? [] : [triggerRow({ state: 'armed' })]}
       error={null}
       actionError={null}
@@ -21,7 +24,8 @@ function open(
       pause={{ state, error: overrides.error ?? null, busy: overrides.busy ?? false, onSet }}
       onArm={() => {}}
       onDisarm={() => {}}
-    />,
+    />
+    </MemoryRouter>,
   )
   return onSet
 }
@@ -29,6 +33,16 @@ function open(
 function pauseSwitch(): HTMLInputElement {
   return screen.getByRole('switch', { name: 'Pause all triggers' }) as HTMLInputElement
 }
+
+describe('a trigger of the Triggers section', () => {
+  it("links its name to the trigger's page", () => {
+    open(triggerPause())
+
+    expect(screen.getByRole('link', { name: 'nightly' }).getAttribute('href')).toBe(
+      '/projects/12/triggers/nightly',
+    )
+  })
+})
 
 describe('the Pause switch of the Triggers section', () => {
   it('is off while the triggers run, and turning it on asks for the pause', () => {

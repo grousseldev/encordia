@@ -25,8 +25,8 @@ use super::{
 };
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
-    self, ArmedPlace, MissedCause, NewArming, StoredArming, StoredCheckFailure, StoredMissed,
-    StoredPause, TriggerChange,
+    self, ArmedPlace, FiringOutcome, MissedCause, NewArming, StoredArming, StoredCheckFailure,
+    StoredFiring, StoredMissed, StoredPause, StoredPending, TriggerChange,
 };
 use crate::writer::WriterRequest;
 use crate::{archive, project, workflow_worktree, worktree};
@@ -103,6 +103,62 @@ struct MissedEnd {
     at: DateTime<Utc>,
 }
 
+/// One Firing of a trigger, as its page lists it: when, for which Occurrence
+/// (key, Subject and values), what was decided and why, and the Workflow it
+/// launched. `lapsed` is a cron due time that lapsed or a refused one that is
+/// lost.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct Firing {
+    id: i64,
+    at: DateTime<Utc>,
+    key: String,
+    subject: Option<String>,
+    values: BTreeMap<String, String>,
+    outcome: FiringOutcome,
+    reason: Option<String>,
+    workflow_id: Option<i64>,
+    lapsed: bool,
+}
+
+impl From<&StoredFiring> for Firing {
+    fn from(stored: &StoredFiring) -> Firing {
+        Firing {
+            id: stored.id,
+            at: stored.fired_at,
+            key: stored.occurrence.key.clone(),
+            subject: stored.occurrence.subject.clone(),
+            values: stored.occurrence.values.clone(),
+            outcome: stored.outcome,
+            reason: stored.reason.clone(),
+            workflow_id: stored.workflow_id,
+            lapsed: stored.lapsed,
+        }
+    }
+}
+
+/// A deferred Occurrence waiting for its Subject's Workflow to leave
+/// `running` and `waiting`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct PendingOccurrence {
+    key: String,
+    subject: Option<String>,
+    values: BTreeMap<String, String>,
+    found_at: DateTime<Utc>,
+}
+
+impl From<&StoredPending> for PendingOccurrence {
+    fn from(stored: &StoredPending) -> PendingOccurrence {
+        PendingOccurrence {
+            key: stored.occurrence.key.clone(),
+            subject: stored.occurrence.subject.clone(),
+            values: stored.occurrence.values.clone(),
+            found_at: stored.found_at,
+        }
+    }
+}
+
 /// The local choice of an Arming.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +184,12 @@ struct TriggerDetail {
     place: Option<TriggerPlace>,
     /// The Workflow ends missed, newest first.
     missed: Vec<MissedEnd>,
+    /// The Firings, newest first.
+    firings: Vec<Firing>,
+    /// The deferred Occurrences, in the order they were found.
+    pending: Vec<PendingOccurrence>,
+    /// The Trigger check failures, newest first.
+    failures: Vec<TriggerFailure>,
 }
 
 /// A trigger as the routes see it: its file (if it still exists), its Arming
@@ -136,8 +198,10 @@ struct Entry {
     name: String,
     file: Option<TriggerFile>,
     arming: Option<StoredArming>,
-    failure: Option<StoredCheckFailure>,
+    failures: Vec<StoredCheckFailure>,
     missed: Vec<StoredMissed>,
+    firings: Vec<StoredFiring>,
+    pending: Vec<StoredPending>,
 }
 
 impl Entry {
@@ -172,10 +236,7 @@ impl Entry {
             template: file.and_then(|file| file.template.clone()),
             state: self.state(),
             errors: file.map(|file| file.errors.clone()).unwrap_or_default(),
-            latest_failure: self.failure.as_ref().map(|failure| TriggerFailure {
-                at: failure.failed_at,
-                reason: failure.reason.clone(),
-            }),
+            latest_failure: self.failures.first().map(failure_of),
         }
     }
 
@@ -236,7 +297,17 @@ impl Entry {
                     at: missed.missed_at,
                 })
                 .collect(),
+            firings: self.firings.iter().map(Firing::from).collect(),
+            pending: self.pending.iter().map(PendingOccurrence::from).collect(),
+            failures: self.failures.iter().map(failure_of).collect(),
         }
+    }
+}
+
+fn failure_of(failure: &StoredCheckFailure) -> TriggerFailure {
+    TriggerFailure {
+        at: failure.failed_at,
+        reason: failure.reason.clone(),
     }
 }
 
@@ -294,8 +365,10 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     name: file.name.clone(),
                     file: Some(file),
                     arming: None,
-                    failure: None,
+                    failures: Vec::new(),
                     missed: Vec::new(),
+                    firings: Vec::new(),
+                    pending: Vec::new(),
                 },
             );
         }
@@ -307,16 +380,18 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     name,
                     file: None,
                     arming: None,
-                    failure: None,
+                    failures: Vec::new(),
                     missed: Vec::new(),
+                    firings: Vec::new(),
+                    pending: Vec::new(),
                 })
                 .arming = Some(arming);
         }
         for entry in entries.values_mut() {
-            entry.failure = trigger_store::read_check_failures(&conn, project_id, &entry.name)?
-                .into_iter()
-                .next();
+            entry.failures = trigger_store::read_check_failures(&conn, project_id, &entry.name)?;
             entry.missed = trigger_store::read_missed(&conn, project_id, &entry.name)?;
+            entry.firings = trigger_store::read_firings(&conn, project_id, &entry.name)?;
+            entry.pending = trigger_store::read_pending(&conn, project_id, &entry.name)?;
         }
         Ok(Some((
             PathBuf::from(root),

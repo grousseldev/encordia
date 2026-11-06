@@ -1819,7 +1819,11 @@ Template, use the `vibetrace-template` skill
   `kind` and `template` read from the file even then, plus every trigger that
   has an Arming and no file, `removed`); `GET .../triggers/{name}` gives
   `TriggerDetail` (the row's fields flattened, `texts`, `fingerprint`,
-  `armed_at`, `place`). `texts` lists the trigger file, the launched template
+  `armed_at`, `place`, `missed`, and, for its page (ticket #398), `firings`
+  (`Firing {id, at, key, subject, values, outcome: launched | deferred |
+  refused, reason, workflow_id, lapsed}`, newest first), `pending`
+  (`PendingOccurrence {key, subject, values, found_at}`, in the order found)
+  and `failures` (`{at, reason}`, newest first)). `texts` lists the trigger file, the launched template
   and the `SKILL.md` of each skill of its steps, once each, then the armed
   texts that are no longer there, each as `TriggerText {role, path, current,
   armed, diff}`: `diff` is `vibetrace_core::diff::line_diff(path, armed,
@@ -1974,6 +1978,20 @@ Template, use the `vibetrace-template` skill
   (that project's, and the pause), on a `workflow-change` (that project's), and on `resync`
   and reconnecting (all). The next due time and last check wait for the
   server fields.
+  The trigger page (ticket #398, `/projects/:projectId/triggers/:name`,
+  `TriggerPage` and `TriggerView`, each trigger name of the section links to
+  it) shows the header (kind, template, state badge, description, armed date,
+  place, the file's errors) and, each with an empty state, the Firings table
+  (date, key, Subject, outcome, reason, a link to the Workflow; `lapsed` reads
+  "due time lapsed" or, for a refusal, "lost"), the pending Occurrences, the
+  Trigger check failures and the missed ends ("missed: Workflow <id> ended
+  while paused / needing review"). A Workflow a trigger launched says
+  "Launched by trigger <name>" under its title (`WorkflowHeader`) with its key
+  and Subject, linking to the trigger page; for a Workflow-end trigger the
+  Subject links to the ended Workflow (`endedWorkflowId`, read from the
+  `workflow-id` value of the Firing that launched it, in the trigger detail the
+  Workflow page reads). The trigger queries are under `triggerKeys.project`, so
+  the page refreshes with the section.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
   hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
   a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and

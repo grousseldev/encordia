@@ -162,6 +162,12 @@ export function templatePath(projectId: number, name: string): string {
   return `${projectPath(projectId)}/templates/${encodeURIComponent(name)}`
 }
 
+/** The front route of a project's trigger page (`name` is the trigger's file
+ * stem). */
+export function triggerPath(projectId: number, name: string): string {
+  return `${projectPath(projectId)}/triggers/${encodeURIComponent(name)}`
+}
+
 /** The front route of a Terminal's control screen. */
 export function terminalPath(terminalId: string): string {
   return `/terminals/${encodeURIComponent(terminalId)}`

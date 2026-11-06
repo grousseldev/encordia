@@ -21,13 +21,16 @@ import {
   cancelWorkflow,
   decideGate,
   fetchProjectDetail,
+  fetchTriggerDetail,
   fetchWorkflow,
   projectKeys,
   resumeWorkflow,
   stopWorkflow,
+  triggerKeys,
   workflowKeys,
 } from '../lib/api'
 import { formatProject } from '../lib/format'
+import { endedWorkflowId } from '../lib/triggerFirings'
 import { type StepPanelTab, stepPanelTab } from '../lib/stepPanelTab'
 import { useTabParam } from '../lib/useTabParam'
 import { useStepActions } from '../lib/useStepActions'
@@ -54,6 +57,14 @@ export function WorkflowPage() {
     queryKey: projectKeys.detail(projectId ?? ''),
     queryFn: () => fetchProjectDetail(projectId ?? ''),
     enabled: projectId !== null,
+  })
+  // The trigger that launched the Workflow, read for the ended Workflow its
+  // Subject links to (a Workflow-end trigger); the header says the rest.
+  const launchedBy = workflow.data?.found ? workflow.data.workflow.trigger : null
+  const trigger = useQuery({
+    queryKey: triggerKeys.detail(Number(projectId ?? 0), launchedBy?.name ?? ''),
+    queryFn: () => fetchTriggerDetail(Number(projectId), launchedBy?.name ?? ''),
+    enabled: projectId !== null && launchedBy !== null,
   })
   // A decision is refetched whatever the server said: a `409` means the
   // step moved on, and the detail shows where.
@@ -138,6 +149,9 @@ export function WorkflowPage() {
     <div className="flex h-full flex-col">
       <WorkflowHeader
         workflow={detail}
+        endedWorkflowId={
+          launchedBy === null ? null : endedWorkflowId(launchedBy, trigger.data ?? null)
+        }
         projectLabel={projectLabel}
         stop={{ pending: stop.isPending, error: stopError, onStop: () => stop.mutate(detail.id) }}
         resume={{

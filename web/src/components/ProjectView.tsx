@@ -257,8 +257,9 @@ export function ProjectView({
               onRun={run.onOpen}
             />
           )}
-          {project.root !== null && (
+          {project.root !== null && project.id !== null && (
             <ProjectTriggers
+              projectId={project.id}
               triggers={triggers.triggers}
               error={triggers.error}
               actionError={triggers.actionError}

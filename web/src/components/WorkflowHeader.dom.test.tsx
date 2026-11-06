@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import { cdCommand } from '../lib/cdCommand'
-import { workflowDetail } from '../test-data'
+import { workflowDetail, workflowTriggerLink } from '../test-data'
 import { WorkflowHeader } from './WorkflowHeader'
 
 const CWD = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
@@ -339,5 +339,60 @@ describe('WorkflowHeader, copying the Directory command', () => {
     unmount()
 
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('WorkflowHeader, the line of a Workflow launched by a trigger', () => {
+  function renderLaunched(
+    trigger: WorkflowDetail['trigger'],
+    endedWorkflowId: number | null = null,
+  ) {
+    render(
+      <MemoryRouter>
+        <WorkflowHeader
+          workflow={workflowDetail({ project_id: 12, trigger })}
+          projectLabel="my-app"
+          endedWorkflowId={endedWorkflowId}
+          stop={{ pending: false, error: null, onStop: () => {} }}
+          resume={{ pending: false, error: null, onResume: () => {} }}
+          cancel={{ pending: false, error: null, onCancel: async () => true, onReset: () => {} }}
+        />
+      </MemoryRouter>,
+    )
+  }
+
+  it('says nothing for a launch of the Run box', () => {
+    renderLaunched(null)
+
+    expect(screen.queryByText('Launched by trigger', { exact: false })).toBeNull()
+  })
+
+  it('names the trigger with its key, linking to its page', () => {
+    renderLaunched(workflowTriggerLink({ name: 'nightly', key: '2026-01-02T03:00:00+01:00' }))
+
+    const line = screen.getByText('Launched by trigger', { exact: false })
+    expect(line.textContent).toContain('2026-01-02T03:00:00+01:00')
+    const link = screen.getByRole('link', { name: 'nightly' })
+    expect(link.getAttribute('href')).toBe('/projects/12/triggers/nightly')
+    expect(line.textContent).not.toContain('Subject')
+  })
+
+  it('shows the Subject as text when no Workflow ended', () => {
+    renderLaunched(workflowTriggerLink({ name: 'rebase', key: 'pr-3@abc1234', subject: 'pr-3' }))
+
+    expect(screen.getByText('Launched by trigger', { exact: false }).textContent).toContain(
+      'Subject pr-3',
+    )
+    expect(screen.queryByRole('link', { name: 'pr-3' })).toBeNull()
+  })
+
+  it('links the Subject of a Workflow-end trigger to the ended Workflow', () => {
+    renderLaunched(workflowTriggerLink({ name: 'spec-to-impl', key: '5', subject: '5' }), 5)
+
+    const link = screen.getByRole('link', { name: '5' })
+    expect(link.getAttribute('href')).toBe('/workflows/5')
+    expect(screen.getByRole('link', { name: 'spec-to-impl' }).getAttribute('href')).toBe(
+      '/projects/12/triggers/spec-to-impl',
+    )
   })
 })
