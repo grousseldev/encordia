@@ -12,13 +12,17 @@ import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { ProjectNotFound, ProjectView } from '../components/ProjectView'
 import {
+  armTrigger,
   closeTerminal,
+  disarmTrigger,
   fetchProjectDetail,
   repositoryQuery,
   fetchSessions,
   fetchTemplateDetail,
   fetchTemplates,
   fetchTerminals,
+  fetchTriggerDetail,
+  fetchTriggers,
   fetchWorkflows,
   launchTerminal,
   launchWorkflow,
@@ -29,10 +33,12 @@ import {
   startPointsQuery,
   templateKeys,
   terminalKeys,
+  triggerKeys,
   workflowKeys,
 } from '../lib/api'
 import { projectTab, type ProjectTab } from '../lib/projectTab'
 import { useTabParam } from '../lib/useTabParam'
+import { armTarget } from '../lib/triggerArming'
 import { runTemplate } from '../lib/workflowRun'
 import { terminalPath, workflowPath } from '../lib/format'
 
@@ -71,6 +77,8 @@ export function ProjectPage() {
   // The template whose "Run" modal is open, and its steps for the modal's
   // input fields, read when it opens (same query as the template page).
   const [runName, setRunName] = useState<string | null>(null)
+  // The trigger whose arming dialog is open.
+  const [armName, setArmName] = useState<string | null>(null)
   const runDetail = useQuery({
     queryKey: templateKeys.detail(projectId, runName ?? ''),
     queryFn: () => fetchTemplateDetail(projectId, runName ?? ''),
@@ -78,7 +86,23 @@ export function ProjectPage() {
   })
   // The Start points of a new Workflow worktree, read only while a Run modal
   // is open and kept live by `live.ts`.
-  const startPoints = useQuery(startPointsQuery(id ?? 0, id !== null && runName !== null))
+  const startPoints = useQuery(
+    startPointsQuery(id ?? 0, id !== null && (runName !== null || armName !== null)),
+  )
+  // The project's triggers, read from their files at each request and kept
+  // live by `trigger-change` (`live.ts`).
+  const triggers = useQuery({
+    queryKey: triggerKeys.list(id ?? 0),
+    queryFn: () => fetchTriggers(id ?? 0),
+    enabled: id !== null,
+  })
+  // The open trigger's detail (texts, diff and fingerprint), read when the
+  // dialog opens and kept live like the list.
+  const armDetail = useQuery({
+    queryKey: triggerKeys.detail(id ?? 0, armName ?? ''),
+    queryFn: () => fetchTriggerDetail(id ?? 0, armName ?? ''),
+    enabled: id !== null && armName !== null,
+  })
   // The project's Workflows, kept live by `workflow-change` (`live.ts`).
   const workflows = useQuery({
     queryKey: workflowKeys.list(id ?? 0),
@@ -103,6 +127,21 @@ export function ProjectPage() {
     mutationFn: launchWorkflow,
     onSuccess: (result) => {
       if (result.ok) navigate(workflowPath(result.workflowId))
+    },
+  })
+
+  const arm = useMutation({
+    mutationFn: armTrigger,
+    onSuccess: (result) => {
+      if (id !== null) void queryClient.invalidateQueries({ queryKey: triggerKeys.project(id) })
+      if (result.ok) setArmName(null)
+    },
+  })
+
+  const disarm = useMutation({
+    mutationFn: disarmTrigger,
+    onSuccess: () => {
+      if (id !== null) void queryClient.invalidateQueries({ queryKey: triggerKeys.project(id) })
     },
   })
 
@@ -138,6 +177,10 @@ export function ProjectPage() {
   let runError: string | null = null
   if (run.data?.ok === false) runError = run.data.message
   else if (run.isError) runError = 'Could not start the workflow. Try again.'
+
+  let armError: string | null = null
+  if (arm.data?.ok === false) armError = arm.data.message
+  else if (arm.isError) armError = 'Could not arm the trigger. Try again.'
 
   return (
     <ProjectView
@@ -179,6 +222,37 @@ export function ProjectPage() {
         onClose: () => {
           run.reset()
           setRunName(null)
+        },
+      }}
+      triggers={{
+        triggers: triggers.data ?? null,
+        error: triggers.error ? `Could not read the triggers: ${triggers.error.message}` : null,
+        actionError: disarm.isError ? 'Could not disarm the trigger. Try again.' : null,
+        busy: disarm.isPending,
+        onDisarm: (name) => {
+          if (id !== null) disarm.mutate({ projectId: id, name })
+        },
+        arm: {
+          open:
+            armName === null
+              ? null
+              : { name: armName, target: armTarget(armDetail.data, armDetail.isError) },
+          startPoints: {
+            points: startPoints.data ?? null,
+            error: startPoints.error
+              ? `Could not read the start points: ${startPoints.error.message}`
+              : null,
+          },
+          error: armError,
+          pending: arm.isPending,
+          onOpen: setArmName,
+          onSubmit: (name, request) => {
+            if (id !== null) arm.mutate({ projectId: id, name, ...request })
+          },
+          onClose: () => {
+            arm.reset()
+            setArmName(null)
+          },
         },
       }}
       onCloseTerminal={(terminalId) => close.mutate(terminalId)}

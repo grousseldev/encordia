@@ -17,6 +17,9 @@ import type { SubscriptionRow } from './bindings/SubscriptionRow'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TemplateWorkflowRow } from './bindings/TemplateWorkflowRow'
 import type { TerminalRow } from './bindings/TerminalRow'
+import type { TriggerDetail } from './bindings/TriggerDetail'
+import type { TriggerRow } from './bindings/TriggerRow'
+import type { TriggerText } from './bindings/TriggerText'
 import type { UnitStats } from './bindings/UnitStats'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
 import type { WorkflowItemRow } from './bindings/WorkflowItemRow'
@@ -480,6 +483,50 @@ export function startPoint(overrides: Partial<StartPoint> = {}): StartPoint {
     commit: '0123456789abcdef0123456789abcdef01234567',
     clean: true,
     reason: null,
+    ...overrides,
+  }
+}
+
+/** An armed cron trigger of the `deps` template, overridden field by field. */
+export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
+  return {
+    name: 'nightly',
+    description: 'Update the dependencies every night',
+    kind: 'cron',
+    template: 'deps',
+    state: 'unarmed',
+    errors: [],
+    latest_failure: null,
+    ...overrides,
+  }
+}
+
+/** A text of a first Arming: added, so its whole content is the diff. */
+export function triggerText(overrides: Partial<TriggerText> = {}): TriggerText {
+  return {
+    role: 'trigger',
+    path: '.vibetrace/triggers/nightly.yaml',
+    current: 'version: 1\n',
+    armed: null,
+    diff: fileDiff({
+      path: '.vibetrace/triggers/nightly.yaml',
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+      patch: '@@ -0,0 +1 @@\n+version: 1\n',
+    }),
+    ...overrides,
+  }
+}
+
+/** The detail of an unarmed trigger with one text, overridden field by field. */
+export function triggerDetail(overrides: Partial<TriggerDetail> = {}): TriggerDetail {
+  return {
+    ...triggerRow(),
+    texts: [triggerText()],
+    fingerprint: '0a1b2c3d4e5f6071',
+    armed_at: null,
+    place: null,
     ...overrides,
   }
 }

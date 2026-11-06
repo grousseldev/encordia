@@ -24,11 +24,14 @@ import type { TemplateDetail } from '../bindings/TemplateDetail'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { TriggerDetail } from '../bindings/TriggerDetail'
+import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 import type { WorktreeRemovalRefusal } from '../bindings/WorktreeRemovalRefusal'
 import type { TerminalSource } from './terminal'
 import { markUnauthorized, UnauthorizedError } from './auth'
+import { armingBody, armRefusal } from './triggerArming'
 
 /** The first element of every `sessionKeys.diff` key. */
 export const DIRECTORY_DIFF_KEY_ROOT = 'directory-diff'
@@ -142,6 +145,23 @@ export const templateKeys = {
   list: (projectId: string) => ['templates', projectId] as const,
   /** One template of one project; its list's key is a prefix of it. */
   detail: (projectId: string, name: string) => ['templates', projectId, name] as const,
+}
+
+/** The first element of every `triggerKeys` key: what `live.ts` recognises
+ * the trigger queries by (milestone 10, spec #387). Its own root, so no
+ * `projectKeys` prefix reaches them: the files are read at each request. */
+export const TRIGGER_KEY_ROOT = 'triggers'
+
+export const triggerKeys = {
+  /** Every trigger query of every project: what a `resync` invalidates
+   * (prefix match). */
+  all: () => [TRIGGER_KEY_ROOT] as const,
+  /** Every trigger query of one project, list and details (prefix match);
+   * `projectId` is the numeric project id (`none` has no triggers). */
+  project: (projectId: number) => [TRIGGER_KEY_ROOT, projectId] as const,
+  list: (projectId: number) => [TRIGGER_KEY_ROOT, projectId, 'list'] as const,
+  detail: (projectId: number, name: string) =>
+    [TRIGGER_KEY_ROOT, projectId, 'detail', name] as const,
 }
 
 export const terminalKeys = {
@@ -298,6 +318,80 @@ export async function fetchTemplates(projectId: number): Promise<TemplateRow[]> 
     throw new Error(`GET ${url} failed: ${response.status}`)
   }
   return (await response.json()) as TemplateRow[]
+}
+
+/** `GET /api/projects/{project_id}/triggers`: the project's triggers, in
+ * name order, their files read at this request. */
+export async function fetchTriggers(projectId: number): Promise<TriggerRow[]> {
+  const url = `/api/projects/${projectId}/triggers`
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TriggerRow[]
+}
+
+/** `GET /api/projects/{project_id}/triggers/{name}`: one trigger with its
+ * texts, per-file diff and fingerprint, or `null` for a name the project has
+ * neither as a file nor as an Arming. */
+export async function fetchTriggerDetail(
+  projectId: number,
+  name: string,
+): Promise<TriggerDetail | null> {
+  const url = `/api/projects/${projectId}/triggers/${encodeURIComponent(name)}`
+  const response = await apiFetch(url)
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TriggerDetail
+}
+
+/** What the arming dialog sends: the trigger, the fingerprint of the files
+ * the user read and where its Workflows run. */
+export type ArmTriggerRequest = {
+  projectId: number
+  name: string
+  fingerprint: string
+  place: WorkflowPlace
+}
+
+/** A `404`, `409` (the files changed since the user read them, or the Start
+ * point is not clean) or `422` (invalid file, unknown place) is the user's
+ * to read, not a failure: its message is shown in the dialog. `stale` is the
+ * `409`: the diff shown is out of date. */
+export type ArmTriggerResult =
+  | { ok: true; detail: TriggerDetail }
+  | { ok: false; stale: boolean; message: string }
+
+/** `POST /api/projects/{project_id}/triggers/{name}/arm`: `200` gives the
+ * trigger as it is now armed. */
+export async function armTrigger(request: ArmTriggerRequest): Promise<ArmTriggerResult> {
+  const { projectId, name, fingerprint, place } = request
+  const url = `/api/projects/${projectId}/triggers/${encodeURIComponent(name)}/arm`
+  const response = await apiFetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(armingBody(fingerprint, place)),
+  })
+  if ([404, 409, 422].includes(response.status)) {
+    const message = armRefusal(response.status, await response.text())
+    return { ok: false, stale: response.status === 409, message }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true, detail: (await response.json()) as TriggerDetail }
+}
+
+/** `POST /api/projects/{project_id}/triggers/{name}/disarm`: `204`, also for
+ * a trigger that is not armed. */
+export async function disarmTrigger(request: { projectId: number; name: string }): Promise<void> {
+  const url = `/api/projects/${request.projectId}/triggers/${encodeURIComponent(request.name)}/disarm`
+  const response = await apiFetch(url, { method: 'POST' })
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
 }
 
 /** `GET /api/projects/{project_id}/repository`: the Repository status of

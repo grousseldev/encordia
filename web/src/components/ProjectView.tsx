@@ -14,8 +14,10 @@ import type { SessionRow } from '../bindings/SessionRow'
 import type { StartPoint } from '../bindings/StartPoint'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
-import type { LaunchBody } from '../lib/api'
+import type { LaunchBody, WorkflowPlace } from '../lib/api'
+import type { ArmTarget } from '../lib/triggerArming'
 import { formatProject, formatTimestamp } from '../lib/format'
 import { CostText } from './CostText'
 import { NewSessionForm } from './NewSessionForm'
@@ -26,6 +28,8 @@ import { PROJECT_TABS, type ProjectTab } from '../lib/projectTab'
 import { RunWorkflowDialog } from './RunWorkflowDialog'
 import type { RunTemplate, WorkflowRun } from '../lib/workflowRun'
 import { ProjectTerminals } from './ProjectTerminals'
+import { ProjectTriggers } from './ProjectTriggers'
+import { ArmTriggerDialog } from './ArmTriggerDialog'
 import { ProjectWorkflows } from './ProjectWorkflows'
 import { SessionTable } from './SessionTable'
 import { Tabs } from './Tabs'
@@ -63,6 +67,36 @@ export interface RunState {
   onClose: () => void
 }
 
+/** The "Triggers" section, its arming dialog and their requests, owned by
+ * the page, which reads the open trigger's detail. */
+export interface TriggersState {
+  /** The project's triggers, `null` while they load. */
+  triggers: TriggerRow[] | null
+  /** Why the list could not be read, if it could not. */
+  error: string | null
+  /** Why the last Disarm failed, if it did. */
+  actionError: string | null
+  /** A Disarm is on its way. */
+  busy: boolean
+  onDisarm: (name: string) => void
+  /** The arming dialog: the trigger it is open for and its detail as read so
+   * far, `null` when it is closed. */
+  arm: {
+    open: { name: string; target: ArmTarget } | null
+    /** The project's Start points for a new Workflow worktree, `null` until
+     * read, or why they could not be (read only while a modal is open). */
+    startPoints: { points: StartPoint[] | null; error: string | null }
+    /** The server's message for the last arm it refused, if any. */
+    error: string | null
+    /** An arm request is on its way. */
+    pending: boolean
+    onOpen: (name: string) => void
+    onSubmit: (name: string, request: { fingerprint: string; place: WorkflowPlace }) => void
+    /** Closes the dialog and forgets the last error. */
+    onClose: () => void
+  }
+}
+
 export interface ProjectViewProps {
   detail: ProjectDetail
   /** Hides (`true`) or unhides (`false`) the project. */
@@ -81,6 +115,7 @@ export interface ProjectViewProps {
   workflows: WorkflowRow[] | null
   launch: LaunchState
   run: RunState
+  triggers: TriggersState
   onCloseTerminal: (terminalId: string) => void
   /** A Terminal close is on its way. */
   closingTerminal: boolean
@@ -102,6 +137,7 @@ export function ProjectView({
   workflows,
   launch,
   run,
+  triggers,
   onCloseTerminal,
   closingTerminal,
   repository,
@@ -115,6 +151,7 @@ export function ProjectView({
   const [formOpen, setFormOpen] = useState(false)
   // The template whose "Run" modal is open, if any.
   const runOpen = run.open
+  const armOpen = triggers.arm.open
 
   function closeForm() {
     launch.onReset()
@@ -216,6 +253,34 @@ export function ProjectView({
               templates={templates}
               workflows={workflows}
               onRun={run.onOpen}
+            />
+          )}
+          {project.root !== null && (
+            <ProjectTriggers
+              triggers={triggers.triggers}
+              error={triggers.error}
+              actionError={triggers.actionError}
+              busy={triggers.busy}
+              onArm={triggers.arm.onOpen}
+              onDisarm={triggers.onDisarm}
+            />
+          )}
+          {armOpen !== null && project.root !== null && (
+            <ArmTriggerDialog
+              name={armOpen.name}
+              root={project.root}
+              worktrees={detail.worktrees}
+              worktreeReads={{
+                statuses: repository.statuses,
+                repositoryError: repository.error,
+                startPoints: triggers.arm.startPoints.points,
+                startPointsError: triggers.arm.startPoints.error,
+              }}
+              target={armOpen.target}
+              error={triggers.arm.error}
+              pending={triggers.arm.pending}
+              onSubmit={(request) => triggers.arm.onSubmit(armOpen.name, request)}
+              onClose={triggers.arm.onClose}
             />
           )}
           {runOpen !== null && project.root !== null && (

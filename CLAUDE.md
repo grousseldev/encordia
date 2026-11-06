@@ -1860,6 +1860,21 @@ Template, use the `vibetrace-template` skill
   Arming, disarming and removal seen; a read or a refusal sends none. Not
   built yet: last check, next due time, Firings, pending, missed ends, the
   pause route.
+  The web (ticket #393): the project page's Overview has a "Triggers" section
+  (`ProjectTriggers`, not for "No project") with one row per trigger (kind,
+  template, state badge from `lib/triggerState.ts`, latest check failure, the
+  file's errors) and Arm / Re-arm / Disarm (none for `invalid` and `removed`).
+  Arm and Re-arm open `ArmTriggerDialog` on the `Dialog` shell: the per-file
+  diff through `DiffFiles`, the errors (Arm is off while there are any, or
+  while a request is on its way), the place (`CwdSelect`, `StartFromSelect`,
+  `workflowWorktreeChoice`, a new Workflow worktree from the Default branch by
+  default) and the team warning. The request (`armTrigger`) sends the
+  detail's `fingerprint` and one place (`lib/triggerArming.ts`); a `409` is
+  shown as a stale-files message and the detail is read again. `live.ts`
+  invalidates the `triggers` queries (`triggerKeys`) on `trigger-change`
+  (that project's), on a `workflow-change` (that project's), and on `resync`
+  and reconnecting (all). The next due time and last check wait for the
+  server fields.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
   hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
   a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and
