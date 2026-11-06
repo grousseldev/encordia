@@ -18,6 +18,11 @@ two-inputs (triggers/.vibetrace/workflows/two-inputs.yaml)
 6 template(s) checked, 1 invalid
 trigger Bad_Name:
   malformed trigger name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+trigger bad-cron:
+  line 3: cron: day of the week: names such as "MON" are not supported, use numbers
+trigger bad-cron-marker:
+  line 3: cron: hour: 24 is out of range, expected 0-23
+  line 5: "name" uses {{workflow-id}}, which names no value of the cron kind
 trigger bad-deliverable:
   line 7: input "spec-issue" uses {{deliverable-ghost}}, but template "feature-spec" has no step "ghost"
 trigger bad-empty-status:
@@ -41,26 +46,28 @@ trigger bad-step-input:
 trigger bad-two-kinds:
   line 2: "when" names 2 kinds (workflow_end, command), name exactly one
 trigger bad-unavailable-kind:
-  line 3: kind "cron" is not available yet, available kinds: workflow_end
+  line 3: kind "agent" is not available yet, available kinds: cron, workflow_end
 trigger bad-unknown-key:
   line 2: unknown key "schedule" at the top level, expected version, description, when, template, name, inputs
   line 6: workflow_end: unknown key "every", expected template, status
 trigger bad-unknown-kind:
-  line 3: unknown kind "webhook", available kinds: workflow_end
+  line 3: unknown kind "webhook", available kinds: cron, workflow_end
 trigger bad-unknown-template:
   line 4: workflow_end: template "ghost-watched" is not a template of this repository
   line 5: template "ghost" is not a template of this repository
 trigger bad-values:
-  line 3: kind "command" is not available yet, available kinds: workflow_end
+  line 3: kind "command" is not available yet, available kinds: cron, workflow_end
   line 6: values: malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
   line 6: values: "key" is provided by every Occurrence, declare another id
   line 6: values: "pr" is declared twice
 trigger bad-version:
   line 1: unsupported version: found the number 2, only version 1 is supported
+trigger nightly-deps:
+  ok (cron, launches no-inputs)
 trigger spec-to-impl:
   ok (workflow_end, launches feature-impl)
 trigger z-cycle-back:
   line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl
 trigger z-cycle-self:
   line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl
-19 trigger(s) checked, 18 invalid
+22 trigger(s) checked, 20 invalid

@@ -1,0 +1,5 @@
+version: 1
+when:
+  cron: "*/10 24 * * *"
+template: no-inputs
+name: "{{workflow-id}}"

@@ -1763,18 +1763,32 @@ Template, use the `vibetrace-template` skill
   rules are pure, in `vibetrace_core::trigger` (`check(name, text, templates,
   edges)`, `TemplateFacts`, `Edge`): `version: 1`, the top-level keys
   `version`, `description`, `when`, `template`, `name`, `inputs` and no others,
-  exactly one kind under `when` (only `workflow_end` is available: `cron`,
+  exactly one kind under `when` (`cron` and `workflow_end` are available:
   `command` and `agent` are refused with the list of available kinds, and a
   refused kind's `values` still follow the id rule), the launched template
   valid, of the same repository and with no Step input, every one of its
   Workflow input ids given as a string and none unknown, markers in `name` and
   the inputs (`{{key}}`, `{{subject}}`, `{{workflow-id}}`, `{{workflow-name}}`,
   `{{workflow-status}}`, and `{{deliverable-<step>}}` naming a step of the
-  watched template), `status` (`[done]` by default, `done` and `failed`, never
+  watched template; a `cron` trigger has `{{scheduled-at}}` only), `status`
+  (`[done]` by default, `done` and `failed`, never
   `cancelled`, no repeat, not empty) and the cycle rule between `workflow_end`
   triggers (X to X included, file name order, error on the `workflow_end`
   line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
   `substitute` (one pass) and `parse_duration` for the later tickets.
+  The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
+  hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
+  a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and
+  `Cron::next_after(&DateTime<Tz>)` is the next due time, generic over
+  `chrono::TimeZone`. Numbers only (day of week 0 to 7, both Sunday), `*`,
+  `a-b`, lists, steps `*/n` and `a-b/n`; names, macros, `L`, `W`, `#`, `?`,
+  a backwards range, a step on a lone number and an expression that is never
+  due (31 February) are refused. Vixie's day rule: a day matches if either day
+  field does, unless one of them starts with a star, then both must. A due
+  time that does not exist at a DST change is skipped and a repeated hour
+  fires once, at its first pass. `due_key` (RFC 3339 with offset, no Subject)
+  and `scheduled_at` (`YYYY-MM-DD HH:MM`, local) give the Occurrence key and
+  `{{scheduled-at}}`.
   A Template warning (milestone 6i, spec #314, ticket #317; `TemplateWarning
   {line, message}`, `Template.warnings` in line order) is what `check` reports
   on a valid template without refusing it, never `check_frozen` and never an

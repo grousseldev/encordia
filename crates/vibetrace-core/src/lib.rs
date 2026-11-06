@@ -9,6 +9,7 @@
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
 //! - [`trigger`]: trigger parsing and validation.
+//! - [`cron`]: the cron rule of a trigger and its next due time.
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
 //! - [`execution`]: the rules of a Workflow's execution (startable steps,
 //!   Workflow status, step prompt).
@@ -19,6 +20,7 @@
 //!   state a Source caches of it.
 
 pub mod claude_code;
+pub mod cron;
 pub mod diff;
 pub mod execution;
 mod fs_util;

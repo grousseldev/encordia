@@ -36,8 +36,9 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
 - `triggers/` is a synthetic repository for the trigger half of `template
   check` (milestone 10): a handful of templates under `.vibetrace/workflows/`
   (with inputs, with a Step input, an invalid one) and the trigger files under
-  `.vibetrace/triggers/`, one valid `workflow_end` trigger (`spec-to-impl`) and
-  one invalid trigger per error family (`bad-*`, the two cycles `z-cycle-*`).
+  `.vibetrace/triggers/`, one valid trigger per kind (`spec-to-impl` for `workflow_end`,
+  `nightly-deps` for `cron`) and one invalid trigger per error family
+  (`bad-*`, the two cycles `z-cycle-*`).
 - `workflow/` holds the fake Source programs of the Workflow seam
   (`fake-claude.sh`, `fake-omp.sh`, sharing `common.sh`): they check the
   arguments of a step's command line, print oh-my-pi's first line, write a

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use vibetrace_core::cron::parse;
 use vibetrace_core::trigger::{
     Edge, EndStatus, MAX_VALUE_BYTES, TemplateFacts, Trigger, When, cap_value, check,
     closing_cycle, edge_of, parse_duration, sanitize_name, substitute,
@@ -205,8 +206,10 @@ fn text_that_only_looks_like_a_marker_is_plain_text() {
 }
 
 fn statuses_of(trigger: &Trigger) -> Vec<EndStatus> {
-    let When::WorkflowEnd { statuses, .. } = &trigger.when;
-    statuses.clone()
+    match &trigger.when {
+        When::WorkflowEnd { statuses, .. } => statuses.clone(),
+        other => panic!("not a workflow_end trigger: {other:?}"),
+    }
 }
 
 /// A trigger whose `when` is `when` (indented under `when:`), launching
@@ -306,7 +309,7 @@ fn the_version_and_the_required_keys_are_checked() {
 fn when_names_exactly_one_kind() {
     assert_eq!(
         errors_of(&with_when("{}")),
-        ["line 2: \"when\" names no kind, available kinds: workflow_end"]
+        ["line 2: \"when\" names no kind, available kinds: cron, workflow_end"]
     );
     assert_eq!(
         errors_of(&with_when(
@@ -322,17 +325,17 @@ fn when_names_exactly_one_kind() {
 
 #[test]
 fn a_kind_not_available_yet_or_unknown_is_refused_with_the_available_kinds() {
-    for kind in ["cron", "command", "agent"] {
+    for kind in ["command", "agent"] {
         assert_eq!(
             errors_of(&with_when(&format!("{kind}: x"))),
             [format!(
-                "line 3: kind \"{kind}\" is not available yet, available kinds: workflow_end"
+                "line 3: kind \"{kind}\" is not available yet, available kinds: cron, workflow_end"
             )]
         );
     }
     assert_eq!(
         errors_of(&with_when("webhook: x")),
-        ["line 3: unknown kind \"webhook\", available kinds: workflow_end"]
+        ["line 3: unknown kind \"webhook\", available kinds: cron, workflow_end"]
     );
 }
 
@@ -342,7 +345,7 @@ fn the_values_a_refused_kind_declares_still_follow_the_id_rule() {
     assert_eq!(
         errors_of(&text),
         [
-            "line 3: kind \"command\" is not available yet, available kinds: workflow_end",
+            "line 3: kind \"command\" is not available yet, available kinds: cron, workflow_end",
             "line 5: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"",
             "line 5: values: \"key\" is provided by every Occurrence, declare another id",
             "line 5: values: \"pr\" is declared twice",
@@ -544,4 +547,100 @@ fn an_unsupported_version_is_the_only_error_even_for_a_trigger_that_would_close_
         render(&check("t", text, &templates(), &[]).unwrap_err()),
         ["line 1: unsupported version: found the number 2, only version 1 is supported"]
     );
+}
+
+/// A trigger whose `when` holds the cron expression `expression` (YAML text,
+/// quoted by the caller when needed), launching `no-inputs`.
+fn cron_text(expression: &str, rest: &str) -> String {
+    format!("version: 1\nwhen:\n  cron: {expression}\ntemplate: no-inputs\n{rest}")
+}
+
+#[test]
+fn a_cron_trigger_holds_its_expression_and_may_use_the_scheduled_time() {
+    let trigger = valid(&cron_text(
+        "\"0 3 * * 1-5\"",
+        "name: \"nightly {{scheduled-at}} {{key}}\"\n",
+    ));
+
+    assert_eq!(trigger.kind(), "cron");
+    assert_eq!(
+        trigger.name.as_deref(),
+        Some("nightly {{scheduled-at}} {{key}}")
+    );
+    let When::Cron { expression, rule } = &trigger.when else {
+        panic!("not a cron trigger: {:?}", trigger.when);
+    };
+    assert_eq!(expression, "0 3 * * 1-5");
+    assert_eq!(rule, &parse("0 3 * * 1-5").unwrap());
+}
+
+#[test]
+fn a_cron_trigger_gives_the_scheduled_time_to_the_inputs_of_its_template() {
+    let text = "version: 1\nwhen:\n  cron: \"0 3 * * *\"\ntemplate: feature-impl\ninputs:\n  spec-issue: \"night of {{scheduled-at}}\"\n";
+
+    assert_eq!(valid(text).inputs.len(), 1);
+}
+
+#[test]
+fn an_invalid_cron_expression_is_reported_on_its_cron_line() {
+    let cases = [
+        (
+            "\"@daily\"",
+            "line 3: cron: macros such as \"@daily\" are not supported, write the five fields",
+        ),
+        (
+            "\"0 0 * * MON\"",
+            "line 3: cron: day of the week: names such as \"MON\" are not supported, use numbers",
+        ),
+        (
+            "\"60 * * * *\"",
+            "line 3: cron: minute: 60 is out of range, expected 0-59",
+        ),
+        (
+            "\"* * * *\"",
+            "line 3: cron: expected 5 fields (minute hour day-of-month month day-of-week), found 4",
+        ),
+        (
+            "\"0 0 31 2 *\"",
+            "line 3: cron: never due: no month of \"2\" has the day \"31\"",
+        ),
+    ];
+    for (expression, expected) in cases {
+        assert_eq!(
+            errors_of(&cron_text(expression, "")),
+            [expected],
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn a_cron_value_that_is_not_a_string_is_refused() {
+    assert_eq!(
+        errors_of(&cron_text("5", "")),
+        ["line 3: cron: must be a string, found the number 5 (quote it to use it as text)"]
+    );
+    assert_eq!(
+        errors_of(&with_when("cron:\n  every: 1h")),
+        ["line 3: cron: must be a string, found a mapping"]
+    );
+}
+
+#[test]
+fn a_cron_trigger_has_only_the_values_of_the_occurrence_and_the_scheduled_time() {
+    assert_eq!(
+        errors_of(&cron_text(
+            "\"0 3 * * *\"",
+            "name: \"{{workflow-id}} {{deliverable-spec}}\"\n"
+        )),
+        [
+            "line 5: \"name\" uses {{workflow-id}}, which names no value of the cron kind",
+            "line 5: \"name\" uses {{deliverable-spec}}, which names no value of the cron kind",
+        ]
+    );
+}
+
+#[test]
+fn a_cron_trigger_adds_no_edge_to_the_cycle_rule() {
+    assert_eq!(edge_of("t", &cron_text("\"0 3 * * *\"", "")), None);
 }
