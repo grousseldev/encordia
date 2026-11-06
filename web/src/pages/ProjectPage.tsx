@@ -22,6 +22,7 @@ import {
   fetchTemplates,
   fetchTerminals,
   fetchTriggerDetail,
+  fetchTriggerPause,
   fetchTriggers,
   fetchWorkflows,
   launchTerminal,
@@ -33,6 +34,7 @@ import {
   startPointsQuery,
   templateKeys,
   terminalKeys,
+  setTriggerPause,
   triggerKeys,
   workflowKeys,
 } from '../lib/api'
@@ -96,6 +98,12 @@ export function ProjectPage() {
     queryFn: () => fetchTriggers(id ?? 0),
     enabled: id !== null,
   })
+  // The global Trigger pause, kept live like the list.
+  const triggerPause = useQuery({
+    queryKey: triggerKeys.pause(),
+    queryFn: fetchTriggerPause,
+    enabled: id !== null,
+  })
   // The open trigger's detail (texts, diff and fingerprint), read when the
   // dialog opens and kept live like the list.
   const armDetail = useQuery({
@@ -143,6 +151,11 @@ export function ProjectPage() {
     onSuccess: () => {
       if (id !== null) void queryClient.invalidateQueries({ queryKey: triggerKeys.project(id) })
     },
+  })
+
+  const pause = useMutation({
+    mutationFn: setTriggerPause,
+    onSuccess: (state) => queryClient.setQueryData(triggerKeys.pause(), state),
   })
 
   const close = useMutation({
@@ -229,6 +242,12 @@ export function ProjectPage() {
         error: triggers.error ? `Could not read the triggers: ${triggers.error.message}` : null,
         actionError: disarm.isError ? 'Could not disarm the trigger. Try again.' : null,
         busy: disarm.isPending,
+        pause: {
+          state: triggerPause.data ?? null,
+          error: pause.isError ? 'Could not change the pause. Try again.' : null,
+          busy: pause.isPending,
+          onSet: (paused) => pause.mutate(paused),
+        },
         onDisarm: (name) => {
           if (id !== null) disarm.mutate({ projectId: id, name })
         },

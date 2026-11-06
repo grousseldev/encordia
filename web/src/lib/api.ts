@@ -25,6 +25,7 @@ import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
+import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowDetail } from '../bindings/WorkflowDetail'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
@@ -162,6 +163,9 @@ export const triggerKeys = {
   list: (projectId: number) => [TRIGGER_KEY_ROOT, projectId, 'list'] as const,
   detail: (projectId: number, name: string) =>
     [TRIGGER_KEY_ROOT, projectId, 'detail', name] as const,
+  /** The global Trigger pause: no project's prefix reaches it, `live.ts`
+   * touches it on every `trigger-change` and `all` covers it. */
+  pause: () => [TRIGGER_KEY_ROOT, 'pause'] as const,
 }
 
 export const terminalKeys = {
@@ -392,6 +396,32 @@ export async function disarmTrigger(request: { projectId: number; name: string }
   if (!response.ok) {
     throw new Error(`POST ${url} failed: ${response.status}`)
   }
+}
+
+/** `GET /api/trigger-pause`: whether every Trigger check is suspended, and
+ * since when. */
+export async function fetchTriggerPause(): Promise<TriggerPause> {
+  const url = '/api/trigger-pause'
+  const response = await apiFetch(url)
+  if (!response.ok) {
+    throw new Error(`GET ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TriggerPause
+}
+
+/** `PUT /api/trigger-pause`: turns the Trigger pause on or off and gives it
+ * as it is now. */
+export async function setTriggerPause(paused: boolean): Promise<TriggerPause> {
+  const url = '/api/trigger-pause'
+  const response = await apiFetch(url, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ paused }),
+  })
+  if (!response.ok) {
+    throw new Error(`PUT ${url} failed: ${response.status}`)
+  }
+  return (await response.json()) as TriggerPause
 }
 
 /** `GET /api/projects/{project_id}/repository`: the Repository status of

@@ -18,6 +18,7 @@ import type { TemplateRow } from './bindings/TemplateRow'
 import type { TemplateWorkflowRow } from './bindings/TemplateWorkflowRow'
 import type { TerminalRow } from './bindings/TerminalRow'
 import type { TriggerDetail } from './bindings/TriggerDetail'
+import type { TriggerPause } from './bindings/TriggerPause'
 import type { TriggerRow } from './bindings/TriggerRow'
 import type { TriggerText } from './bindings/TriggerText'
 import type { UnitStats } from './bindings/UnitStats'
@@ -529,6 +530,12 @@ export function triggerDetail(overrides: Partial<TriggerDetail> = {}): TriggerDe
     fingerprint: '0a1b2c3d4e5f6071',
     armed_at: null,
     place: null,
+    missed: [],
     ...overrides,
   }
+}
+
+/** The Trigger pause: off unless the overrides say otherwise. */
+export function triggerPause(overrides: Partial<TriggerPause> = {}): TriggerPause {
+  return { paused: false, since: null, ...overrides }
 }

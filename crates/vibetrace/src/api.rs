@@ -120,6 +120,7 @@ impl AppState {
     pub fn launch_context(&self) -> LaunchContext {
         LaunchContext {
             db_path: Arc::clone(&self.db_path),
+            writer: self.writer.clone(),
             prices: Arc::clone(&self.prices),
             workflows: self.workflows.clone(),
             sources: Arc::clone(&self.sources),
@@ -170,6 +171,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}/triggers/{name}/disarm",
             post(triggers::disarm_trigger),
+        )
+        .route(
+            "/api/trigger-pause",
+            get(triggers::trigger_pause).put(triggers::set_trigger_pause),
         )
         .route("/api/projects/{project_id}/stats", get(project_stats))
         .route("/api/projects/{project_id}/templates", get(list_templates))
@@ -9521,6 +9526,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_trigger_pause_route_gives_and_takes_paused_with_since_and_refuses_a_malformed_body()
+     {
+        let (temp, path) = temp_archive();
+        let (router, _, _) = triggers_project(&temp, &path, &[]).await;
+
+        let (status, body) = request(&router, "/api/trigger-pause").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({ "paused": false, "since": null }));
+
+        let (status, text) = json_request(
+            &router,
+            "PUT",
+            "/api/trigger-pause",
+            serde_json::json!({ "paused": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let paused = json_body(&text);
+        assert_eq!(paused["paused"], true);
+        assert!(paused["since"].is_string(), "{paused}");
+        assert_eq!(request(&router, "/api/trigger-pause").await.1, paused);
+
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({ "paused": "yes" }),
+            serde_json::json!(null),
+        ] {
+            let (status, _) = json_request(&router, "PUT", "/api/trigger-pause", body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert_eq!(request(&router, "/api/trigger-pause").await.1, paused);
+        let (status, _) = json_request(
+            &router,
+            "POST",
+            "/api/trigger-pause",
+            serde_json::json!({ "paused": false }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
     async fn the_latest_check_failure_is_on_the_row() {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
@@ -14559,7 +14606,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 42] = [
+    const API_ROUTES: [(&str, &str); 44] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -14609,6 +14656,9 @@ mod tests {
         // the body), it arms nothing.
         ("POST", "/api/projects/1/triggers/some-trigger/arm"),
         ("POST", "/api/projects/1/triggers/some-trigger/disarm"),
+        ("GET", "/api/trigger-pause"),
+        // An empty body: the request ends at the `4xx`, it changes nothing.
+        ("PUT", "/api/trigger-pause"),
     ];
 
     fn host() -> (&'static str, String) {

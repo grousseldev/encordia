@@ -364,13 +364,55 @@ impl Setup {
     }
 
     async fn start_clocked(
+        fakes: (bool, bool, bool),
+        indexed: &[Source],
+        seed: impl FnOnce(&mut rusqlite::Connection, i64),
+        config: (Duration, bool, usize),
+        clock: Clock,
+    ) -> Setup {
+        let temp = tempfile::TempDir::new().unwrap();
+        Setup::start_in(temp, fakes, indexed, seed, config, clock).await
+    }
+
+    /// Stops `serve` and starts it again on the same directory: the
+    /// repository, the Archive and the fake Sources stay, every thread
+    /// starts over. All three Sources are fake programs.
+    async fn restarted(mut self) -> Setup {
+        self.shutdown.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), &mut self.serving)
+            .await
+            .expect("serve did not stop")
+            .unwrap()
+            .unwrap();
+        let temp = self.into_directory();
+        Setup::start_in(
+            temp,
+            (true, true, true),
+            Source::value_variants(),
+            |_, _| {},
+            (
+                Duration::from_millis(300),
+                false,
+                DEFAULT_MAX_PARALLEL_ITEMS,
+            ),
+            Clock::system(),
+        )
+        .await
+    }
+
+    /// The directory the setup lives in; every thread it started is dropped.
+    fn into_directory(self) -> tempfile::TempDir {
+        self._temp
+    }
+
+    async fn start_in(
+        temp: tempfile::TempDir,
         (claude, omp, opencode): (bool, bool, bool),
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
         (kill_grace, real_watch, max_parallel_items): (Duration, bool, usize),
         clock: Clock,
     ) -> Setup {
-        let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
         // Physical, as declaring resolves symlinks (macOS's temp dir has one).
         let temp_root = std::fs::canonicalize(temp.path()).unwrap();
@@ -388,6 +430,8 @@ impl Setup {
         let git_bin = temp_root.join("git-bin");
         std::fs::create_dir_all(&git_bin).unwrap();
         if let Some(real_git) = crate::terminal::find_program("git", std::env::var_os("PATH")) {
+            // Already there when serve restarts.
+            let _ = std::fs::remove_file(git_bin.join("git"));
             std::os::unix::fs::symlink(real_git, git_bin.join("git")).unwrap();
         }
         let pids = temp_root.join("pids");
@@ -18617,5 +18661,246 @@ async fn a_trigger_without_a_name_names_its_workflow_after_itself_and_the_launch
         name,
         format!("spec-to-impl {}", local.format("%Y-%m-%d %H:%M"))
     );
+    std::fs::write(&hold, "").unwrap();
+}
+
+// --- Trigger pause and missed Workflow ends (milestone 10, spec #387,
+// ticket #397, ADR 0043): one global switch suspends every trigger and
+// outlives a restart of `serve`.
+
+impl Setup {
+    async fn pause_state(&self) -> Value {
+        let (status, body) = self.get("/api/trigger-pause").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn pause(&self, paused: bool) -> Value {
+        let (status, text) = self
+            .send(
+                "PUT",
+                "/api/trigger-pause",
+                Some(json!({ "paused": paused })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        json_of(&text)
+    }
+}
+
+#[tokio::test]
+async fn the_trigger_pause_is_off_at_first_is_set_by_the_route_and_survives_a_restart() {
+    let setup = Setup::faked().await;
+    assert_eq!(
+        setup.pause_state().await,
+        json!({ "paused": false, "since": null })
+    );
+
+    let paused = setup.pause(true).await;
+
+    assert_eq!(paused["paused"], true);
+    let since = paused["since"].as_str().expect("a pause says since when");
+    assert_eq!(setup.pause_state().await, paused);
+    // Pausing again keeps the date the pause began.
+    assert_eq!(setup.pause(true).await["since"], since);
+
+    let setup = setup.restarted().await;
+
+    assert_eq!(setup.pause_state().await, paused);
+    assert_eq!(
+        setup.pause(false).await,
+        json!({ "paused": false, "since": null })
+    );
+    assert_eq!(
+        setup.restarted().await.pause_state().await,
+        json!({ "paused": false, "since": null })
+    );
+}
+
+impl Setup {
+    /// The Workflow ends trigger `name` missed, once there are `count` of
+    /// them (15 seconds at most).
+    async fn missed(&self, name: &str, count: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let detail = self.trigger(name).await;
+            let missed = detail["missed"].as_array().cloned().unwrap_or_default();
+            if missed.len() >= count {
+                return missed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} missed ends, found {missed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn nothing_launches_while_paused_and_a_workflow_that_ends_then_is_recorded_as_missed() {
+    let setup = Setup::faked().await;
+    let (reply, hold, _) = setup.armed_spec_to_impl().await;
+    setup.pause(true).await;
+
+    let during = setup.run_flow("during the pause").await["id"]
+        .as_i64()
+        .unwrap();
+
+    let missed = setup.missed("spec-to-impl", 1).await;
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert_eq!(missed[0]["workflow_id"], during);
+    assert_eq!(missed[0]["cause"], "paused");
+    assert!(setup.firings("spec-to-impl").is_empty());
+    assert!(setup.consumed_keys("spec-to-impl").is_empty());
+    assert!(setup.workflows_of("impl", 0).await.is_empty());
+
+    // Lifting the pause does not replay the end that was missed: the next
+    // Workflow to end is the first one fired.
+    setup.pause(false).await;
+    std::fs::write(&reply, "issue-43").unwrap();
+    let after = setup.run_flow("after the pause").await["id"]
+        .as_i64()
+        .unwrap();
+    let launched = setup.workflows_of("impl", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], after.to_string(), "{detail:#}");
+    assert_eq!(detail["inputs"][0]["text"], "issue-43");
+    assert_eq!(setup.firings("spec-to-impl").len(), 1);
+    assert_eq!(setup.missed("spec-to-impl", 1).await.len(), 1);
+    assert_eq!(setup.workflows_of("impl", 1).await.len(), 1);
+    assert!(!hold.exists());
+    std::fs::write(&hold, "").unwrap();
+}
+
+impl Setup {
+    /// What a deferral leaves in the Archive: `key` pending for trigger
+    /// `name`, about `subject`, with `values`.
+    fn seed_pending(&self, name: &str, key: &str, subject: &str, values: &[(&str, &str)]) {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.state
+            .writer
+            .send(crate::writer::WriterRequest::UpdateTriggerPending {
+                project_id: self.project_id,
+                name: name.to_string(),
+                add: vec![crate::trigger_store::Occurrence {
+                    key: key.to_string(),
+                    subject: Some(subject.to_string()),
+                    values: values
+                        .iter()
+                        .map(|(id, value)| (id.to_string(), value.to_string()))
+                        .collect(),
+                }],
+                drop: Vec::new(),
+                reply,
+            })
+            .unwrap();
+        answer.recv().unwrap().unwrap();
+    }
+
+    fn pending_keys(&self, name: &str) -> Vec<String> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_pending(&conn, self.project_id, name)
+            .unwrap()
+            .into_iter()
+            .map(|pending| pending.occurrence.key)
+            .collect()
+    }
+
+    /// Checks that the Workflow launched for the pending `key` carries the
+    /// trigger's name and input filled from its values, and that the key
+    /// left the pending ones for the consumed ones.
+    async fn assert_pending_launched(&self, key: &str) {
+        let launched = self.workflows_of("impl", 1).await;
+        assert_eq!(launched.len(), 1, "{launched:?}");
+        let detail = self.detail(launched[0]["id"].as_i64().unwrap()).await;
+        assert_eq!(detail["name"], "impl — from the queue", "{detail:#}");
+        assert_eq!(detail["inputs"][0]["text"], "issue-77");
+        assert_eq!(detail["trigger"]["key"], key);
+        assert_eq!(detail["trigger"]["subject"], "77");
+        let firings = self.firings("spec-to-impl");
+        assert_eq!(firings.len(), 1, "{firings:?}");
+        assert_eq!(
+            firings[0].outcome,
+            crate::trigger_store::FiringOutcome::Launched
+        );
+        assert_eq!(firings[0].consumed_keys, [key]);
+        let consumed: Vec<String> = self
+            .consumed_keys("spec-to-impl")
+            .into_iter()
+            .map(|consumed| consumed.key)
+            .collect();
+        assert_eq!(consumed, [key]);
+        assert!(self.pending_keys("spec-to-impl").is_empty());
+    }
+}
+
+const QUEUED: [(&str, &str); 3] = [
+    ("workflow-name", "from the queue"),
+    ("workflow-status", "done"),
+    ("deliverable-spec", "issue-77"),
+];
+
+#[tokio::test]
+async fn a_pending_occurrence_stays_pending_while_paused_and_launches_once_the_pause_is_lifted() {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    setup.pause(true).await;
+    setup.seed_pending("spec-to-impl", "queued", "77", &QUEUED);
+
+    // The manager looks at the trigger again (it was armed again) and a
+    // Workflow ends, which it records as missed: both events are handled
+    // before the assertions, and neither launched anything.
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+    setup.run_flow("during the pause").await;
+    setup.missed("spec-to-impl", 1).await;
+    assert!(setup.workflows_of("impl", 0).await.is_empty());
+    assert!(setup.firings("spec-to-impl").is_empty());
+    assert_eq!(setup.pending_keys("spec-to-impl"), ["queued"]);
+
+    setup.pause(false).await;
+
+    setup.assert_pending_launched("queued").await;
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn a_workflow_that_ends_while_the_trigger_needs_review_is_missed_and_its_pending_occurrence_launches_once_armed_again()
+ {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    setup.write_trigger(
+        "spec-to-impl",
+        &format!("{SPEC_TO_IMPL}# a change of mind\n"),
+    );
+    assert_eq!(setup.trigger("spec-to-impl").await["state"], "needs_review");
+    setup.seed_pending("spec-to-impl", "queued", "77", &QUEUED);
+
+    let ended = setup.run_flow("while it needs review").await["id"]
+        .as_i64()
+        .unwrap();
+
+    let missed = setup.missed("spec-to-impl", 1).await;
+    assert_eq!(missed[0]["workflow_id"], ended);
+    assert_eq!(missed[0]["cause"], "needs_review");
+    assert!(setup.workflows_of("impl", 0).await.is_empty());
+    assert!(setup.firings("spec-to-impl").is_empty());
+    assert_eq!(setup.pending_keys("spec-to-impl"), ["queued"]);
+
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    setup.assert_pending_launched("queued").await;
+    // The end that was missed is not replayed.
+    assert_eq!(setup.missed("spec-to-impl", 1).await.len(), 1);
     std::fs::write(&hold, "").unwrap();
 }

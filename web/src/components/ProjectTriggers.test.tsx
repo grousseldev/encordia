@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { TriggerRow } from '../bindings/TriggerRow'
-import { triggerRow } from '../test-data'
+import { triggerPause, triggerRow } from '../test-data'
 import { ProjectTriggers } from './ProjectTriggers'
 
 function render(triggers: TriggerRow[] | null, error: string | null = null) {
@@ -11,6 +11,7 @@ function render(triggers: TriggerRow[] | null, error: string | null = null) {
       error={error}
       actionError={null}
       busy={false}
+      pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
       onArm={() => {}}
       onDisarm={() => {}}
     />,
@@ -101,6 +102,7 @@ describe('ProjectTriggers', () => {
         error={null}
         actionError={null}
         busy={true}
+        pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
         onArm={() => {}}
         onDisarm={() => {}}
       />,

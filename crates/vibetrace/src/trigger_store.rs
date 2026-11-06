@@ -190,6 +190,41 @@ pub struct StoredPause {
     pub since: Option<DateTime<Utc>>,
 }
 
+/// Why a Workflow end was not fired for: the Trigger pause was on, or the
+/// trigger needed review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MissedCause {
+    Paused,
+    NeedsReview,
+}
+
+impl MissedCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            MissedCause::Paused => "paused",
+            MissedCause::NeedsReview => "needs_review",
+        }
+    }
+
+    fn parse(text: &str) -> Result<MissedCause> {
+        match text {
+            "paused" => Ok(MissedCause::Paused),
+            "needs_review" => Ok(MissedCause::NeedsReview),
+            other => bail!("unknown cause of a missed Workflow end {other:?}"),
+        }
+    }
+}
+
+/// A Workflow end a trigger produced no Occurrence for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMissed {
+    pub workflow_id: i64,
+    pub cause: MissedCause,
+    pub missed_at: DateTime<Utc>,
+}
+
 /// The trigger an agent check's session belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckSessionLink {
@@ -774,6 +809,75 @@ pub fn read_pause(conn: &Connection) -> Result<StoredPause> {
         paused: since.is_some(),
         since: since.as_deref().map(read_date).transpose()?,
     })
+}
+
+/// Records that the end of Workflow `workflow_id` produced no Occurrence of
+/// the trigger, at `at`. A Workflow already recorded keeps its first record
+/// (a retried Workflow ends again). Returns whether it was recorded now.
+pub fn record_missed(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+    workflow_id: i64,
+    cause: MissedCause,
+    at: DateTime<Utc>,
+) -> Result<bool> {
+    let changed = conn
+        .execute(
+            "INSERT OR IGNORE INTO trigger_missed
+                (project_id, name, workflow_id, cause, missed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project_id, name, workflow_id, cause.as_str(), stamp(at)],
+        )
+        .context("recording a missed Workflow end")?;
+    Ok(changed > 0)
+}
+
+/// A trigger's missed Workflow ends, newest first.
+pub fn read_missed(conn: &Connection, project_id: i64, name: &str) -> Result<Vec<StoredMissed>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT workflow_id, cause, missed_at FROM trigger_missed
+             WHERE project_id = ?1 AND name = ?2 ORDER BY rowid DESC",
+        )
+        .context("preparing the read of the missed Workflow ends")?;
+    let rows = stmt
+        .query_map(params![project_id, name], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .context("reading the missed Workflow ends")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading a missed Workflow end")?;
+    rows.into_iter()
+        .map(|(workflow_id, cause, missed_at)| {
+            Ok(StoredMissed {
+                workflow_id,
+                cause: MissedCause::parse(&cause)?,
+                missed_at: read_date(&missed_at)?,
+            })
+        })
+        .collect()
+}
+
+/// The (project, name) of every trigger that has an Arming and whose file is
+/// not gone.
+pub fn read_armed(conn: &Connection) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT project_id, name FROM trigger_armings WHERE removed = 0
+             ORDER BY project_id, name",
+        )
+        .context("preparing the read of the armed triggers")?;
+    let armed = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .context("reading the armed triggers")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading an armed trigger")?;
+    Ok(armed)
 }
 
 /// Links an agent check's session to its trigger, at `at`.
