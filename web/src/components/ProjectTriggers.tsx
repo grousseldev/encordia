@@ -6,12 +6,14 @@
 // none. The list and the requests belong to the page around it
 // (`ProjectPage`); `null` is a list not loaded yet. The section also holds
 // the "Pause all triggers" switch (ticket #397): the Trigger pause is global,
-// so the switch is there even when the project has no trigger.
+// so the switch is there even when the project has no trigger. Each name
+// links to the trigger's page (ticket #398).
 
+import { Link } from 'react-router'
 import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
-import { formatTimestamp } from '../lib/format'
+import { formatTimestamp, triggerPath } from '../lib/format'
 import { triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
 
 /** The Trigger pause and its switch, owned by the page. */
@@ -27,6 +29,8 @@ export interface TriggerPauseControl {
 }
 
 export interface ProjectTriggersProps {
+  /** The project's id: each name links to the trigger's page. */
+  projectId: number
   /** The project's triggers in name order, `null` while they load. */
   triggers: TriggerRow[] | null
   /** Why the list could not be read, if it could not. */
@@ -92,7 +96,15 @@ function PauseSwitch({ state, error, busy, onSet }: TriggerPauseControl) {
   )
 }
 
-function TriggerList({ triggers, error, actionError, busy, onArm, onDisarm }: ProjectTriggersProps) {
+function TriggerList({
+  projectId,
+  triggers,
+  error,
+  actionError,
+  busy,
+  onArm,
+  onDisarm,
+}: ProjectTriggersProps) {
   if (triggers === null) {
     return error === null ? (
       <p className="mt-2 text-sm text-neutral-500">Loading triggers…</p>
@@ -118,7 +130,12 @@ function TriggerList({ triggers, error, actionError, busy, onArm, onDisarm }: Pr
           return (
             <li key={trigger.name} className="border-b border-neutral-100 py-2">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                <span className="font-medium">{trigger.name}</span>
+                <Link
+                  to={triggerPath(projectId, trigger.name)}
+                  className="font-medium underline"
+                >
+                  {trigger.name}
+                </Link>
                 <span className="text-neutral-500">
                   {trigger.kind === null ? '' : KINDS[trigger.kind]}
                 </span>

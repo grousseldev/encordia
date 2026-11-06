@@ -9,12 +9,14 @@ import { SessionListPage } from './pages/SessionListPage.tsx'
 import { SessionPage } from './pages/SessionPage.tsx'
 import { TemplatePage } from './pages/TemplatePage.tsx'
 import { TerminalPage } from './pages/TerminalPage.tsx'
+import { TriggerPage } from './pages/TriggerPage.tsx'
 import { WorkflowPage } from './pages/WorkflowPage.tsx'
 
 // Spec #63's, #72's, #87's, #97's and #344's front routes: `/` is the Home,
 // `/projects` the project list (`?hidden=1` shows the hidden ones),
 // `/projects/{id}` one project's page (a numeric id or `none`),
 // `/projects/{id}/templates/{name}` one template's step graph,
+// `/projects/{id}/triggers/{name}` one trigger's Firings and failures,
 // `/workflows/{id}` one Workflow's graph with its steps' statuses,
 // `/sessions` the flat session list, `/sessions/{source}/{id}` one
 // session's Agent graph (`?agent=` selects a node within it, read by
@@ -33,6 +35,7 @@ function App() {
         <Route path="/projects" element={<ProjectListPage />} />
         <Route path="/projects/:projectId" element={<ProjectPage />} />
         <Route path="/projects/:projectId/templates/:name" element={<TemplatePage />} />
+        <Route path="/projects/:projectId/triggers/:name" element={<TriggerPage />} />
         <Route path="/sessions" element={<SessionListPage />} />
         <Route path="/sessions/:source/:sessionId" element={<SessionPage />} />
         <Route path="/workflows/:workflowId" element={<WorkflowPage />} />

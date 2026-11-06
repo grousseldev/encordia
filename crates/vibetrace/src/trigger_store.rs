@@ -98,7 +98,9 @@ pub struct StoredArming {
 }
 
 /// What vibetrace decided for one Occurrence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum FiringOutcome {
     Launched,
     Deferred,

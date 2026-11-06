@@ -17,10 +17,13 @@ import type { SubscriptionRow } from './bindings/SubscriptionRow'
 import type { TemplateRow } from './bindings/TemplateRow'
 import type { TemplateWorkflowRow } from './bindings/TemplateWorkflowRow'
 import type { TerminalRow } from './bindings/TerminalRow'
+import type { Firing } from './bindings/Firing'
+import type { PendingOccurrence } from './bindings/PendingOccurrence'
 import type { TriggerDetail } from './bindings/TriggerDetail'
 import type { TriggerPause } from './bindings/TriggerPause'
 import type { TriggerRow } from './bindings/TriggerRow'
 import type { TriggerText } from './bindings/TriggerText'
+import type { WorkflowTriggerLink } from './bindings/WorkflowTriggerLink'
 import type { UnitStats } from './bindings/UnitStats'
 import type { WorkflowDetail } from './bindings/WorkflowDetail'
 import type { WorkflowItemRow } from './bindings/WorkflowItemRow'
@@ -531,8 +534,43 @@ export function triggerDetail(overrides: Partial<TriggerDetail> = {}): TriggerDe
     armed_at: null,
     place: null,
     missed: [],
+    firings: [],
+    pending: [],
+    failures: [],
     ...overrides,
   }
+}
+
+/** A launched Firing of a cron trigger, overridden field by field. */
+export function firing(overrides: Partial<Firing> = {}): Firing {
+  return {
+    id: 1,
+    at: '2026-01-02T03:00:00Z',
+    key: '2026-01-02T03:00:00+01:00',
+    subject: null,
+    values: {},
+    outcome: 'launched',
+    reason: null,
+    workflow_id: 7,
+    lapsed: false,
+    ...overrides,
+  }
+}
+
+/** A pending Occurrence of a Subject, overridden field by field. */
+export function pendingOccurrence(overrides: Partial<PendingOccurrence> = {}): PendingOccurrence {
+  return {
+    key: 'late',
+    subject: '5',
+    values: {},
+    found_at: '2026-01-02T04:00:00Z',
+    ...overrides,
+  }
+}
+
+/** The link of a Workflow launched by the `nightly` trigger. */
+export function workflowTriggerLink(overrides: Partial<WorkflowTriggerLink> = {}): WorkflowTriggerLink {
+  return { name: 'nightly', key: '2026-01-02T03:00:00+01:00', subject: null, firing_id: 1, ...overrides }
 }
 
 /** The Trigger pause: off unless the overrides say otherwise. */

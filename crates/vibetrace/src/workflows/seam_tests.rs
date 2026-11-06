@@ -18825,6 +18825,75 @@ async fn a_pending_occurrence_waits_while_its_subjects_workflow_waits_for_its_ga
 }
 
 #[tokio::test]
+async fn the_trigger_detail_lists_its_firings_pending_occurrences_and_check_failures_newest_first()
+{
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    let empty = setup.trigger("spec-to-impl").await;
+    assert_eq!(empty["firings"], json!([]), "{empty:#}");
+    assert_eq!(empty["pending"], json!([]));
+    assert_eq!(empty["failures"], json!([]));
+
+    let first = setup.run_flow("first").await["id"].as_i64().unwrap();
+    let launched = setup.workflows_of("impl", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+    setup.seed_pending(
+        "spec-to-impl",
+        "late",
+        &first.to_string(),
+        &[("workflow-name", "late comment")],
+    );
+    for reason in ["timeout", "unreadable output"] {
+        let (reply, answer) = std::sync::mpsc::channel();
+        setup
+            .state
+            .writer
+            .send(crate::writer::WriterRequest::RecordTriggerCheckFailure {
+                project_id: setup.project_id,
+                name: "spec-to-impl".to_string(),
+                reason: reason.to_string(),
+                reply,
+            })
+            .unwrap();
+        answer.recv().unwrap().unwrap();
+    }
+
+    let detail = setup.trigger("spec-to-impl").await;
+
+    let firings = detail["firings"].as_array().unwrap();
+    assert_eq!(firings.len(), 1, "{detail:#}");
+    let firing = &firings[0];
+    assert_eq!(firing["id"], setup.firings("spec-to-impl")[0].id);
+    assert_eq!(firing["key"], first.to_string());
+    assert_eq!(firing["subject"], first.to_string());
+    assert_eq!(firing["outcome"], "launched");
+    assert_eq!(firing["reason"], Value::Null);
+    assert_eq!(firing["workflow_id"], launched);
+    assert_eq!(firing["lapsed"], false);
+    assert_eq!(firing["values"]["workflow-status"], "done");
+    assert!(firing["at"].as_str().is_some(), "{firing:#}");
+    let pending = detail["pending"].as_array().unwrap();
+    assert_eq!(pending.len(), 1, "{detail:#}");
+    assert_eq!(pending[0]["key"], "late");
+    assert_eq!(pending[0]["subject"], first.to_string());
+    assert_eq!(pending[0]["values"]["workflow-name"], "late comment");
+    assert!(pending[0]["found_at"].as_str().is_some());
+    let reasons: Vec<&str> = detail["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|failure| failure["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["unreadable output", "timeout"]);
+    assert!(detail["failures"][0]["at"].as_str().is_some());
+    // The row's latest failure is the newest one.
+    assert_eq!(detail["latest_failure"]["reason"], "unreadable output");
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(launched).await;
+}
+
+#[tokio::test]
 async fn a_refused_launch_keeps_its_key_unconsumed_and_is_recorded_once_per_reason_and_a_refused_workflow_end_is_lost()
  {
     let setup = Setup::faked().await;

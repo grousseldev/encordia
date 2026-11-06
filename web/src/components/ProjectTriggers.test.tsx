@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { triggerPause, triggerRow } from '../test-data'
@@ -6,7 +7,9 @@ import { ProjectTriggers } from './ProjectTriggers'
 
 function render(triggers: TriggerRow[] | null, error: string | null = null) {
   return renderToStaticMarkup(
+    <MemoryRouter>
     <ProjectTriggers
+      projectId={12}
       triggers={triggers}
       error={error}
       actionError={null}
@@ -14,7 +17,8 @@ function render(triggers: TriggerRow[] | null, error: string | null = null) {
       pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
       onArm={() => {}}
       onDisarm={() => {}}
-    />,
+    />
+    </MemoryRouter>,
   )
 }
 
@@ -97,15 +101,18 @@ describe('ProjectTriggers', () => {
 
   it('disables the buttons while a request is on its way', () => {
     const markup = renderToStaticMarkup(
-      <ProjectTriggers
-        triggers={[triggerRow({ state: 'armed' })]}
-        error={null}
-        actionError={null}
-        busy={true}
-        pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
-        onArm={() => {}}
-        onDisarm={() => {}}
-      />,
+      <MemoryRouter>
+        <ProjectTriggers
+          projectId={12}
+          triggers={[triggerRow({ state: 'armed' })]}
+          error={null}
+          actionError={null}
+          busy={true}
+          pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
+          onArm={() => {}}
+          onDisarm={() => {}}
+        />
+      </MemoryRouter>,
     )
 
     expect(markup.match(/<button[^>]*disabled=""/g)).toHaveLength(2)

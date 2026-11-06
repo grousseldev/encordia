@@ -197,6 +197,7 @@ describe('App routes', () => {
     ['/projects/12', ['Projects']],
     ['/projects/none', ['Projects']],
     ['/projects/12/templates/release', ['Projects']],
+    ['/projects/12/triggers/nightly', ['Projects']],
     ['/sessions', ['Sessions']],
     ['/sessions/omp/s1', ['Sessions']],
   ])('%s marks %j as the current page', (location, expected) => {
