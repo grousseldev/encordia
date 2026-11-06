@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectRow } from '../bindings/ProjectRow'
-import { subscriptionRow } from '../test-data'
+import { subscriptionRow, triggerDetail, triggerRow } from '../test-data'
 import {
   cancelWorkflow,
   decideGate,
@@ -15,6 +15,10 @@ import {
   fetchTerminals,
   fetchWorkflow,
   fetchWorkflows,
+  armTrigger,
+  disarmTrigger,
+  fetchTriggerDetail,
+  fetchTriggers,
   launchTerminal,
   launchWorkflow,
   markStepDone,
@@ -750,5 +754,76 @@ describe('an action on an item of a repeated step', () => {
     await markStepDone({ workflowId: 7, stepId: 'spec', itemId: null })
 
     expect(stub.mock.calls[0][0]).toBe('/api/workflows/7/steps/spec/done')
+  })
+})
+
+describe('the trigger routes', () => {
+  it('fetchTriggers reads the project\'s trigger list', async () => {
+    const stub = stubFetch(Response.json([triggerRow()]))
+
+    expect(await fetchTriggers(12)).toEqual([triggerRow()])
+    expect(stub).toHaveBeenCalledWith('/api/projects/12/triggers', undefined)
+  })
+
+  it('fetchTriggerDetail reads one trigger, and is null for a name the project lacks', async () => {
+    const stub = stubFetch(Response.json(triggerDetail()))
+    expect(await fetchTriggerDetail(12, 'nightly')).toEqual(triggerDetail())
+    expect(stub).toHaveBeenCalledWith('/api/projects/12/triggers/nightly', undefined)
+
+    stubFetch(new Response('unknown trigger', { status: 404 }))
+    expect(await fetchTriggerDetail(12, 'gone')).toBeNull()
+  })
+
+  it('armTrigger posts the fingerprint and the place, and returns the new detail', async () => {
+    const armed = triggerDetail({ state: 'armed' })
+    const stub = stubFetch(Response.json(armed))
+
+    const result = await armTrigger({
+      projectId: 12,
+      name: 'nightly',
+      fingerprint: '0a1b2c3d4e5f6071',
+      place: { newWorktree: { from: 'origin/main' } },
+    })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/projects/12/triggers/nightly/arm')
+    expect(init.method).toBe('POST')
+    expect(init.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(init.body)).toEqual({
+      fingerprint: '0a1b2c3d4e5f6071',
+      new_worktree: { from: 'origin/main' },
+    })
+    expect(result).toEqual({ ok: true, detail: armed })
+  })
+
+  it('armTrigger shows a 409 as a stale-files message, and a 422 as the server wrote it', async () => {
+    stubFetch(new Response('the files of trigger "nightly" changed since you read them', { status: 409 }))
+    const stale = await armTrigger({
+      projectId: 12,
+      name: 'nightly',
+      fingerprint: 'old',
+      place: { cwd: '/x' },
+    })
+    expect(stale).toMatchObject({ ok: false, stale: true })
+    expect(stale.ok === false && stale.message).toContain('changed since you read them')
+
+    stubFetch(new Response('trigger "nightly" is invalid', { status: 422 }))
+    const invalid = await armTrigger({
+      projectId: 12,
+      name: 'nightly',
+      fingerprint: 'old',
+      place: { cwd: '/x' },
+    })
+    expect(invalid).toEqual({ ok: false, stale: false, message: 'trigger "nightly" is invalid' })
+  })
+
+  it('disarmTrigger posts to the disarm route', async () => {
+    const stub = stubFetch(new Response(null, { status: 204 }))
+
+    await disarmTrigger({ projectId: 12, name: 'nightly' })
+
+    const [url, init] = stub.mock.calls[0]
+    expect(url).toBe('/api/projects/12/triggers/nightly/disarm')
+    expect(init.method).toBe('POST')
   })
 })

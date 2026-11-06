@@ -5,6 +5,7 @@ import type { ProjectDetail } from '../bindings/ProjectDetail'
 import type { RepositoryStatus } from '../bindings/RepositoryStatus'
 import type { TemplateRow } from '../bindings/TemplateRow'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { TriggerRow } from '../bindings/TriggerRow'
 import type { WorkflowRow } from '../bindings/WorkflowRow'
 import {
   projectRow,
@@ -12,6 +13,7 @@ import {
   sessionRow,
   templateRow,
   terminalRow,
+  triggerRow,
   workflowRow,
 } from '../test-data'
 import { ProjectNotFound, ProjectView, type RepositoryState } from './ProjectView'
@@ -24,6 +26,7 @@ function render(
   workflows: WorkflowRow[] | null = [],
   repository: Partial<RepositoryState> = {},
   tab: ProjectTab = 'overview',
+  triggers: TriggerRow[] | null = [],
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
@@ -44,6 +47,22 @@ function render(
           onOpen: () => {},
           onSubmit: () => {},
           onClose: () => {},
+        }}
+        triggers={{
+          triggers,
+          error: null,
+          actionError: null,
+          busy: false,
+          onDisarm: () => {},
+          arm: {
+            open: null,
+            startPoints: { points: null, error: null },
+            error: null,
+            pending: false,
+            onOpen: () => {},
+            onSubmit: () => {},
+            onClose: () => {},
+          },
         }}
         onCloseTerminal={() => {}}
         repository={{
@@ -276,6 +295,42 @@ describe('ProjectView, templates (spec #87)', () => {
 
     expect(markup).not.toContain('Templates')
     expect(markup).not.toContain('.vibetrace/workflows')
+  })
+})
+
+describe('ProjectView, triggers (spec #387)', () => {
+  it('lists the triggers of the project in a Triggers section of the Overview', () => {
+    const markup = render(
+      { project: projectRow({ id: 4 }), sessions: [] },
+      [],
+      [],
+      [],
+      {},
+      'overview',
+      [triggerRow({ name: 'nightly', state: 'armed' })],
+    )
+
+    expect(markup).toContain('Triggers')
+    expect(markup).toContain('>nightly<')
+    expect(markup).toContain('>Re-arm<')
+  })
+
+  it('has no Triggers section for "No project"', () => {
+    const markup = render(
+      {
+        project: projectRow({ id: null, root: null, session_count: 1 }),
+        sessions: [sessionRow({ cwd: null, project: null })],
+      },
+      [],
+      [],
+      [],
+      {},
+      'overview',
+      [triggerRow()],
+    )
+
+    expect(markup).not.toContain('Triggers')
+    expect(markup).not.toContain('.vibetrace/triggers')
   })
 })
 

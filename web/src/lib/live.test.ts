@@ -4,6 +4,7 @@ import type { SessionChange } from '../bindings/SessionChange'
 import type { SubscriptionChange } from '../bindings/SubscriptionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
 import type { TerminalRow } from '../bindings/TerminalRow'
+import type { TriggerChange } from '../bindings/TriggerChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import { terminalRow, workflowDetail, workflowItemRow, workflowStepRow } from '../test-data'
 import {
@@ -12,6 +13,7 @@ import {
   subscriptionKeys,
   templateKeys,
   terminalKeys,
+  triggerKeys,
   workflowKeys,
 } from './api'
 import {
@@ -39,6 +41,65 @@ function terminalChange(overrides: Partial<TerminalChange> = {}): TerminalChange
 function workflowChange(overrides: Partial<WorkflowChange> = {}): WorkflowChange {
   return { workflow_id: 5, project_id: 12, ...overrides }
 }
+
+function triggerChange(overrides: Partial<TriggerChange> = {}): TriggerChange {
+  return { project_id: 12, name: 'nightly', ...overrides }
+}
+
+describe('the trigger queries', () => {
+  it("a trigger-change touches the changed project's trigger list and details, and nothing else", () => {
+    const keys = queryKeysForEvent(
+      { type: 'trigger-change', change: triggerChange({ project_id: 12 }) },
+      null,
+      '13',
+    )
+
+    expect(keys).toEqual([['triggers', 12]])
+  })
+
+  it("a workflow-change touches its project's triggers, since a Workflow's end changes their deferred state", () => {
+    const keys = queryKeysForEvent(
+      { type: 'workflow-change', change: workflowChange({ project_id: 12 }) },
+      null,
+      null,
+    )
+
+    expect(keys).toContainEqual(['triggers', 12])
+  })
+
+  it.each(['resync', 'reconnect'] as const)('%s touches every trigger query', (type) => {
+    expect(queryKeysForEvent({ type }, null, null)).toContainEqual(['triggers'])
+  })
+
+  it('a session-change or terminal-change leaves the trigger queries alone', () => {
+    const events: LiveEvent[] = [
+      { type: 'session-change', change: change() },
+      { type: 'terminal-change', change: terminalChange() },
+    ]
+
+    for (const event of events) {
+      expect(queryKeysForEvent(event, null, '12').some((key) => key[0] === 'triggers')).toBe(false)
+    }
+  })
+
+  it('invalidates a cached trigger list and detail of the project on a trigger-change, not those of another project', () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(triggerKeys.list(12), [])
+    queryClient.setQueryData(triggerKeys.detail(12, 'nightly'), null)
+    queryClient.setQueryData(triggerKeys.list(13), [])
+
+    invalidateForEvent(
+      queryClient,
+      { type: 'trigger-change', change: triggerChange({ project_id: 12 }) },
+      null,
+      null,
+    )
+
+    expect(queryClient.getQueryState(triggerKeys.list(12))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(triggerKeys.detail(12, 'nightly'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(triggerKeys.list(13))?.isInvalidated).toBe(false)
+  })
+})
 
 describe('queryKeysForEvent', () => {
   it('touches the session and project lists for a session-change with nothing open', () => {
@@ -190,6 +251,7 @@ describe('queryKeysForEvent', () => {
       ['activity'],
       ['home', 'workflows'],
       ['subscriptions'],
+      ['triggers'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, '12')).toEqual([
       ['sessions'],
@@ -204,6 +266,7 @@ describe('queryKeysForEvent', () => {
       ['activity'],
       ['home', 'workflows'],
       ['subscriptions'],
+      ['triggers'],
     ])
     expect(queryKeysForEvent({ type: 'resync' }, null, null)).toEqual([
       ['sessions'],
@@ -214,6 +277,7 @@ describe('queryKeysForEvent', () => {
       ['activity'],
       ['home', 'workflows'],
       ['subscriptions'],
+      ['triggers'],
     ])
   })
 
@@ -235,7 +299,7 @@ describe('queryKeysForEvent', () => {
       null,
     )
 
-    expect(keys).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows']])
+    expect(keys).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows'], ['triggers', 12]])
   })
 
   it('touches the open Workflow page only when the change names it', () => {
@@ -261,8 +325,9 @@ describe('queryKeysForEvent', () => {
       ['template-workflows', 12],
       ['activity'],
       ['home', 'workflows'],
+      ['triggers', 12],
     ])
-    expect(other).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows']])
+    expect(other).toEqual([['workflows', 'list', 12], ['sessions'], ['template-workflows', 12], ['activity'], ['home', 'workflows'], ['triggers', 12]])
   })
 
   it("touches the open session page and the open project page on any workflow-change, since a step's session may just have been linked", () => {
@@ -286,6 +351,7 @@ describe('queryKeysForEvent', () => {
       ['template-workflows', 12],
       ['activity'],
       ['home', 'workflows'],
+      ['triggers', 12],
     ])
   })
 

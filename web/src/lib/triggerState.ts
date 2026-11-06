@@ -1,0 +1,40 @@
+// What the project page's "Triggers" section says of a trigger's state
+// (milestone 10, spec #387, ticket #393): its badge, and which of Arm,
+// Re-arm and Disarm its row offers.
+
+import type { TriggerState } from '../bindings/TriggerState'
+
+export interface TriggerBadge {
+  label: string
+  /** Tailwind classes of the badge. */
+  style: string
+}
+
+const BADGES: Record<TriggerState, TriggerBadge> = {
+  unarmed: { label: 'not armed', style: 'bg-neutral-100 text-neutral-600' },
+  armed: { label: 'armed', style: 'bg-green-100 text-green-800' },
+  needs_review: { label: 'needs review', style: 'bg-amber-100 text-amber-800' },
+  invalid: { label: 'invalid', style: 'bg-red-100 text-red-800' },
+  removed: { label: 'removed', style: 'bg-neutral-200 text-neutral-700' },
+}
+
+export function triggerBadge(state: TriggerState): TriggerBadge {
+  return BADGES[state]
+}
+
+export type TriggerAction = 'arm' | 'rearm' | 'disarm'
+
+/** The actions a row offers. An invalid trigger cannot be armed, and a
+ * removed one has no file to arm: neither offers any. */
+export function triggerActions(state: TriggerState): TriggerAction[] {
+  switch (state) {
+    case 'unarmed':
+      return ['arm']
+    case 'armed':
+    case 'needs_review':
+      return ['rearm', 'disarm']
+    case 'invalid':
+    case 'removed':
+      return []
+  }
+}

@@ -11,6 +11,7 @@ import { useLocation } from 'react-router'
 import type { SessionChange } from '../bindings/SessionChange'
 import type { SubscriptionChange } from '../bindings/SubscriptionChange'
 import type { TerminalChange } from '../bindings/TerminalChange'
+import type { TriggerChange } from '../bindings/TriggerChange'
 import type { WorkflowChange } from '../bindings/WorkflowChange'
 import {
   ACTIVITY_KEY_ROOT,
@@ -26,6 +27,7 @@ import {
   sessionKeys,
   subscriptionKeys,
   terminalKeys,
+  triggerKeys,
   workflowKeys,
   type TerminalResult,
   type WorkflowResult,
@@ -50,6 +52,7 @@ export type LiveEvent =
   | { type: 'terminal-change'; change: TerminalChange }
   | { type: 'workflow-change'; change: WorkflowChange }
   | { type: 'subscription-change'; change: SubscriptionChange }
+  | { type: 'trigger-change'; change: TriggerChange }
   | { type: 'resync' }
   | { type: 'reconnect' }
 
@@ -101,6 +104,7 @@ export function queryKeysForEvent(
   openWorkflowId: number | null = null,
 ): QueryKey[] {
   if (event.type === 'subscription-change') return [subscriptionKeys.list()]
+  if (event.type === 'trigger-change') return [triggerKeys.project(event.change.project_id)]
   const keys: QueryKey[] = []
   if (event.type === 'workflow-change') {
     keys.push(workflowKeys.list(event.change.project_id))
@@ -179,6 +183,11 @@ export function queryKeysForEvent(
     keys.push([ACTIVITY_KEY_ROOT], homeKeys.workflows())
   }
   if (event.type === 'resync' || event.type === 'reconnect') keys.push(subscriptionKeys.list())
+  // The Triggers section and a trigger page (milestone 10): a trigger's own
+  // change is the early return above; a Workflow's end changes its trigger's
+  // deferred state, and `resync` and `reconnect` touch every trigger query.
+  if (event.type === 'workflow-change') keys.push(triggerKeys.project(event.change.project_id))
+  if (event.type === 'resync' || event.type === 'reconnect') keys.push(triggerKeys.all())
   return keys
 }
 
@@ -450,6 +459,10 @@ export function useLiveSync(): void {
     source.addEventListener('workflow-change', (event) => {
       const change = JSON.parse((event as MessageEvent<string>).data) as WorkflowChange
       invalidate({ type: 'workflow-change', change })
+    })
+    source.addEventListener('trigger-change', (event) => {
+      const change = JSON.parse((event as MessageEvent<string>).data) as TriggerChange
+      invalidate({ type: 'trigger-change', change })
     })
     source.addEventListener('subscription-change', (event) => {
       const change = JSON.parse((event as MessageEvent<string>).data) as SubscriptionChange
