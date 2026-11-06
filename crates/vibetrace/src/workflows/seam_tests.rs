@@ -460,6 +460,7 @@ impl Setup {
                 &[],
                 subscription_changes,
             ),
+            trigger_changes: tokio::sync::broadcast::channel(16).0,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));

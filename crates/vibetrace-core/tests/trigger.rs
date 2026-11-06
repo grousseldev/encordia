@@ -644,3 +644,89 @@ fn a_cron_trigger_has_only_the_values_of_the_occurrence_and_the_scheduled_time()
 fn a_cron_trigger_adds_no_edge_to_the_cycle_rule() {
     assert_eq!(edge_of("t", &cron_text("\"0 3 * * *\"", "")), None);
 }
+
+mod peek {
+    use vibetrace_core::trigger::{TriggerKind, peek};
+
+    #[test]
+    fn a_trigger_gives_its_description_kind_and_template_even_when_it_has_errors() {
+        let found = peek(
+            "version: 1\ndescription: Nightly\nwhen:\n  cron: \"nonsense\"\ntemplate: deps\nbogus: 1\n",
+        );
+
+        assert_eq!(found.description.as_deref(), Some("Nightly"));
+        assert_eq!(found.kind, Some(TriggerKind::Cron));
+        assert_eq!(found.template.as_deref(), Some("deps"));
+    }
+
+    #[test]
+    fn a_kind_not_available_yet_is_still_the_kind_it_names() {
+        let found = peek("version: 1\nwhen:\n  command:\n    run: [x]\ntemplate: deps\n");
+
+        assert_eq!(found.kind, Some(TriggerKind::Command));
+    }
+
+    #[test]
+    fn no_kind_or_several_or_an_unknown_one_gives_none() {
+        for when in [
+            "when: {}\n",
+            "when:\n  cron: \"* * * * *\"\n  workflow_end: {template: a}\n",
+            "when:\n  webhook: {}\n",
+            "when: cron\n",
+        ] {
+            let found = peek(&format!("version: 1\n{when}template: deps\n"));
+
+            assert_eq!(found.kind, None, "{when}");
+            assert_eq!(found.template.as_deref(), Some("deps"), "{when}");
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_a_mapping_gives_nothing() {
+        for text in ["", "- a\n- b\n", "just text", "key: [unclosed"] {
+            let found = peek(text);
+
+            assert_eq!(
+                (found.description, found.kind, found.template),
+                (None, None, None),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_template_that_is_not_text_gives_none() {
+        let found = peek("version: 1\nwhen:\n  cron: \"* * * * *\"\ntemplate: [a, b]\n");
+
+        assert_eq!(found.template, None);
+    }
+}
+
+mod kind {
+    use vibetrace_core::trigger::TriggerKind;
+
+    #[test]
+    fn the_kinds_are_named_as_the_file_spells_them_and_serialize_in_snake_case() {
+        assert_eq!(TriggerKind::parse("cron"), Some(TriggerKind::Cron));
+        assert_eq!(
+            TriggerKind::parse("workflow_end"),
+            Some(TriggerKind::WorkflowEnd)
+        );
+        assert_eq!(TriggerKind::parse("command"), Some(TriggerKind::Command));
+        assert_eq!(TriggerKind::parse("agent"), Some(TriggerKind::Agent));
+        assert_eq!(TriggerKind::parse("webhook"), None);
+        for kind in [
+            TriggerKind::Cron,
+            TriggerKind::WorkflowEnd,
+            TriggerKind::Command,
+            TriggerKind::Agent,
+        ] {
+            assert_eq!(TriggerKind::parse(kind.name()), Some(kind));
+        }
+        assert_eq!(TriggerKind::WorkflowEnd.name(), "workflow_end");
+        assert_eq!(
+            serde_json::to_string(&TriggerKind::WorkflowEnd).unwrap(),
+            "\"workflow_end\""
+        );
+    }
+}

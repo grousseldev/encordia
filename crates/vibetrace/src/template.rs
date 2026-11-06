@@ -9,8 +9,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use vibetrace_core::trigger::{self, Edge, TemplateFacts, Trigger};
+use vibetrace_core::arming::ArmingText;
+use vibetrace_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind};
 use vibetrace_core::workflow::{self, Template, TemplateError};
+
+use crate::workflows;
 
 /// Where a repository keeps its templates, relative to its root.
 const WORKFLOWS_DIR: &str = ".vibetrace/workflows";
@@ -45,6 +48,125 @@ pub fn read_templates(repo: &Path) -> Result<Vec<TemplateReport>> {
         .iter()
         .map(|path| check_file(path, &skills))
         .collect())
+}
+
+/// One trigger file as an Arming sees it: what the validation says of it and
+/// the texts an Arming of it would accept now.
+pub struct TriggerFile {
+    /// The file's stem.
+    pub name: String,
+    pub description: Option<String>,
+    /// The kind `when` names, read even from an invalid file.
+    pub kind: Option<TriggerKind>,
+    /// The template it names, read even from an invalid file.
+    pub template: Option<String>,
+    /// The validation's errors; empty for a valid trigger.
+    pub errors: Vec<TemplateError>,
+    /// In order: the trigger file, the launched template, then the
+    /// `SKILL.md` of each skill of its steps (once each), each with its path
+    /// relative to the repository. A text that cannot be read is left out
+    /// and is an error.
+    pub texts: Vec<ArmingText>,
+}
+
+impl TriggerFile {
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+/// Every trigger of the repository at `repo`, in name order, validated as
+/// `template check` validates them. No triggers directory, no trigger.
+pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
+    let skills = list_skills(repo)?;
+    let template_files = list_files(repo)?;
+    let trigger_files = list_trigger_files(repo)?;
+    let context = TriggerContext::read(&template_files, &trigger_files, &skills);
+    Ok(trigger_files
+        .iter()
+        .map(|path| {
+            let report = check_trigger_file(path, &context);
+            let text = fs::read_to_string(path).ok();
+            let peek = text.as_deref().map(trigger::peek);
+            let template = peek.as_ref().and_then(|peek| peek.template.clone());
+            let mut texts = Vec::new();
+            if let Some(text) = text {
+                texts.push(ArmingText {
+                    role: "trigger".to_string(),
+                    path: format!("{TRIGGERS_DIR}/{}.yaml", report.name),
+                    text,
+                });
+            }
+            let mut errors = report.result.err().unwrap_or_default();
+            if let Some(name) = &template {
+                let (found, unreadable) = template_texts(repo, name, &template_files, &skills);
+                texts.extend(found);
+                // A text that cannot be read cannot be shown, so it cannot be
+                // armed: the trigger is invalid.
+                errors.extend(unreadable);
+            }
+            TriggerFile {
+                name: report.name,
+                description: peek.as_ref().and_then(|peek| peek.description.clone()),
+                kind: peek.as_ref().and_then(|peek| peek.kind),
+                template,
+                errors,
+                texts,
+            }
+        })
+        .collect())
+}
+
+/// The texts of the template `name` and of the skills of its steps, as the
+/// Arming of a trigger that launches it accepts them, and one error for each
+/// `SKILL.md` that is there and cannot be read. Nothing for a template that
+/// has no file; only the template for one that is invalid (its skills are
+/// not known, and it is reported as invalid on its own).
+fn template_texts(
+    repo: &Path,
+    name: &str,
+    template_files: &[PathBuf],
+    skills: &HashSet<String>,
+) -> (Vec<ArmingText>, Vec<TemplateError>) {
+    let mut texts = Vec::new();
+    let mut unreadable = Vec::new();
+    let Some(file) = template_files.iter().find(|file| stem_of(file) == name) else {
+        return (texts, unreadable);
+    };
+    let report = check_file(file, skills);
+    let Some(template_text) = report.text else {
+        return (texts, unreadable);
+    };
+    texts.push(ArmingText {
+        role: "template".to_string(),
+        path: format!("{WORKFLOWS_DIR}/{name}.yaml"),
+        text: template_text,
+    });
+    let Ok(template) = report.result else {
+        return (texts, unreadable);
+    };
+    let Ok(skill_paths) = workflows::step_skill_paths(repo, &template.steps) else {
+        return (texts, unreadable);
+    };
+    for step in &template.steps {
+        for path in skill_paths.get(&step.id).into_iter().flatten() {
+            if texts.iter().any(|text| text.path == *path) {
+                continue;
+            }
+            match fs::read_to_string(repo.join(path)) {
+                Ok(text) => texts.push(ArmingText {
+                    role: "skill".to_string(),
+                    path: path.clone(),
+                    text,
+                }),
+                Err(err) => unreadable.push(TemplateError {
+                    line: None,
+                    message: format!("cannot read {path}: {err}"),
+                }),
+            }
+        }
+    }
+    (texts, unreadable)
 }
 
 /// What `template check` prints, and whether every template is valid.

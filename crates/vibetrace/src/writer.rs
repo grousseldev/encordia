@@ -1136,8 +1136,8 @@ mod tests {
     // request, through the writer thread and the read-only connection.
 
     use crate::trigger_store::{
-        self, ArmedPlace, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence, StoredPause,
-        TriggerText,
+        self, ArmedPlace, ArmingText, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence,
+        StoredPause,
     };
 
     fn ask<T>(
@@ -1149,8 +1149,8 @@ mod tests {
         reply_rx.recv().unwrap().unwrap()
     }
 
-    fn text(role: &str, path: &str, text: &str) -> TriggerText {
-        TriggerText {
+    fn text(role: &str, path: &str, text: &str) -> ArmingText {
+        ArmingText {
             role: role.to_string(),
             path: path.to_string(),
             text: text.to_string(),

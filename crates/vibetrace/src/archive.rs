@@ -10373,8 +10373,8 @@ mod tests {
     #[test]
     fn indexing_and_rebuilding_the_derived_rows_leave_the_trigger_data_alone() {
         use crate::trigger_store::{
-            self as store, ArmedPlace, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence,
-            TriggerText,
+            self as store, ArmedPlace, ArmingText, EdgeResult, FiringOutcome, NewArming, NewFiring,
+            Occurrence,
         };
         let temp = tempfile::TempDir::new().unwrap();
         let sessions = temp.path().join("sessions");
@@ -10394,7 +10394,7 @@ mod tests {
                 kind: "workflow_end".to_string(),
                 place: ArmedPlace::Cwd("/work/app".to_string()),
                 baseline_pending: true,
-                texts: vec![TriggerText {
+                texts: vec![ArmingText {
                     role: "trigger".to_string(),
                     path: ".vibetrace/triggers/chain.yaml".to_string(),
                     text: "version: 1\n".to_string(),

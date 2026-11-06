@@ -22,11 +22,16 @@ use crate::archive::parse_utc;
 
 /// One of the texts an Arming accepted: its role (`trigger`, `template`,
 /// `skill`, `script`), its path and the text itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TriggerText {
-    pub role: String,
-    pub path: String,
-    pub text: String,
+pub use vibetrace_core::arming::ArmingText;
+
+/// A trigger changed state, fired or failed: what `GET /api/events` sends as
+/// a `trigger-change` event (spec #387), the trigger being (`project_id`,
+/// `name`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct TriggerChange {
+    pub project_id: i64,
+    pub name: String,
 }
 
 /// The local choice of an Arming: a directory of the project, or a new
@@ -70,7 +75,7 @@ pub struct NewArming {
     pub place: ArmedPlace,
     /// Whether the Baseline check is still to run.
     pub baseline_pending: bool,
-    pub texts: Vec<TriggerText>,
+    pub texts: Vec<ArmingText>,
 }
 
 /// An Arming as the Archive holds it.
@@ -89,7 +94,7 @@ pub struct StoredArming {
     pub last_refusal: Option<String>,
     /// The trigger's file is gone: the row is kept, the trigger is not armed.
     pub removed: bool,
-    pub texts: Vec<TriggerText>,
+    pub texts: Vec<ArmingText>,
 }
 
 /// What vibetrace decided for one Occurrence.
@@ -242,7 +247,7 @@ fn write_texts(
     tx: &rusqlite::Transaction,
     project_id: i64,
     name: &str,
-    texts: &[TriggerText],
+    texts: &[ArmingText],
 ) -> Result<()> {
     tx.execute(
         "DELETE FROM trigger_texts WHERE project_id = ?1 AND name = ?2",
@@ -322,7 +327,7 @@ fn arming_from_row(row: &Row) -> Result<StoredArming> {
     })
 }
 
-fn read_texts(conn: &Connection, project_id: i64, name: &str) -> Result<Vec<TriggerText>> {
+fn read_texts(conn: &Connection, project_id: i64, name: &str) -> Result<Vec<ArmingText>> {
     let mut stmt = conn
         .prepare(
             "SELECT role, path, text FROM trigger_texts
@@ -331,7 +336,7 @@ fn read_texts(conn: &Connection, project_id: i64, name: &str) -> Result<Vec<Trig
         .context("preparing the read of the armed texts")?;
     let texts = stmt
         .query_map(params![project_id, name], |row| {
-            Ok(TriggerText {
+            Ok(ArmingText {
                 role: row.get(0)?,
                 path: row.get(1)?,
                 text: row.get(2)?,

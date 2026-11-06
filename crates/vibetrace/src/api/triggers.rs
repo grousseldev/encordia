@@ -1,0 +1,581 @@
+//! The Triggers' routes (milestone 10, spec #387, ticket #392, ADR 0042):
+//! listing, detail, arming and disarming. A trigger is a file of the
+//! project's repository, read at each request, and an Arming in the Archive;
+//! the state that comes out of both is the pure rule of
+//! `vibetrace_core::arming`. Every write goes through the writer thread.
+
+use std::collections::BTreeMap;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use vibetrace_core::arming::{ArmedTexts, ArmingText, TriggerState, fingerprint, trigger_state};
+use vibetrace_core::diff::{FileDiff, line_diff};
+use vibetrace_core::trigger::TriggerKind;
+use vibetrace_core::workflow::TemplateError;
+
+use super::{
+    AppState, NewWorkflowWorktree, ask_writer, internal_error, parse_project_key,
+    read_project_outcome, run_blocking,
+};
+use crate::template::{self, TriggerFile};
+use crate::trigger_store::{
+    self, ArmedPlace, NewArming, StoredArming, StoredCheckFailure, TriggerChange,
+};
+use crate::writer::WriterRequest;
+use crate::{archive, project, workflow_worktree, worktree};
+
+/// The last Trigger check failure of a trigger.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerFailure {
+    at: DateTime<Utc>,
+    reason: String,
+}
+
+/// One row of `GET /api/projects/{project_id}/triggers`. `kind` and
+/// `template` are read from the file even when it is invalid, and are `None`
+/// when it names none (or is gone).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerRow {
+    name: String,
+    description: Option<String>,
+    kind: Option<TriggerKind>,
+    template: Option<String>,
+    state: TriggerState,
+    /// The file's errors; `[]` when it is valid or gone.
+    errors: Vec<TemplateError>,
+    latest_failure: Option<TriggerFailure>,
+}
+
+/// One text an Arming accepts or accepted, as the arming dialog shows it:
+/// the text now, the text armed, and their line diff (`None` when they are
+/// equal; a first Arming shows every file as added).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerText {
+    role: String,
+    path: String,
+    current: Option<String>,
+    armed: Option<String>,
+    diff: Option<FileDiff>,
+}
+
+/// The local choice of an Arming.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+enum TriggerPlace {
+    /// The project's root or one of its worktrees.
+    Cwd(String),
+    /// A new Workflow worktree at each launch, started from this Start point.
+    NewWorktree { from: String },
+}
+
+/// Body of `GET /api/projects/{project_id}/triggers/{name}`.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerDetail {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    row: TriggerRow,
+    texts: Vec<TriggerText>,
+    /// The hash of the current texts: what an arm request sends back.
+    fingerprint: String,
+    armed_at: Option<DateTime<Utc>>,
+    place: Option<TriggerPlace>,
+}
+
+/// A trigger as the routes see it: its file (if it still exists), its Arming
+/// (if it ever had one) and its latest check failure.
+struct Entry {
+    name: String,
+    file: Option<TriggerFile>,
+    arming: Option<StoredArming>,
+    failure: Option<StoredCheckFailure>,
+}
+
+impl Entry {
+    /// The Arming that counts: not the row kept for a removed trigger.
+    fn live_arming(&self) -> Option<&StoredArming> {
+        self.arming.as_ref().filter(|arming| !arming.removed)
+    }
+
+    fn state(&self) -> TriggerState {
+        let armed = self.arming.as_ref().map(|arming| ArmedTexts {
+            removed: arming.removed,
+            texts: arming.texts.clone(),
+        });
+        match &self.file {
+            Some(file) => trigger_state(true, file.is_valid(), armed.as_ref(), &file.texts),
+            None => trigger_state(false, false, armed.as_ref(), &[]),
+        }
+    }
+
+    fn row(&self) -> TriggerRow {
+        let file = self.file.as_ref();
+        TriggerRow {
+            name: self.name.clone(),
+            description: file.and_then(|file| file.description.clone()),
+            kind: match file {
+                Some(file) => file.kind,
+                None => self
+                    .arming
+                    .as_ref()
+                    .and_then(|arming| TriggerKind::parse(&arming.kind)),
+            },
+            template: file.and_then(|file| file.template.clone()),
+            state: self.state(),
+            errors: file.map(|file| file.errors.clone()).unwrap_or_default(),
+            latest_failure: self.failure.as_ref().map(|failure| TriggerFailure {
+                at: failure.failed_at,
+                reason: failure.reason.clone(),
+            }),
+        }
+    }
+
+    fn current_texts(&self) -> &[ArmingText] {
+        self.file.as_ref().map_or(&[], |file| file.texts.as_slice())
+    }
+
+    fn detail(&self) -> TriggerDetail {
+        let current = self.current_texts();
+        let armed = self
+            .live_arming()
+            .map_or(&[][..], |arming| arming.texts.as_slice());
+        let same = |a: &ArmingText, b: &ArmingText| a.role == b.role && a.path == b.path;
+        let mut texts = Vec::new();
+        for text in current {
+            let before = armed.iter().find(|old| same(old, text));
+            texts.push(TriggerText {
+                role: text.role.clone(),
+                path: text.path.clone(),
+                current: Some(text.text.clone()),
+                armed: before.map(|old| old.text.clone()),
+                diff: line_diff(
+                    &text.path,
+                    before.map(|old| old.text.as_str()),
+                    Some(&text.text),
+                ),
+            });
+        }
+        for old in armed
+            .iter()
+            .filter(|old| !current.iter().any(|t| same(old, t)))
+        {
+            texts.push(TriggerText {
+                role: old.role.clone(),
+                path: old.path.clone(),
+                current: None,
+                armed: Some(old.text.clone()),
+                diff: line_diff(&old.path, Some(&old.text), None),
+            });
+        }
+        TriggerDetail {
+            row: self.row(),
+            texts,
+            fingerprint: fingerprint(current),
+            armed_at: self.live_arming().map(|arming| arming.armed_at),
+            place: self.live_arming().map(|arming| match &arming.place {
+                ArmedPlace::Cwd(cwd) => TriggerPlace::Cwd(cwd.clone()),
+                ArmedPlace::NewWorktree { from } => {
+                    TriggerPlace::NewWorktree { from: from.clone() }
+                }
+            }),
+        }
+    }
+}
+
+/// The triggers of one project, by name.
+struct View {
+    project_id: i64,
+    root: PathBuf,
+    entries: Vec<Entry>,
+}
+
+impl View {
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.name == name)
+    }
+}
+
+fn not_found(what: &str) -> Box<Response> {
+    Box::new((StatusCode::NOT_FOUND, what.to_string()).into_response())
+}
+
+fn plain(status: StatusCode, message: String) -> Box<Response> {
+    Box::new((status, message).into_response())
+}
+
+/// Tells the open pages that trigger `name` of the project changed.
+fn publish(state: &AppState, project_id: i64, name: &str) {
+    let _ = state.trigger_changes.send(TriggerChange {
+        project_id,
+        name: name.to_string(),
+    });
+}
+
+/// Reads the project's trigger files and Armings. A trigger whose file is
+/// gone is disarmed here (its Arming row stays, flagged `removed`, with its
+/// history), so the listing and the next check see it as removed. `Err` is
+/// the response to send: `404` for `none`, an unknown id or a project with no
+/// root.
+async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<Response>> {
+    let Some(archive::ProjectKey::Id(project_id)) = parse_project_key(project_segment) else {
+        return Err(not_found("unknown project"));
+    };
+    let db_path = Arc::clone(&state.db_path);
+    let read = run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let Some(root) = archive::project_root(&conn, project_id)? else {
+            return Ok(None);
+        };
+        let files = template::read_triggers(&PathBuf::from(&root))?;
+        let armings = trigger_store::read_armings(&conn, project_id)?;
+        let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
+        for file in files {
+            entries.insert(
+                file.name.clone(),
+                Entry {
+                    name: file.name.clone(),
+                    file: Some(file),
+                    arming: None,
+                    failure: None,
+                },
+            );
+        }
+        for arming in armings {
+            let name = arming.name.clone();
+            entries
+                .entry(name.clone())
+                .or_insert_with(|| Entry {
+                    name,
+                    file: None,
+                    arming: None,
+                    failure: None,
+                })
+                .arming = Some(arming);
+        }
+        for entry in entries.values_mut() {
+            entry.failure = trigger_store::read_check_failures(&conn, project_id, &entry.name)?
+                .into_iter()
+                .next();
+        }
+        Ok(Some((
+            PathBuf::from(root),
+            entries.into_values().collect::<Vec<_>>(),
+        )))
+    })
+    .await?;
+    let Some((root, mut entries)) = read else {
+        return Err(not_found("unknown project"));
+    };
+    // A root that cannot be read (moved away, an unmounted drive) says nothing
+    // of the files: no trigger is disarmed for it.
+    let root_is_readable = root.is_dir();
+    for entry in &mut entries {
+        let gone = root_is_readable && entry.file.is_none();
+        let Some(arming) = entry.arming.as_mut().filter(|a| gone && !a.removed) else {
+            continue;
+        };
+        let name = entry.name.clone();
+        let disarmed = ask_writer(state, |reply| WriterRequest::DisarmTrigger {
+            project_id,
+            name: name.clone(),
+            removed: true,
+            reply,
+        })
+        .await?;
+        disarmed.map_err(|err| Box::new(internal_error(err)))?;
+        arming.removed = true;
+        arming.texts.clear();
+        publish(state, project_id, &name);
+    }
+    Ok(View {
+        project_id,
+        root,
+        entries,
+    })
+}
+
+/// `GET /api/projects/{project_id}/triggers`: the project's triggers in name
+/// order, `TriggerRow[]`: every `.vibetrace/triggers/*.yaml` (invalid ones
+/// with their errors) and every trigger that has an Arming but no file any
+/// more (state `removed`). Reads the files at each request. `404` for an
+/// unknown project and `none`. A trigger whose file vanished is disarmed (a
+/// write, see [`read_view`]).
+pub(super) async fn list_triggers(
+    State(state): State<AppState>,
+    Path(project_segment): Path<String>,
+) -> Response {
+    match read_view(&state, &project_segment).await {
+        Ok(view) => Json(view.entries.iter().map(Entry::row).collect::<Vec<_>>()).into_response(),
+        Err(response) => *response,
+    }
+}
+
+/// `GET /api/projects/{project_id}/triggers/{name}`: a [`TriggerDetail`],
+/// `404` for an unknown project or a name that is neither a file nor an
+/// Arming. The name is only compared to the listed names, never joined to a
+/// path.
+pub(super) async fn trigger_detail(
+    State(state): State<AppState>,
+    Path((project_segment, name)): Path<(String, String)>,
+) -> Response {
+    let view = match read_view(&state, &project_segment).await {
+        Ok(view) => view,
+        Err(response) => return *response,
+    };
+    match view.entry(&name) {
+        Some(entry) => Json(entry.detail()).into_response(),
+        None => *not_found("unknown trigger"),
+    }
+}
+
+/// Body of `POST /api/projects/{project_id}/triggers/{name}/arm`: the
+/// fingerprint the user read, one place (`cwd`, or `new_worktree.from`) and
+/// whether the Baseline check is skipped. A body with both places or neither
+/// is malformed (`422`, as for the Run box).
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "RawArmBody")]
+pub(super) struct ArmBody {
+    fingerprint: String,
+    place: ArmedPlace,
+    include_current: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawArmBody {
+    fingerprint: String,
+    cwd: Option<String>,
+    new_worktree: Option<NewWorkflowWorktree>,
+    #[serde(default)]
+    include_current: bool,
+}
+
+impl TryFrom<RawArmBody> for ArmBody {
+    type Error = &'static str;
+
+    fn try_from(raw: RawArmBody) -> Result<ArmBody, Self::Error> {
+        let place = match (raw.cwd, raw.new_worktree) {
+            (Some(cwd), None) => ArmedPlace::Cwd(cwd),
+            (None, Some(worktree)) => ArmedPlace::NewWorktree {
+                from: worktree.from,
+            },
+            _ => return Err("arming needs exactly one of `cwd` and `new_worktree`"),
+        };
+        Ok(ArmBody {
+            fingerprint: raw.fingerprint,
+            place,
+            include_current: raw.include_current,
+        })
+    }
+}
+
+/// `POST /api/projects/{project_id}/triggers/{name}/arm` `{"fingerprint",
+/// "cwd" | "new_worktree": {"from"}, "include_current"?}`: records the
+/// Arming of the trigger as it is now, replacing its current one (its
+/// consumed keys, Firings and pending Occurrences are kept), and answers
+/// `200` with the new [`TriggerDetail`]. In this order: `404` for an unknown
+/// project or trigger; `422` for an invalid file (an unreadable `SKILL.md`
+/// included), a `cwd` that is not the project's root or one of its worktrees
+/// or is gone, and a Start point that is none of the project's or when the
+/// project has no git working tree; `409` when the Start point is not clean,
+/// then when the fingerprint is not that of the files now. Every `422`
+/// comes before any `409`, and nothing is written for any of them. No
+/// Workflow worktree is made: each launch makes its own.
+pub(super) async fn arm_trigger(
+    State(state): State<AppState>,
+    Path((project_segment, name)): Path<(String, String)>,
+    Json(body): Json<ArmBody>,
+) -> Response {
+    match arm(&state, &project_segment, &name, body).await {
+        Ok(response) | Err(response) => *response,
+    }
+}
+
+async fn arm(
+    state: &AppState,
+    project_segment: &str,
+    name: &str,
+    body: ArmBody,
+) -> Result<Box<Response>, Box<Response>> {
+    let view = read_view(state, project_segment).await?;
+    let Some(file) = view.entry(name).and_then(|entry| entry.file.as_ref()) else {
+        return Err(not_found("unknown trigger"));
+    };
+    if !file.is_valid() {
+        return Err(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            invalid_message(name, &file.errors),
+        ));
+    }
+    let Some(kind) = file.kind else {
+        return Err(Box::new(internal_error(anyhow::anyhow!(
+            "the valid trigger {name:?} names no kind"
+        ))));
+    };
+    match &body.place {
+        ArmedPlace::Cwd(cwd) => check_cwd(state, view.project_id, cwd).await?,
+        ArmedPlace::NewWorktree { from } => check_start_point(state, &view.root, from).await?,
+    }
+    if fingerprint(&file.texts) != body.fingerprint {
+        return Err(plain(
+            StatusCode::CONFLICT,
+            format!("the files of trigger {name:?} changed since you read them: read them again"),
+        ));
+    }
+    // Only a structured command and an agent have a Baseline check (10b and
+    // 10c): neither kind is available yet, so no Arming has one pending.
+    let baseline_pending =
+        !body.include_current && matches!(kind, TriggerKind::Command | TriggerKind::Agent);
+    let arming = NewArming {
+        project_id: view.project_id,
+        name: name.to_string(),
+        kind: kind.name().to_string(),
+        place: body.place,
+        baseline_pending,
+        texts: file.texts.clone(),
+    };
+    let project_id = view.project_id;
+    ask_writer(state, |reply| WriterRequest::ArmTrigger { arming, reply })
+        .await?
+        .map_err(|err| Box::new(internal_error(err)))?;
+    publish(state, project_id, name);
+
+    let view = read_view(state, project_segment).await?;
+    match view.entry(name) {
+        Some(entry) => Ok(Box::new(Json(entry.detail()).into_response())),
+        None => Err(not_found("unknown trigger")),
+    }
+}
+
+/// The message of the `422` for an invalid trigger: its name, then one line
+/// per error, as `template check` prints them.
+fn invalid_message(name: &str, errors: &[TemplateError]) -> String {
+    let mut message = format!("trigger {name:?} is invalid");
+    for error in errors {
+        match error.line {
+            Some(line) => message.push_str(&format!("\n  line {line}: {}", error.message)),
+            None => message.push_str(&format!("\n  {}", error.message)),
+        }
+    }
+    message
+}
+
+/// `Ok` when `cwd` is the project's root or one of its worktrees, as a
+/// Workflow may run there, and exists; else the `422` to send.
+async fn check_cwd(state: &AppState, project_id: i64, cwd: &str) -> Result<(), Box<Response>> {
+    let unprocessable = |message: String| plain(StatusCode::UNPROCESSABLE_ENTITY, message);
+    let (project, sessions) =
+        match read_project_outcome(state, archive::ProjectKey::Id(project_id)).await? {
+            archive::ProjectReadOutcome::Found { project, sessions } => (project, sessions),
+            archive::ProjectReadOutcome::NotFound => return Err(not_found("unknown project")),
+        };
+    let item_worktrees = state.workflows.worktree_root().to_path_buf();
+    let root = project.root.clone();
+    let cwd = PathBuf::from(cwd);
+    let allowed = {
+        let cwd = cwd.clone();
+        run_blocking(move || {
+            let worktrees = project::project_worktrees(
+                root.as_deref().map(FsPath::new),
+                &sessions,
+                &item_worktrees,
+            );
+            Ok(project::is_allowed_dir(root.as_deref(), &worktrees, &cwd))
+        })
+        .await?
+    };
+    if !allowed {
+        return Err(unprocessable(
+            "cwd must be the project's root or one of its worktrees".to_string(),
+        ));
+    }
+    if !cwd.is_dir() {
+        return Err(unprocessable(format!(
+            "directory {} does not exist",
+            cwd.display()
+        )));
+    }
+    Ok(())
+}
+
+/// `Ok` when a Workflow worktree can be made at the Start point `from` of the
+/// project now ([`workflow_worktree::check_start`]); else the response to
+/// send: `422` for a Start point that is not the project's or a project that
+/// cannot give one, `409` for one that is not clean, `500` for a git failure.
+async fn check_start_point(
+    state: &AppState,
+    root: &FsPath,
+    from: &str,
+) -> Result<(), Box<Response>> {
+    let git = state.workflows.git().clone();
+    let root = root.to_path_buf();
+    let from = from.to_string();
+    let checked = run_blocking(move || {
+        Ok(workflow_worktree::check_start(&git, Some(&root), &from).map(|_| ()))
+    })
+    .await?;
+    match checked {
+        Ok(()) => Ok(()),
+        Err(workflow_worktree::Refusal::UnknownStart(message))
+        | Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Unprocessable(message))) => {
+            Err(plain(StatusCode::UNPROCESSABLE_ENTITY, message))
+        }
+        Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Conflict(message))) => {
+            Err(plain(StatusCode::CONFLICT, message))
+        }
+        Err(workflow_worktree::Refusal::Shared(worktree::Refusal::Failed(err))) => {
+            Err(Box::new(internal_error(err)))
+        }
+    }
+}
+
+/// `POST /api/projects/{project_id}/triggers/{name}/disarm`: drops the
+/// trigger's armed texts and pending Occurrences and keeps its consumed keys
+/// and Firings; `204`, also for a trigger that is not armed. `404` for an
+/// unknown project or a name that is neither a file nor an Arming. A trigger
+/// whose file is gone keeps its Arming row, flagged `removed`.
+pub(super) async fn disarm_trigger(
+    State(state): State<AppState>,
+    Path((project_segment, name)): Path<(String, String)>,
+) -> Response {
+    match disarm(&state, &project_segment, &name).await {
+        Ok(response) | Err(response) => *response,
+    }
+}
+
+async fn disarm(
+    state: &AppState,
+    project_segment: &str,
+    name: &str,
+) -> Result<Box<Response>, Box<Response>> {
+    let view = read_view(state, project_segment).await?;
+    let Some(entry) = view.entry(name) else {
+        return Err(not_found("unknown trigger"));
+    };
+    if entry.state() == TriggerState::Removed {
+        return Ok(Box::new(StatusCode::NO_CONTENT.into_response()));
+    }
+    let removed = entry.file.is_none();
+    let project_id = view.project_id;
+    let had_arming = ask_writer(state, |reply| WriterRequest::DisarmTrigger {
+        project_id,
+        name: name.to_string(),
+        removed,
+        reply,
+    })
+    .await?
+    .map_err(|err| Box::new(internal_error(err)))?;
+    if had_arming {
+        publish(state, project_id, name);
+    }
+    Ok(Box::new(StatusCode::NO_CONTENT.into_response()))
+}

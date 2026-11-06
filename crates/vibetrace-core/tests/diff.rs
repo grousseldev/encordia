@@ -5,7 +5,7 @@
 //! Snapshots fix the parsed files: first run or intended change,
 //! `cargo insta review` to accept them.
 
-use vibetrace_core::diff::parse;
+use vibetrace_core::diff::{FileStatus, line_diff, parse};
 
 #[test]
 fn an_added_file_has_its_lines_counted_as_additions() {
@@ -313,4 +313,134 @@ index 3b18e51..
     assert_eq!(files.len(), 3);
     assert!(files.iter().all(|f| f.new_blob.is_none()));
     assert!(files.iter().all(|f| f.additions == 1 && f.deletions == 1));
+}
+
+fn numbered(count: usize) -> String {
+    (1..=count).map(|n| format!("l{n}\n")).collect()
+}
+
+#[test]
+fn a_first_arming_shows_the_whole_file_as_added() {
+    let file = line_diff("a/SKILL.md", None, Some("one\ntwo\n")).unwrap();
+
+    assert_eq!(file.path, "a/SKILL.md");
+    assert_eq!(file.old_path, None);
+    assert_eq!(file.status, FileStatus::Added);
+    assert!(!file.binary);
+    assert_eq!((file.additions, file.deletions), (2, 0));
+    assert_eq!(file.patch, "@@ -0,0 +1,2 @@\n+one\n+two\n");
+}
+
+#[test]
+fn a_file_that_is_gone_shows_every_line_as_deleted() {
+    let file = line_diff("a/SKILL.md", Some("one\ntwo\n"), None).unwrap();
+
+    assert_eq!(file.status, FileStatus::Deleted);
+    assert_eq!((file.additions, file.deletions), (0, 2));
+    assert_eq!(file.patch, "@@ -1,2 +0,0 @@\n-one\n-two\n");
+}
+
+#[test]
+fn equal_texts_and_two_missing_files_have_no_diff() {
+    assert_eq!(line_diff("a", Some("same\n"), Some("same\n")), None);
+    assert_eq!(line_diff("a", Some(""), Some("")), None);
+    assert_eq!(line_diff("a", None, None), None);
+}
+
+#[test]
+fn a_changed_line_is_shown_with_three_lines_of_context() {
+    let old = numbered(10);
+    let new = old.replace("l5\n", "L5\n");
+
+    let file = line_diff("t.yaml", Some(&old), Some(&new)).unwrap();
+
+    assert_eq!(file.status, FileStatus::Modified);
+    assert_eq!((file.additions, file.deletions), (1, 1));
+    assert_eq!(
+        file.patch,
+        "@@ -2,7 +2,7 @@\n l2\n l3\n l4\n-l5\n+L5\n l6\n l7\n l8\n"
+    );
+}
+
+#[test]
+fn changes_far_apart_are_two_hunks_and_close_ones_are_one() {
+    let old = numbered(20);
+    let far = old.replace("l2\n", "L2\n").replace("l19\n", "L19\n");
+    let close = old.replace("l5\n", "L5\n").replace("l12\n", "L12\n");
+
+    let far = line_diff("t", Some(&old), Some(&far)).unwrap();
+    let close = line_diff("t", Some(&old), Some(&close)).unwrap();
+
+    assert_eq!(
+        far.patch,
+        "@@ -1,5 +1,5 @@\n l1\n-l2\n+L2\n l3\n l4\n l5\n\
+         @@ -16,5 +16,5 @@\n l16\n l17\n l18\n-l19\n+L19\n l20\n"
+    );
+    assert_eq!(close.patch.matches("@@ -").count(), 1, "{}", close.patch);
+    assert!(
+        close.patch.starts_with("@@ -2,14 +2,14 @@\n"),
+        "{}",
+        close.patch
+    );
+}
+
+#[test]
+fn an_inserted_line_leaves_the_others_untouched() {
+    let file = line_diff("t", Some("a\nb\n"), Some("a\nx\nb\n")).unwrap();
+
+    assert_eq!((file.additions, file.deletions), (1, 0));
+    assert_eq!(file.patch, "@@ -1,2 +1,3 @@\n a\n+x\n b\n");
+}
+
+#[test]
+fn a_file_that_became_empty_or_stopped_being_empty_is_modified() {
+    let filled = line_diff("t", Some(""), Some("x\n")).unwrap();
+    let emptied = line_diff("t", Some("x\n"), Some("")).unwrap();
+
+    assert_eq!(filled.status, FileStatus::Modified);
+    assert_eq!(filled.patch, "@@ -0,0 +1 @@\n+x\n");
+    assert_eq!(emptied.patch, "@@ -1 +0,0 @@\n-x\n");
+}
+
+#[test]
+fn a_missing_final_newline_is_a_change_and_is_marked_as_git_marks_it() {
+    let file = line_diff("t", Some("a"), Some("a\n")).unwrap();
+    let both = line_diff("t", Some("a\nb"), Some("a\nc")).unwrap();
+
+    assert_eq!(
+        file.patch,
+        "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"
+    );
+    assert_eq!(
+        both.patch,
+        "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"
+    );
+}
+
+#[test]
+fn the_patch_reads_back_as_the_counts_it_reports() {
+    let old = numbered(30);
+    let new = old.replace("l3\n", "").replace("l20\n", "l20\nextra\n");
+    let file = line_diff("t", Some(&old), Some(&new)).unwrap();
+
+    let text = format!("diff --git a/t b/t\n--- a/t\n+++ b/t\n{}", file.patch);
+    let parsed = parse(&text);
+
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(
+        (parsed[0].additions, parsed[0].deletions),
+        (file.additions, file.deletions)
+    );
+    assert_eq!((file.additions, file.deletions), (1, 1));
+}
+
+#[test]
+fn two_texts_with_nothing_in_common_are_diffed_without_an_exhaustive_search() {
+    let old = (0..6000).map(|n| format!("old {n}\n")).collect::<String>();
+    let new = (0..6000).map(|n| format!("new {n}\n")).collect::<String>();
+
+    let file = line_diff("t", Some(&old), Some(&new)).unwrap();
+
+    assert_eq!((file.additions, file.deletions), (6000, 6000));
+    assert!(file.patch.starts_with("@@ -1,6000 +1,6000 @@\n-old 0\n"));
 }

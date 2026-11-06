@@ -624,6 +624,7 @@ async fn run_serve(
         workflow_worktree_root: Arc::new(workflow_worktree_root),
         subscription_changes,
         subscriptions,
+        trigger_changes: broadcast::channel(16).0,
     };
     api::serve(listener, state).await.context("serving HTTP")?;
 

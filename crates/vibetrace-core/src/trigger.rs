@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_saphyr::Spanned;
 
 use crate::cron::{self, Cron};
@@ -52,6 +53,40 @@ const TOP_LEVEL_KEYS: [&str; 6] = [
     "inputs",
 ];
 const WORKFLOW_END_KEYS: [&str; 2] = ["template", "status"];
+
+/// What a Trigger watches, as the API names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum TriggerKind {
+    Cron,
+    WorkflowEnd,
+    Command,
+    Agent,
+}
+
+impl TriggerKind {
+    /// How a file spells the kind.
+    pub fn name(self) -> &'static str {
+        match self {
+            TriggerKind::Cron => "cron",
+            TriggerKind::WorkflowEnd => "workflow_end",
+            TriggerKind::Command => "command",
+            TriggerKind::Agent => "agent",
+        }
+    }
+
+    /// The kind a file spells `name`, available or not.
+    pub fn parse(name: &str) -> Option<TriggerKind> {
+        match name {
+            "cron" => Some(TriggerKind::Cron),
+            "workflow_end" => Some(TriggerKind::WorkflowEnd),
+            "command" => Some(TriggerKind::Command),
+            "agent" => Some(TriggerKind::Agent),
+            _ => None,
+        }
+    }
+}
 
 /// A validated trigger: what the file says, defaults applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +174,41 @@ impl TemplateFacts {
             uses_step_input: false,
         }
     }
+}
+
+/// What can be read of a trigger file whether it is valid or not: its
+/// description, its kind (when `when` holds exactly one kind) and the
+/// template it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peek {
+    pub description: Option<String>,
+    pub kind: Option<TriggerKind>,
+    pub template: Option<String>,
+}
+
+/// [`Peek`] at `text`; every field is `None` for a text that is not a
+/// mapping.
+pub fn peek(text: &str) -> Peek {
+    let mut found = Peek {
+        description: None,
+        kind: None,
+        template: None,
+    };
+    let Ok(root) = parse(text) else {
+        return found;
+    };
+    let Node::Map(entries) = &root.value else {
+        return found;
+    };
+    found.description = find(entries, "description").and_then(|entry| text_of(&entry.value.value));
+    found.template = find(entries, "template").and_then(|entry| text_of(&entry.value.value));
+    if let Some(entry) = find(entries, "when")
+        && let Node::Map(kinds) = &entry.value.value
+        && let [only] = kinds.as_slice()
+    {
+        found.kind = TriggerKind::parse(&only.key.value);
+    }
+    found
 }
 
 /// Whether `text` is a trigger file rather than a template: a mapping with a

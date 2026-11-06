@@ -1799,7 +1799,67 @@ Template, use the `vibetrace-template` skill
   last refusal, a launch forgets it), `ConsumeTriggerKeys` (a Baseline
   check's keys, `ends_baseline`), `UpdateTriggerPending`,
   `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `SetTriggerPause` and
-  `RecordTriggerCheckSession`. Nothing sends them yet.
+  `RecordTriggerCheckSession`. Only `ArmTrigger` and `DisarmTrigger` are sent
+  so far, by the Arming routes below.
+  Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
+  from the web only; a Trigger does nothing until armed. The routes (token,
+  `Origin` and `Host` guard as every `/api` route, all four in the security
+  tests' route list; `api/triggers.rs`; the files are read at each request,
+  the name only compared to the listed names, never joined to a path):
+  `GET /api/projects/{id}/triggers` gives `TriggerRow[]` in name order
+  (`{name, description, kind, template, state, errors, latest_failure}`: the
+  `*.yaml` files of `.vibetrace/triggers/`, invalid ones with their errors,
+  `kind` and `template` read from the file even then, plus every trigger that
+  has an Arming and no file, `removed`); `GET .../triggers/{name}` gives
+  `TriggerDetail` (the row's fields flattened, `texts`, `fingerprint`,
+  `armed_at`, `place`). `texts` lists the trigger file, the launched template
+  and the `SKILL.md` of each skill of its steps, once each, then the armed
+  texts that are no longer there, each as `TriggerText {role, path, current,
+  armed, diff}`: `diff` is `vibetrace_core::diff::line_diff(path, armed,
+  current)` (a missing text is `None`) in the `FileDiff` shape (unified patch,
+  3 lines of context, a first Arming shows every file `added`, a text gone is
+  `deleted`) or `null` when equal.
+  `fingerprint` is `vibetrace_core::arming::fingerprint` of the current
+  texts: FNV-1a 64 as 16 hexadecimal digits over (role, path, text) in order,
+  each field ended by byte `0xff`. `place` is `{"cwd": path}`, `{"new_worktree":
+  {"from": ref}}` or `null`. `TriggerState` (`unarmed | armed | needs_review |
+  invalid | removed`) is the pure `arming::trigger_state`: any difference
+  between the armed texts and the current ones, a skill added or removed
+  included, is `needs_review`; an armed trigger whose file has errors is
+  `invalid` and, once fixed, `armed` only if the texts are exactly the armed
+  ones, else `needs_review`; a trigger never armed or disarmed is `unarmed`,
+  `invalid` when its file has errors; a file that is gone is `removed`, and
+  one written again under that name is a new `unarmed` trigger. A trigger
+  whose file vanished is disarmed by the listing or detail that sees it
+  (`DisarmTrigger{removed: true}`: texts and pending dropped, the flagged row,
+  keys and Firings kept), unless the project's root cannot be read at all
+  (then the listing shows them `removed` and writes nothing). A trigger
+  disarmed while its file exists has no row left: if the file is deleted
+  later its history is not listed. `latest_failure` is the newest Trigger check
+  failure (`{at, reason}`).
+  `POST .../triggers/{name}/arm` `{fingerprint, cwd | new_worktree: {from},
+  include_current?}` answers `200 TriggerDetail`, in this order: `404`
+  (unknown project, `none`, a name with no file); `422` for an invalid file
+  (its errors, one per line; a `SKILL.md` that is there and cannot be read is
+  one), a body with both places or neither, a `cwd` that is not the project's
+  root or one of its worktrees (the Run box's `400`, here `422`) or is gone,
+  and, for `new_worktree`, a `from` that is none of the Start points, a
+  project with no git working tree or `git` missing; then `409` when the
+  Start point is not clean (`workflow_worktree::check_start`, which `create`
+  also calls), then `409` when the fingerprint is not that of the files now
+  (nothing is armed): every `422` comes before any `409`. No Workflow
+  worktree is made: each launch makes its own. Re-arming replaces the armed
+  version and keeps keys, Firings and pending Occurrences.
+  `include_current` only matters for a structured command or an agent (10b,
+  10c; neither is available): no Arming has a pending Baseline check yet.
+  `POST .../triggers/{name}/disarm` answers `204` (also for a trigger that is
+  not armed), `404` for an unknown project or a name that is neither a file
+  nor an Arming: texts and pending Occurrences dropped, keys and Firings
+  kept. `GET /api/events` sends `trigger-change {project_id, name}`
+  (`trigger_store::TriggerChange`, `AppState.trigger_changes`) on every
+  Arming, disarming and removal seen; a read or a refusal sends none. Not
+  built yet: last check, next due time, Firings, pending, missed ends, the
+  pause route.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
   hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
   a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and
