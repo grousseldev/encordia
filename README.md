@@ -19,7 +19,8 @@ in a terminal shown in the browser, with its live usage.
 
 Contents: [Install](#install) · [Quick start](#quick-start) ·
 [Try it](#try-it) · [Archive](#archive) · [Templates](#templates) ·
-[Workflows](#workflows) · [Serve](#serve) · [Roadmap](#roadmap) ·
+[Triggers](#triggers) · [Workflows](#workflows) · [Serve](#serve) ·
+[Roadmap](#roadmap) ·
 [Development](#development) · [Privacy](#privacy) · [License](#license)
 
 - **Zero config**: reads the session data your tools already write on disk.
@@ -446,6 +447,200 @@ not given.
 The web UI shows the same templates without the command: see Serve below
 (a project page lists them, a template page draws its steps as a graph and
 runs the template).
+
+`template check` validates **Triggers** too, see below: without `<file>` it
+checks every template, then every trigger of
+`.vibetrace/triggers/`, and with `<file>` a file with a top-level `when` key
+is checked as a trigger and any other file as a template.
+
+## Triggers
+
+A **Trigger** launches a Workflow by itself when a condition is met: a cron due
+time, the end of another Workflow (the command and agent kinds come later). It
+is a versioned file of your repository, like a template:
+`.vibetrace/triggers/<name>.yaml` at the repository root, the file name
+without `.yaml` being the trigger's name (`.yaml` only, directly in that
+directory). It launches only a Workflow of **one template of the same
+repository**, never a bare session or any other action, and it does
+nothing on a machine until a user **arms** it there (ADR 0042). Design notes
+and sequence diagrams (in French):
+[`docs/triggers-design.md`](docs/triggers-design.md).
+
+### File format
+
+```yaml
+version: 1                  # required
+description: ...            # optional
+when:                       # exactly one kind
+  cron: "0 3 * * 1-5"
+template: deps-update       # the template to launch, of the same repository
+name: "deps {{scheduled-at}}"   # optional, may hold markers
+inputs:                     # a text for each Workflow input of the template
+  scope: Cargo.lock and web/package-lock.json
+```
+
+The top-level keys are `version`, `description`, `when`, `template`, `name`
+and `inputs`, and no others. `inputs` gives, as a fixed text or one with
+markers, **every** Workflow input id the template declares and no other
+(`inputs: {}` or no `inputs` for a template with none). The target template
+must be valid and must not use the deprecated step `input`, since a trigger
+can only give Workflow inputs. Gates and interactive steps are allowed: the
+Workflow then waits for the user. The Workflow's directory is never in the
+file: it is a local choice made when arming. `name` defaults to
+`<trigger> <YYYY-MM-DD HH:MM>` at the launch's local time; a name's control
+characters become spaces and it is cut to 100 characters, never refused.
+
+**Markers.** `{{name}}`, with the id syntax of Workflow inputs (`a-z`, `0-9`,
+`-`), is replaced in `name` and in the `inputs` values only, in one pass (an
+inserted text is never read again) and is capped at 64 KiB. Every Occurrence
+(below) provides `{{key}}` and `{{subject}}` (empty without a Subject), and
+each kind adds its own values.
+
+**`cron`**: a five-field expression `minute hour day-of-month month
+day-of-week`, in the local time of the machine that runs `serve`. It takes
+numbers only (day of week `0` to `7`, both Sunday), `*`, ranges `a-b`, lists
+`a,b` and steps `*/n` and `a-b/n`; names (`MON`), macros (`@daily`) and `L`,
+`W`, `#`, `?` are refused. When both day fields are restricted, a day matches
+if either does (Vixie's rule). A due time that does not exist at a
+daylight-saving change is skipped, and a repeated hour fires once, at its
+first pass. Key: the due time in RFC 3339 with its offset. No Subject. Value:
+`{{scheduled-at}}` (`YYYY-MM-DD HH:MM`, local time).
+
+```yaml
+# .vibetrace/triggers/nightly-deps.yaml
+version: 1
+description: Update the Rust and npm dependencies every weeknight
+when:
+  cron: "0 3 * * 1-5"
+template: deps-update
+name: "deps {{scheduled-at}}"
+inputs:
+  scope: Cargo.lock and web/package-lock.json, within the declared ranges
+```
+
+**`workflow_end`**: `template: <name>`, the watched template of the same
+repository, and `status:` (a non-empty list of `done` and `failed`, `[done]`
+by default; a cancelled Workflow never triggers, so `cancelled` is an error).
+Key and default Subject: the ended Workflow's id. Values: `{{workflow-id}}`,
+`{{workflow-name}}`, `{{workflow-status}}` and `{{deliverable-<step>}}` for each
+step of the watched template (validation checks the step exists; a step with
+no deliverable gives an empty text). A Workflow that fails, is retried and ends
+`done` has one key: with `status: [failed, done]`, only its first matching end
+fires. Two triggers whose `workflow_end` edges form a cycle (a template that
+launches itself included) are refused on the first one that closes it.
+
+```yaml
+# .vibetrace/triggers/spec-to-impl.yaml
+version: 1
+description: Implement each spec as soon as feature-spec has published it
+when:
+  workflow_end:
+    template: feature-spec
+    status: [done]
+template: feature-impl
+name: "impl — {{workflow-name}}"
+inputs:
+  spec-issue: "{{deliverable-spec}}"
+```
+
+A `command` or `agent` kind is refused for now, with the list of the kinds
+available. Both examples above pass `vibetrace template check` in a repository
+that has `feature-spec`, `feature-impl` and a `deps-update` template of its own
+(one Workflow input, `scope`). A trigger file is validated strictly like a
+template (ADR 0007, supplemented by ADR 0044): an unknown key, a `when` with
+zero or several kinds, an unknown template, a missing or unknown input, a
+marker that names no value, a bad cron expression and a cycle are errors with
+their line, listed under `trigger <name>:` by `template check`, and an
+invalid trigger cannot be armed:
+
+```text
+trigger nightly-deps:
+  ok (cron, launches deps-update)
+trigger spec-to-impl:
+  ok (workflow_end, launches feature-impl)
+2 trigger(s) checked, 0 invalid
+```
+
+### Arming and needs review
+
+Arming is done per machine, from the project page of the web UI only (a
+"Triggers" section with Arm, Re-arm and Disarm on each row). The dialog shows,
+for each text, the diff between what was armed and what is there now (a first
+Arming shows every file as added), the file's errors (Arm is off while there
+are any) and the local choice: the project root or one of its worktrees, or a
+**new Workflow worktree** from a Start point (the Default branch by default),
+made at each launch from the armed ref, which must then be clean.
+
+What you accept is the trigger file, the launched template and the `SKILL.md`
+of each skill of its steps, as they are now. Before every check and every
+launch, vibetrace reads them again: **any difference**, a skill added or
+removed included, makes the trigger **needs review**. No check runs and
+nothing launches until it is armed again, so a `git pull` never runs unread
+work. Only the current armed version is kept, and re-arming keeps the
+consumed keys, the Firings and the pending Occurrences. A request to arm sends
+the fingerprint of the files it displayed, and the server answers `409`
+without arming anything when they changed in the meantime. A trigger whose file
+is deleted is disarmed (state `removed`, its history stays readable), a renamed
+file is a new, unarmed trigger, and an armed trigger whose file becomes
+invalid stops being checked until it is fixed and reviewed again. The other
+files of a skill directory are not covered.
+
+> **Team warning.** A trigger is shared through git but armed on each machine.
+> If two teammates arm the same trigger, each one's `serve` launches its own
+> Workflow: duplicates are accepted and the dialog warns about them.
+
+### Occurrences, Subjects and Firings
+
+Each **Trigger check** (a cron due time is reached, a Workflow ends) yields
+**Occurrences**: a key, an optional **Subject** (what it is about: here, the
+ended Workflow) and values. vibetrace, never a model, deduplicates them: a key
+that was **consumed** never launches again, and keys are kept forever. Each
+Occurrence gets one **Firing** with an outcome:
+
+- **launched**: a Workflow was created through the same launch path as the Run
+  box. Its key and every pending key of its Subject are consumed, with the
+  values of the most recent one. The Workflow, its Firing and the keys are
+  written in one transaction, and the Workflow's page says "Launched by
+  trigger `<name>`" with its key and Subject.
+- **deferred**: a Workflow of the same trigger and Subject is `running` or
+  `waiting` (`stopped`, `failed`, `done` and `cancelled` do not block). The key
+  stays unconsumed and the Occurrence pending, and it is retried when the
+  blocking Workflow leaves `running` and `waiting`. Two ended Workflows have
+  two Subjects, so they give two Workflows in parallel. **A deferred cron due
+  time lapses**: it is not kept, and its Firing says so.
+- **refused**: the launch path refused it (an invalid template, a removed
+  skill, an unindexed Source, a missing directory, a blank input...). The key is
+  not consumed and nothing stays pending. A refusal is recorded once per reason
+  (the same reason over several checks is one Firing; a launch or a re-arming
+  resets it), and for a cron due time or a Workflow end, which never come back,
+  the Firing says it is lost.
+
+The trigger's page (`/projects/:projectId/triggers/:name`) shows the Firings,
+the pending Occurrences, the Trigger check failures and the missed ends. A
+triggered Workflow is an ordinary Workflow: it costs and counts in the Stats
+like any other.
+
+### The pause, and no catch-up
+
+The **Trigger pause** ("Pause all triggers" on the project page, global to
+every project and kept across restarts of `serve`) suspends every Trigger
+check. While it is on, or while a trigger needs review, nothing launches and
+pending Occurrences stay pending until it is lifted or the trigger armed
+again. A Workflow that ends meanwhile gives no Occurrence: the trigger's page
+says "missed: Workflow `<id>` ended while paused" (or "needing review"), and it
+does not chain later. **Nothing is caught up** while `serve` is off or the
+triggers are paused: a cron due time that passed then is lost, and a cron due
+time only counts if it falls after the Arming. Likewise only Workflows that
+ended after the Arming count for a `workflow_end` trigger.
+
+Known limits: teammates who arm the same trigger launch duplicate Workflows;
+a Workflow end during a pause does not chain; `gh pr checkout` fails in a
+Workflow worktree when the PR's branch is checked out elsewhere (the root
+included), so that Workflow fails at its first step with git's message; and
+Firings and keys are kept forever. A **Baseline check** (consuming at Arming
+what already exists, without launching anything) comes with the command and
+agent kinds, which need it: for `cron` and `workflow_end`, only due times and
+Workflow ends after the Arming count, which is the same guarantee.
 
 ## Workflows
 
@@ -2546,6 +2741,10 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    project's Stats tab, a template's Workflows tab, a Workflow's header
    figures and the context curve of a step. A 7d (subagents by type, tools,
    the distribution of items, the parallel queue) comes later.
+10. Triggers: a versioned file that launches a Workflow of the same repository
+   when a condition is met, once armed on the machine, in three features:
+   10a the mechanism with the `cron` and `workflow_end` kinds (done: see
+   Triggers); 10b the `command` kind; 10c the `agent` kind.
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 
