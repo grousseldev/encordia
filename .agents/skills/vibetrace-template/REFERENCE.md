@@ -311,6 +311,18 @@ This repository's own templates are working examples (the links work from a copy
 
 Nothing checks that a model exists, that a model name suits its Source, or that an `effort` suits a model: a wrong name fails when the step runs, not at launch. A Source's program (`claude`, `omp`, `opencode`) missing from `serve`'s `PATH` is not checked at launch either: the step fails when it runs, with `program … not found on PATH`.
 
+## Launched by a Trigger
+
+A **Trigger** (`.vibetrace/triggers/<name>.yaml`) launches a Workflow of one template of the same repository when its condition is met, on a machine where the user armed it. The template does not change and carries no trigger key. A template that a Trigger launches must obey these rules, which `vibetrace template check` reports on the trigger file, not on the template:
+
+- **Declare Workflow inputs, not a Step input.** A Trigger can only give Workflow inputs: it must give every id of `inputs` as a text and no other id. A template with a Step `input` is refused as a trigger target, so move the question to `inputs` and write its `{{id}}` in the prompt. A template with no inputs takes `inputs: {}` or no `inputs` key in the trigger.
+- **Gates and interactive steps are allowed.** The Workflow then waits for the user at that step, as one launched from the Run box does. While it waits it is `waiting`, and the Trigger launches no other Workflow for the same Subject.
+- **Write the inputs for a machine.** A trigger gives each input a fixed text or one with markers (`{{key}}`, `{{subject}}`, and the values of its kind such as `{{scheduled-at}}` or `{{deliverable-<step>}}`). Nobody answers a question, so each input should be a value (a branch, an issue number), not an instruction to ask for more.
+- **Name the steps whose deliverable another Workflow reads.** A `workflow_end` trigger reads `{{deliverable-<step>}}` of the watched template, so the step's `deliverable` should say exactly what it holds (an issue number, not a sentence). A step with no deliverable gives an empty text, and a blank input is refused at launch.
+- **Any edit asks for a new review.** The trigger file, the launched template and the `SKILL.md` of every skill of its steps are part of the Arming: after a `git pull` that touches one, the trigger is "needs review" until it is armed again from a diff.
+
+The file format of a trigger, with an example for the `cron` kind and one for the `workflow_end` kind, is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `vibetrace template check` validates triggers too, and `vibetrace template check <file>` treats a file with a top-level `when` key as a trigger.
+
 ## Common errors
 
 | Message (shortened) | Fix |

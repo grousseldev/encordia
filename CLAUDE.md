@@ -61,8 +61,16 @@ the account, the Measurement channel, "as of", a gauge per limit and a "Track
 subscription" switch; the Home has a "Subscriptions" block for the Tracked
 Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
 network); OpenCode, on explicit confirmation, with its own access token read
-from `opencode.db` on each check, never stored, renewed or written. Design
-notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`;
+from `opencode.db` on each check, never stored, renewed or written. A
+**Trigger** (milestone 10, ADRs 0042 to 0046, spec #387; 10a ships the mechanism
+with the `cron` and `workflow_end` kinds, 10b the `command` kind and 10c the
+`agent` kind) is a versioned file `.vibetrace/triggers/<name>.yaml` that
+launches a Workflow of a template of the same repository when its condition is
+met, and does nothing on a machine until the user **arms** it there; code, UI
+and docs never say hook, schedule, automation, rule or watcher for a Trigger,
+nor enable or activate for Arming. Design
+notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`,
+`docs/triggers-design.md` (Triggers: use cases and sequences);
 milestones and their status: `docs/roadmap.md`. To write or edit a workflow
 Template, use the `vibetrace-template` skill
 (`.agents/skills/vibetrace-template/`, its format reference is `REFERENCE.md`).
@@ -1871,8 +1879,8 @@ Template, use the `vibetrace-template` skill
   Arming, disarming, removal, launch, deferral and recorded refusal seen; a
   read, or a refusal repeated for a reason already recorded, sends none.
   `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id, cause:
-  "paused" | "needs_review", at}`, newest first). Not built yet: last check,
-  next due time, Firings in the routes, pending.
+  "paused" | "needs_review", at}`, newest first). Not built yet: the last
+  check and the next due time of a row.
   Trigger pause (ticket #397, ADR 0043): `GET /api/trigger-pause` and `PUT`
   `{paused}` give `{paused, since}` (`TriggerPause`; `since` is `null` when
   not paused, and pausing again keeps the date it began), outside the project
