@@ -1,0 +1,6 @@
+version: 1
+when:
+  command:
+    run: [make, test]
+    every: 10m
+template: no-inputs

@@ -19420,3 +19420,327 @@ async fn a_workflow_that_ends_while_the_trigger_needs_review_is_missed_and_its_p
     assert_eq!(setup.missed("spec-to-impl", 1).await.len(), 1);
     std::fs::write(&hold, "").unwrap();
 }
+
+// --- A command trigger in edge mode (milestone 10, spec #387, ticket #400,
+// ADR 0045): `serve` runs the command of an armed trigger every `every`, on
+// the injected clock, and fires on the transition into the result `on` names.
+
+/// Launches a `nightly` Workflow each time `./.vibetrace/scripts/check.sh`
+/// goes red, its exit code in the name and its output as the input.
+const TESTS_RED: &str = "\
+version: 1
+description: Fix the tests when they go red
+when:
+  command:
+    run: [./.vibetrace/scripts/check.sh]
+    every: 1m
+    on: failure
+template: nightly
+name: \"fix exit {{exit-code}}\"
+inputs:
+  stamp: \"{{stdout}}\"
+";
+
+/// The files a fake check script works with, outside the repository.
+struct CheckFiles {
+    /// One line is appended at each run.
+    log: PathBuf,
+    /// The exit code the script ends with, when it ends by itself.
+    state: PathBuf,
+    /// The script waits until it exists.
+    release: PathBuf,
+    /// The pids of the processes it starts.
+    pids: PathBuf,
+}
+
+impl Setup {
+    /// Writes the executable script `rel` (under the repository) with `body`.
+    fn write_script(&self, rel: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.repo.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn check_files(&self) -> CheckFiles {
+        let dir = self.repo.parent().unwrap();
+        let files = CheckFiles {
+            log: dir.join("check-log"),
+            state: dir.join("check-state"),
+            release: dir.join("check-release"),
+            pids: dir.join("check-pids"),
+        };
+        std::fs::write(&files.state, "0").unwrap();
+        files
+    }
+
+    /// A check that logs its run, prints a line and ends with the exit code
+    /// in `state`.
+    fn write_state_script(&self, files: &CheckFiles) {
+        self.write_script(
+            ".vibetrace/scripts/check.sh",
+            &format!(
+                "code=$(cat {})\necho run >> {}\necho \"output of the check\"\nexit $code\n",
+                files.state.display(),
+                files.log.display()
+            ),
+        );
+    }
+
+    /// How many times the check ran, once there are `count` runs (15 seconds
+    /// at most).
+    async fn runs(&self, files: &CheckFiles, count: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let runs = std::fs::read_to_string(&files.log).map_or(0, |log| log.lines().count());
+            if runs >= count {
+                return runs;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} runs, found {runs}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A clocked repository with the template `nightly` and the command
+    /// trigger `trigger` (its text `text`) armed in the project's root.
+    async fn armed_command(
+        trigger: &str,
+        text: &str,
+        prepare: impl FnOnce(&Setup, &CheckFiles),
+    ) -> (Setup, Arc<AtomicI64>, PathBuf, CheckFiles) {
+        let (clock, seconds) = manual_clock(chrono::Utc::now());
+        let setup = Setup::faked_at(clock).await;
+        setup.git_init_with_origin();
+        let hold = setup.release_path("nightly");
+        setup.write_template("nightly", &nightly_template(&hold));
+        let files = setup.check_files();
+        prepare(&setup, &files);
+        setup.write_trigger(trigger, text);
+        let root = setup.repo.display().to_string();
+        setup.arm(trigger, json!({ "cwd": root })).await;
+        (setup, seconds, hold, files)
+    }
+}
+
+/// Moves the clock `minutes` minutes past its time.
+fn advance_clock(seconds: &AtomicI64, minutes: i64) -> chrono::DateTime<chrono::Utc> {
+    let to = chrono::DateTime::from_timestamp(seconds.load(Ordering::SeqCst), 0).unwrap()
+        + chrono::Duration::seconds(minutes * 61);
+    move_clock(seconds, to);
+    to
+}
+
+#[tokio::test]
+async fn an_edge_command_fires_once_on_the_transition_into_failure_and_again_after_a_new_one() {
+    let (setup, seconds, hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_state_script(files)
+        })
+        .await;
+
+    // It passes: the first result after the Arming is not the one it fires on.
+    setup.runs(&files, 1).await;
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 2).await;
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // It goes red: one Workflow, with the exit code and the output.
+    std::fs::write(&files.state, "3").unwrap();
+    let red_at = advance_clock(&seconds, 1);
+    setup.runs(&files, 3).await;
+    let launched = setup.workflows_of("nightly", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["name"], "fix exit 3", "{detail:#}");
+    assert_eq!(detail["inputs"][0]["text"], "output of the check\n");
+    assert_eq!(
+        detail["trigger"]["key"],
+        format!("exit:3@{}", local_key(red_at)),
+        "{detail:#}"
+    );
+    assert_eq!(detail["trigger"]["subject"], Value::Null);
+    let firings = setup.firings("tests-red");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(
+        firings[0].outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert_eq!(setup.consumed_keys("tests-red").len(), 1);
+
+    // It stays red, whether the Workflow still runs or not: nothing more.
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 4).await;
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 5).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+    assert_eq!(setup.firings("tests-red").len(), 1);
+
+    // Green, then red again: a new transition, a new Workflow.
+    std::fs::write(&files.state, "0").unwrap();
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 6).await;
+    std::fs::write(&files.state, "1").unwrap();
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 7).await;
+    let launched = setup.workflows_of("nightly", 2).await;
+    let detail = setup.detail(launched[1]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["name"], "fix exit 1", "{detail:#}");
+    assert_eq!(setup.firings("tests-red").len(), 2);
+}
+
+impl Setup {
+    /// The detail of trigger `name` once it lists `count` check failures
+    /// (15 seconds at most).
+    async fn failures_of(&self, name: &str, count: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let failures = self.trigger(name).await["failures"]
+                .as_array()
+                .unwrap()
+                .clone();
+            if failures.len() >= count {
+                return failures;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} check failures, found {failures:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_command_past_its_timeout_is_killed_with_its_process_group_and_is_a_check_failure() {
+    let text = TESTS_RED.replace("    every: 1m\n", "    every: 1m\n    timeout: 1s\n");
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command("tests-red", &text, |setup, files| {
+            // It ignores SIGTERM and so does the process it starts: only the
+            // SIGKILL to the whole group, 3 seconds later, ends them.
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "trap '' TERM\nsleep 300 &\necho $! > {pids}\necho $$ >> {pids}\nwait\n",
+                    pids = files.pids.display()
+                ),
+            );
+        })
+        .await;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let pids = loop {
+        let pids: Vec<i32> = std::fs::read_to_string(&files.pids)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        if pids.len() == 2 {
+            break pids;
+        }
+        assert!(Instant::now() < deadline, "the check did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    for pid in pids {
+        setup.wait_gone(pid).await;
+    }
+
+    let failures = setup.failures_of("tests-red", 1).await;
+    assert_eq!(failures[0]["reason"], "timed out after 1 s");
+    // The trigger is still armed and nothing was launched.
+    assert_eq!(setup.trigger("tests-red").await["state"], "armed");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_missing_program_is_a_check_failure_recorded_every_time_without_disarming() {
+    let text = TESTS_RED.replace("./.vibetrace/scripts/check.sh", "no-such-program-vibetrace");
+    let (setup, seconds, _hold, _files) = Setup::armed_command("tests-red", &text, |_, _| {}).await;
+
+    let failures = setup.failures_of("tests-red", 1).await;
+    assert_eq!(
+        failures[0]["reason"],
+        "program no-such-program-vibetrace not found on PATH"
+    );
+    advance_clock(&seconds, 1);
+    setup.failures_of("tests-red", 2).await;
+    let detail = setup.trigger("tests-red").await;
+    assert_eq!(detail["state"], "armed", "{detail:#}");
+    assert_eq!(detail["latest_failure"]["reason"], failures[0]["reason"]);
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_changed_script_needs_review_and_no_check_runs_until_it_is_armed_again() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_state_script(files)
+        })
+        .await;
+    setup.runs(&files, 1).await;
+    // The script is one of the armed texts.
+    let detail = setup.trigger("tests-red").await;
+    let roles: Vec<&str> = detail["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|text| text["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        roles,
+        ["trigger", "template", "skill", "script"],
+        "{detail:#}"
+    );
+
+    let script = setup.repo.join(".vibetrace/scripts/check.sh");
+    let text = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(&script, format!("{text}# a change nobody read\n")).unwrap();
+    assert_eq!(setup.trigger("tests-red").await["state"], "needs_review");
+    advance_clock(&seconds, 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.runs(&files, 1).await, 1);
+
+    setup
+        .arm(
+            "tests-red",
+            json!({ "cwd": setup.repo.display().to_string() }),
+        )
+        .await;
+    setup.runs(&files, 2).await;
+}
+
+#[tokio::test]
+async fn a_check_that_falls_due_while_the_previous_one_runs_is_skipped() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
+                    files.log.display(),
+                    files.release.display()
+                ),
+            )
+        })
+        .await;
+    setup.runs(&files, 1).await;
+
+    advance_clock(&seconds, 1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        setup.runs(&files, 1).await,
+        1,
+        "the second check overlapped"
+    );
+
+    std::fs::write(&files.release, "").unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 2).await;
+}

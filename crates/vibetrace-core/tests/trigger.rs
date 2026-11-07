@@ -309,7 +309,7 @@ fn the_version_and_the_required_keys_are_checked() {
 fn when_names_exactly_one_kind() {
     assert_eq!(
         errors_of(&with_when("{}")),
-        ["line 2: \"when\" names no kind, available kinds: cron, workflow_end"]
+        ["line 2: \"when\" names no kind, available kinds: cron, workflow_end, command"]
     );
     assert_eq!(
         errors_of(&with_when(
@@ -325,27 +325,25 @@ fn when_names_exactly_one_kind() {
 
 #[test]
 fn a_kind_not_available_yet_or_unknown_is_refused_with_the_available_kinds() {
-    for kind in ["command", "agent"] {
-        assert_eq!(
-            errors_of(&with_when(&format!("{kind}: x"))),
-            [format!(
-                "line 3: kind \"{kind}\" is not available yet, available kinds: cron, workflow_end"
-            )]
-        );
-    }
+    assert_eq!(
+        errors_of(&with_when("agent: x")),
+        [
+            "line 3: kind \"agent\" is not available yet, available kinds: cron, workflow_end, command"
+        ]
+    );
     assert_eq!(
         errors_of(&with_when("webhook: x")),
-        ["line 3: unknown kind \"webhook\", available kinds: cron, workflow_end"]
+        ["line 3: unknown kind \"webhook\", available kinds: cron, workflow_end, command"]
     );
 }
 
 #[test]
 fn the_values_a_refused_kind_declares_still_follow_the_id_rule() {
-    let text = with_when("command:\n  mode: structured\n  values: [pr, Bad Id, key, pr, subject]");
+    let text = with_when("agent:\n  every: 30m\n  values: [pr, Bad Id, key, pr, subject]");
     assert_eq!(
         errors_of(&text),
         [
-            "line 3: kind \"command\" is not available yet, available kinds: cron, workflow_end",
+            "line 3: kind \"agent\" is not available yet, available kinds: cron, workflow_end, command",
             "line 5: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"",
             "line 5: values: \"key\" is provided by every Occurrence, declare another id",
             "line 5: values: \"pr\" is declared twice",
@@ -645,6 +643,131 @@ fn a_cron_trigger_adds_no_edge_to_the_cycle_rule() {
     assert_eq!(edge_of("t", &cron_text("\"0 3 * * *\"", "")), None);
 }
 
+// --- The command kind, edge mode (ticket #400, ADR 0045).
+
+#[test]
+fn a_command_trigger_in_edge_mode_may_use_the_stdout_and_the_exit_code() {
+    let trigger = valid(&format!(
+        "{}name: \"red {{{{exit-code}}}} {{{{key}}}}\"\n",
+        with_when("command:\n  run: [./scripts/check.sh, --fast]\n  every: 5m\n  on: failure")
+    ));
+
+    assert_eq!(trigger.kind(), "command");
+    assert_eq!(trigger.template, "no-inputs");
+    assert_eq!(trigger.name.as_deref(), Some("red {{exit-code}} {{key}}"));
+    valid(&with_when(
+        "command:\n  run: [cargo, test]\n  every: 1m\n  timeout: 10m\n  mode: edge\n  on: success",
+    ));
+    valid(&format!(
+        "{}inputs:\n  spec-issue: \"{{{{stdout}}}}\"\n",
+        "version: 1\nwhen:\n  command:\n    run: [x]\n    every: 2h\n    timeout: 1s\n    on: failure\ntemplate: feature-impl\n"
+    ));
+}
+
+#[test]
+fn a_command_trigger_has_only_the_values_of_the_occurrence_the_stdout_and_the_exit_code() {
+    let text = format!(
+        "{}name: \"{{{{scheduled-at}}}} {{{{workflow-id}}}}\"\n",
+        with_when("command:\n  run: [x]\n  every: 5m\n  on: failure")
+    );
+
+    assert_eq!(
+        errors_of(&text),
+        [
+            "line 8: \"name\" uses {{scheduled-at}}, which names no value of the command kind",
+            "line 8: \"name\" uses {{workflow-id}}, which names no value of the command kind",
+        ]
+    );
+}
+
+#[test]
+fn a_command_trigger_adds_no_edge_to_the_cycle_rule() {
+    assert_eq!(
+        edge_of(
+            "t",
+            &with_when("command:\n  run: [x]\n  every: 5m\n  on: failure")
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_bad_command_is_refused_on_its_line() {
+    let cases = [
+        (
+            "command:\n  every: 5m\n  on: failure",
+            "line 3: command: missing required key \"run\"",
+        ),
+        (
+            "command:\n  run: [x]\n  on: failure",
+            "line 3: command: missing required key \"every\"",
+        ),
+        (
+            "command:\n  run: ./check.sh\n  every: 5m\n  on: failure",
+            "line 4: command: \"run\" must be a list [program, arg...], found the string \"./check.sh\"",
+        ),
+        (
+            "command:\n  run: []\n  every: 5m\n  on: failure",
+            "line 4: command: \"run\" must name a program",
+        ),
+        (
+            "command:\n  run: [\"\"]\n  every: 5m\n  on: failure",
+            "line 4: command: the program of \"run\" must not be empty",
+        ),
+        (
+            "command:\n  run: [x, true]\n  every: 5m\n  on: failure",
+            "line 4: command: \"run\" must hold strings, found true",
+        ),
+        (
+            "command:\n  run: [x]\n  every: soon\n  on: failure",
+            "line 5: command: every: malformed duration \"soon\", use a positive integer and one unit s, m or h (90s, 30m, 2h)",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 30s\n  on: failure",
+            "line 5: command: every: 30s is under the minimum of 1m",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 30\n  on: failure",
+            "line 5: command: \"every\" must be a string like 30m, found the number 30 (quote it to use it as text)",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  timeout: 11m\n  on: failure",
+            "line 6: command: timeout: 11m is over the maximum of 10m",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  timeout: 0s\n  on: failure",
+            "line 6: command: timeout: malformed duration \"0s\", use a positive integer and one unit s, m or h (90s, 30m, 2h)",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m",
+            "line 3: command: edge mode needs \"on\": failure or success",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  on: maybe",
+            "line 6: command: unknown \"on\" value \"maybe\", expected failure or success",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: level\n  on: failure",
+            "line 6: command: unknown mode \"level\", available modes: edge",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []",
+            "line 6: command: mode \"structured\" is not available yet, available modes: edge",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  on: failure\n  retries: 3",
+            "line 7: command: unknown key \"retries\", expected run, every, timeout, mode, on",
+        ),
+        (
+            "command: x",
+            "line 3: \"command\" must be a mapping with the keys run, every, timeout, mode, on, found the string \"x\"",
+        ),
+    ];
+    for (when, expected) in cases {
+        assert_eq!(errors_of(&with_when(when)), [expected], "{when}");
+    }
+}
+
 mod peek {
     use vibetrace_core::trigger::{TriggerKind, peek};
 
@@ -926,4 +1049,63 @@ fn a_cron_due_time_is_an_occurrence_keyed_by_its_rfc_3339_text_with_no_subject()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
     assert_eq!(values, [("scheduled-at", "2026-03-14 03:00")]);
+}
+
+// --- Command Occurrences in edge mode (ticket #400).
+
+fn checked_at() -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::FixedOffset::east_opt(3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 11, 6, 10, 30, 0)
+        .unwrap()
+}
+
+#[test]
+fn an_edge_command_fires_on_the_transition_into_the_result_it_names() {
+    use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
+
+    // Passing then failing is a transition into failure.
+    let found = edge_occurrence(EdgeOn::Failure, Some(true), 2, "boom\n", &checked_at()).unwrap();
+
+    assert_eq!(found.key, "exit:2@2026-11-06T10:30:00+01:00");
+    assert_eq!(found.subject, None);
+    let values: Vec<(&str, &str)> = found
+        .values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(values, [("exit-code", "2"), ("stdout", "boom\n")]);
+    // Failing then passing is one into success.
+    let found = edge_occurrence(EdgeOn::Success, Some(false), 0, "", &checked_at()).unwrap();
+    assert_eq!(found.key, "exit:0@2026-11-06T10:30:00+01:00");
+}
+
+#[test]
+fn an_edge_command_fires_on_its_first_result_after_the_arming_when_it_matches() {
+    use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
+
+    assert!(edge_occurrence(EdgeOn::Failure, None, 1, "", &checked_at()).is_some());
+    assert!(edge_occurrence(EdgeOn::Success, None, 0, "", &checked_at()).is_some());
+    assert_eq!(
+        edge_occurrence(EdgeOn::Failure, None, 0, "", &checked_at()),
+        None
+    );
+}
+
+#[test]
+fn an_edge_command_that_stays_in_the_result_it_names_or_goes_the_other_way_fires_nothing() {
+    use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
+
+    assert_eq!(
+        edge_occurrence(EdgeOn::Failure, Some(false), 1, "", &checked_at()),
+        None
+    );
+    assert_eq!(
+        edge_occurrence(EdgeOn::Failure, Some(false), 0, "", &checked_at()),
+        None
+    );
+    assert_eq!(
+        edge_occurrence(EdgeOn::Success, Some(true), 0, "", &checked_at()),
+        None
+    );
 }

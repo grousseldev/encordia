@@ -1,0 +1,10 @@
+version: 1
+description: Fix the tests when they go red on main
+when:
+  command:
+    run: [./scripts/check.sh, --quiet]
+    every: 5m
+    timeout: 2m
+    on: failure
+template: no-inputs
+name: "fix exit {{exit-code}}"

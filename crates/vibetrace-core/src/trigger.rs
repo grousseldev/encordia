@@ -25,7 +25,24 @@ use crate::workflow::{
 const KINDS: [&str; 4] = ["cron", "workflow_end", "command", "agent"];
 
 /// The kinds this version of vibetrace runs.
-pub const AVAILABLE_KINDS: [&str; 2] = ["cron", "workflow_end"];
+pub const AVAILABLE_KINDS: [&str; 3] = ["cron", "workflow_end", "command"];
+
+/// The values a `command` Occurrence adds in edge mode.
+const COMMAND_VALUES: [&str; 2] = ["stdout", "exit-code"];
+
+const COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "on"];
+
+/// The modes of a `command` this version of vibetrace runs.
+const AVAILABLE_COMMAND_MODES: [&str; 1] = ["edge"];
+
+/// The shortest `every` of a command (and of an agent).
+const MIN_EVERY: Duration = Duration::from_secs(60);
+
+/// A command's timeout when the file gives none.
+pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest timeout a command may ask for.
+pub const MAX_COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The values every Occurrence provides, whatever the kind.
 const OCCURRENCE_VALUES: [&str; 2] = ["key", "subject"];
@@ -110,6 +127,7 @@ impl Trigger {
         match self.when {
             When::Cron { .. } => "cron",
             When::WorkflowEnd { .. } => "workflow_end",
+            When::Command { .. } => "command",
         }
     }
 }
@@ -117,6 +135,15 @@ impl Trigger {
 /// What a trigger watches, with the kind's own fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum When {
+    Command {
+        /// The program and its arguments, one per value: never a shell.
+        run: Vec<String>,
+        /// How often the command runs, since the last check started.
+        every: Duration,
+        /// How long a check may last before its process group is killed.
+        timeout: Duration,
+        mode: CommandMode,
+    },
     Cron {
         /// The expression as the file writes it.
         expression: String,
@@ -127,6 +154,20 @@ pub enum When {
         template: String,
         statuses: Vec<EndStatus>,
     },
+}
+
+/// How a `command` turns its results into Occurrences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandMode {
+    /// Fires once on the transition into the result `on` names.
+    Edge { on: EdgeOn },
+}
+
+/// The result of a command an edge-mode trigger fires on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeOn {
+    Failure,
+    Success,
 }
 
 /// A status a Workflow end can fire on. `cancelled` is not one.
@@ -427,6 +468,39 @@ where
         subject: None,
         values,
     }
+}
+
+/// The Occurrence an edge-mode `command` finds in one result: it fires when
+/// the result is the one `on` names and the previous result was not (or there
+/// was none yet since the Arming: `previous_succeeded` is `None`). Its key is
+/// `exit:<n>@<check date>` (RFC 3339, to the second), it has no Subject and
+/// its values are `exit-code` and `stdout`.
+pub fn edge_occurrence<Tz: chrono::TimeZone>(
+    on: EdgeOn,
+    previous_succeeded: Option<bool>,
+    exit_code: i32,
+    stdout: &str,
+    checked_at: &DateTime<Tz>,
+) -> Option<Occurrence>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let succeeded = exit_code == 0;
+    let matches = |succeeded: bool| match on {
+        EdgeOn::Failure => !succeeded,
+        EdgeOn::Success => succeeded,
+    };
+    if !matches(succeeded) || previous_succeeded.is_some_and(matches) {
+        return None;
+    }
+    let mut values = BTreeMap::new();
+    values.insert("exit-code".to_string(), exit_code.to_string());
+    values.insert("stdout".to_string(), stdout.to_string());
+    Some(Occurrence {
+        key: format!("exit:{exit_code}@{}", cron::due_key(checked_at)),
+        subject: None,
+        values,
+    })
 }
 
 /// What a trigger gives the Workflow it launches for one Occurrence.
@@ -807,10 +881,250 @@ impl Checker {
             }
             return None;
         }
-        if name == "cron" {
-            self.cron(entry)
-        } else {
-            self.workflow_end(entry)
+        match name {
+            "cron" => self.cron(entry),
+            "command" => self.command(entry),
+            _ => self.workflow_end(entry),
+        }
+    }
+
+    fn command(&mut self, entry: &Entry) -> Option<When> {
+        self.markers = Some(Markers {
+            kind: "command",
+            values: &COMMAND_VALUES,
+            deliverables: false,
+            watched: None,
+        });
+        let line = line_of(&entry.key.referenced);
+        let Node::Map(body) = &entry.value.value else {
+            self.error(
+                line,
+                format!(
+                    "\"command\" must be a mapping with the keys {}, found {}",
+                    COMMAND_KEYS.join(", "),
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        let structured = find(body, "mode")
+            .and_then(|field| text_of(&field.value.value))
+            .is_some_and(|mode| mode == "structured");
+        let mut valid = true;
+        for field in body {
+            let key = field.key.value.as_str();
+            if !COMMAND_KEYS.contains(&key) && !(structured && key == "values") {
+                self.error(
+                    line_of(&field.key.referenced),
+                    format!(
+                        "command: unknown key {key:?}, expected {}",
+                        COMMAND_KEYS.join(", ")
+                    ),
+                );
+                valid = false;
+            }
+        }
+        let run = self.command_run(body, line);
+        let every = self.command_every(body, line);
+        let timeout = self.command_timeout(body);
+        let mode = self.command_mode(body, line);
+        if structured {
+            self.declared_values(body);
+        }
+        if !valid {
+            return None;
+        }
+        Some(When::Command {
+            run: run?,
+            every: every?,
+            timeout: timeout?,
+            mode: mode?,
+        })
+    }
+
+    /// The program and arguments of `run`.
+    fn command_run(&mut self, body: &[Entry], line: Option<u32>) -> Option<Vec<String>> {
+        let Some(field) = find(body, "run") else {
+            self.error(line, "command: missing required key \"run\"".to_string());
+            return None;
+        };
+        let field_line = line_of(&field.value.referenced);
+        let Node::Seq(items) = &field.value.value else {
+            self.error(
+                field_line,
+                format!(
+                    "command: \"run\" must be a list [program, arg...], found {}",
+                    describe(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        if items.is_empty() {
+            self.error(
+                field_line,
+                "command: \"run\" must name a program".to_string(),
+            );
+            return None;
+        }
+        let mut run = Vec::new();
+        let mut valid = true;
+        for item in items {
+            match text_of(&item.value) {
+                Some(text) => run.push(text),
+                None => {
+                    self.error(
+                        line_of(&item.referenced),
+                        format!(
+                            "command: \"run\" must hold strings, found {}",
+                            describe_as_text(&item.value)
+                        ),
+                    );
+                    valid = false;
+                }
+            }
+        }
+        if valid && run[0].trim().is_empty() {
+            self.error(
+                line_of(&items[0].referenced),
+                "command: the program of \"run\" must not be empty".to_string(),
+            );
+            return None;
+        }
+        valid.then_some(run)
+    }
+
+    /// The `every` duration, one minute at least.
+    fn command_every(&mut self, body: &[Entry], line: Option<u32>) -> Option<Duration> {
+        let Some(field) = find(body, "every") else {
+            self.error(line, "command: missing required key \"every\"".to_string());
+            return None;
+        };
+        let field_line = line_of(&field.value.referenced);
+        let Some(text) = text_of(&field.value.value) else {
+            self.error(
+                field_line,
+                format!(
+                    "command: \"every\" must be a string like 30m, found {}",
+                    describe_as_text(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        match parse_duration(&text) {
+            Ok(every) if every < MIN_EVERY => {
+                self.error(
+                    field_line,
+                    format!("command: every: {text} is under the minimum of 1m"),
+                );
+                None
+            }
+            Ok(every) => Some(every),
+            Err(message) => {
+                self.error(field_line, format!("command: every: {message}"));
+                None
+            }
+        }
+    }
+
+    /// The `timeout` duration, 60 s when absent, 10 min at most.
+    fn command_timeout(&mut self, body: &[Entry]) -> Option<Duration> {
+        let Some(field) = find(body, "timeout") else {
+            return Some(DEFAULT_COMMAND_TIMEOUT);
+        };
+        let field_line = line_of(&field.value.referenced);
+        let Some(text) = text_of(&field.value.value) else {
+            self.error(
+                field_line,
+                format!(
+                    "command: \"timeout\" must be a string like 90s, found {}",
+                    describe_as_text(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        match parse_duration(&text) {
+            Ok(timeout) if timeout > MAX_COMMAND_TIMEOUT => {
+                self.error(
+                    field_line,
+                    format!("command: timeout: {text} is over the maximum of 10m"),
+                );
+                None
+            }
+            Ok(timeout) => Some(timeout),
+            Err(message) => {
+                self.error(field_line, format!("command: timeout: {message}"));
+                None
+            }
+        }
+    }
+
+    /// The `mode` (edge when absent) and, in edge mode, the `on` it needs.
+    fn command_mode(&mut self, body: &[Entry], line: Option<u32>) -> Option<CommandMode> {
+        let available = AVAILABLE_COMMAND_MODES.join(", ");
+        if let Some(field) = find(body, "mode") {
+            let field_line = line_of(&field.value.referenced);
+            let Some(text) = text_of(&field.value.value) else {
+                self.error(
+                    field_line,
+                    format!(
+                        "command: \"mode\" must be a string, found {}",
+                        describe_as_text(&field.value.value)
+                    ),
+                );
+                return None;
+            };
+            match text.as_str() {
+                "edge" => {}
+                "structured" => {
+                    self.error(
+                        field_line,
+                        format!(
+                            "command: mode \"structured\" is not available yet, available modes: {available}"
+                        ),
+                    );
+                    return None;
+                }
+                _ => {
+                    self.error(
+                        field_line,
+                        format!("command: unknown mode {text:?}, available modes: {available}"),
+                    );
+                    return None;
+                }
+            }
+        }
+        let Some(field) = find(body, "on") else {
+            self.error(
+                line,
+                "command: edge mode needs \"on\": failure or success".to_string(),
+            );
+            return None;
+        };
+        let field_line = line_of(&field.value.referenced);
+        let Some(text) = text_of(&field.value.value) else {
+            self.error(
+                field_line,
+                format!(
+                    "command: \"on\" must be a string, found {}",
+                    describe_as_text(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        match text.as_str() {
+            "failure" => Some(CommandMode::Edge {
+                on: EdgeOn::Failure,
+            }),
+            "success" => Some(CommandMode::Edge {
+                on: EdgeOn::Success,
+            }),
+            _ => {
+                self.error(
+                    field_line,
+                    format!("command: unknown \"on\" value {text:?}, expected failure or success"),
+                );
+                None
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use vibetrace_core::arming::ArmingText;
-use vibetrace_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind};
+use vibetrace_core::trigger::{self, Edge, TemplateFacts, Trigger, TriggerKind, When};
 use vibetrace_core::workflow::{self, Template, TemplateError};
 
 use crate::workflows;
@@ -110,6 +110,13 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
                 // armed: the trigger is invalid.
                 errors.extend(unreadable);
             }
+            if let Some(Trigger {
+                when: When::Command { run, .. },
+                ..
+            }) = &trigger
+            {
+                texts.extend(script_texts(repo, run));
+            }
             TriggerFile {
                 name: report.name,
                 description: peek.as_ref().and_then(|peek| peek.description.clone()),
@@ -121,6 +128,43 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
             }
         })
         .collect())
+}
+
+/// The scripts of the repository a command trigger runs (ADR 0045), as its
+/// Arming accepts them: the program when it holds a `/` (a path relative to
+/// the project root), and any other word of `run` that names a file of the
+/// repository. Each is a text with its path relative to the repository. A
+/// word that names no file, a file outside the repository (a link out of it
+/// included) and a file that is not text (a compiled program) are left out.
+fn script_texts(repo: &Path, run: &[String]) -> Vec<ArmingText> {
+    let mut texts: Vec<ArmingText> = Vec::new();
+    let Ok(root) = fs::canonicalize(repo) else {
+        return texts;
+    };
+    for (index, word) in run.iter().enumerate() {
+        if index == 0 && !word.contains('/') {
+            continue;
+        }
+        let Ok(real) = fs::canonicalize(repo.join(word)) else {
+            continue;
+        };
+        let Ok(relative) = real.strip_prefix(&root) else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(&real) else {
+            continue;
+        };
+        let path = relative.to_string_lossy().into_owned();
+        if texts.iter().any(|known| known.path == path) {
+            continue;
+        }
+        texts.push(ArmingText {
+            role: "script".to_string(),
+            path,
+            text,
+        });
+    }
+    texts
 }
 
 /// The texts of the template `name` and of the skills of its steps, as the

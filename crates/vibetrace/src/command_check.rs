@@ -1,0 +1,179 @@
+//! The command of a `command` trigger (milestone 10, spec #387, ticket #400,
+//! ADR 0045): what one Trigger check runs.
+//!
+//! vibetrace never runs a shell: the program and its arguments are argv. The
+//! program is looked up on `serve`'s `PATH`, or taken relative to the project
+//! root when it holds a `/`. It runs in the project root with `serve`'s
+//! environment, its stdin closed and a process group of its own; its stdout
+//! and its stderr are read up to 64 KiB each (the rest is drained and
+//! dropped, so a chatty command never blocks on a full pipe). Past its
+//! timeout, or when the check is cancelled (the trigger was disarmed, the
+//! Trigger pause was turned on, `serve` stops), the process group gets
+//! `SIGTERM` and, 3 seconds later, `SIGKILL`.
+
+use std::io::Read;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::terminal::{find_program, signal_group};
+
+/// How much of each of stdout and stderr is kept.
+pub const OUTPUT_LIMIT: usize = 64 * 1024;
+
+/// How long a process group has to end on `SIGTERM` before `SIGKILL`.
+pub const KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// How long the readers of the pipes are waited for once the process ended:
+/// a process it left behind that still holds a pipe is killed after the
+/// first wait.
+const PIPE_WAIT: Duration = Duration::from_secs(1);
+
+/// What to run.
+#[derive(Clone)]
+pub struct CommandSpec {
+    /// The program and its arguments.
+    pub run: Vec<String>,
+    /// The directory it runs in: the project root.
+    pub root: PathBuf,
+    pub timeout: Duration,
+    /// The `PATH` the program is looked up in.
+    pub path_var: Option<std::ffi::OsString>,
+    pub kill_grace: Duration,
+}
+
+/// What a command that ran to its end left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    /// Its exit code; `128 + n` for a process that `n` killed.
+    pub exit_code: i32,
+    pub stdout: String,
+    /// Only its last line is ever shown.
+    pub stderr: String,
+}
+
+/// Runs the command until it ends, its timeout passes or `cancelled` is set.
+/// An `Err` is a Trigger check failure's reason (or, once cancelled, a result
+/// the caller drops).
+pub fn run(spec: &CommandSpec, cancelled: &AtomicBool) -> Result<CommandOutput, String> {
+    let program = program_of(spec)?;
+    let mut child = Command::new(&program)
+        .args(&spec.run[1..])
+        .current_dir(&spec.root)
+        .env("PWD", &spec.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|err| format!("cannot start {}: {err}", spec.run[0]))?;
+    let group = child.id();
+    let stdout = read_limited(Box::new(child.stdout.take().expect("stdout is piped")));
+    let stderr = read_limited(Box::new(child.stderr.take().expect("stderr is piped")));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(err) => {
+                end_group(&mut child, group, spec.kill_grace);
+                return Err(format!("cannot wait for {}: {err}", spec.run[0]));
+            }
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            end_group(&mut child, group, spec.kill_grace);
+            return Err("the check was cancelled".to_string());
+        }
+        if started.elapsed() >= spec.timeout {
+            end_group(&mut child, group, spec.kill_grace);
+            return Err(format!("timed out after {} s", spec.timeout.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = collect(&stdout, group);
+    let stderr = collect(&stderr, group);
+    Ok(CommandOutput {
+        exit_code: exit_code_of(status),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
+}
+
+/// The program to start: a name looked up on the `PATH`, or a path relative
+/// to the root when it holds a `/`.
+fn program_of(spec: &CommandSpec) -> Result<PathBuf, String> {
+    let name = &spec.run[0];
+    if name.contains('/') {
+        let path = spec.root.join(name);
+        return find_program(&path.to_string_lossy(), None)
+            .ok_or_else(|| format!("{name} not found or not executable in the project root"));
+    }
+    find_program(name, spec.path_var.clone())
+        .ok_or_else(|| format!("program {name} not found on PATH"))
+}
+
+fn exit_code_of(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// Reads `pipe` to its end on its own thread, keeping the first
+/// [`OUTPUT_LIMIT`] bytes; the thread sends them when the pipe closes.
+fn read_limited(mut pipe: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+    let (done, kept) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let room = OUTPUT_LIMIT - bytes.len();
+                    bytes.extend_from_slice(&buffer[..read.min(room)]);
+                }
+            }
+        }
+        let _ = done.send(bytes);
+    });
+    kept
+}
+
+/// What a reader kept once the process ended. A process left behind in the
+/// group that still holds the pipe is killed, so the check cannot hang.
+fn collect(kept: &Receiver<Vec<u8>>, group: u32) -> Vec<u8> {
+    if let Ok(bytes) = kept.recv_timeout(PIPE_WAIT) {
+        return bytes;
+    }
+    signal_group(group, libc::SIGKILL);
+    kept.recv_timeout(PIPE_WAIT).unwrap_or_default()
+}
+
+/// Whether some process of the group still exists.
+fn group_alive(group: u32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists.
+    unsafe { libc::killpg(group as libc::pid_t, 0) == 0 }
+}
+
+/// Ends the process group: `SIGTERM`, then `SIGKILL` once `grace` passed
+/// with a process left in it. The leader is reaped.
+fn end_group(child: &mut Child, group: u32, grace: Duration) {
+    signal_group(group, libc::SIGTERM);
+    let started = Instant::now();
+    loop {
+        let reaped = matches!(child.try_wait(), Ok(Some(_)));
+        if reaped && !group_alive(group) {
+            return;
+        }
+        if started.elapsed() >= grace {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    signal_group(group, libc::SIGKILL);
+    let _ = child.wait();
+}

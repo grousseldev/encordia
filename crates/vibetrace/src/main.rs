@@ -3,6 +3,7 @@
 mod api;
 mod archive;
 mod blob;
+mod command_check;
 mod directory_diff;
 mod front;
 mod git;
