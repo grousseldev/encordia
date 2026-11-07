@@ -31,8 +31,9 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,14 +46,17 @@ use vibetrace_core::arming::{ArmedTexts, TriggerState, trigger_state};
 use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
-    self, EndStatus, EndedWorkflow, Trigger, TriggerKind, When, workflow_end_occurrence,
+    self, CommandMode, EndStatus, EndedWorkflow, Trigger, TriggerKind, When, edge_occurrence,
+    workflow_end_occurrence,
 };
 
 use crate::archive::{self, StoredWorkflow};
+use crate::command_check::{self, CommandOutput, CommandSpec};
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRequest};
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
-    self, ArmedPlace, FiringOutcome, MissedCause, NewFiring, StoredArming, TriggerChange,
+    self, ArmedPlace, EdgeResult, FiringOutcome, MissedCause, NewFiring, StoredArming,
+    TriggerChange,
 };
 use crate::workflows::{self, WorkflowChange, ask_writer};
 use crate::writer::WriterRequest;
@@ -99,6 +103,8 @@ enum Event {
     WorkflowChange(WorkflowChange),
     /// A trigger changed: it was armed, the pause changed, a Firing was made.
     TriggerChange(TriggerChange),
+    /// A command check ended.
+    CheckDone(CheckDone),
     /// The last [`Triggers`] handle is gone.
     Quit,
 }
@@ -171,6 +177,10 @@ impl Triggers {
             clock,
             runtime: Handle::current(),
             cursors: BTreeMap::new(),
+            events: events.clone(),
+            running: BTreeMap::new(),
+            last_started: BTreeMap::new(),
+            path_var: std::env::var_os("PATH"),
         };
         thread::spawn(move || manager.run(inbox));
         Triggers {
@@ -191,6 +201,38 @@ struct Manager {
     /// For each armed cron trigger, the time up to which its due times were
     /// looked at.
     cursors: BTreeMap<(i64, String), CronCursor>,
+    /// Where the threads that run a command report their end.
+    events: Sender<Event>,
+    /// The command check each trigger is running, if any: two checks of one
+    /// trigger never overlap.
+    running: BTreeMap<(i64, String), RunningCheck>,
+    /// When the last command check of each trigger started, on the clock.
+    last_started: BTreeMap<(i64, String), CheckStart>,
+    /// The `PATH` a command's program is looked up in: `serve`'s.
+    path_var: Option<std::ffi::OsString>,
+}
+
+/// A command check in progress.
+struct RunningCheck {
+    armed_at: DateTime<Utc>,
+    /// Set to kill the check's process group.
+    cancel: Arc<AtomicBool>,
+}
+
+/// When a command check started, for one Arming.
+struct CheckStart {
+    armed_at: DateTime<Utc>,
+    at: DateTime<Utc>,
+}
+
+/// How a command check ended.
+struct CheckDone {
+    project_id: i64,
+    name: String,
+    armed_at: DateTime<Utc>,
+    /// The clock's time when the check started: the date of its key.
+    checked_at: DateTime<Utc>,
+    result: Result<CommandOutput, String>,
 }
 
 /// How far the cron timer has looked for the due times of one Arming.
@@ -206,6 +248,8 @@ enum Sensed<'a> {
     Workflow(Option<&'a EndedWorkflow>),
     /// A cron due time was reached.
     Due(DateTime<Utc>),
+    /// The Occurrences a command check found.
+    Found(&'a [Occurrence]),
 }
 
 impl Manager {
@@ -230,6 +274,12 @@ impl Manager {
                         );
                     }
                 }
+                Ok(Event::CheckDone(done)) => {
+                    let name = done.name.clone();
+                    if let Err(err) = self.command_done(done) {
+                        tracing::warn!(trigger = name, "ending a command check failed: {err:#}");
+                    }
+                }
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -238,7 +288,14 @@ impl Manager {
                 if let Err(err) = self.cron_tick() {
                     tracing::warn!("checking the cron triggers failed: {err:#}");
                 }
+                if let Err(err) = self.command_tick() {
+                    tracing::warn!("checking the command triggers failed: {err:#}");
+                }
             }
+        }
+        // `serve` stops: a check in progress is killed.
+        for running in self.running.values() {
+            running.cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -354,6 +411,8 @@ impl Manager {
     /// While `paused` or while the trigger needs review the check launches
     /// nothing and the pending Occurrences stay pending: the end of a Workflow
     /// is recorded as missed instead, and a due time is lost.
+    ///
+    /// Gives whether a launch was refused.
     fn check(
         &self,
         conn: &rusqlite::Connection,
@@ -361,25 +420,17 @@ impl Manager {
         files: &[TriggerFile],
         sensed: Sensed,
         paused: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(file) = files.iter().find(|file| file.name == arming.name) else {
-            return Ok(());
+            return Ok(false);
         };
-        let armed = ArmedTexts {
-            removed: arming.removed,
-            texts: arming.texts.clone(),
-        };
-        let held_back = match (
-            trigger_state(true, file.is_valid(), Some(&armed), &file.texts),
-            paused,
-        ) {
-            (TriggerState::Armed | TriggerState::NeedsReview, true) => Some(MissedCause::Paused),
-            (TriggerState::NeedsReview, false) => Some(MissedCause::NeedsReview),
-            (TriggerState::Armed, false) => None,
-            _ => return Ok(()),
+        let held_back = match standing(arming, file, paused) {
+            Standing::Runs => None,
+            Standing::HeldBack(cause) => Some(cause),
+            Standing::Idle => return Ok(false),
         };
         let Some(trigger) = &file.trigger else {
-            return Ok(());
+            return Ok(false);
         };
         let found: Vec<Occurrence> = match (&trigger.when, sensed) {
             (When::WorkflowEnd { template, statuses }, Sensed::Workflow(Some(ended))) => {
@@ -390,6 +441,7 @@ impl Manager {
             (When::Cron { .. }, Sensed::Due(due)) => {
                 vec![trigger::cron_occurrence(&due.with_timezone(&Local))]
             }
+            (When::Command { .. }, Sensed::Found(occurrences)) => occurrences.to_vec(),
             _ => Vec::new(),
         };
         let pending: Vec<Occurrence> =
@@ -398,7 +450,7 @@ impl Manager {
                 .map(|pending| pending.occurrence)
                 .collect();
         if found.is_empty() && pending.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let consumed: Vec<String> =
             trigger_store::read_consumed_keys(conn, arming.project_id, &arming.name)?
@@ -412,11 +464,12 @@ impl Manager {
             {
                 self.record_missed(arming, ended.id, cause)?;
             }
-            return Ok(());
+            return Ok(false);
         }
         let blocked = blocked_subjects(conn, arming.project_id, &arming.name)?;
         let kind = kind_of(&trigger.when);
         let mut last_refusal = arming.last_refusal.clone();
+        let mut refused = false;
         for decision in firing::decide(&remaining, &pending, &blocked) {
             match decision {
                 FiringDecision::Launch {
@@ -434,6 +487,7 @@ impl Manager {
                     match launched {
                         Ok(()) => last_refusal = None,
                         Err(reason) => {
+                            refused = true;
                             self.refuse(arming, kind, occurrence, reason, &mut last_refusal)
                         }
                     }
@@ -448,7 +502,7 @@ impl Manager {
                 }
             }
         }
-        Ok(())
+        Ok(refused)
     }
 
     /// Records that the end of Workflow `workflow_id` produced no Occurrence
@@ -490,6 +544,216 @@ impl Manager {
         let files = template::read_triggers(Path::new(&root))?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         self.check(&conn, &arming, &files, Sensed::Workflow(None), paused)
+            .map(|_| ())
+    }
+
+    /// The command timer: each armed `command` trigger that is not paused,
+    /// does not need review and whose `every` has passed since its last
+    /// check started (a first check has none, so it starts at once) runs its
+    /// command on a thread of its own, which reports to the manager. A check
+    /// that falls due while the previous one runs is skipped. A check in
+    /// progress whose trigger was disarmed or armed again, or while the
+    /// Trigger pause is on, is killed.
+    fn command_tick(&mut self) -> Result<()> {
+        let now = self.clock.now();
+        let conn = archive::open_read_only(&self.launch.db_path)?;
+        let armings = trigger_store::read_armings_of_kind(&conn, TriggerKind::Command.name())?;
+        let paused = trigger_store::read_pause(&conn)?.paused;
+        for ((project_id, name), running) in &self.running {
+            let same = armings.iter().any(|arming| {
+                arming.project_id == *project_id
+                    && arming.name == *name
+                    && arming.armed_at == running.armed_at
+            });
+            if paused || !same {
+                running.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        self.last_started.retain(|(project_id, name), _| {
+            armings
+                .iter()
+                .any(|arming| arming.project_id == *project_id && arming.name == *name)
+        });
+        if paused {
+            return Ok(());
+        }
+        let mut files: BTreeMap<i64, Vec<TriggerFile>> = BTreeMap::new();
+        for arming in &armings {
+            let key = (arming.project_id, arming.name.clone());
+            let project_files = match files.entry(arming.project_id) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(unread) => {
+                    let Some(root) = archive::project_root(&conn, arming.project_id)? else {
+                        continue;
+                    };
+                    unread.insert(template::read_triggers(Path::new(&root))?)
+                }
+            };
+            let Some(file) = project_files.iter().find(|file| file.name == arming.name) else {
+                continue;
+            };
+            if !matches!(standing(arming, file, paused), Standing::Runs) {
+                continue;
+            }
+            let Some(Trigger {
+                when:
+                    When::Command {
+                        run,
+                        every,
+                        timeout,
+                        ..
+                    },
+                ..
+            }) = &file.trigger
+            else {
+                continue;
+            };
+            let due = match self.last_started.get(&key) {
+                Some(start) if start.armed_at == arming.armed_at => {
+                    chrono::Duration::from_std(*every).is_ok_and(|every| now - start.at >= every)
+                }
+                _ => true,
+            };
+            if !due {
+                continue;
+            }
+            if self.running.contains_key(&key) {
+                tracing::debug!(
+                    trigger = arming.name,
+                    "a check came due while the previous one runs: skipped"
+                );
+                continue;
+            }
+            let Some(root) = archive::project_root(&conn, arming.project_id)? else {
+                continue;
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.running.insert(
+                key.clone(),
+                RunningCheck {
+                    armed_at: arming.armed_at,
+                    cancel: Arc::clone(&cancel),
+                },
+            );
+            self.last_started.insert(
+                key,
+                CheckStart {
+                    armed_at: arming.armed_at,
+                    at: now,
+                },
+            );
+            let spec = CommandSpec {
+                run: run.clone(),
+                root: PathBuf::from(root),
+                timeout: *timeout,
+                path_var: self.path_var.clone(),
+                kill_grace: command_check::KILL_GRACE,
+            };
+            let events = self.events.clone();
+            let (project_id, name, armed_at) =
+                (arming.project_id, arming.name.clone(), arming.armed_at);
+            thread::spawn(move || {
+                let result = command_check::run(&spec, &cancel);
+                let _ = events.send(Event::CheckDone(CheckDone {
+                    project_id,
+                    name,
+                    armed_at,
+                    checked_at: now,
+                    result,
+                }));
+            });
+        }
+        Ok(())
+    }
+
+    /// A command check ended. Nothing is recorded when its Arming changed or
+    /// the trigger no longer runs (paused, needs review, invalid). A command
+    /// that could not give a result is a Trigger check failure, recorded
+    /// without disarming. Otherwise the result is an Occurrence or not (edge
+    /// mode), which goes through the Firing decision; the edge result is kept
+    /// for the next check, unless the launch was refused, so that the
+    /// transition comes back at the next check.
+    fn command_done(&mut self, done: CheckDone) -> Result<()> {
+        let key = (done.project_id, done.name.clone());
+        if self
+            .running
+            .get(&key)
+            .is_some_and(|running| running.armed_at == done.armed_at)
+        {
+            self.running.remove(&key);
+        }
+        let conn = archive::open_read_only(&self.launch.db_path)?;
+        let Some(arming) = trigger_store::read_arming(&conn, done.project_id, &done.name)? else {
+            return Ok(());
+        };
+        if arming.removed || arming.armed_at != done.armed_at {
+            return Ok(());
+        }
+        let Some(root) = archive::project_root(&conn, done.project_id)? else {
+            return Ok(());
+        };
+        let files = template::read_triggers(Path::new(&root))?;
+        let paused = trigger_store::read_pause(&conn)?.paused;
+        let Some(file) = files.iter().find(|file| file.name == arming.name) else {
+            return Ok(());
+        };
+        let Some(Trigger {
+            when:
+                When::Command {
+                    mode: CommandMode::Edge { on },
+                    ..
+                },
+            ..
+        }) = &file.trigger
+        else {
+            return Ok(());
+        };
+        if !matches!(standing(&arming, file, paused), Standing::Runs) {
+            return Ok(());
+        }
+        let output = match done.result {
+            Ok(output) => output,
+            Err(reason) => {
+                let recorded = ask_writer(&self.writer, |reply| {
+                    WriterRequest::RecordTriggerCheckFailure {
+                        project_id: arming.project_id,
+                        name: arming.name.clone(),
+                        reason,
+                        reply,
+                    }
+                });
+                recorded?;
+                self.announce(&arming);
+                return Ok(());
+            }
+        };
+        let previous = arming
+            .edge_result
+            .map(|result| result == EdgeResult::Success);
+        let found: Vec<Occurrence> = edge_occurrence(
+            *on,
+            previous,
+            output.exit_code,
+            &output.stdout,
+            &done.checked_at.with_timezone(&Local),
+        )
+        .into_iter()
+        .collect();
+        let refused = self.check(&conn, &arming, &files, Sensed::Found(&found), paused)?;
+        if !refused {
+            let result = if output.exit_code == 0 {
+                EdgeResult::Success
+            } else {
+                EdgeResult::Failure
+            };
+            ask_writer(&self.writer, |reply| WriterRequest::SetTriggerEdgeResult {
+                project_id: arming.project_id,
+                name: arming.name.clone(),
+                result,
+                reply,
+            })?;
+        }
+        Ok(())
     }
 
     /// Launches the Workflow of `trigger` for `occurrence` through the shared
@@ -641,6 +905,36 @@ impl Manager {
     }
 }
 
+/// Whether a trigger's checks run now.
+enum Standing {
+    /// Armed, nothing it accepted changed, no pause.
+    Runs,
+    /// Armed (or armed once) but paused or needing review: nothing launches.
+    HeldBack(MissedCause),
+    /// Not armed, or invalid: nothing happens.
+    Idle,
+}
+
+/// The standing of the trigger `file` armed by `arming`, given the Trigger
+/// pause.
+fn standing(arming: &StoredArming, file: &TriggerFile, paused: bool) -> Standing {
+    let armed = ArmedTexts {
+        removed: arming.removed,
+        texts: arming.texts.clone(),
+    };
+    match (
+        trigger_state(true, file.is_valid(), Some(&armed), &file.texts),
+        paused,
+    ) {
+        (TriggerState::Armed | TriggerState::NeedsReview, true) => {
+            Standing::HeldBack(MissedCause::Paused)
+        }
+        (TriggerState::NeedsReview, false) => Standing::HeldBack(MissedCause::NeedsReview),
+        (TriggerState::Armed, false) => Standing::Runs,
+        _ => Standing::Idle,
+    }
+}
+
 /// Why a Firing was deferred.
 const DEFERRED_REASON: &str =
     "a Workflow of this trigger for the same Subject is running or waiting";
@@ -654,6 +948,7 @@ fn kind_of(when: &When) -> TriggerKind {
     match when {
         When::Cron { .. } => TriggerKind::Cron,
         When::WorkflowEnd { .. } => TriggerKind::WorkflowEnd,
+        When::Command { .. } => TriggerKind::Command,
     }
 }
 

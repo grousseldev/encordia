@@ -1,0 +1,8 @@
+version: 1
+when:
+  command:
+    run: [make, test]
+    every: 30s
+    timeout: 11m
+    on: failure
+template: no-inputs

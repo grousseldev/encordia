@@ -1771,19 +1771,44 @@ Template, use the `vibetrace-template` skill
   rules are pure, in `vibetrace_core::trigger` (`check(name, text, templates,
   edges)`, `TemplateFacts`, `Edge`): `version: 1`, the top-level keys
   `version`, `description`, `when`, `template`, `name`, `inputs` and no others,
-  exactly one kind under `when` (`cron` and `workflow_end` are available:
-  `command` and `agent` are refused with the list of available kinds, and a
+  exactly one kind under `when` (`cron`, `workflow_end` and `command` are
+  available: `agent` is refused with the list of available kinds, and a
   refused kind's `values` still follow the id rule), the launched template
   valid, of the same repository and with no Step input, every one of its
   Workflow input ids given as a string and none unknown, markers in `name` and
   the inputs (`{{key}}`, `{{subject}}`, `{{workflow-id}}`, `{{workflow-name}}`,
   `{{workflow-status}}`, and `{{deliverable-<step>}}` naming a step of the
-  watched template; a `cron` trigger has `{{scheduled-at}}` only), `status`
+  watched template; a `cron` trigger has `{{scheduled-at}}` only, a `command`
+  one `{{stdout}}` and `{{exit-code}}`), `status`
   (`[done]` by default, `done` and `failed`, never
   `cancelled`, no repeat, not empty) and the cycle rule between `workflow_end`
   triggers (X to X included, file name order, error on the `workflow_end`
   line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
   `substitute` (one pass) and `parse_duration`.
+  The `command` kind (milestone 10b, ADR 0045, ticket #400, edge mode):
+  `when: {command: {run: [program, arg...], every, timeout?, mode?, on}}`,
+  `run` a non-empty list of strings (argv, never a shell), `every` 1 min at
+  least, `timeout` 1 s to 10 min (60 s by default), `mode: edge` (the default;
+  `structured` is refused as not available yet) with `on: failure | success`
+  required. `serve` (`command_check.rs`, a thread per check, reported to the
+  trigger manager, `Manager::command_tick` and `command_done`) runs the command
+  in the project root with `serve`'s environment, stdin closed and its own
+  process group, stdout and stderr read up to 64 KiB each, the program looked
+  up on `serve`'s `PATH` or relative to the root when it holds a `/`; past
+  `timeout`, and when the trigger is disarmed or armed again, the pause is on
+  or `serve` stops, the process group gets `SIGTERM` then `SIGKILL` after 3 s.
+  The first check starts at once after the Arming, then every `every` since
+  the last one started on the manager's `Clock`; a check due while the
+  previous one runs is skipped, a trigger that needs review or is paused runs
+  none. Edge mode (`vibetrace_core::trigger::edge_occurrence`) fires once on
+  the transition into `on`, or on the first result after the Arming that
+  matches; the last result is kept with the Arming (`SetTriggerEdgeResult`,
+  not kept when the launch was refused); key `exit:<n>@<check date, RFC 3339>`,
+  no Subject. A missing program or a timeout is a Trigger check failure
+  (`RecordTriggerCheckFailure`, on the trigger page, the trigger stays armed).
+  A script of the repository named in `run` (the program when it holds a `/`,
+  any other word naming a file inside the repository) is an Arming text of
+  role `script`.
   Archive schema v19 (milestone 10, spec #387, ticket #389, ADRs 0042 and
   0043; one migration from v18 in one transaction, every row kept) holds the
   user data of Triggers, which indexing and `rebuild_derived` never read,

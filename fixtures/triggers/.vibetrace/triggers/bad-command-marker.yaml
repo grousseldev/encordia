@@ -1,0 +1,8 @@
+version: 1
+when:
+  command:
+    run: [make, test]
+    every: 10m
+    on: failure
+template: no-inputs
+name: "fix {{scheduled-at}}"

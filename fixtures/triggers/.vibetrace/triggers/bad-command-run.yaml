@@ -1,0 +1,7 @@
+version: 1
+when:
+  command:
+    run: [make, true]
+    every: 10m
+    on: failure
+template: no-inputs

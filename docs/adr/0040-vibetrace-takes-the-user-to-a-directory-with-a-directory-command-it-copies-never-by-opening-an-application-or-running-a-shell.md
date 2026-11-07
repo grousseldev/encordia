@@ -14,7 +14,7 @@ To take the user to a directory, vibetrace shows and copies a Directory command 
 
 ## Consequences
 
-- The invariant "the server only launches the Sources and `git`" holds.
+- The invariant "the server only launches the Sources and `git`" holds. Amended by [ADR 0045](0045-serve-runs-the-command-of-an-armed-trigger.md): and the trigger commands the user armed.
 - Nothing depends on the platform, and no server code changes.
 - The user has one more step: pasting.
 - Quoting is a web rule (`cdCommand`), the only shell-quoting rule in the project. A `\` inside quotes under fish is an accepted edge case.

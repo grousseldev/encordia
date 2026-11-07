@@ -1,7 +1,6 @@
 version: 1
 when:
-  command:
-    run: [true]
-    mode: structured
+  agent:
+    every: 30m
     values: [pr, Bad Id, key, pr]
 template: no-inputs

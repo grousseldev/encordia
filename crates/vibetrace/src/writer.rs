@@ -122,7 +122,6 @@ pub enum WriterRequest {
     },
     /// Record a Trigger check failure
     /// ([`trigger_store::record_check_failure`], at now).
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     RecordTriggerCheckFailure {
         project_id: i64,
         name: String,
@@ -131,7 +130,6 @@ pub enum WriterRequest {
     },
     /// Keep the edge mode's last result with the trigger's Arming
     /// ([`trigger_store::set_edge_result`]).
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     SetTriggerEdgeResult {
         project_id: i64,
         name: String,
