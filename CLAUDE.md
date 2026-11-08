@@ -1867,7 +1867,29 @@ Template, use the `vibetrace-template` skill
   (`Manager::check_tick`, `check_done`, `found_done`) runs command and agent
   checks alike: same `every`, overlap and kill rules, and an agent has a
   Baseline check. The `SKILL.md` of its skills are Arming texts of role
-  `skill`. Its sessions are not yet linked to the trigger (ticket #403).
+  `skill`. Each check's session is an agent check session (ticket #403, ADR
+  0046): `agent_check::run` sends `WriterRequest::RecordTriggerCheckSession`
+  (`AgentSpec` carries the trigger's `project_id` and `name`) before the
+  process starts for Claude Code and OpenCode, whose id vibetrace chose, and as
+  soon as oh-my-pi's first line names it, so the session is never archived
+  without its link; a link that cannot be written is a Trigger check failure.
+  The session is in no `workflow_sessions` row, so it is counted out of
+  workflow by the project's Stats (`cost_points` with `in_workflow: false`)
+  and the Home's Activity (`observed`), makes no Workflow and is in no
+  Workflows list, no Home block and no template series. `SessionRow` and
+  `SessionDetail` gain `trigger_check: {project_id, name} | null`
+  (`SessionTriggerCheck`, read by `archive::session_trigger_check` from
+  `trigger_check_sessions`, whether or not the session is archived), and
+  `TriggerDetail` gains `check_sessions` (`TriggerCheckSession {source,
+  session_id, at, cost}`, newest first) and `check_cost` (the sum of their
+  costs by the core's `CostSum`, Recorded before Estimated and the `+?`
+  count, ADR 0002 and 0017; `null` for a trigger that is no agent, read at
+  each detail request by `read_check_sessions` from `llm_calls`, with the
+  server's Price history). The web: the `TriggerCheckBadge` ("trigger check",
+  a link to `triggerPath`) in `SessionTable` and on the session page, and an
+  "Agent checks" section of the trigger page (the total with `CostText`, and
+  the sessions linked to their page) for a trigger whose `check_cost` is not
+  `null`.
   `Trigger::has_baseline_check()` (a structured command or an agent) says
   that arming runs a **Baseline check**: the Arming has `baseline_pending`
   unless the arm request has `include_current: true`, the arm route answers as

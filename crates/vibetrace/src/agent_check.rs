@@ -40,6 +40,9 @@ const MAX_LINE: u64 = workflows::MAX_ERROR_LINE;
 pub struct AgentSpec {
     /// The validated `agent` trigger.
     pub trigger: Trigger,
+    /// The trigger's identity, which its sessions are linked to.
+    pub project_id: i64,
+    pub name: String,
     /// The directory the session runs in: the project root.
     pub root: PathBuf,
     /// The Source's program, a name looked up on `path_var` or a path.
@@ -102,8 +105,16 @@ pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput,
     let program = find_program(&spec.program, spec.path_var.clone())
         .ok_or_else(|| format!("program {} not found on PATH", spec.program))?;
     let (chosen, start, fallback) = start_of(&step, &prompt)?;
+    // Linked before the process starts, so the session is never seen in the
+    // Archive without its link.
+    if let Some(id) = &chosen {
+        link_session(spec, &step, id)?;
+    }
 
     let mut ended = start_process(spec, &program, &step, &start, cancelled)?;
+    if let Some(id) = &ended.seen.session_id {
+        link_session(spec, &step, id)?;
+    }
     // A Model variant OpenCode does not have: the same session runs again
     // with the model's default (ADR 0027).
     if let (Some(fallback), Some(error)) = (fallback, &ended.seen.error)
@@ -128,6 +139,21 @@ pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput,
     )
     .map_err(workflows::ReadFailure::into_reason)?;
     trigger::parse_occurrences(&deliverable.text, values)
+}
+
+/// Links the session to the trigger, so that it is counted out of workflow
+/// with a "trigger check" badge instead of looking like an observed one.
+fn link_session(spec: &AgentSpec, step: &Step, session_id: &str) -> Result<(), String> {
+    workflows::ask_writer(&spec.writer, |reply| {
+        WriterRequest::RecordTriggerCheckSession {
+            source: workflows::source_name(step.source).to_string(),
+            session_id: session_id.to_string(),
+            project_id: spec.project_id,
+            name: spec.name.clone(),
+            reply,
+        }
+    })
+    .map_err(|err| format!("cannot link the check's session: {err:#}"))
 }
 
 /// The first start of `step`'s session with the session id vibetrace chose

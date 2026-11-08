@@ -15,6 +15,7 @@ import {
 } from '../lib/format'
 import { sourceLabel } from '../lib/terminal'
 import { LaunchedMark } from './LaunchedMark'
+import { TriggerCheckBadge } from './TriggerCheckBadge'
 import { WorkflowBadge } from './WorkflowBadge'
 
 export interface SessionTableProps {
@@ -67,6 +68,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
                 )}
                 <LaunchedMark launched={row.launched} name={row.name} />
                 <WorkflowBadge workflow={row.workflow} />
+                <TriggerCheckBadge check={row.trigger_check} />
                 {!showProject && badge}
               </td>
               {showProject && (

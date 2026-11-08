@@ -22,7 +22,7 @@ function render(location: string, queryClient = new QueryClient()) {
 
 function sessionDetail(
   project: SessionDetail['project'],
-  extra: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow'>> = {},
+  extra: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow' | 'trigger_check'>> = {},
 ): SessionDetail {
   return {
     session: { id: 's1', source: 'oh-my-pi', cwd: '/Users/demo/code/my-app', agents: [], issues: [] },
@@ -30,6 +30,7 @@ function sessionDetail(
     launched: false,
     name: null,
     workflow: null,
+    trigger_check: null,
     deliverable: null,
     ...extra,
     agent_costs: {},
@@ -256,7 +257,7 @@ describe('App after a 401', () => {
 describe('the session page', () => {
   function renderSession(
     project: SessionDetail['project'],
-    launch?: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow'>>,
+    launch?: Partial<Pick<SessionDetail, 'launched' | 'name' | 'workflow' | 'trigger_check'>>,
   ) {
     const queryClient = new QueryClient()
     queryClient.setQueryData(sessionKeys.detail('omp', 's1'), {
@@ -310,5 +311,16 @@ describe('the session page', () => {
 
   it('shows no Workflow link for a session no step ran', () => {
     expect(renderSession(null)).not.toContain('Workflow')
+  })
+
+  it("links an agent check's session to its trigger in the header", () => {
+    const markup = renderSession(null, { trigger_check: { project_id: 12, name: 'rebase-my-prs' } })
+
+    expect(markup).toContain('trigger check')
+    expect(markup).toContain('href="/projects/12/triggers/rebase-my-prs"')
+  })
+
+  it('shows no trigger check badge for a session no trigger ran', () => {
+    expect(renderSession(null)).not.toContain('trigger check')
   })
 })

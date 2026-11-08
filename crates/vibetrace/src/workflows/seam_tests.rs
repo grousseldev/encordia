@@ -20541,3 +20541,109 @@ async fn the_trigger_list_says_an_agent_has_a_baseline_check() {
     assert_eq!(rows[0]["state"], "unarmed");
     assert_eq!(rows[0]["baseline_check"], true);
 }
+
+// --- Agent checks as sessions outside any Workflow, with their cost (ticket
+// #403, ADR 0046).
+
+impl Setup {
+    /// The project's only session, once it is archived (15 seconds at most).
+    async fn only_session(&self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let (status, detail) = self
+                .get(&format!("/api/projects/{}", self.project_id))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{detail}");
+            let sessions = detail["sessions"].as_array().unwrap();
+            if sessions.len() == 1 {
+                return sessions[0].clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a session: {detail:#}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_check_session_is_linked_to_its_trigger_and_counted_out_of_workflow() {
+    let (setup, _seconds, _hold, _reply) = Setup::armed_agent("", false, |_| {}).await;
+
+    let row = setup.only_session().await;
+
+    let link = json!({ "project_id": setup.project_id, "name": "rebase-my-prs" });
+    assert_eq!(row["trigger_check"], link, "{row:#}");
+    assert_eq!(row["workflow"], Value::Null);
+    assert_eq!(row["launched"], false);
+    let session_id = row["session_id"].as_str().unwrap();
+    let (status, detail) = setup
+        .get(&format!("/api/sessions/claude-code/{session_id}"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["trigger_check"], link);
+    // The Stats count its calls out of workflow, and it makes no Workflow.
+    let (_, stats) = setup
+        .get(&format!("/api/projects/{}/stats", setup.project_id))
+        .await;
+    let points = stats["cost_points"].as_array().unwrap();
+    assert!(!points.is_empty(), "{stats:#}");
+    assert!(points.iter().all(|point| point["in_workflow"] == false));
+    assert_eq!(stats["templates"], json!([]));
+    assert_eq!(setup.workflows().await, json!([]));
+    let (status, series) = setup
+        .get(&format!(
+            "/api/projects/{}/templates/nightly/workflows",
+            setup.project_id
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(series, json!([]));
+    let (_, home) = setup.get("/api/workflows").await;
+    assert_eq!(home, json!([]));
+}
+
+#[tokio::test]
+async fn the_trigger_page_lists_the_sessions_of_its_agent_checks_and_totals_their_cost() {
+    let (setup, seconds, _hold, _reply) = Setup::armed_agent("", false, |_| {}).await;
+    setup.agent_runs(1).await;
+    advance_clock(&seconds, 1);
+    setup.agent_runs(2).await;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let detail = loop {
+        let detail = setup.trigger("rebase-my-prs").await;
+        // A session is linked when its check starts and archived when it ends.
+        if detail["check_cost"]["unknown_calls"] == 2 {
+            break detail;
+        }
+        assert!(Instant::now() < deadline, "no two sessions: {detail:#}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let sessions = detail["check_sessions"].as_array().unwrap();
+    for session in sessions {
+        assert_eq!(session["source"], "claude-code");
+        assert_eq!(session["cost"]["unknown_calls"], 1, "{session:#}");
+    }
+    assert_ne!(sessions[0]["session_id"], sessions[1]["session_id"]);
+    // The model of the fake Source has no price: the total says how many
+    // calls are missing from it.
+    assert_eq!(
+        detail["check_cost"],
+        json!({ "kind": "unknown", "usd": null, "unknown_calls": 2 }),
+        "{detail:#}"
+    );
+}
+
+#[tokio::test]
+async fn the_page_of_a_trigger_that_is_no_agent_has_no_check_sessions() {
+    let setup = Setup::faked().await;
+    let (_reply, _hold, _) = setup.armed_spec_to_impl().await;
+
+    let detail = setup.trigger("spec-to-impl").await;
+
+    assert_eq!(detail["check_sessions"], json!([]));
+    assert_eq!(detail["check_cost"], Value::Null);
+}

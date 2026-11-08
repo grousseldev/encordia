@@ -10,6 +10,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { LaunchedMark } from '../components/LaunchedMark'
 import { SessionGraphView } from '../components/SessionGraphView'
 import { SessionResume } from '../components/SessionResume'
+import { TriggerCheckBadge } from '../components/TriggerCheckBadge'
 import { WorkflowBadge } from '../components/WorkflowBadge'
 import { fetchTerminals, resumeTerminal, terminalKeys } from '../lib/api'
 import { formatProject, projectPath, terminalPath } from '../lib/format'
@@ -108,6 +109,7 @@ export function SessionPage() {
           <span className="text-sm">
             <LaunchedMark launched={data.detail.launched} name={data.detail.name} />
             <WorkflowBadge workflow={data.detail.workflow} />
+            <TriggerCheckBadge check={data.detail.trigger_check} />
           </span>
         )}
         {data?.found && source !== undefined && sessionId !== undefined && (

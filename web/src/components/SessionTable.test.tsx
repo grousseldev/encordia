@@ -121,6 +121,23 @@ describe('SessionTable', () => {
     },
   )
 
+  it.each([true, false])(
+    'badges the session of an agent check and links it to its trigger (Project column %s)',
+    (showProject) => {
+      const markup = render(
+        [sessionRow({ trigger_check: { project_id: 1, name: 'rebase-my-prs' } })],
+        showProject,
+      )
+
+      expect(markup).toContain('trigger check')
+      expect(markup).toContain('href="/projects/1/triggers/rebase-my-prs"')
+    },
+  )
+
+  it('shows no trigger check badge for a session no trigger ran', () => {
+    expect(render([sessionRow()], true)).not.toContain('trigger check')
+  })
+
   it('shows no Workflow badge for a session no step ran', () => {
     const markup = render([sessionRow()], true)
 

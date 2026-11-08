@@ -16,11 +16,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use vibetrace_core::arming::{ArmedTexts, ArmingText, TriggerState, fingerprint, trigger_state};
 use vibetrace_core::diff::{FileDiff, line_diff};
+use vibetrace_core::pricing::CostSum;
+use vibetrace_core::stats::CallsStats;
 use vibetrace_core::trigger::TriggerKind;
 use vibetrace_core::workflow::TemplateError;
 
 use super::{
-    AppState, NewWorkflowWorktree, ask_writer, internal_error, parse_project_key,
+    AppState, CostJson, NewWorkflowWorktree, ask_writer, internal_error, parse_project_key,
     read_project_outcome, run_blocking,
 };
 use crate::template::{self, TriggerFile};
@@ -163,6 +165,25 @@ impl From<&StoredPending> for PendingOccurrence {
     }
 }
 
+/// One session of a trigger's agent checks, as its page lists it: the
+/// session (`source` and `session_id`, which the session page is at), when
+/// the check started and what it cost.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct TriggerCheckSession {
+    source: String,
+    session_id: String,
+    at: DateTime<Utc>,
+    cost: CostJson,
+}
+
+/// The sessions of a trigger's agent checks and their total cost.
+#[derive(Default)]
+struct CheckSessions {
+    sessions: Vec<TriggerCheckSession>,
+    cost: CostSum,
+}
+
 /// The local choice of an Arming.
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -194,6 +215,12 @@ struct TriggerDetail {
     pending: Vec<PendingOccurrence>,
     /// The Trigger check failures, newest first.
     failures: Vec<TriggerFailure>,
+    /// The sessions of its agent checks, newest first; `[]` for any other
+    /// kind (ADR 0046).
+    check_sessions: Vec<TriggerCheckSession>,
+    /// The total cost of its agent checks, the Recorded cost before the
+    /// Estimated one (ADR 0002); `null` for any other kind.
+    check_cost: Option<CostJson>,
 }
 
 /// A trigger as the routes see it: its file (if it still exists), its Arming
@@ -251,7 +278,7 @@ impl Entry {
         self.file.as_ref().map_or(&[], |file| file.texts.as_slice())
     }
 
-    fn detail(&self) -> TriggerDetail {
+    fn detail(&self, checks: CheckSessions) -> TriggerDetail {
         let current = self.current_texts();
         let armed = self
             .live_arming()
@@ -307,8 +334,45 @@ impl Entry {
             firings: self.firings.iter().map(Firing::from).collect(),
             pending: self.pending.iter().map(PendingOccurrence::from).collect(),
             failures: self.failures.iter().map(failure_of).collect(),
+            check_cost: (self.row().kind == Some(TriggerKind::Agent))
+                .then(|| CostJson::from(checks.cost)),
+            check_sessions: checks.sessions,
         }
     }
+}
+
+/// Reads the sessions of the agent checks of trigger `name` and prices them
+/// with the server's Price history: each one's cost and their total, which
+/// adds the Recorded and the Estimated parts as the core's `CostSum` does.
+async fn read_check_sessions(
+    state: &AppState,
+    project_id: i64,
+    name: &str,
+) -> Result<CheckSessions, Box<Response>> {
+    let db_path = Arc::clone(&state.db_path);
+    let prices = Arc::clone(&state.prices);
+    let name = name.to_string();
+    run_blocking(move || {
+        let conn = archive::open_read_only(&db_path)?;
+        let mut checks = CheckSessions::default();
+        for stored in trigger_store::read_check_sessions(&conn, project_id, &name)? {
+            let mut cost = CostSum::default();
+            for agent in
+                archive::read_session_agent_calls(&conn, &stored.source, &stored.session_id)?
+            {
+                cost += CallsStats::of_agent(&agent, &prices).cost;
+            }
+            checks.cost += cost;
+            checks.sessions.push(TriggerCheckSession {
+                source: stored.source,
+                session_id: stored.session_id,
+                at: stored.checked_at,
+                cost: CostJson::from(cost),
+            });
+        }
+        Ok(checks)
+    })
+    .await
 }
 
 fn failure_of(failure: &StoredCheckFailure) -> TriggerFailure {
@@ -466,7 +530,10 @@ pub(super) async fn trigger_detail(
         Err(response) => return *response,
     };
     match view.entry(&name) {
-        Some(entry) => Json(entry.detail()).into_response(),
+        Some(entry) => match read_check_sessions(&state, view.project_id, &name).await {
+            Ok(checks) => Json(entry.detail(checks)).into_response(),
+            Err(response) => *response,
+        },
         None => *not_found("unknown trigger"),
     }
 }
@@ -586,7 +653,10 @@ async fn arm(
 
     let view = read_view(state, project_segment).await?;
     match view.entry(name) {
-        Some(entry) => Ok(Box::new(Json(entry.detail()).into_response())),
+        Some(entry) => {
+            let checks = read_check_sessions(state, view.project_id, name).await?;
+            Ok(Box::new(Json(entry.detail(checks)).into_response()))
+        }
         None => Err(not_found("unknown trigger")),
     }
 }
