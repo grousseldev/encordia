@@ -76,6 +76,10 @@ struct TriggerRow {
     state: TriggerState,
     /// The file's errors; `[]` when it is valid or gone.
     errors: Vec<TemplateError>,
+    /// Arming runs a Baseline check, which the arming dialog lets the user
+    /// skip ("include current occurrences"): a structured command. `false`
+    /// for an invalid or gone file.
+    baseline_check: bool,
     latest_failure: Option<TriggerFailure>,
 }
 
@@ -236,6 +240,9 @@ impl Entry {
             template: file.and_then(|file| file.template.clone()),
             state: self.state(),
             errors: file.map(|file| file.errors.clone()).unwrap_or_default(),
+            baseline_check: file
+                .and_then(|file| file.trigger.as_ref())
+                .is_some_and(|trigger| trigger.has_baseline_check()),
             latest_failure: self.failures.first().map(failure_of),
         }
     }
@@ -558,9 +565,12 @@ async fn arm(
         ));
     }
     // Only a structured command and an agent have a Baseline check (10b and
-    // 10c): neither kind is available yet, so no Arming has one pending.
-    let baseline_pending =
-        !body.include_current && matches!(kind, TriggerKind::Command | TriggerKind::Agent);
+    // 10c); the agent is not available yet.
+    let baseline_pending = !body.include_current
+        && file
+            .trigger
+            .as_ref()
+            .is_some_and(|trigger| trigger.has_baseline_check());
     let arming = NewArming {
         project_id: view.project_id,
         name: name.to_string(),

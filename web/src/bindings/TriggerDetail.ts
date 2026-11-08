@@ -36,4 +36,10 @@ failures: Array<TriggerFailure>, name: string, description: string | null, kind:
 /**
  * The file's errors; `[]` when it is valid or gone.
  */
-errors: Array<TemplateError>, latest_failure: TriggerFailure | null, };
+errors: Array<TemplateError>, 
+/**
+ * Arming runs a Baseline check, which the arming dialog lets the user
+ * skip ("include current occurrences"): a structured command. `false`
+ * for an invalid or gone file.
+ */
+baseline_check: boolean, latest_failure: TriggerFailure | null, };

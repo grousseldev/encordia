@@ -796,6 +796,24 @@ describe('the trigger routes', () => {
     expect(result).toEqual({ ok: true, detail: armed })
   })
 
+  it('armTrigger sends include_current when the dialog asked for it', async () => {
+    const stub = stubFetch(Response.json(triggerDetail({ state: 'armed' })))
+
+    await armTrigger({
+      projectId: 12,
+      name: 'prs-behind',
+      fingerprint: '0a1b2c3d4e5f6071',
+      place: { cwd: '/x' },
+      includeCurrent: true,
+    })
+
+    expect(JSON.parse(stub.mock.calls[0][1].body)).toEqual({
+      fingerprint: '0a1b2c3d4e5f6071',
+      cwd: '/x',
+      include_current: true,
+    })
+  })
+
   it('armTrigger shows a 409 as a stale-files message, and a 422 as the server wrote it', async () => {
     stubFetch(new Response('the files of trigger "nightly" changed since you read them', { status: 409 }))
     const stale = await armTrigger({

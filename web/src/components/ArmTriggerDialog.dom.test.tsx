@@ -110,6 +110,39 @@ describe('ArmTriggerDialog', () => {
     expect(armButton().disabled).toBe(true)
   })
 
+  it('offers "include current occurrences" for a trigger with a Baseline check, off by default', () => {
+    const { onSubmit } = open(ready({ kind: 'command', baseline_check: true }))
+
+    const box = screen.getByRole('checkbox', { name: /include current occurrences/i })
+    expect((box as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(armButton())
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      fingerprint: '0a1b2c3d4e5f6071',
+      place: { newWorktree: { from: 'origin/main' } },
+      includeCurrent: false,
+    })
+  })
+
+  it('arms with the current occurrences included when the box is ticked', () => {
+    const { onSubmit } = open(ready({ kind: 'command', baseline_check: true }))
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /include current occurrences/i }))
+    fireEvent.click(armButton())
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      fingerprint: '0a1b2c3d4e5f6071',
+      place: { newWorktree: { from: 'origin/main' } },
+      includeCurrent: true,
+    })
+  })
+
+  it('has no such box for a trigger without a Baseline check', () => {
+    open(ready({ kind: 'command', baseline_check: false }))
+
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
   it('can arm a valid file', () => {
     open(ready())
 

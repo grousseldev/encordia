@@ -102,7 +102,6 @@ pub enum WriterRequest {
     /// Consume keys with no Firing, as a Baseline check does
     /// ([`trigger_store::consume_keys`], at now); `ends_baseline` clears the
     /// trigger's pending Baseline check.
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     ConsumeTriggerKeys {
         project_id: i64,
         name: String,
@@ -1663,6 +1662,46 @@ mod tests {
             ["a", "b", "c"]
         );
         assert_eq!(keys[0].consumed_at, first_date, "kept, not consumed again");
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_key_consumed_by_a_baseline_check_is_no_longer_pending() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let occurrence = |key: &str| trigger_store::Occurrence {
+            key: key.to_string(),
+            subject: Some("7".to_string()),
+            values: std::collections::BTreeMap::new(),
+        };
+        ask(&request_tx, |reply| WriterRequest::UpdateTriggerPending {
+            project_id: project,
+            name: "chain".to_string(),
+            add: vec![occurrence("a"), occurrence("b")],
+            drop: Vec::new(),
+            reply,
+        });
+
+        ask(&request_tx, |reply| WriterRequest::ConsumeTriggerKeys {
+            project_id: project,
+            name: "chain".to_string(),
+            keys: vec!["a".to_string()],
+            ends_baseline: false,
+            reply,
+        });
+
+        let conn = archive::open_read_only(&db_path).unwrap();
+        let pending: Vec<String> = trigger_store::read_pending(&conn, project, "chain")
+            .unwrap()
+            .into_iter()
+            .map(|pending| pending.occurrence.key)
+            .collect();
+        assert_eq!(pending, ["b"]);
 
         drop(request_tx);
         handle.join().unwrap().unwrap();

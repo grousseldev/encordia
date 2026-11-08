@@ -1,0 +1,10 @@
+version: 1
+when:
+  command:
+    run: [./scripts/prs-behind.sh]
+    every: 15m
+    mode: structured
+    values: [title]
+    on: failure
+template: no-inputs
+name: "{{base}}"

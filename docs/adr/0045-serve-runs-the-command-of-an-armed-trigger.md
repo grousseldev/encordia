@@ -1,6 +1,6 @@
 # `serve` runs the command of an armed Trigger
 
-A `command` Trigger (spec #387, milestone 10b, ticket #400) runs a program every `every` and fires when its result changes, so that a free script can detect what needs doing (the tests went red on main) without spending tokens. Until now `serve` launched only the Sources and `git` (ADR 0040: "the server only launches the Sources and `git`"). A command is neither, so this ADR amends that invariant, in the one case where the user has read and armed what runs (ADR 0042).
+A `command` Trigger (spec #387, milestone 10b, tickets #400 and #401) runs a program every `every` and fires when its result changes, so that a free script can detect what needs doing (the tests went red on main) without spending tokens. Until now `serve` launched only the Sources and `git` (ADR 0040: "the server only launches the Sources and `git`"). A command is neither, so this ADR amends that invariant, in the one case where the user has read and armed what runs (ADR 0042).
 
 ## Decision
 
@@ -12,7 +12,8 @@ A `command` Trigger (spec #387, milestone 10b, ticket #400) runs a program every
 - Two checks of one trigger never overlap: a check that falls due while the previous one runs is skipped (logged at `debug`).
 - Edge mode (`mode: edge`, the default; `on: failure | success` is required) fires once on the transition into the result `on` names, or on the first result after the Arming when it matches (the previous result is unknown, so edge mode has no Baseline check). The last result is kept with the Arming and reset at each Arming. The Occurrence has no Subject, the key `exit:<n>@<check date, RFC 3339>` and the values `{{stdout}}` and `{{exit-code}}`. When the launch is refused the last result is not kept, so the transition comes back at the next check.
 - A check that cannot produce a result (a missing program, a program that cannot start, a timeout) is a Trigger check failure: it is recorded with its reason, shown on the trigger page, and the trigger stays armed. It does not touch the last result.
-- The structured mode (`mode: structured`) is not available yet and is refused with the list of the available modes.
+- The structured mode (`mode: structured`, with `values: [...]`, required and possibly empty, in place of `on`) reads one JSON line `{"key", "subject"?, "values"}` per Occurrence from stdout: a non-empty one-line string `key`, an optional one-line string `subject` and a `values` object that holds a string for each declared value (an undeclared one is ignored). Blank lines are ignored. A non-zero exit is a Trigger check failure with stderr's last line, and the output is then not read. A bad line is a check failure with its line number, and the other lines still count; so does the loss of what a 64 KiB stdout cut. The markers are `{{key}}`, `{{subject}}` and the declared values.
+- A structured command has a **Baseline check** (ADR 0043): arming consumes the Occurrences present at that moment without launching anything, unless the user ticks "include current occurrences" in the arming dialog, so that arming a "rebase my PRs" trigger does not launch ten Workflows. The arm route answers once the Arming is recorded with the Baseline check pending, the first check starts at once, and every check of that Arming consumes its keys without launching until one succeeds (exit 0 and no bad line). Edge mode has none: its previous result is unknown, so a first matching result fires.
 
 ## Considered Options
 

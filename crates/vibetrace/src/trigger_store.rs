@@ -572,8 +572,8 @@ pub fn record_firing_in(
 }
 
 /// Consumes `keys` without a Firing, as a Baseline check does; a key already
-/// consumed is kept as it was. With `ends_baseline` the trigger's Baseline
-/// check is no longer pending.
+/// consumed is kept as it was, and a consumed key is no longer pending. With
+/// `ends_baseline` the trigger's Baseline check is no longer pending.
 pub fn consume_keys(
     conn: &mut Connection,
     project_id: i64,
@@ -584,6 +584,7 @@ pub fn consume_keys(
 ) -> Result<()> {
     let tx = conn.transaction().context("starting the consumption")?;
     write_consumed(&tx, project_id, name, keys, None, at)?;
+    write_pending(&tx, project_id, name, &[], keys, at)?;
     if ends_baseline {
         tx.execute(
             "UPDATE trigger_armings SET baseline_pending = 0 WHERE project_id = ?1 AND name = ?2",

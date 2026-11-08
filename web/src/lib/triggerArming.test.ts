@@ -44,6 +44,21 @@ describe('armingBody', () => {
   })
 })
 
+describe('armingBody with a Baseline check', () => {
+  it('sends `include_current` as the user chose when the dialog asked', () => {
+    expect(armingBody('0a1b2c3d4e5f6071', { cwd: '/work/app' }, true)).toEqual({
+      fingerprint: '0a1b2c3d4e5f6071',
+      cwd: '/work/app',
+      include_current: true,
+    })
+    expect(armingBody('0a1b2c3d4e5f6071', { cwd: '/work/app' }, false)).toEqual({
+      fingerprint: '0a1b2c3d4e5f6071',
+      cwd: '/work/app',
+      include_current: false,
+    })
+  })
+})
+
 describe('armDisabled', () => {
   it('is false for a valid trigger with nothing on its way', () => {
     expect(armDisabled(triggerDetail(), false)).toBe(false)

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use vibetrace_core::cron::parse;
 use vibetrace_core::trigger::{
-    Edge, EndStatus, MAX_VALUE_BYTES, TemplateFacts, Trigger, When, cap_value, check,
+    CommandMode, Edge, EndStatus, MAX_VALUE_BYTES, TemplateFacts, Trigger, When, cap_value, check,
     closing_cycle, edge_of, parse_duration, sanitize_name, substitute,
 };
 use vibetrace_core::workflow::TemplateError;
@@ -748,11 +748,7 @@ fn a_bad_command_is_refused_on_its_line() {
         ),
         (
             "command:\n  run: [x]\n  every: 5m\n  mode: level\n  on: failure",
-            "line 6: command: unknown mode \"level\", available modes: edge",
-        ),
-        (
-            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []",
-            "line 6: command: mode \"structured\" is not available yet, available modes: edge",
+            "line 6: command: unknown mode \"level\", available modes: edge, structured",
         ),
         (
             "command:\n  run: [x]\n  every: 5m\n  on: failure\n  retries: 3",
@@ -1108,4 +1104,264 @@ fn an_edge_command_that_stays_in_the_result_it_names_or_goes_the_other_way_fires
         edge_occurrence(EdgeOn::Success, Some(true), 0, "", &checked_at()),
         None
     );
+}
+
+// --- The structured mode of a command (ticket #401, ADR 0045).
+
+#[test]
+fn a_structured_command_declares_its_values_and_may_use_them_as_markers() {
+    let trigger = valid(&format!(
+        "{}name: \"rebase {{{{subject}}}} {{{{pr-title}}}} {{{{key}}}}\"\n",
+        with_when(
+            "command:\n  run: [./scripts/behind.sh]\n  every: 15m\n  mode: structured\n  values: [pr-title, base]"
+        )
+    ));
+
+    assert_eq!(trigger.kind(), "command");
+    let When::Command { mode, .. } = &trigger.when else {
+        panic!("a command");
+    };
+    assert_eq!(
+        *mode,
+        CommandMode::Structured {
+            values: vec!["pr-title".to_string(), "base".to_string()]
+        }
+    );
+    valid(&with_when(
+        "command:\n  run: [x]\n  every: 1m\n  timeout: 10m\n  mode: structured\n  values: []",
+    ));
+    valid(&format!(
+        "{}inputs:\n  spec-issue: \"{{{{pr}}}}\"\n",
+        "version: 1\nwhen:\n  command:\n    run: [x]\n    every: 2h\n    mode: structured\n    values: [pr]\ntemplate: feature-impl\n"
+    ));
+}
+
+#[test]
+fn a_structured_command_has_its_declared_values_and_not_the_stdout_or_the_exit_code() {
+    let text = format!(
+        "{}name: \"{{{{stdout}}}} {{{{exit-code}}}} {{{{other}}}}\"\n",
+        with_when("command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: [pr]")
+    );
+
+    assert_eq!(
+        errors_of(&text),
+        [
+            "line 9: \"name\" uses {{stdout}}, which names no value of the command kind",
+            "line 9: \"name\" uses {{exit-code}}, which names no value of the command kind",
+            "line 9: \"name\" uses {{other}}, which names no value of the command kind",
+        ]
+    );
+}
+
+#[test]
+fn a_bad_structured_command_is_refused_on_its_line() {
+    let cases = [
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured",
+            "line 3: command: structured mode needs \"values\": a list of ids, [] for none",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []\n  on: failure",
+            "line 8: command: \"on\" is for edge mode, structured mode reads every Occurrence from the output",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: [Bad Id, key, pr, pr]",
+            "line 7: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"\n\
+             line 7: values: \"key\" is provided by every Occurrence, declare another id\n\
+             line 7: values: \"pr\" is declared twice",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: pr",
+            "line 7: \"values\" must be a list of ids, found the string \"pr\"",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []\n  retries: 3",
+            "line 8: command: unknown key \"retries\", expected run, every, timeout, mode, values",
+        ),
+        (
+            "command:\n  run: [x]\n  every: 5m\n  on: failure\n  values: [pr]",
+            "line 7: command: unknown key \"values\", expected run, every, timeout, mode, on",
+        ),
+    ];
+    for (when, expected) in cases {
+        let expected: Vec<&str> = expected.split('\n').map(str::trim).collect();
+        assert_eq!(errors_of(&with_when(when)), expected, "{when}");
+    }
+}
+
+#[test]
+fn only_a_structured_command_has_a_baseline_check() {
+    let structured = valid(&with_when(
+        "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []",
+    ));
+    let edge = valid(&with_when(
+        "command:\n  run: [x]\n  every: 5m\n  on: failure",
+    ));
+    let cron = valid(&with_when("cron: \"0 3 * * *\""));
+    let end = valid(&trigger_text("feature-spec", "no-inputs", ""));
+
+    assert!(structured.has_baseline_check());
+    assert!(!edge.has_baseline_check());
+    assert!(!cron.has_baseline_check());
+    assert!(!end.has_baseline_check());
+}
+
+// --- The structured output of a command (ticket #401, ADR 0045).
+
+mod structured {
+    use vibetrace_core::trigger::{MAX_VALUE_BYTES, StructuredOutput, parse_structured};
+
+    fn declared(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn parse(output: &str, ids: &[&str]) -> StructuredOutput {
+        parse_structured(output, false, &declared(ids))
+    }
+
+    fn problems(output: &StructuredOutput) -> Vec<String> {
+        output
+            .problems
+            .iter()
+            .map(|problem| format!("line {}: {}", problem.line, problem.reason))
+            .collect()
+    }
+
+    #[test]
+    fn each_json_line_is_an_occurrence_with_its_key_subject_and_declared_values() {
+        let output = parse(
+            "{\"key\":\"pr-7@abc\",\"subject\":\"7\",\"values\":{\"title\":\"Fix it\",\"base\":\"main\"}}\n\
+             {\"key\":\"pr-9@def\",\"values\":{\"title\":\"Add it\",\"base\":\"dev\"}}\n",
+            &["title", "base"],
+        );
+
+        assert_eq!(problems(&output), Vec::<String>::new());
+        assert_eq!(output.occurrences.len(), 2);
+        assert_eq!(output.occurrences[0].key, "pr-7@abc");
+        assert_eq!(output.occurrences[0].subject.as_deref(), Some("7"));
+        assert_eq!(
+            output.occurrences[0]
+                .values
+                .get("title")
+                .map(String::as_str),
+            Some("Fix it")
+        );
+        assert_eq!(output.occurrences[1].key, "pr-9@def");
+        assert_eq!(output.occurrences[1].subject, None);
+        assert_eq!(
+            output.occurrences[1].values.get("base").map(String::as_str),
+            Some("dev")
+        );
+    }
+
+    #[test]
+    fn blank_lines_are_ignored_and_the_line_numbers_still_count_them() {
+        let output = parse("\n   \n{\"key\":\"a\",\"values\":{}}\n\nnot json\n", &[]);
+
+        assert_eq!(output.occurrences.len(), 1);
+        assert_eq!(output.problems.len(), 1);
+        assert_eq!(output.problems[0].line, 5);
+        assert!(output.problems[0].reason.starts_with("not a JSON object: "));
+    }
+
+    #[test]
+    fn a_bad_line_is_a_problem_with_its_number_and_the_other_lines_still_count() {
+        let output = parse(
+            "{\"key\":\"a\",\"values\":{}}\n\
+             [1, 2]\n\
+             {\"values\":{}}\n\
+             {\"key\":\"\",\"values\":{}}\n\
+             {\"key\":\"two\\nlines\",\"values\":{}}\n\
+             {\"key\":7,\"values\":{}}\n\
+             {\"key\":\"s\",\"subject\":3,\"values\":{}}\n\
+             {\"key\":\"v\"}\n\
+             {\"key\":\"w\",\"values\":[\"x\"]}\n\
+             {\"key\":\"z\",\"values\":{}}\n",
+            &[],
+        );
+
+        let keys: Vec<&str> = output
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.key.as_str())
+            .collect();
+        assert_eq!(keys, ["a", "z"]);
+        assert_eq!(
+            problems(&output),
+            [
+                "line 2: not a JSON object",
+                "line 3: missing \"key\"",
+                "line 4: \"key\" must not be empty",
+                "line 5: \"key\" must be a single line",
+                "line 6: \"key\" must be a string",
+                "line 7: \"subject\" must be a string",
+                "line 8: missing \"values\"",
+                "line 9: \"values\" must be an object of strings",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_or_non_string_declared_value_is_a_bad_line() {
+        let output = parse(
+            "{\"key\":\"a\",\"values\":{\"title\":\"T\"}}\n\
+             {\"key\":\"b\",\"values\":{\"title\":\"T\",\"base\":2}}\n\
+             {\"key\":\"c\",\"values\":{\"title\":\"T\",\"base\":\"main\"}}\n",
+            &["title", "base"],
+        );
+
+        assert_eq!(output.occurrences.len(), 1);
+        assert_eq!(output.occurrences[0].key, "c");
+        assert_eq!(
+            problems(&output),
+            [
+                "line 1: missing value \"base\"",
+                "line 2: value \"base\" must be a string",
+            ]
+        );
+    }
+
+    #[test]
+    fn undeclared_values_are_ignored() {
+        let output = parse(
+            "{\"key\":\"a\",\"values\":{\"title\":\"T\",\"extra\":\"x\",\"more\":3}}\n",
+            &["title"],
+        );
+
+        assert_eq!(problems(&output), Vec::<String>::new());
+        let names: Vec<&str> = output.occurrences[0]
+            .values
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["title"]);
+    }
+
+    #[test]
+    fn an_output_that_was_cut_at_64_kib_is_a_problem_after_its_last_line() {
+        let line = format!("{{\"key\":\"{}\",\"values\":{{}}}}\n", "k".repeat(1000));
+        let output = parse_structured(&line.repeat(3), true, &[]);
+
+        assert_eq!(output.occurrences.len(), 3);
+        assert_eq!(
+            problems(&output),
+            ["line 4: the output is longer than 64 KiB, the rest was ignored"]
+        );
+        assert_eq!(MAX_VALUE_BYTES, 64 * 1024);
+    }
+
+    #[test]
+    fn the_reason_of_a_check_with_bad_lines_names_the_first_and_counts_the_others() {
+        let one = parse("{\"key\":\"a\",\"values\":{}}\nbroken\n", &[]);
+        let three = parse("x\n{\"key\":\"a\",\"values\":{}}\ny\nz\n", &[]);
+        let none = parse("{\"key\":\"a\",\"values\":{}}\n", &[]);
+
+        let one = one.failure().unwrap();
+        assert!(one.starts_with("line 2: not a JSON object: "), "{one}");
+        assert!(!one.contains("more bad line"), "{one}");
+        let three = three.failure().unwrap();
+        assert!(three.starts_with("line 1: not a JSON object: "), "{three}");
+        assert!(three.ends_with(" (and 2 more bad lines)"), "{three}");
+        assert_eq!(none.failure(), None);
+    }
 }

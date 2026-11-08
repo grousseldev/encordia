@@ -52,6 +52,11 @@ trigger bad-status:
   line 5: workflow_end: unknown status "running", expected done or failed
 trigger bad-step-input:
   line 5: template "step-input" asks a Step input, which a trigger cannot give: declare Workflow inputs instead
+trigger bad-structured-on:
+  line 8: command: "on" is for edge mode, structured mode reads every Occurrence from the output
+  line 10: "name" uses {{base}}, which names no value of the command kind
+trigger bad-structured-values:
+  line 3: command: structured mode needs "values": a list of ids, [] for none
 trigger bad-two-kinds:
   line 2: "when" names 2 kinds (workflow_end, command), name exactly one
 trigger bad-unavailable-kind:
@@ -73,6 +78,8 @@ trigger bad-version:
   line 1: unsupported version: found the number 2, only version 1 is supported
 trigger nightly-deps:
   ok (cron, launches no-inputs)
+trigger prs-behind:
+  ok (command, launches no-inputs)
 trigger spec-to-impl:
   ok (workflow_end, launches feature-impl)
 trigger tests-red:
@@ -81,4 +88,4 @@ trigger z-cycle-back:
   line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl
 trigger z-cycle-self:
   line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl
-27 trigger(s) checked, 24 invalid
+30 trigger(s) checked, 26 invalid

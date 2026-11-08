@@ -32,8 +32,11 @@ const COMMAND_VALUES: [&str; 2] = ["stdout", "exit-code"];
 
 const COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "on"];
 
+/// The keys of a `command` in structured mode: `values` takes `on`'s place.
+const STRUCTURED_COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "values"];
+
 /// The modes of a `command` this version of vibetrace runs.
-const AVAILABLE_COMMAND_MODES: [&str; 1] = ["edge"];
+const AVAILABLE_COMMAND_MODES: [&str; 2] = ["edge", "structured"];
 
 /// The shortest `every` of a command (and of an agent).
 const MIN_EVERY: Duration = Duration::from_secs(60);
@@ -130,6 +133,21 @@ impl Trigger {
             When::Command { .. } => "command",
         }
     }
+
+    /// Whether arming runs a Baseline check, which consumes the Occurrences
+    /// present at that moment without launching anything: a structured
+    /// command does (an agent will). Edge mode has none (its previous result
+    /// is unknown), nor do `cron` and `workflow_end`, whose Baseline is the
+    /// Arming's date.
+    pub fn has_baseline_check(&self) -> bool {
+        matches!(
+            self.when,
+            When::Command {
+                mode: CommandMode::Structured { .. },
+                ..
+            }
+        )
+    }
 }
 
 /// What a trigger watches, with the kind's own fields.
@@ -157,10 +175,13 @@ pub enum When {
 }
 
 /// How a `command` turns its results into Occurrences.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandMode {
     /// Fires once on the transition into the result `on` names.
     Edge { on: EdgeOn },
+    /// Prints one JSON line per Occurrence ([`parse_structured`]), with the
+    /// `values` it declares.
+    Structured { values: Vec<String> },
 }
 
 /// The result of a command an edge-mode trigger fires on.
@@ -503,6 +524,120 @@ where
     })
 }
 
+/// What a structured `command` printed: the Occurrences of its good lines and
+/// a problem for each bad one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredOutput {
+    pub occurrences: Vec<Occurrence>,
+    pub problems: Vec<StructuredProblem>,
+}
+
+/// A line of structured output that is no Occurrence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuredProblem {
+    /// Its number in the output, from 1, blank lines counted.
+    pub line: usize,
+    pub reason: String,
+}
+
+impl StructuredOutput {
+    /// The reason of the Trigger check failure the bad lines make: the first
+    /// one, and how many others there are; `None` when every line is good.
+    pub fn failure(&self) -> Option<String> {
+        let (first, others) = self.problems.split_first()?;
+        let mut reason = format!("line {}: {}", first.line, first.reason);
+        match others.len() {
+            0 => {}
+            1 => reason.push_str(" (and 1 more bad line)"),
+            more => reason.push_str(&format!(" (and {more} more bad lines)")),
+        }
+        Some(reason)
+    }
+}
+
+/// Reads the output of a structured `command`: one JSON object per line,
+/// `{"key", "subject"?, "values"}`, with a non-empty one-line string `key`,
+/// an optional one-line string `subject` and a `values` object that holds a
+/// string for each of the `declared` values (the others are ignored). Blank
+/// lines are ignored; a bad line is a problem with its number and the other
+/// lines still count. `cut` says the output was cut at 64 KiB: what followed
+/// is lost, which is a problem too.
+pub fn parse_structured(output: &str, cut: bool, declared: &[String]) -> StructuredOutput {
+    let mut occurrences = Vec::new();
+    let mut problems = Vec::new();
+    let mut lines = 0;
+    for (index, text) in output.lines().enumerate() {
+        lines = index + 1;
+        if text.trim().is_empty() {
+            continue;
+        }
+        match structured_line(text, declared) {
+            Ok(occurrence) => occurrences.push(occurrence),
+            Err(reason) => problems.push(StructuredProblem {
+                line: lines,
+                reason,
+            }),
+        }
+    }
+    if cut {
+        problems.push(StructuredProblem {
+            line: lines + 1,
+            reason: "the output is longer than 64 KiB, the rest was ignored".to_string(),
+        });
+    }
+    StructuredOutput {
+        occurrences,
+        problems,
+    }
+}
+
+fn structured_line(text: &str, declared: &[String]) -> Result<Occurrence, String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(text.trim()).map_err(|err| format!("not a JSON object: {err}"))?;
+    let serde_json::Value::Object(object) = parsed else {
+        return Err("not a JSON object".to_string());
+    };
+    let key = one_line(object.get("key"), "key")?.ok_or("missing \"key\"")?;
+    let subject = one_line(object.get("subject"), "subject")?;
+    let values = match object.get("values") {
+        None => return Err("missing \"values\"".to_string()),
+        Some(serde_json::Value::Object(values)) => values,
+        Some(_) => return Err("\"values\" must be an object of strings".to_string()),
+    };
+    let mut kept = BTreeMap::new();
+    for id in declared {
+        match values.get(id) {
+            None => return Err(format!("missing value {id:?}")),
+            Some(serde_json::Value::String(value)) => {
+                kept.insert(id.clone(), value.clone());
+            }
+            Some(_) => return Err(format!("value {id:?} must be a string")),
+        }
+    }
+    Ok(Occurrence {
+        key,
+        subject,
+        values: kept,
+    })
+}
+
+/// The text of the optional field `name`: a non-empty string of one line.
+/// `None` when it is absent or `null`.
+fn one_line(field: Option<&serde_json::Value>, name: &str) -> Result<Option<String>, String> {
+    let text = match field {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(serde_json::Value::String(text)) => text,
+        Some(_) => return Err(format!("\"{name}\" must be a string")),
+    };
+    if text.trim().is_empty() {
+        return Err(format!("\"{name}\" must not be empty"));
+    }
+    if text.contains(['\n', '\r']) {
+        return Err(format!("\"{name}\" must be a single line"));
+    }
+    Ok(Some(text.clone()))
+}
+
 /// What a trigger gives the Workflow it launches for one Occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchTexts {
@@ -632,6 +767,8 @@ struct Markers {
     kind: &'static str,
     /// The values the kind provides.
     values: &'static [&'static str],
+    /// The values the file declares (a structured command's `values`).
+    declared: Vec<String>,
     /// Whether the kind provides `deliverable-<step>`.
     deliverables: bool,
     /// The watched template, whose steps `deliverable-<step>` names. `None`
@@ -795,7 +932,9 @@ impl Checker {
                 continue;
             }
             seen.push(name.clone());
-            if OCCURRENCE_VALUES.contains(&name.as_str()) || markers.values.contains(&name.as_str())
+            if OCCURRENCE_VALUES.contains(&name.as_str())
+                || markers.values.contains(&name.as_str())
+                || markers.declared.contains(&name)
             {
                 continue;
             }
@@ -893,6 +1032,7 @@ impl Checker {
             kind: "command",
             values: &COMMAND_VALUES,
             deliverables: false,
+            declared: Vec::new(),
             watched: None,
         });
         let line = line_of(&entry.key.referenced);
@@ -910,16 +1050,24 @@ impl Checker {
         let structured = find(body, "mode")
             .and_then(|field| text_of(&field.value.value))
             .is_some_and(|mode| mode == "structured");
+        let keys = if structured {
+            &STRUCTURED_COMMAND_KEYS
+        } else {
+            &COMMAND_KEYS
+        };
         let mut valid = true;
         for field in body {
             let key = field.key.value.as_str();
-            if !COMMAND_KEYS.contains(&key) && !(structured && key == "values") {
+            if structured && key == "on" {
                 self.error(
                     line_of(&field.key.referenced),
-                    format!(
-                        "command: unknown key {key:?}, expected {}",
-                        COMMAND_KEYS.join(", ")
-                    ),
+                    "command: \"on\" is for edge mode, structured mode reads every Occurrence from the output".to_string(),
+                );
+                valid = false;
+            } else if !keys.contains(&key) {
+                self.error(
+                    line_of(&field.key.referenced),
+                    format!("command: unknown key {key:?}, expected {}", keys.join(", ")),
                 );
                 valid = false;
             }
@@ -928,8 +1076,11 @@ impl Checker {
         let every = self.command_every(body, line);
         let timeout = self.command_timeout(body);
         let mode = self.command_mode(body, line);
-        if structured {
-            self.declared_values(body);
+        if let Some(CommandMode::Structured { values }) = &mode
+            && let Some(markers) = &mut self.markers
+        {
+            markers.values = &[];
+            markers.declared = values.clone();
         }
         if !valid {
             return None;
@@ -1058,6 +1209,19 @@ impl Checker {
         }
     }
 
+    /// The `values` a structured command declares: required, `[]` for none.
+    fn structured_values(&mut self, body: &[Entry], line: Option<u32>) -> Option<CommandMode> {
+        if find(body, "values").is_none() {
+            self.error(
+                line,
+                "command: structured mode needs \"values\": a list of ids, [] for none".to_string(),
+            );
+            return None;
+        }
+        let values = self.declared_values(body);
+        Some(CommandMode::Structured { values })
+    }
+
     /// The `mode` (edge when absent) and, in edge mode, the `on` it needs.
     fn command_mode(&mut self, body: &[Entry], line: Option<u32>) -> Option<CommandMode> {
         let available = AVAILABLE_COMMAND_MODES.join(", ");
@@ -1075,15 +1239,7 @@ impl Checker {
             };
             match text.as_str() {
                 "edge" => {}
-                "structured" => {
-                    self.error(
-                        field_line,
-                        format!(
-                            "command: mode \"structured\" is not available yet, available modes: {available}"
-                        ),
-                    );
-                    return None;
-                }
+                "structured" => return self.structured_values(body, line),
                 _ => {
                     self.error(
                         field_line,
@@ -1133,6 +1289,7 @@ impl Checker {
             kind: "cron",
             values: &CRON_VALUES,
             deliverables: false,
+            declared: Vec::new(),
             watched: None,
         });
         let Some(expression) = text_of(&entry.value.value) else {
@@ -1183,6 +1340,7 @@ impl Checker {
             kind: "workflow_end",
             values: &WORKFLOW_END_VALUES,
             deliverables: true,
+            declared: Vec::new(),
             watched: None,
         });
         let template = match find(body, "template") {
@@ -1296,10 +1454,10 @@ impl Checker {
     }
 
     /// Reports the ids a kind declares in `values` that break the id rule,
-    /// repeat, or are provided by every Occurrence.
-    fn declared_values(&mut self, body: &[Entry]) {
+    /// repeat, or are provided by every Occurrence, and gives the good ones.
+    fn declared_values(&mut self, body: &[Entry]) -> Vec<String> {
         let Some(field) = find(body, "values") else {
-            return;
+            return Vec::new();
         };
         let Node::Seq(items) = &field.value.value else {
             self.error(
@@ -1309,9 +1467,10 @@ impl Checker {
                     describe(&field.value.value)
                 ),
             );
-            return;
+            return Vec::new();
         };
         let mut seen: Vec<String> = Vec::new();
+        let mut good: Vec<String> = Vec::new();
         for item in items {
             let line = line_of(&item.referenced);
             let Some(id) = text_of(&item.value) else {
@@ -1333,9 +1492,12 @@ impl Checker {
                 );
             } else if seen.contains(&id) {
                 self.error(line, format!("values: {id:?} is declared twice"));
+            } else {
+                good.push(id.clone());
             }
             seen.push(id);
         }
+        good
     }
 
     /// The `inputs` mapping, in the file's order; none when absent. Every

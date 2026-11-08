@@ -358,6 +358,9 @@ export type ArmTriggerRequest = {
   name: string
   fingerprint: string
   place: WorkflowPlace
+  /** Whether the Occurrences present now launch Workflows, instead of being
+   * consumed by the Baseline check; only for a trigger that has one. */
+  includeCurrent?: boolean
 }
 
 /** A `404`, `409` (the files changed since the user read them, or the Start
@@ -371,12 +374,12 @@ export type ArmTriggerResult =
 /** `POST /api/projects/{project_id}/triggers/{name}/arm`: `200` gives the
  * trigger as it is now armed. */
 export async function armTrigger(request: ArmTriggerRequest): Promise<ArmTriggerResult> {
-  const { projectId, name, fingerprint, place } = request
+  const { projectId, name, fingerprint, place, includeCurrent } = request
   const url = `/api/projects/${projectId}/triggers/${encodeURIComponent(name)}/arm`
   const response = await apiFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(armingBody(fingerprint, place)),
+    body: JSON.stringify(armingBody(fingerprint, place, includeCurrent)),
   })
   if ([404, 409, 422].includes(response.status)) {
     const message = armRefusal(response.status, await response.text())

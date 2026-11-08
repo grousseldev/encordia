@@ -93,7 +93,10 @@ export interface TriggersState {
     /** An arm request is on its way. */
     pending: boolean
     onOpen: (name: string) => void
-    onSubmit: (name: string, request: { fingerprint: string; place: WorkflowPlace }) => void
+    onSubmit: (
+      name: string,
+      request: { fingerprint: string; place: WorkflowPlace; includeCurrent?: boolean },
+    ) => void
     /** Closes the dialog and forgets the last error. */
     onClose: () => void
   }

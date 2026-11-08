@@ -432,6 +432,11 @@ impl Manager {
         let Some(trigger) = &file.trigger else {
             return Ok(false);
         };
+        // While its Baseline check is pending nothing launches, not even what
+        // an earlier Arming left pending: the check consumes first.
+        if arming.baseline_pending && trigger.has_baseline_check() {
+            return Ok(false);
+        }
         let found: Vec<Occurrence> = match (&trigger.when, sensed) {
             (When::WorkflowEnd { template, statuses }, Sensed::Workflow(Some(ended))) => {
                 workflow_end_occurrence(template, statuses, arming.armed_at, ended)
@@ -698,11 +703,7 @@ impl Manager {
             return Ok(());
         };
         let Some(Trigger {
-            when:
-                When::Command {
-                    mode: CommandMode::Edge { on },
-                    ..
-                },
+            when: When::Command { mode, .. },
             ..
         }) = &file.trigger
         else {
@@ -713,25 +714,19 @@ impl Manager {
         }
         let output = match done.result {
             Ok(output) => output,
-            Err(reason) => {
-                let recorded = ask_writer(&self.writer, |reply| {
-                    WriterRequest::RecordTriggerCheckFailure {
-                        project_id: arming.project_id,
-                        name: arming.name.clone(),
-                        reason,
-                        reply,
-                    }
-                });
-                recorded?;
-                self.announce(&arming);
-                return Ok(());
+            Err(reason) => return self.record_failure(&arming, reason),
+        };
+        let on = match mode {
+            CommandMode::Edge { on } => *on,
+            CommandMode::Structured { values } => {
+                return self.structured_done(&conn, &arming, &files, paused, values, &output);
             }
         };
         let previous = arming
             .edge_result
             .map(|result| result == EdgeResult::Success);
         let found: Vec<Occurrence> = edge_occurrence(
-            *on,
+            on,
             previous,
             output.exit_code,
             &output.stdout,
@@ -752,6 +747,69 @@ impl Manager {
                 result,
                 reply,
             })?;
+        }
+        Ok(())
+    }
+
+    /// Records a Trigger check failure and tells the open pages.
+    fn record_failure(&self, arming: &StoredArming, reason: String) -> Result<()> {
+        ask_writer(&self.writer, |reply| {
+            WriterRequest::RecordTriggerCheckFailure {
+                project_id: arming.project_id,
+                name: arming.name.clone(),
+                reason,
+                reply,
+            }
+        })?;
+        self.announce(arming);
+        Ok(())
+    }
+
+    /// The result of a structured check. A non-zero exit is a Trigger check
+    /// failure (stderr's last line), and so is each bad line of the output;
+    /// the good lines are Occurrences all the same. While the Arming's
+    /// Baseline check is pending they are only consumed, nothing launches,
+    /// and the Baseline check ends with the first check that had no failure;
+    /// afterwards they go through the Firing decision.
+    fn structured_done(
+        &self,
+        conn: &rusqlite::Connection,
+        arming: &StoredArming,
+        files: &[TriggerFile],
+        paused: bool,
+        values: &[String],
+        output: &CommandOutput,
+    ) -> Result<()> {
+        if output.exit_code != 0 {
+            return self.record_failure(arming, exit_failure(output));
+        }
+        let parsed = trigger::parse_structured(&output.stdout, output.stdout_cut, values);
+        if arming.baseline_pending {
+            let keys = parsed
+                .occurrences
+                .iter()
+                .map(|occurrence| occurrence.key.clone())
+                .collect();
+            ask_writer(&self.writer, |reply| WriterRequest::ConsumeTriggerKeys {
+                project_id: arming.project_id,
+                name: arming.name.clone(),
+                keys,
+                ends_baseline: parsed.problems.is_empty(),
+                reply,
+            })?;
+            self.announce(arming);
+        }
+        if let Some(reason) = parsed.failure() {
+            self.record_failure(arming, reason)?;
+        }
+        if !arming.baseline_pending {
+            self.check(
+                conn,
+                arming,
+                files,
+                Sensed::Found(&parsed.occurrences),
+                paused,
+            )?;
         }
         Ok(())
     }
@@ -932,6 +990,21 @@ fn standing(arming: &StoredArming, file: &TriggerFile, paused: bool) -> Standing
         (TriggerState::NeedsReview, false) => Standing::HeldBack(MissedCause::NeedsReview),
         (TriggerState::Armed, false) => Standing::Runs,
         _ => Standing::Idle,
+    }
+}
+
+/// The reason of the Trigger check failure of a command that exited with a
+/// code other than 0: the code and stderr's last line.
+fn exit_failure(output: &CommandOutput) -> String {
+    let last = output
+        .stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    match last {
+        Some(line) => format!("exited with code {}: {line}", output.exit_code),
+        None => format!("exited with code {}", output.exit_code),
     }
 }
 
