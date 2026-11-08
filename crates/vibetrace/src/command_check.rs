@@ -52,8 +52,18 @@ pub struct CommandOutput {
     /// Its exit code; `128 + n` for a process that `n` killed.
     pub exit_code: i32,
     pub stdout: String,
+    /// The command printed more than [`OUTPUT_LIMIT`] bytes: the rest of its
+    /// stdout was dropped.
+    pub stdout_cut: bool,
     /// Only its last line is ever shown.
     pub stderr: String,
+}
+
+/// What one pipe kept.
+struct Kept {
+    bytes: Vec<u8>,
+    /// More than [`OUTPUT_LIMIT`] bytes came through.
+    cut: bool,
 }
 
 /// Runs the command until it ends, its timeout passes or `cancelled` is set.
@@ -98,8 +108,9 @@ pub fn run(spec: &CommandSpec, cancelled: &AtomicBool) -> Result<CommandOutput, 
     let stderr = collect(&stderr, group);
     Ok(CommandOutput {
         exit_code: exit_code_of(status),
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+        stdout_cut: stdout.cut,
+        stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
     })
 }
 
@@ -124,33 +135,38 @@ fn exit_code_of(status: ExitStatus) -> i32 {
 
 /// Reads `pipe` to its end on its own thread, keeping the first
 /// [`OUTPUT_LIMIT`] bytes; the thread sends them when the pipe closes.
-fn read_limited(mut pipe: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+fn read_limited(mut pipe: Box<dyn Read + Send>) -> Receiver<Kept> {
     let (done, kept) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes: Vec<u8> = Vec::new();
+        let mut cut = false;
         let mut buffer = [0u8; 8192];
         loop {
             match pipe.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => {
                     let room = OUTPUT_LIMIT - bytes.len();
+                    cut |= read > room;
                     bytes.extend_from_slice(&buffer[..read.min(room)]);
                 }
             }
         }
-        let _ = done.send(bytes);
+        let _ = done.send(Kept { bytes, cut });
     });
     kept
 }
 
 /// What a reader kept once the process ended. A process left behind in the
 /// group that still holds the pipe is killed, so the check cannot hang.
-fn collect(kept: &Receiver<Vec<u8>>, group: u32) -> Vec<u8> {
-    if let Ok(bytes) = kept.recv_timeout(PIPE_WAIT) {
-        return bytes;
+fn collect(kept: &Receiver<Kept>, group: u32) -> Kept {
+    if let Ok(kept) = kept.recv_timeout(PIPE_WAIT) {
+        return kept;
     }
     signal_group(group, libc::SIGKILL);
-    kept.recv_timeout(PIPE_WAIT).unwrap_or_default()
+    kept.recv_timeout(PIPE_WAIT).unwrap_or(Kept {
+        bytes: Vec::new(),
+        cut: false,
+    })
 }
 
 /// Whether some process of the group still exists.

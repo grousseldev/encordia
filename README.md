@@ -456,7 +456,8 @@ is checked as a trigger and any other file as a template.
 ## Triggers
 
 A **Trigger** launches a Workflow by itself when a condition is met: a cron due
-time, the end of another Workflow (the command and agent kinds come later). It
+time, the end of another Workflow, the result of a command (the agent kind comes
+later). It
 is a versioned file of your repository, like a template:
 `.vibetrace/triggers/<name>.yaml` at the repository root, the file name
 without `.yaml` being the trigger's name (`.yaml` only, directly in that
@@ -543,10 +544,82 @@ inputs:
   spec-issue: "{{deliverable-spec}}"
 ```
 
-A `command` or `agent` kind is refused for now, with the list of the kinds
-available. Both examples above pass `vibetrace template check` in a repository
-that has `feature-spec`, `feature-impl` and a `deps-update` template of its own
-(one Workflow input, `scope`). A trigger file is validated strictly like a
+**`command`**: `serve` runs a program every `every` and turns what it prints
+into Occurrences, so a free script detects what needs doing and the Workflow
+spends tokens only then.
+
+```yaml
+when:
+  command:
+    run: [./scripts/check.sh, --quiet]   # argv, never a shell
+    every: 5m                            # 1 minute at least
+    timeout: 2m                          # optional, 1 s to 10 min, 60 s by default
+    mode: edge                           # optional: edge (the default) or structured
+    on: failure                          # edge mode only: failure or success
+```
+
+`run` is the program and its arguments, one per value: vibetrace never runs a
+shell (write `sh -c` yourself when you want one, and it is armed too). The
+program is looked up on `serve`'s `PATH`, or taken relative to the project root
+when it holds a `/`. It runs in the project root with `serve`'s environment,
+its stdin closed and a process group of its own, and its stdout and stderr are
+read up to 64 KiB each. Past `timeout`, and when the trigger is disarmed or
+armed again, the pause turns on or `serve` stops, the process group gets
+`SIGTERM`, then `SIGKILL` 3 seconds later. The first check starts at once after
+the Arming, then every `every` since the last one started; a check that falls
+due while the previous one still runs is skipped. A script of your repository
+that `run` names (the program when it holds a `/`, or any other word naming a
+file inside it) is one of the armed texts: changing it makes the trigger
+"needs review". The files it reads or runs in turn are not covered. A missing
+program or a timeout is a **Trigger check failure**: it is recorded on the
+trigger's page and the trigger stays armed.
+
+- **Edge mode** (`mode: edge`, the default, with `on: failure | success`)
+  fires once on the transition into the result `on` names, or on the first
+  result after the Arming when it matches (there is no Baseline check: the
+  previous result is unknown). Key: `exit:<n>@<check date, RFC 3339>`. No
+  Subject. Values: `{{stdout}}` and `{{exit-code}}`.
+- **Structured mode** (`mode: structured`, with `values: [...]`, required and
+  possibly empty, in place of `on`) reads the command's stdout: one JSON line
+  `{"key", "subject"?, "values"}` per Occurrence. `key` is a non-empty one-line
+  string, `subject` an optional one-line string, and `values` an object of
+  strings that holds every declared value (an undeclared value is ignored).
+  Blank lines are ignored. A non-zero exit is a Trigger check failure with
+  stderr's last line, and the output is then not read; a bad line is a failure
+  with its line number, while the other lines still count; so is an output
+  longer than 64 KiB, which loses its end. The values are the markers
+  `{{key}}`, `{{subject}}` and each declared value.
+
+```yaml
+# .vibetrace/triggers/rebase-my-prs.yaml
+version: 1
+description: Rebase my pull requests that are behind their base
+when:
+  command:
+    run: [./scripts/prs-behind.sh]   # prints one JSON line per pull request
+    every: 15m
+    mode: structured
+    values: [title, base]
+template: rebase-pr
+name: "rebase #{{subject}} {{title}}"
+inputs:
+  pr: "{{subject}}"
+  base: "{{base}}"
+```
+
+```json
+{"key": "7@3f9c2ab", "subject": "7", "values": {"title": "Fix the cache", "base": "main"}}
+```
+
+Here the key names the pull request and its head commit, so a new push is a
+new Occurrence, and the Subject is the pull request, so one Workflow runs per
+pull request at a time (the next pushes wait, then one Workflow takes the most
+recent). A script such as `gh pr list --json ... | jq -c ...` does the job.
+
+Examples above pass `vibetrace template check` in a repository that has
+`feature-spec`, `feature-impl` and the templates they launch (one Workflow
+input, `scope`, for `deps-update`). The `agent` kind is refused for now, with
+the list of the kinds available. A trigger file is validated strictly like a
 template (ADR 0007, supplemented by ADR 0044): an unknown key, a `when` with
 zero or several kinds, an unknown template, a missing or unknown input, a
 marker that names no value, a bad cron expression and a cycle are errors with
@@ -569,7 +642,9 @@ for each text, the diff between what was armed and what is there now (a first
 Arming shows every file as added), the file's errors (Arm is off while there
 are any) and the local choice: the project root or one of its worktrees, or a
 **new Workflow worktree** from a Start point (the Default branch by default),
-made at each launch from the armed ref, which must then be clean.
+made at each launch from the armed ref, which must then be clean. For a
+structured command, the dialog also has an "Include current occurrences" box
+(see Baseline check below).
 
 What you accept is the trigger file, the launched template and the `SKILL.md`
 of each skill of its steps, as they are now. Before every check and every
@@ -620,6 +695,19 @@ the pending Occurrences, the Trigger check failures and the missed ends. A
 triggered Workflow is an ordinary Workflow: it costs and counts in the Stats
 like any other.
 
+### Baseline check
+
+Arming a structured command runs a **Baseline check**: the Occurrences present
+at that moment are consumed without launching anything, so that arming a
+"rebase my PRs" trigger does not launch ten Workflows at once. Tick "Include
+current occurrences" in the dialog to launch them instead. The Arming is
+recorded at once and the first check starts straight away; every check of that
+Arming consumes its keys and launches nothing until one succeeds (exit 0 and no
+bad line): a failed one is a Trigger check failure like any other, and the
+Occurrences already pending wait for it too. Re-arming runs it again, unless
+the box is ticked. `cron` and `workflow_end` need none (only due times and
+Workflow ends after the Arming count), nor does edge mode.
+
 ### The pause, and no catch-up
 
 The **Trigger pause** ("Pause all triggers" on the project page, global to
@@ -637,10 +725,7 @@ Known limits: teammates who arm the same trigger launch duplicate Workflows;
 a Workflow end during a pause does not chain; `gh pr checkout` fails in a
 Workflow worktree when the PR's branch is checked out elsewhere (the root
 included), so that Workflow fails at its first step with git's message; and
-Firings and keys are kept forever. A **Baseline check** (consuming at Arming
-what already exists, without launching anything) comes with the command and
-agent kinds, which need it: for `cron` and `workflow_end`, only due times and
-Workflow ends after the Arming count, which is the same guarantee.
+Firings and keys are kept forever.
 
 ## Workflows
 
@@ -2744,7 +2829,8 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 10. Triggers: a versioned file that launches a Workflow of the same repository
    when a condition is met, once armed on the machine, in three features:
    10a the mechanism with the `cron` and `workflow_end` kinds (done: see
-   Triggers); 10b the `command` kind; 10c the `agent` kind.
+   Triggers); 10b the `command` kind, with its edge and structured modes and
+   the Baseline check (done: see Triggers); 10c the `agent` kind.
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 

@@ -9042,7 +9042,8 @@ mod tests {
             rows[1],
             serde_json::json!({
                 "name": "nightly", "description": "Every night", "kind": "cron",
-                "template": "deps", "state": "unarmed", "errors": [], "latest_failure": null,
+                "template": "deps", "state": "unarmed", "errors": [], "baseline_check": false,
+                "latest_failure": null,
             })
         );
         assert_eq!(rows[0]["name"], "broken");

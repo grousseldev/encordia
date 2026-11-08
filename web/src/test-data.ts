@@ -502,6 +502,7 @@ export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
     template: 'deps',
     state: 'unarmed',
     errors: [],
+    baseline_check: false,
     latest_failure: null,
     ...overrides,
   }

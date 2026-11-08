@@ -19451,6 +19451,8 @@ struct CheckFiles {
     release: PathBuf,
     /// The pids of the processes it starts.
     pids: PathBuf,
+    /// What a structured script prints.
+    output: PathBuf,
 }
 
 impl Setup {
@@ -19470,8 +19472,10 @@ impl Setup {
             state: dir.join("check-state"),
             release: dir.join("check-release"),
             pids: dir.join("check-pids"),
+            output: dir.join("check-output"),
         };
         std::fs::write(&files.state, "0").unwrap();
+        std::fs::write(&files.output, "").unwrap();
         files
     }
 
@@ -19512,6 +19516,17 @@ impl Setup {
         text: &str,
         prepare: impl FnOnce(&Setup, &CheckFiles),
     ) -> (Setup, Arc<AtomicI64>, PathBuf, CheckFiles) {
+        Setup::armed_command_with(trigger, text, false, prepare).await
+    }
+
+    /// As [`Setup::armed_command`], the Arming asking for the current
+    /// Occurrences too when `include_current` is set.
+    async fn armed_command_with(
+        trigger: &str,
+        text: &str,
+        include_current: bool,
+        prepare: impl FnOnce(&Setup, &CheckFiles),
+    ) -> (Setup, Arc<AtomicI64>, PathBuf, CheckFiles) {
         let (clock, seconds) = manual_clock(chrono::Utc::now());
         let setup = Setup::faked_at(clock).await;
         setup.git_init_with_origin();
@@ -19521,7 +19536,12 @@ impl Setup {
         prepare(&setup, &files);
         setup.write_trigger(trigger, text);
         let root = setup.repo.display().to_string();
-        setup.arm(trigger, json!({ "cwd": root })).await;
+        setup
+            .arm(
+                trigger,
+                json!({ "cwd": root, "include_current": include_current }),
+            )
+            .await;
         (setup, seconds, hold, files)
     }
 }
@@ -19619,7 +19639,7 @@ impl Setup {
 
 #[tokio::test]
 async fn a_command_past_its_timeout_is_killed_with_its_process_group_and_is_a_check_failure() {
-    let text = TESTS_RED.replace("    every: 1m\n", "    every: 1m\n    timeout: 1s\n");
+    let text = TESTS_RED.replace("    every: 1m\n", "    every: 1m\n    timeout: 5s\n");
     let (setup, _seconds, _hold, files) =
         Setup::armed_command("tests-red", &text, |setup, files| {
             // It ignores SIGTERM and so does the process it starts: only the
@@ -19652,7 +19672,7 @@ async fn a_command_past_its_timeout_is_killed_with_its_process_group_and_is_a_ch
     }
 
     let failures = setup.failures_of("tests-red", 1).await;
-    assert_eq!(failures[0]["reason"], "timed out after 1 s");
+    assert_eq!(failures[0]["reason"], "timed out after 5 s");
     // The trigger is still armed and nothing was launched.
     assert_eq!(setup.trigger("tests-red").await["state"], "armed");
     assert_eq!(setup.workflows().await, json!([]));
@@ -19743,4 +19763,366 @@ async fn a_check_that_falls_due_while_the_previous_one_runs_is_skipped() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     advance_clock(&seconds, 1);
     setup.runs(&files, 2).await;
+}
+
+// --- A command trigger in structured mode (ticket #401, ADR 0045): one JSON
+// line per Occurrence, one Workflow per Subject, and a Baseline check that
+// consumes what is already there when the trigger is armed.
+
+/// Launches a `nightly` Workflow for each pull request the script prints,
+/// `rebase <number>` with the title as the input.
+const PRS_BEHIND: &str = "\
+version: 1
+description: Rebase the pull requests that are behind their base
+when:
+  command:
+    run: [./.vibetrace/scripts/check.sh]
+    every: 1m
+    mode: structured
+    values: [title]
+template: nightly
+name: \"rebase {{subject}}\"
+inputs:
+  stamp: \"{{title}}\"
+";
+
+/// One line of a structured script's output.
+fn pr_line(key: &str, subject: &str, title: &str) -> String {
+    format!(
+        "{{\"key\":\"{key}\",\"subject\":\"{subject}\",\"values\":{{\"title\":\"{title}\"}}}}\n"
+    )
+}
+
+impl Setup {
+    /// A script that logs its run, ends with the exit code in `state`
+    /// (after two lines on stderr) and otherwise prints `output`.
+    fn write_structured_script(&self, files: &CheckFiles) {
+        self.write_script(
+            ".vibetrace/scripts/check.sh",
+            &format!(
+                "echo run >> {log}\ncode=$(cat {state})\nif [ \"$code\" != 0 ]; then\n  echo \"warming up\" >&2\n  echo \"gh: rate limited\" >&2\n  exit $code\nfi\ncat {output}\n",
+                log = files.log.display(),
+                state = files.state.display(),
+                output = files.output.display()
+            ),
+        );
+    }
+
+    /// Whether the trigger's Arming still waits for its Baseline check.
+    fn baseline_pending(&self, name: &str) -> bool {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_arming(&conn, self.project_id, name)
+            .unwrap()
+            .unwrap()
+            .baseline_pending
+    }
+
+    /// The keys the trigger consumed, once there are `count` (15 seconds at
+    /// most).
+    async fn consumed_count(&self, name: &str, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let keys: Vec<String> = self
+                .consumed_keys(name)
+                .into_iter()
+                .map(|consumed| consumed.key)
+                .collect();
+            if keys.len() >= count {
+                return keys;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} consumed keys, found {keys:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn arming_a_structured_command_consumes_the_current_occurrences_without_launching_anything() {
+    let (setup, seconds, _hold, files) = {
+        let (clock, seconds) = manual_clock(chrono::Utc::now());
+        let setup = Setup::faked_at(clock).await;
+        setup.git_init_with_origin();
+        let hold = setup.release_path("nightly");
+        setup.write_template("nightly", &nightly_template(&hold));
+        let files = setup.check_files();
+        setup.write_structured_script(&files);
+        std::fs::write(
+            &files.output,
+            format!(
+                "{}{}",
+                pr_line("1@a", "1", "one"),
+                pr_line("2@a", "2", "two")
+            ),
+        )
+        .unwrap();
+        setup.write_trigger("prs-behind", PRS_BEHIND);
+        let root = setup.repo.display().to_string();
+        let armed = setup.arm("prs-behind", json!({ "cwd": root })).await;
+        assert_eq!(armed["state"], "armed", "{armed:#}");
+        (setup, seconds, hold, files)
+    };
+
+    // The first check consumes both and launches nothing.
+    setup.runs(&files, 1).await;
+    let consumed = setup.consumed_count("prs-behind", 2).await;
+    assert_eq!(consumed, ["1@a", "2@a"]);
+    assert!(
+        setup
+            .consumed_keys("prs-behind")
+            .iter()
+            .all(|key| key.firing_id.is_none())
+    );
+    assert!(!setup.baseline_pending("prs-behind"));
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(setup.firings("prs-behind").is_empty());
+
+    // A new pull request is a new Occurrence: one Workflow, for its Subject.
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}{}",
+            pr_line("1@a", "1", "one"),
+            pr_line("2@a", "2", "two"),
+            pr_line("3@a", "3", "three")
+        ),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["name"], "rebase 3", "{detail:#}");
+    assert_eq!(detail["inputs"][0]["text"], "three");
+    assert_eq!(detail["trigger"]["key"], "3@a");
+    assert_eq!(detail["trigger"]["subject"], "3");
+    assert_eq!(setup.consumed_count("prs-behind", 3).await.len(), 3);
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+}
+
+#[tokio::test]
+async fn include_current_launches_the_occurrences_that_are_already_there() {
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command_with("prs-behind", PRS_BEHIND, true, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(
+                &files.output,
+                format!(
+                    "{}{}",
+                    pr_line("1@a", "1", "one"),
+                    pr_line("2@a", "2", "two")
+                ),
+            )
+            .unwrap();
+        })
+        .await;
+
+    assert!(!setup.baseline_pending("prs-behind"));
+    setup.runs(&files, 1).await;
+    let launched = setup.workflows_of("nightly", 2).await;
+    let mut names = Vec::new();
+    for row in &launched {
+        names.push(
+            setup.detail(row["id"].as_i64().unwrap()).await["name"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    names.sort();
+    assert_eq!(names, ["rebase 1", "rebase 2"]);
+    assert_eq!(setup.firings("prs-behind").len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_baseline_check_consumes_nothing_and_the_next_one_still_launches_nothing() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(&files.state, "4").unwrap();
+            std::fs::write(&files.output, pr_line("1@a", "1", "one")).unwrap();
+        })
+        .await;
+
+    // Exit 4: a check failure with stderr's last line, the Baseline pending.
+    setup.runs(&files, 1).await;
+    let failures = setup.failures_of("prs-behind", 1).await;
+    assert_eq!(
+        failures[0]["reason"],
+        "exited with code 4: gh: rate limited"
+    );
+    assert!(setup.consumed_keys("prs-behind").is_empty());
+    assert!(setup.baseline_pending("prs-behind"));
+
+    // It works again: the current Occurrence is consumed, nothing launches.
+    std::fs::write(&files.state, "0").unwrap();
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 2).await;
+    assert_eq!(setup.consumed_count("prs-behind", 1).await, ["1@a"]);
+    assert!(!setup.baseline_pending("prs-behind"));
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // Only now is an Occurrence new.
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}",
+            pr_line("1@a", "1", "one"),
+            pr_line("2@a", "2", "two")
+        ),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    assert_eq!(
+        setup.detail(launched[0]["id"].as_i64().unwrap()).await["trigger"]["key"],
+        "2@a"
+    );
+}
+
+#[tokio::test]
+async fn a_bad_structured_line_is_a_check_failure_with_its_number_and_the_other_lines_still_count()
+{
+    let (setup, _seconds, _hold, _files) =
+        Setup::armed_command_with("prs-behind", PRS_BEHIND, true, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(
+                &files.output,
+                format!(
+                    "{}\nthis is not json\n{}{{\"key\":\"4@a\",\"subject\":\"4\",\"values\":{{}}}}\n",
+                    pr_line("1@a", "1", "one").trim_end(),
+                    pr_line("3@a", "3", "three")
+                ),
+            )
+            .unwrap();
+        })
+        .await;
+
+    // The good lines launch their Workflows.
+    let launched = setup.workflows_of("nightly", 2).await;
+    let mut keys = Vec::new();
+    for row in &launched {
+        keys.push(
+            setup.detail(row["id"].as_i64().unwrap()).await["trigger"]["key"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    keys.sort();
+    assert_eq!(keys, ["1@a", "3@a"]);
+    // The bad ones are check failures, the first named with its line.
+    let failures = setup.failures_of("prs-behind", 1).await;
+    let reason = failures[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("line 2: not a JSON object"), "{reason}");
+    assert!(reason.ends_with("(and 1 more bad line)"), "{reason}");
+    assert_eq!(setup.trigger("prs-behind").await["state"], "armed");
+}
+
+#[tokio::test]
+async fn occurrences_of_a_busy_subject_wait_and_one_launch_consumes_every_pending_key_of_it() {
+    let (setup, seconds, hold, files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files)
+        })
+        .await;
+    // The Baseline check finds nothing and ends.
+    setup.runs(&files, 1).await;
+    setup.consumed_count("prs-behind", 0).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while setup.baseline_pending("prs-behind") {
+        assert!(Instant::now() < deadline, "the Baseline check did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Pull request 7 appears: its Workflow starts and waits on `hold`.
+    std::fs::write(&files.output, pr_line("7@a", "7", "first")).unwrap();
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    let first = launched[0]["id"].as_i64().unwrap();
+
+    // Two more pushes to it while that Workflow runs: both wait, nothing is
+    // consumed for them.
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}{}",
+            pr_line("7@a", "7", "first"),
+            pr_line("7@b", "7", "second"),
+            pr_line("7@c", "7", "third")
+        ),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while setup.pending_keys("prs-behind").len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the Occurrences were not deferred"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(setup.pending_keys("prs-behind"), ["7@b", "7@c"]);
+    assert_eq!(setup.consumed_count("prs-behind", 1).await, ["7@a"]);
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+
+    // The Workflow ends: one Workflow for the Subject, with the values of
+    // the most recent push, and both keys consumed.
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(first).await;
+    let launched = setup.workflows_of("nightly", 2).await;
+    let second = setup.detail(launched[1]["id"].as_i64().unwrap()).await;
+    assert_eq!(second["name"], "rebase 7", "{second:#}");
+    assert_eq!(second["inputs"][0]["text"], "third");
+    assert_eq!(second["trigger"]["key"], "7@c");
+    let consumed = setup.consumed_count("prs-behind", 3).await;
+    assert_eq!(consumed, ["7@a", "7@b", "7@c"]);
+    assert!(setup.pending_keys("prs-behind").is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.workflows_of("nightly", 2).await.len(), 2);
+}
+
+#[tokio::test]
+async fn the_trigger_list_says_which_triggers_have_a_baseline_check() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("nightly", &nightly_template(&setup.release_path("nightly")));
+    setup.write_trigger("prs-behind", PRS_BEHIND);
+    setup.write_trigger("tests-red", TESTS_RED);
+    setup.write_trigger(
+        "broken",
+        "version: 1\nwhen:\n  command:\n    run: [x]\n    every: 1m\n    mode: structured\ntemplate: nightly\ninputs:\n  stamp: x\n",
+    );
+
+    let (status, rows) = setup
+        .get(&format!("/api/projects/{}/triggers", setup.project_id))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let baseline: Vec<(&str, bool)> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap(),
+                row["baseline_check"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    // An invalid file asks nothing: its dialog shows the errors only.
+    assert_eq!(
+        baseline,
+        [
+            ("broken", false),
+            ("prs-behind", true),
+            ("tests-red", false)
+        ]
+    );
+    let detail = setup.trigger("prs-behind").await;
+    assert_eq!(detail["baseline_check"], true, "{detail:#}");
 }

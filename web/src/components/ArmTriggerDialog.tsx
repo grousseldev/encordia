@@ -41,7 +41,13 @@ export interface ArmTriggerDialogProps {
   error: string | null
   /** An arm request is on its way. */
   pending: boolean
-  onSubmit: (request: { fingerprint: string; place: WorkflowPlace }) => void
+  onSubmit: (request: {
+    fingerprint: string
+    place: WorkflowPlace
+    /** Present when the trigger has a Baseline check: whether the current
+     * Occurrences launch Workflows too. */
+    includeCurrent?: boolean
+  }) => void
   onClose: () => void
 }
 
@@ -81,6 +87,7 @@ function ArmForm({
 }: Omit<ArmTriggerDialogProps, 'name' | 'target'> & { detail: TriggerDetail; rearm: boolean }) {
   const [cwd, setCwd] = useState(NEW_WORKFLOW_WORKTREE)
   const [chosenFrom, setChosenFrom] = useState<string | null>(null)
+  const [includeCurrent, setIncludeCurrent] = useState(false)
 
   const choice = workflowWorktreeChoice(worktreeReads, chosenFrom)
   // A choice that became unavailable (a refetch) is no longer the one made.
@@ -91,7 +98,11 @@ function ArmForm({
   function submit(event: FormEvent) {
     event.preventDefault()
     if (armDisabled(detail, pending)) return
-    onSubmit({ fingerprint: detail.fingerprint, place: armingPlace(place, root, choice) })
+    onSubmit({
+      fingerprint: detail.fingerprint,
+      place: armingPlace(place, root, choice),
+      ...(detail.baseline_check ? { includeCurrent } : {}),
+    })
   }
 
   return (
@@ -154,6 +165,23 @@ function ArmForm({
       </div>
       {!choice.available && (
         <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
+      )}
+      {detail.baseline_check && (
+        <label className="mt-4 flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={includeCurrent}
+            onChange={(event) => setIncludeCurrent(event.target.checked)}
+            className="mt-1"
+          />
+          <span>
+            Include current occurrences
+            <span className="block text-xs text-neutral-500">
+              Arming consumes what the command prints now without launching anything, so it never
+              sets off a burst of Workflows. Tick this to launch them instead.
+            </span>
+          </span>
+        </label>
       )}
       <p className="mt-3 text-sm text-amber-800">
         Teammates who arm the same trigger launch their own Workflows: it runs once per machine

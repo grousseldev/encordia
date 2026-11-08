@@ -1,0 +1,7 @@
+version: 1
+when:
+  command:
+    run: [./scripts/prs-behind.sh]
+    every: 15m
+    mode: structured
+template: no-inputs

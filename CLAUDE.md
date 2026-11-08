@@ -63,7 +63,7 @@ Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
 network); OpenCode, on explicit confirmation, with its own access token read
 from `opencode.db` on each check, never stored, renewed or written. A
 **Trigger** (milestone 10, ADRs 0042 to 0046, spec #387; 10a ships the mechanism
-with the `cron` and `workflow_end` kinds, 10b the `command` kind and 10c the
+with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes) and 10c the
 `agent` kind) is a versioned file `.vibetrace/triggers/<name>.yaml` that
 launches a Workflow of a template of the same repository when its condition is
 met, and does nothing on a machine until the user **arms** it there; code, UI
@@ -1788,9 +1788,9 @@ Template, use the `vibetrace-template` skill
   The `command` kind (milestone 10b, ADR 0045, ticket #400, edge mode):
   `when: {command: {run: [program, arg...], every, timeout?, mode?, on}}`,
   `run` a non-empty list of strings (argv, never a shell), `every` 1 min at
-  least, `timeout` 1 s to 10 min (60 s by default), `mode: edge` (the default;
-  `structured` is refused as not available yet) with `on: failure | success`
-  required. `serve` (`command_check.rs`, a thread per check, reported to the
+  least, `timeout` 1 s to 10 min (60 s by default), `mode: edge` (the default)
+  with `on: failure | success` required, or `mode: structured` with `values:
+  [...]` (ticket #401, below). `serve` (`command_check.rs`, a thread per check, reported to the
   trigger manager, `Manager::command_tick` and `command_done`) runs the command
   in the project root with `serve`'s environment, stdin closed and its own
   process group, stdout and stderr read up to 64 KiB each, the program looked
@@ -1809,6 +1809,40 @@ Template, use the `vibetrace-template` skill
   A script of the repository named in `run` (the program when it holds a `/`,
   any other word naming a file inside the repository) is an Arming text of
   role `script`.
+  Structured mode (ticket #401, ADR 0045): `mode: structured` and `values:
+  [<id>, ...]` (required, `[]` for none; the id rule, never `key` or
+  `subject`, no repeat) in place of `on` (an `on` is an error on its line); the
+  markers of the name and the inputs are `{{key}}`, `{{subject}}` and the
+  declared values (no `{{stdout}}` nor `{{exit-code}}`). The command prints one
+  JSON line `{"key", "subject"?, "values"}` per Occurrence: the pure
+  `vibetrace_core::trigger::parse_structured(output, cut, declared)` reads a
+  `StructuredOutput {occurrences, problems}`. `key` is a non-empty one-line
+  string, `subject` an optional (or `null`) non-empty one-line string, `values`
+  an object with a string for each declared value (an undeclared one is
+  ignored); blank lines are ignored; a bad line is a `StructuredProblem {line,
+  reason}` with its line number (blank lines counted) and the other lines still
+  count; `cut` (`CommandOutput::stdout_cut`: the command printed more than 64
+  KiB, the rest dropped) adds a problem after the last line.
+  `StructuredOutput::failure` is the one Trigger check failure of a check (the
+  first problem, `(and n more bad lines)`). A non-zero exit is a failure
+  `exited with code <n>: <stderr's last line>` and the output is not read.
+  The Occurrences of the good lines go through `firing::unconsumed` and
+  `firing::decide` as for any kind, so one Workflow is launched per Subject
+  and a Subject's pending keys are all consumed by its launch.
+  `Trigger::has_baseline_check()` (a structured command; an agent later) says
+  that arming runs a **Baseline check**: the Arming has `baseline_pending`
+  unless the arm request has `include_current: true`, the arm route answers as
+  soon as it is recorded, and each check of that Arming consumes its keys with
+  no Firing (`ConsumeTriggerKeys`, which also drops those keys from the pending
+  Occurrences) and launches nothing, whatever the manager's other events
+  (`Manager::check` returns first while `baseline_pending`, so even the
+  Occurrences an earlier Arming left pending wait). The first check with no
+  failure (exit 0, no bad line) sets `ends_baseline`; a failed one, or one with
+  a bad line (its good keys are still consumed), keeps it pending and the next
+  check consumes again. The `trigger-change` the end of the Baseline check
+  announces lets the manager look at the pending Occurrences. An edge command,
+  `cron` and `workflow_end` have no Baseline check (`baseline_pending` is
+  never set for them).
   Archive schema v19 (milestone 10, spec #387, ticket #389, ADRs 0042 and
   0043; one migration from v18 in one transaction, every row kept) holds the
   user data of Triggers, which indexing and `rebuild_derived` never read,
@@ -1894,8 +1928,11 @@ Template, use the `vibetrace-template` skill
   (nothing is armed): every `422` comes before any `409`. No Workflow
   worktree is made: each launch makes its own. Re-arming replaces the armed
   version and keeps keys, Firings and pending Occurrences.
-  `include_current` only matters for a structured command or an agent (10b,
-  10c; neither is available): no Arming has a pending Baseline check yet.
+  `include_current` only matters for a structured command or an agent
+  (`Trigger::has_baseline_check`; the agent is not available yet): without it
+  such an Arming has a pending Baseline check (above), for any other trigger
+  it is ignored. `TriggerRow` has `baseline_check` (whether arming runs a
+  Baseline check; `false` for an invalid or gone file) for the dialog.
   `POST .../triggers/{name}/disarm` answers `204` (also for a trigger that is
   not armed), `404` for an unknown project or a name that is neither a file
   nor an Arming: texts and pending Occurrences dropped, keys and Firings
@@ -2001,7 +2038,9 @@ Template, use the `vibetrace-template` skill
   diff through `DiffFiles`, the errors (Arm is off while there are any, or
   while a request is on its way), the place (`CwdSelect`, `StartFromSelect`,
   `workflowWorktreeChoice`, a new Workflow worktree from the Default branch by
-  default) and the team warning. The section's header holds the "Pause all
+  default), an unticked "Include current occurrences" box when the detail's
+  `baseline_check` is set (a structured command; the request then carries
+  `includeCurrent`, sent as `include_current`) and the team warning. The section's header holds the "Pause all
   triggers" switch (`PauseSwitch`, there even when the project has no trigger;
   `fetchTriggerPause`, `setTriggerPause`, `triggerKeys.pause()`), with "Paused
   since …" when on. The request (`armTrigger`) sends the

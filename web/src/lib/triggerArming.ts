@@ -23,14 +23,21 @@ export function armingPlace(
 }
 
 /** The body of `POST /api/projects/{id}/triggers/{name}/arm`: the hash of the
- * files the user read, and exactly one place. */
+ * files the user read, exactly one place and, when the dialog asked (a
+ * trigger with a Baseline check), whether the current Occurrences are
+ * included. */
 export function armingBody(
   fingerprint: string,
   place: WorkflowPlace,
-): { fingerprint: string; cwd: string } | { fingerprint: string; new_worktree: { from: string } } {
-  return 'cwd' in place
-    ? { fingerprint, cwd: place.cwd }
-    : { fingerprint, new_worktree: place.newWorktree }
+  includeCurrent?: boolean,
+):
+  | { fingerprint: string; cwd: string; include_current?: boolean }
+  | { fingerprint: string; new_worktree: { from: string }; include_current?: boolean } {
+  const where =
+    'cwd' in place ? { cwd: place.cwd } : { new_worktree: place.newWorktree }
+  return includeCurrent === undefined
+    ? { fingerprint, ...where }
+    : { fingerprint, ...where, include_current: includeCurrent }
 }
 
 /** Arm is off while a request is on its way, and for a file that has errors
