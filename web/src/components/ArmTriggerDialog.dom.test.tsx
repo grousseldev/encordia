@@ -137,6 +137,19 @@ describe('ArmTriggerDialog', () => {
     })
   })
 
+  it('says next to the box that the Baseline check of an agent is a paid session', () => {
+    open(ready({ kind: 'agent', baseline_check: true }))
+
+    const box = screen.getByRole('checkbox', { name: /include current occurrences/i })
+    expect(box.closest('label')?.textContent).toMatch(/paid session/i)
+  })
+
+  it('does not call the Baseline check of a command a paid session', () => {
+    open(ready({ kind: 'command', baseline_check: true }))
+
+    expect(screen.queryByText(/paid session/i)).toBeNull()
+  })
+
   it('has no such box for a trigger without a Baseline check', () => {
     open(ready({ kind: 'command', baseline_check: false }))
 

@@ -110,12 +110,20 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
                 // armed: the trigger is invalid.
                 errors.extend(unreadable);
             }
-            if let Some(Trigger {
-                when: When::Command { run, .. },
-                ..
-            }) = &trigger
-            {
-                texts.extend(script_texts(repo, run));
+            match &trigger {
+                Some(Trigger {
+                    when: When::Command { run, .. },
+                    ..
+                }) => texts.extend(script_texts(repo, run)),
+                Some(Trigger {
+                    when: When::Agent { skills: agent, .. },
+                    ..
+                }) => {
+                    let (found, unreadable) = skill_texts(repo, agent, &texts);
+                    texts.extend(found);
+                    errors.extend(unreadable);
+                }
+                _ => {}
             }
             TriggerFile {
                 name: report.name,
@@ -200,23 +208,58 @@ fn template_texts(
     };
     for step in &template.steps {
         for path in skill_paths.get(&step.id).into_iter().flatten() {
-            if texts.iter().any(|text| text.path == *path) {
-                continue;
-            }
-            match fs::read_to_string(repo.join(path)) {
-                Ok(text) => texts.push(ArmingText {
-                    role: "skill".to_string(),
-                    path: path.clone(),
-                    text,
-                }),
-                Err(err) => unreadable.push(TemplateError {
-                    line: None,
-                    message: format!("cannot read {path}: {err}"),
-                }),
-            }
+            read_skill(repo, path, &mut texts, &mut unreadable);
         }
     }
     (texts, unreadable)
+}
+
+/// The `SKILL.md` of the skill at `path` (relative to the repository) added
+/// to `texts` unless it is there already, or an error when it cannot be read.
+fn read_skill(
+    repo: &Path,
+    path: &str,
+    texts: &mut Vec<ArmingText>,
+    unreadable: &mut Vec<TemplateError>,
+) {
+    if texts.iter().any(|text| text.path == path) {
+        return;
+    }
+    match fs::read_to_string(repo.join(path)) {
+        Ok(text) => texts.push(ArmingText {
+            role: "skill".to_string(),
+            path: path.to_string(),
+            text,
+        }),
+        Err(err) => unreadable.push(TemplateError {
+            line: None,
+            message: format!("cannot read {path}: {err}"),
+        }),
+    }
+}
+
+/// The `SKILL.md` of each skill an agent trigger reads, as its Arming
+/// accepts them (those already in `known` are left out), and one error for
+/// each that is there and cannot be read.
+fn skill_texts(
+    repo: &Path,
+    skills: &[String],
+    known: &[ArmingText],
+) -> (Vec<ArmingText>, Vec<TemplateError>) {
+    let mut texts: Vec<ArmingText> = known.to_vec();
+    let mut unreadable = Vec::new();
+    match workflows::skill_paths(repo, skills) {
+        Ok(paths) => {
+            for path in &paths {
+                read_skill(repo, path, &mut texts, &mut unreadable);
+            }
+        }
+        Err(message) => unreadable.push(TemplateError {
+            line: None,
+            message,
+        }),
+    }
+    (texts.split_off(known.len()), unreadable)
 }
 
 /// What `template check` prints, and whether every template is valid.
@@ -363,6 +406,8 @@ fn list_trigger_files(repo: &Path) -> Result<Vec<PathBuf>> {
 struct TriggerContext {
     templates: Vec<TemplateFacts>,
     edges: Vec<Edge>,
+    /// The names of the repository's skills.
+    skills: HashSet<String>,
 }
 
 impl TriggerContext {
@@ -386,7 +431,11 @@ impl TriggerContext {
                 trigger::edge_of(&stem_of(path), &text)
             })
             .collect();
-        TriggerContext { templates, edges }
+        TriggerContext {
+            templates,
+            edges,
+            skills: skills.clone(),
+        }
     }
 }
 
@@ -411,7 +460,13 @@ fn check_trigger_file(path: &Path, context: &TriggerContext) -> TriggerReport {
     let name = stem_of(path);
     let result = match fs::read_to_string(path) {
         Ok(text) => {
-            let result = trigger::check(&name, &text, &context.templates, &context.edges);
+            let result = trigger::check(
+                &name,
+                &text,
+                &context.templates,
+                &context.edges,
+                &context.skills,
+            );
             if workflow::is_valid_id(&name) {
                 result
             } else {

@@ -18,6 +18,16 @@ two-inputs (triggers/.vibetrace/workflows/two-inputs.yaml)
 6 template(s) checked, 1 invalid
 trigger Bad_Name:
   malformed trigger name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+trigger bad-agent-effort:
+  line 8: agent: unknown effort "lazy", expected one of low, medium, high, xhigh, max
+trigger bad-agent-model:
+  line 7: agent: "model" must be "provider/model" for an OpenCode agent, found "haiku"
+trigger bad-agent-permissions:
+  line 9: agent: OpenCode has no "edits" permissions, use default or all
+trigger bad-agent-skill:
+  line 10: agent: skill "ghost" not found in .agents/skills/ or .claude/skills/
+trigger bad-agent-source:
+  line 6: agent: unknown source "gemini", expected one of claude-code, omp, opencode
 trigger bad-command-duration:
   line 5: command: every: 30s is under the minimum of 1m
   line 6: command: timeout: 11m is over the maximum of 10m
@@ -59,27 +69,26 @@ trigger bad-structured-values:
   line 3: command: structured mode needs "values": a list of ids, [] for none
 trigger bad-two-kinds:
   line 2: "when" names 2 kinds (workflow_end, command), name exactly one
-trigger bad-unavailable-kind:
-  line 3: kind "agent" is not available yet, available kinds: cron, workflow_end, command
 trigger bad-unknown-key:
   line 2: unknown key "schedule" at the top level, expected version, description, when, template, name, inputs
   line 6: workflow_end: unknown key "every", expected template, status
 trigger bad-unknown-kind:
-  line 3: unknown kind "webhook", available kinds: cron, workflow_end, command
+  line 3: unknown kind "webhook", available kinds: cron, workflow_end, command, agent
 trigger bad-unknown-template:
   line 4: workflow_end: template "ghost-watched" is not a template of this repository
   line 5: template "ghost" is not a template of this repository
 trigger bad-values:
-  line 3: kind "agent" is not available yet, available kinds: cron, workflow_end, command
-  line 5: values: malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
-  line 5: values: "key" is provided by every Occurrence, declare another id
-  line 5: values: "pr" is declared twice
+  line 8: values: malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
+  line 8: values: "key" is provided by every Occurrence, declare another id
+  line 8: values: "pr" is declared twice
 trigger bad-version:
   line 1: unsupported version: found the number 2, only version 1 is supported
 trigger nightly-deps:
   ok (cron, launches no-inputs)
 trigger prs-behind:
   ok (command, launches no-inputs)
+trigger rebase-my-prs:
+  ok (agent, launches two-inputs)
 trigger spec-to-impl:
   ok (workflow_end, launches feature-impl)
 trigger tests-red:
@@ -88,4 +97,4 @@ trigger z-cycle-back:
   line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl
 trigger z-cycle-self:
   line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl
-30 trigger(s) checked, 26 invalid
+35 trigger(s) checked, 30 invalid

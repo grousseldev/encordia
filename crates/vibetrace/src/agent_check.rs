@@ -1,0 +1,265 @@
+//! The session of an `agent` trigger (milestone 10, spec #387, ticket #402,
+//! ADR 0046): what one Trigger check runs.
+//!
+//! One autonomous session, run like a step of a Workflow (the step
+//! arguments of [`crate::workflows::args`], the per-Source rules of ADR 0026
+//! and 0027 for OpenCode), in the project root: Claude Code and OpenCode get
+//! a session id vibetrace chose, oh-my-pi names its own on its first output
+//! line. There is no timeout: the session runs until its process exits.
+//! Stopping `serve`, the Trigger pause and disarming set `cancelled`, which
+//! gives the process group `SIGTERM` and, after the grace, `SIGKILL`.
+//!
+//! When the process exits, the Source is indexed, the last Marked reply of
+//! the session's main agent is read (the rule of a step's deliverable) and
+//! its `occurrences` block is parsed with the line rules of a structured
+//! command. A non-zero exit, no Marked reply, no block or several blocks are
+//! Trigger check failures.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use vibetrace_core::trigger::{self, StructuredOutput, Trigger, When};
+use vibetrace_core::workflow::{Step, StepSource};
+
+use crate::command_check::{PIPE_WAIT, end_group};
+use crate::terminal::{OpenCodeIds, find_program, new_session_id, signal_group};
+use crate::workflows::{self, args};
+use crate::writer::WriterRequest;
+
+/// The longest line of the Source's output that is looked at, in bytes: a
+/// longer one is skipped.
+const MAX_LINE: u64 = workflows::MAX_ERROR_LINE;
+
+/// What to run.
+pub struct AgentSpec {
+    /// The validated `agent` trigger.
+    pub trigger: Trigger,
+    /// The directory the session runs in: the project root.
+    pub root: PathBuf,
+    /// The Source's program, a name looked up on `path_var` or a path.
+    pub program: String,
+    pub path_var: Option<std::ffi::OsString>,
+    /// Whether this `serve` indexes the Source: its session would never
+    /// reach the Archive otherwise.
+    pub indexed: bool,
+    pub db_path: PathBuf,
+    pub writer: Sender<WriterRequest>,
+    /// How long the session is waited for in the Archive once it exited.
+    pub index_delay: Duration,
+    /// How long a process group has to end on `SIGTERM` before `SIGKILL`.
+    pub kill_grace: Duration,
+}
+
+/// One start of the Source's process.
+struct Start {
+    args: Vec<String>,
+    /// The prompt, written on the process's stdin (OpenCode); `None` leaves
+    /// it closed.
+    stdin: Option<String>,
+}
+
+/// What the Source's stdout told.
+#[derive(Default)]
+struct Seen {
+    /// oh-my-pi's session id, on its first line.
+    session_id: Option<String>,
+    /// OpenCode's last error message.
+    error: Option<String>,
+}
+
+/// How a start ended.
+struct Ended {
+    seen: Seen,
+    /// Why the process did not exit cleanly.
+    failure: Option<String>,
+}
+
+/// Runs the session until its process exits or `cancelled` is set, and reads
+/// the Occurrences of its deliverable. An `Err` is a Trigger check failure's
+/// reason (or, once cancelled, a result the caller drops).
+pub fn run(spec: &AgentSpec, cancelled: &AtomicBool) -> Result<StructuredOutput, String> {
+    let When::Agent { values, .. } = &spec.trigger.when else {
+        return Err("the trigger is no agent".to_string());
+    };
+    let step = spec.trigger.agent_step().ok_or("the trigger is no agent")?;
+    if !spec.indexed {
+        return Err(format!(
+            "serve does not index {}: restart it without --source to run this trigger",
+            workflows::source_name(step.source)
+        ));
+    }
+    let skill_paths = workflows::skill_paths(&spec.root, &step.skills)?;
+    let prompt = spec
+        .trigger
+        .agent_prompt(&skill_paths)
+        .ok_or("the trigger is no agent")?;
+    let program = find_program(&spec.program, spec.path_var.clone())
+        .ok_or_else(|| format!("program {} not found on PATH", spec.program))?;
+    let (chosen, start, fallback) = start_of(&step, &prompt)?;
+
+    let mut ended = start_process(spec, &program, &step, &start, cancelled)?;
+    // A Model variant OpenCode does not have: the same session runs again
+    // with the model's default (ADR 0027).
+    if let (Some(fallback), Some(error)) = (fallback, &ended.seen.error)
+        && ended.failure.is_some()
+        && args::is_variant_unavailable(error)
+    {
+        ended = start_process(spec, &program, &step, &fallback, cancelled)?;
+    }
+    if let Some(failure) = ended.failure {
+        return Err(failure);
+    }
+    let session_id = chosen
+        .or(ended.seen.session_id)
+        .ok_or("no session id printed")?;
+    let adapter = workflows::source_of(step.source).adapter();
+    let deliverable = workflows::read_deliverable(
+        &spec.db_path,
+        &spec.writer,
+        adapter,
+        (&session_id, 0),
+        spec.index_delay,
+    )
+    .map_err(workflows::ReadFailure::into_reason)?;
+    trigger::parse_occurrences(&deliverable.text, values)
+}
+
+/// The first start of `step`'s session with the session id vibetrace chose
+/// for it (none for oh-my-pi), and the start that replaces it when OpenCode
+/// refuses its Model variant.
+fn start_of(step: &Step, prompt: &str) -> Result<(Option<String>, Start, Option<Start>), String> {
+    match step.source {
+        StepSource::ClaudeCode => {
+            let id = new_session_id().map_err(|err| format!("{err:#}"))?;
+            let args = args::claude_step_args(&id, step, prompt);
+            Ok((Some(id), Start { args, stdin: None }, None))
+        }
+        StepSource::Omp => {
+            let args = args::omp_step_args(step, prompt);
+            Ok((None, Start { args, stdin: None }, None))
+        }
+        StepSource::OpenCode => {
+            let id = OpenCodeIds::default()
+                .next()
+                .map_err(|err| format!("{err:#}"))?;
+            let start = |args| Start {
+                args,
+                stdin: Some(prompt.to_string()),
+            };
+            let first = start(args::opencode_run_args(&id, step));
+            let fallback = start(args::opencode_fallback_args(&id, step));
+            Ok((Some(id), first, Some(fallback)))
+        }
+    }
+}
+
+/// Starts the Source's process in its own group and waits for it, killing the
+/// group when `cancelled` is set.
+fn start_process(
+    spec: &AgentSpec,
+    program: &Path,
+    step: &Step,
+    start: &Start,
+    cancelled: &AtomicBool,
+) -> Result<Ended, String> {
+    let mut child = Command::new(program)
+        .args(&start.args)
+        .current_dir(&spec.root)
+        .env("PWD", &spec.root)
+        .stdin(if start.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|err| format!("cannot start {}: {err}", program.display()))?;
+    let group = child.id();
+    if let Some(text) = start.stdin.clone() {
+        // A large prompt must not block the check; a write that fails
+        // because the process already exited is no failure, its exit
+        // decides.
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+        thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
+    let seen = read_output(child.stdout.take().expect("stdout is piped"), step.source);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(err) => {
+                end_group(&mut child, group, spec.kill_grace);
+                return Err(format!("cannot wait for the process: {err}"));
+            }
+        }
+        if cancelled.load(Ordering::SeqCst) {
+            end_group(&mut child, group, spec.kill_grace);
+            return Err("the check was cancelled".to_string());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let seen = collect(&seen, group);
+    let failure = workflows::exit_failure(status).map(|reason| match &seen.error {
+        Some(message) if step.source == StepSource::OpenCode => {
+            workflows::one_line(&format!("opencode: {message}"))
+        }
+        _ => reason,
+    });
+    Ok(Ended { seen, failure })
+}
+
+/// Reads the Source's output to its end on a thread of its own, looking at
+/// what the Source gives: oh-my-pi's session line, OpenCode's error lines.
+/// The rest is drained, so the process never blocks on a full pipe.
+fn read_output(stdout: ChildStdout, source: StepSource) -> Receiver<Seen> {
+    let (done, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut found = Seen::default();
+        let mut line = Vec::new();
+        let mut first = true;
+        loop {
+            line.clear();
+            let read = match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            if !line.ends_with(b"\n") && read as u64 == MAX_LINE {
+                workflows::skip_rest_of_line(&mut reader);
+            } else {
+                match source {
+                    StepSource::Omp if first => found.session_id = args::parse_session_line(&line),
+                    StepSource::OpenCode => {
+                        if let Some(message) = args::opencode_error_message(&line) {
+                            found.error = Some(message);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            first = false;
+        }
+        let _ = done.send(found);
+    });
+    seen
+}
+
+/// What the reader saw once the process ended. A process left behind in the
+/// group that still holds the pipe is killed, so the check cannot hang.
+fn collect(seen: &Receiver<Seen>, group: u32) -> Seen {
+    if let Ok(seen) = seen.recv_timeout(PIPE_WAIT) {
+        return seen;
+    }
+    signal_group(group, libc::SIGKILL);
+    seen.recv_timeout(PIPE_WAIT).unwrap_or_default()
+}

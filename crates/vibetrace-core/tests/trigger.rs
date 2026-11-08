@@ -1,6 +1,7 @@
 //! Trigger files (milestone 10, spec #387, ADR 0044): `check` and the pure
 //! rules of the `trigger` module, on values.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use vibetrace_core::cron::parse;
@@ -18,12 +19,18 @@ fn templates() -> Vec<TemplateFacts> {
         facts("feature-spec", &["idea"], &["grill", "spec"]),
         facts("feature-impl", &["spec-issue"], &["implement"]),
         facts("no-inputs", &[], &["only"]),
+        facts("rebase", &["pr", "branch", "base"], &["rebase"]),
         TemplateFacts {
             uses_step_input: true,
             ..facts("step-input", &[], &["only"])
         },
         TemplateFacts::invalid("broken"),
     ]
+}
+
+/// The skills the repository has.
+fn skills() -> HashSet<String> {
+    ["tdd", "grilling"].map(String::from).into_iter().collect()
 }
 
 fn facts(name: &str, inputs: &[&str], steps: &[&str]) -> TemplateFacts {
@@ -45,12 +52,12 @@ fn trigger_text(when_template: &str, template: &str, rest: &str) -> String {
 }
 
 fn valid(text: &str) -> Trigger {
-    check("t", text, &templates(), &[])
+    check("t", text, &templates(), &[], &skills())
         .unwrap_or_else(|errors| panic!("{}", render(&errors).join("\n")))
 }
 
 fn errors_of(text: &str) -> Vec<String> {
-    render(&check("t", text, &templates(), &[]).unwrap_err())
+    render(&check("t", text, &templates(), &[], &skills()).unwrap_err())
 }
 
 fn render(errors: &[TemplateError]) -> Vec<String> {
@@ -309,7 +316,7 @@ fn the_version_and_the_required_keys_are_checked() {
 fn when_names_exactly_one_kind() {
     assert_eq!(
         errors_of(&with_when("{}")),
-        ["line 2: \"when\" names no kind, available kinds: cron, workflow_end, command"]
+        ["line 2: \"when\" names no kind, available kinds: cron, workflow_end, command, agent"]
     );
     assert_eq!(
         errors_of(&with_when(
@@ -324,31 +331,10 @@ fn when_names_exactly_one_kind() {
 }
 
 #[test]
-fn a_kind_not_available_yet_or_unknown_is_refused_with_the_available_kinds() {
-    assert_eq!(
-        errors_of(&with_when("agent: x")),
-        [
-            "line 3: kind \"agent\" is not available yet, available kinds: cron, workflow_end, command"
-        ]
-    );
+fn an_unknown_kind_is_refused_with_the_available_kinds() {
     assert_eq!(
         errors_of(&with_when("webhook: x")),
-        ["line 3: unknown kind \"webhook\", available kinds: cron, workflow_end, command"]
-    );
-}
-
-#[test]
-fn the_values_a_refused_kind_declares_still_follow_the_id_rule() {
-    let text = with_when("agent:\n  every: 30m\n  values: [pr, Bad Id, key, pr, subject]");
-    assert_eq!(
-        errors_of(&text),
-        [
-            "line 3: kind \"agent\" is not available yet, available kinds: cron, workflow_end, command",
-            "line 5: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"",
-            "line 5: values: \"key\" is provided by every Occurrence, declare another id",
-            "line 5: values: \"pr\" is declared twice",
-            "line 5: values: \"subject\" is provided by every Occurrence, declare another id",
-        ]
+        ["line 3: unknown kind \"webhook\", available kinds: cron, workflow_end, command, agent"]
     );
 }
 
@@ -431,7 +417,7 @@ fn the_cycle_is_an_error_on_the_workflow_end_line_of_the_trigger_that_closes_it(
     // `feature-impl` ends, `feature-spec` starts: `t` sorts after `a-first`.
     let text = trigger_text("feature-impl", "feature-spec", "inputs:\n  idea: x\n");
 
-    let errors = render(&check("t", &text, &templates(), &edges).unwrap_err());
+    let errors = render(&check("t", &text, &templates(), &edges, &skills()).unwrap_err());
 
     assert_eq!(
         errors,
@@ -460,7 +446,7 @@ fn the_edge_of_the_checked_text_replaces_the_one_given_for_the_same_trigger() {
     ];
     let text = trigger_text("feature-spec", "no-inputs", "");
 
-    assert!(check("t", &text, &templates(), &edges).is_ok());
+    assert!(check("t", &text, &templates(), &edges, &skills()).is_ok());
 }
 
 #[test]
@@ -542,7 +528,7 @@ fn an_unsupported_version_is_the_only_error_even_for_a_trigger_that_would_close_
         "version: 2\nwhen:\n  workflow_end:\n    template: feature-impl\ntemplate: feature-impl\n";
 
     assert_eq!(
-        render(&check("t", text, &templates(), &[]).unwrap_err()),
+        render(&check("t", text, &templates(), &[], &skills()).unwrap_err()),
         ["line 1: unsupported version: found the number 2, only version 1 is supported"]
     );
 }
@@ -1363,5 +1349,440 @@ mod structured {
         assert!(three.starts_with("line 1: not a JSON object: "), "{three}");
         assert!(three.ends_with(" (and 2 more bad lines)"), "{three}");
         assert_eq!(none.failure(), None);
+    }
+}
+
+// --- The occurrences block of an agent check (ticket #402, ADR 0046).
+
+mod occurrences {
+    use vibetrace_core::trigger::{StructuredOutput, parse_occurrences};
+
+    fn declared(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
+    }
+
+    fn parse(deliverable: &str, ids: &[&str]) -> Result<StructuredOutput, String> {
+        parse_occurrences(deliverable, &declared(ids))
+    }
+
+    fn problems(output: &StructuredOutput) -> Vec<String> {
+        output
+            .problems
+            .iter()
+            .map(|problem| format!("line {}: {}", problem.line, problem.reason))
+            .collect()
+    }
+
+    #[test]
+    fn the_block_holds_one_json_line_per_occurrence_like_a_structured_command() {
+        let output = parse(
+            "Two pull requests are behind.\n\n```occurrences\n\
+             {\"key\":\"pr-7@abc\",\"subject\":\"pr-7\",\"values\":{\"pr\":\"7\",\"base\":\"main\"}}\n\
+             {\"key\":\"pr-9@def\",\"values\":{\"pr\":\"9\",\"base\":\"dev\"}}\n\
+             ```\n\nDone.",
+            &["pr", "base"],
+        )
+        .unwrap();
+
+        assert_eq!(problems(&output), Vec::<String>::new());
+        assert_eq!(output.occurrences.len(), 2);
+        assert_eq!(output.occurrences[0].key, "pr-7@abc");
+        assert_eq!(output.occurrences[0].subject.as_deref(), Some("pr-7"));
+        assert_eq!(
+            output.occurrences[0].values.get("pr").map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(output.occurrences[1].subject, None);
+    }
+
+    #[test]
+    fn an_empty_block_means_no_occurrence() {
+        for text in [
+            "```occurrences\n```",
+            "```occurrences\n\n  \n```",
+            "Nothing is behind.\n```occurrences\n```\n",
+        ] {
+            let output = parse(text, &["pr"]).unwrap();
+            assert!(output.occurrences.is_empty(), "{text:?}");
+            assert!(output.problems.is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_deliverable_without_the_block_is_a_failure() {
+        assert_eq!(
+            parse("Nothing to report.", &[]).unwrap_err(),
+            "no ```occurrences block found in the deliverable"
+        );
+        // Another block, or the right info string inside another fence, is
+        // not the block.
+        let items = "```items\n- id: a\n  prompt: p\n```";
+        assert_eq!(
+            parse(items, &[]).unwrap_err(),
+            "no ```occurrences block found in the deliverable"
+        );
+        let nested = "````text\n```occurrences\n{\"key\":\"a\",\"values\":{}}\n```\n````";
+        assert_eq!(
+            parse(nested, &[]).unwrap_err(),
+            "no ```occurrences block found in the deliverable"
+        );
+    }
+
+    #[test]
+    fn several_blocks_are_a_failure() {
+        let text = "```occurrences\n```\n\n```occurrences\n{\"key\":\"a\",\"values\":{}}\n```";
+
+        assert_eq!(
+            parse(text, &[]).unwrap_err(),
+            "found 2 ```occurrences blocks, expected exactly one"
+        );
+    }
+
+    #[test]
+    fn a_block_that_is_never_closed_is_a_failure() {
+        assert_eq!(
+            parse("```occurrences\n{\"key\":\"a\",\"values\":{}}", &[]).unwrap_err(),
+            "the ```occurrences block is never closed, end it with a line of at least 3 backticks"
+        );
+    }
+
+    #[test]
+    fn a_bad_line_is_a_problem_numbered_inside_the_block_and_the_good_lines_still_count() {
+        let output = parse(
+            "text\n```occurrences\n{\"key\":\"a\",\"values\":{\"pr\":\"1\"}}\nnot json\n\n{\"key\":\"b\",\"values\":{}}\n{\"key\":\"c\",\"values\":{\"pr\":\"3\",\"other\":\"x\"}}\n```",
+            &["pr"],
+        )
+        .unwrap();
+
+        let keys: Vec<&str> = output
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.key.as_str())
+            .collect();
+        assert_eq!(keys, ["a", "c"]);
+        let found = problems(&output);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found[0].starts_with("line 2: not a JSON object"),
+            "{found:?}"
+        );
+        assert_eq!(found[1], "line 4: missing value \"pr\"");
+        // The undeclared value is ignored.
+        assert_eq!(output.occurrences[1].values.len(), 1);
+    }
+}
+
+// --- The agent kind (ticket #402, ADR 0046).
+
+mod agent {
+    use super::*;
+    use vibetrace_core::workflow::{Effort, Permissions, StepSource};
+
+    const REBASE: &str = "\
+version: 1
+description: Rebase my pull requests
+when:
+  agent:
+    every: 30m
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    permissions: all
+    skills: [tdd]
+    values: [pr, branch, base]
+    prompt: |
+      List the open pull requests behind their base.
+      Give one occurrence per pull request.
+template: rebase
+name: \"rebase PR {{pr}}\"
+inputs:
+  pr: \"{{pr}}\"
+  branch: \"{{branch}}\"
+  base: \"{{base}}\"
+";
+
+    /// `REBASE` with the line `from` replaced by `to`.
+    fn with(from: &str, to: &str) -> String {
+        assert!(REBASE.contains(from), "{from}");
+        REBASE.replacen(from, to, 1)
+    }
+
+    #[test]
+    fn an_agent_trigger_names_its_session_like_a_step_does() {
+        let trigger = valid(REBASE);
+
+        assert_eq!(trigger.kind(), "agent");
+        let When::Agent {
+            every,
+            source,
+            model,
+            effort,
+            permissions,
+            skills,
+            values,
+            prompt,
+        } = &trigger.when
+        else {
+            panic!("not an agent trigger: {:?}", trigger.when);
+        };
+        assert_eq!(*every, Duration::from_secs(30 * 60));
+        assert_eq!(*source, StepSource::OpenCode);
+        assert_eq!(model, "anthropic/claude-haiku-5-5");
+        assert_eq!(*effort, Effort::Low);
+        assert_eq!(*permissions, Permissions::All);
+        assert_eq!(skills, &["tdd"]);
+        assert_eq!(values, &["pr", "branch", "base"]);
+        assert!(
+            prompt.starts_with("List the open pull requests"),
+            "{prompt}"
+        );
+        assert!(trigger.has_baseline_check());
+    }
+
+    #[test]
+    fn permissions_and_skills_are_optional() {
+        let text = with("    permissions: all\n    skills: [tdd]\n", "");
+
+        let When::Agent {
+            permissions,
+            skills,
+            ..
+        } = valid(&text).when
+        else {
+            panic!("not an agent trigger");
+        };
+
+        assert_eq!(permissions, Permissions::Default);
+        assert!(skills.is_empty());
+    }
+
+    #[test]
+    fn a_source_model_effort_or_permissions_a_step_would_refuse_is_refused() {
+        let cases = [
+            (
+                "source: opencode",
+                "source: gemini",
+                "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode",
+            ),
+            (
+                "model: anthropic/claude-haiku-5-5",
+                "model: haiku",
+                "line 7: agent: \"model\" must be \"provider/model\" for an OpenCode agent, found \"haiku\"",
+            ),
+            (
+                "model: anthropic/claude-haiku-5-5",
+                "model: anthropic/claude-haiku-5-5#high",
+                "line 7: agent: \"model\" must not contain \"#\" for an OpenCode agent (the variant comes from \"effort\"), found \"anthropic/claude-haiku-5-5#high\"",
+            ),
+            (
+                "effort: low",
+                "effort: lazy",
+                "line 8: agent: unknown effort \"lazy\", expected one of low, medium, high, xhigh, max",
+            ),
+            (
+                "permissions: all",
+                "permissions: everything",
+                "line 9: agent: unknown permissions \"everything\", expected one of default, edits, all",
+            ),
+            (
+                "permissions: all",
+                "permissions: edits",
+                "line 9: agent: OpenCode has no \"edits\" permissions, use default or all",
+            ),
+        ];
+        for (from, to, expected) in cases {
+            assert_eq!(errors_of(&with(from, to)), [expected], "{to}");
+        }
+    }
+
+    #[test]
+    fn another_source_takes_any_model_and_edits_permissions() {
+        let text = with("source: opencode", "source: claude-code")
+            .replace("anthropic/claude-haiku-5-5", "haiku")
+            .replace("permissions: all", "permissions: edits");
+
+        valid(&text);
+    }
+
+    #[test]
+    fn a_skill_the_repository_lacks_or_lists_twice_is_refused_on_its_line() {
+        assert_eq!(
+            errors_of(&with("skills: [tdd]", "skills: [tdd, ghost]")),
+            ["line 10: agent: skill \"ghost\" not found in .agents/skills/ or .claude/skills/"]
+        );
+        assert_eq!(
+            errors_of(&with("skills: [tdd]", "skills: [tdd, tdd]")),
+            ["line 10: agent: \"skills\" lists \"tdd\" twice"]
+        );
+    }
+
+    #[test]
+    fn every_is_required_and_at_least_one_minute() {
+        assert_eq!(
+            errors_of(&with("    every: 30m\n", "")),
+            ["line 4: agent: missing required key \"every\""]
+        );
+        assert_eq!(
+            errors_of(&with("every: 30m", "every: 30s")),
+            ["line 5: agent: every: 30s is under the minimum of 1m"]
+        );
+        assert_eq!(
+            errors_of(&with("every: 30m", "every: soon")),
+            [
+                "line 5: agent: every: malformed duration \"soon\", use a positive integer and one unit s, m or h (90s, 30m, 2h)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_check_has_no_timeout_and_no_other_unknown_key() {
+        assert_eq!(
+            errors_of(&with(
+                "    every: 30m\n",
+                "    every: 30m\n    timeout: 5m\n"
+            )),
+            [
+                "line 6: agent: unknown key \"timeout\", expected every, source, model, effort, permissions, skills, values, prompt"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_session_keys_and_the_prompt_are_required() {
+        let lines = [
+            ("source", "    source: opencode\n"),
+            ("model", "    model: anthropic/claude-haiku-5-5\n"),
+            ("effort", "    effort: low\n"),
+            ("values", "    values: [pr, branch, base]\n"),
+            (
+                "prompt",
+                "    prompt: |\n      List the open pull requests behind their base.\n      Give one occurrence per pull request.\n",
+            ),
+        ];
+        for (key, line) in lines {
+            let errors = errors_of(&with(line, ""));
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.ends_with(&format!("agent: missing required key {key:?}"))),
+                "{key}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_declared_values_are_the_markers_of_the_name_and_the_inputs() {
+        assert_eq!(
+            errors_of(&with(
+                "name: \"rebase PR {{pr}}\"",
+                "name: \"{{title}} {{pr}}\""
+            )),
+            ["line 16: \"name\" uses {{title}}, which names no value of the agent kind"]
+        );
+        // `key` and `subject` come with every Occurrence.
+        valid(&with(
+            "name: \"rebase PR {{pr}}\"",
+            "name: \"{{key}} {{subject}}\"",
+        ));
+    }
+
+    #[test]
+    fn the_declared_values_follow_the_id_rule() {
+        assert_eq!(
+            errors_of(&with(
+                "values: [pr, branch, base]",
+                "values: [pr, Bad Id, key, pr, branch, base]"
+            )),
+            [
+                "line 11: values: malformed id \"Bad Id\", use a-z, 0-9 and \"-\", not starting with \"-\"",
+                "line 11: values: \"key\" is provided by every Occurrence, declare another id",
+                "line 11: values: \"pr\" is declared twice",
+            ]
+        );
+    }
+}
+
+// --- What an agent check is told (ticket #402, ADR 0046).
+
+mod agent_prompt {
+    use super::*;
+    use vibetrace_core::trigger::{occurrences_format_instruction, parse_occurrences};
+    use vibetrace_core::workflow::{Effort, Permissions, StepSource};
+
+    const AGENT: &str = "\
+version: 1
+when:
+  agent:
+    every: 30m
+    source: claude-code
+    model: haiku
+    effort: low
+    permissions: edits
+    skills: [tdd, grilling]
+    values: [pr, branch]
+    prompt: List the pull requests that are behind.
+template: no-inputs
+";
+
+    #[test]
+    fn the_session_is_a_step_with_the_agents_source_model_effort_permissions_and_skills() {
+        let step = valid(AGENT).agent_step().unwrap();
+
+        assert_eq!(step.source, StepSource::ClaudeCode);
+        assert_eq!(step.model, "haiku");
+        assert_eq!(step.effort, Effort::Low);
+        assert_eq!(step.permissions, Permissions::Edits);
+        assert_eq!(step.skills, ["tdd", "grilling"]);
+        assert!(!step.interactive && !step.gate && !step.parallel);
+        assert!(
+            valid(&trigger_text("feature-spec", "no-inputs", ""))
+                .agent_step()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_prompt_goes_prompt_then_skills_then_deliverable_then_occurrences_then_values() {
+        let paths = [
+            ".agents/skills/tdd/SKILL.md".to_string(),
+            ".claude/skills/grilling/SKILL.md".to_string(),
+        ];
+
+        let prompt = valid(AGENT).agent_prompt(&paths).unwrap();
+
+        let at = |needle: &str| {
+            prompt
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle:?} is not in:\n{prompt}"))
+        };
+        assert!(prompt.starts_with("List the pull requests that are behind."));
+        let order = [
+            at("List the pull requests that are behind."),
+            at("Read and follow the skill at `.agents/skills/tdd/SKILL.md`."),
+            at("Read and follow the skill at `.claude/skills/grilling/SKILL.md`."),
+            at("between a line `<deliverable>` and a line `</deliverable>`"),
+            at("fenced code block whose info string is `occurrences`"),
+            at("The occurrences block goes inside the deliverable."),
+            at("`pr`, `branch`"),
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        // An agent check is not about items.
+        assert!(!prompt.contains("`items`"), "{prompt}");
+    }
+
+    #[test]
+    fn the_example_of_the_instruction_is_a_block_the_parser_accepts_with_the_declared_values() {
+        let declared = ["pr".to_string(), "branch".to_string()];
+
+        let instruction = occurrences_format_instruction(&declared);
+
+        let parsed = parse_occurrences(&instruction, &declared).unwrap();
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert_eq!(parsed.occurrences.len(), 2);
+        assert!(parsed.occurrences.iter().all(|o| o.values.len() == 2));
+        // With nothing declared, the example has no values either.
+        let bare = occurrences_format_instruction(&[]);
+        let parsed = parse_occurrences(&bare, &[]).unwrap();
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
     }
 }

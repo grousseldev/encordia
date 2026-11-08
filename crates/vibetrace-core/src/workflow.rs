@@ -18,6 +18,7 @@ use serde_saphyr::{MessageFormatter, Spanned, UserMessageFormatter};
 use thiserror::Error;
 
 mod items;
+pub(crate) use items::fenced_block;
 pub use items::{
     ITEMS_FORMAT_INSTRUCTION, Item, check_items, conflict_instruction, worktree_instruction,
 };
@@ -89,7 +90,7 @@ pub enum StepSource {
     OpenCode,
 }
 
-const SOURCES: [(&str, StepSource); 3] = [
+pub(crate) const SOURCES: [(&str, StepSource); 3] = [
     ("claude-code", StepSource::ClaudeCode),
     ("omp", StepSource::Omp),
     ("opencode", StepSource::OpenCode),
@@ -121,7 +122,7 @@ impl Effort {
     }
 }
 
-const EFFORTS: [(&str, Effort); 5] = [
+pub(crate) const EFFORTS: [(&str, Effort); 5] = [
     (Effort::Low.as_str(), Effort::Low),
     (Effort::Medium.as_str(), Effort::Medium),
     (Effort::High.as_str(), Effort::High),
@@ -141,7 +142,7 @@ pub enum Permissions {
     All,
 }
 
-const PERMISSIONS: [(&str, Permissions); 3] = [
+pub(crate) const PERMISSIONS: [(&str, Permissions); 3] = [
     ("default", Permissions::Default),
     ("edits", Permissions::Edits),
     ("all", Permissions::All),
@@ -1008,29 +1009,13 @@ impl Checker {
     /// variant comes from `effort`; ADR 0026). Reports it when not.
     fn opencode_model(&mut self, entries: &[Entry], model: &str, scope: &Scope) -> bool {
         let line = find(entries, "model").and_then(|e| line_of(&e.value.referenced));
-        if model.contains('#') {
-            self.error(
-                line,
-                format!(
-                    "{}: \"model\" must not contain \"#\" for an OpenCode step (the variant comes from \"effort\"), found {model:?}",
-                    scope.label
-                ),
-            );
-            return false;
+        match opencode_model_problem(model, "step") {
+            Some(problem) => {
+                self.error(line, format!("{}: {problem}", scope.label));
+                false
+            }
+            None => true,
         }
-        let valid = model
-            .split_once('/')
-            .is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty());
-        if !valid {
-            self.error(
-                line,
-                format!(
-                    "{}: \"model\" must be \"provider/model\" for an OpenCode step, found {model:?}",
-                    scope.label
-                ),
-            );
-        }
-        valid
     }
 
     /// OpenCode has no `edits` permissions, and an interactive OpenCode
@@ -1043,20 +1028,13 @@ impl Checker {
         scope: &Scope,
     ) -> bool {
         let line = find(entries, "permissions").and_then(|e| line_of(&e.value.referenced));
-        let message = match (interactive, permissions) {
-            (_, Permissions::Default) => return true,
-            (true, _) => format!(
-                "{}: an interactive OpenCode step only takes permissions \"default\"",
-                scope.label
-            ),
-            (false, Permissions::Edits) => format!(
-                "{}: OpenCode has no \"edits\" permissions, use default or all",
-                scope.label
-            ),
-            (false, Permissions::All) => return true,
-        };
-        self.error(line, message);
-        false
+        match opencode_permissions_problem(interactive, permissions) {
+            Some(problem) => {
+                self.error(line, format!("{}: {problem}", scope.label));
+                false
+            }
+            None => true,
+        }
     }
 
     /// Reports `id` when it does not follow the id rule.
@@ -1257,6 +1235,45 @@ impl Checker {
             }
         }
         valid.then_some(values)
+    }
+}
+
+/// Why `model` is no OpenCode model (`provider/model`, no `#`: the variant
+/// comes from `effort`, ADR 0026), `None` when it is one. `what` names the
+/// session it is for (`step`, `agent`) in the message.
+pub(crate) fn opencode_model_problem(model: &str, what: &str) -> Option<String> {
+    if model.contains('#') {
+        return Some(format!(
+            "\"model\" must not contain \"#\" for an OpenCode {what} (the variant comes from \"effort\"), found {model:?}"
+        ));
+    }
+    let valid = model
+        .split_once('/')
+        .is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty());
+    if valid {
+        None
+    } else {
+        Some(format!(
+            "\"model\" must be \"provider/model\" for an OpenCode {what}, found {model:?}"
+        ))
+    }
+}
+
+/// Why `permissions` are none OpenCode takes (no `edits`, and an interactive
+/// session takes `default` only, ADR 0026), `None` when it takes them.
+pub(crate) fn opencode_permissions_problem(
+    interactive: bool,
+    permissions: Permissions,
+) -> Option<String> {
+    match (interactive, permissions) {
+        (_, Permissions::Default) => None,
+        (true, _) => {
+            Some("an interactive OpenCode step only takes permissions \"default\"".to_string())
+        }
+        (false, Permissions::Edits) => {
+            Some("OpenCode has no \"edits\" permissions, use default or all".to_string())
+        }
+        (false, Permissions::All) => None,
     }
 }
 

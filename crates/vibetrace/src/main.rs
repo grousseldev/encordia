@@ -1,5 +1,6 @@
 //! `vibetrace` command line.
 
+mod agent_check;
 mod api;
 mod archive;
 mod blob;

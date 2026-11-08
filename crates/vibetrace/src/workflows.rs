@@ -144,7 +144,7 @@ const MAX_FIRST_LINE: u64 = 64 * 1024;
 
 /// Longest output line of OpenCode that is looked at for its error message,
 /// in bytes: a longer one is skipped.
-const MAX_ERROR_LINE: u64 = 64 * 1024;
+pub(crate) const MAX_ERROR_LINE: u64 = 64 * 1024;
 
 /// What the [`Workflows`] run, injectable so tests use fake programs and
 /// short delays: the program each Source runs, by name (looked up in
@@ -513,6 +513,9 @@ enum Request {
 pub struct Workflows {
     requests: Sender<Request>,
     changes: broadcast::Sender<WorkflowChange>,
+    /// What the engine runs, for the agent checks of the Triggers, which run
+    /// the Sources the same way.
+    config: WorkflowConfig,
     /// The `git` of [`WorkflowConfig`], for the checks the API makes before
     /// a launch.
     git: Git,
@@ -550,6 +553,7 @@ impl Workflows {
         let (changes, _) = broadcast::channel(CHANGES_CAPACITY);
         let git = config.git.clone();
         let worktree_root = config.worktree_root.clone();
+        let shared_config = config.clone();
         let manager = Manager {
             config,
             db_path,
@@ -581,9 +585,16 @@ impl Workflows {
             _quit: Arc::new(Quit(requests.clone())),
             requests,
             changes,
+            config: shared_config,
             git,
             worktree_root,
         }
+    }
+
+    /// What the engine runs: the program of each Source, how long it waits
+    /// for a session to be indexed and how long a killed process has to end.
+    pub fn config(&self) -> &WorkflowConfig {
+        &self.config
     }
 
     /// The directory item worktrees are created under: a Workflow never
@@ -4287,8 +4298,8 @@ impl Change {
 
 /// What reading an exited step's session gave: the content of its last
 /// Marked reply, and how many Marked replies its main agent had then.
-struct Deliverable {
-    text: String,
+pub(crate) struct Deliverable {
+    pub(crate) text: String,
     marked_replies: usize,
 }
 
@@ -4297,7 +4308,7 @@ struct Deliverable {
 const ASK_FOR_DELIVERABLE: &str = "no deliverable yet: ask the agent for its deliverable between a line `<deliverable>` and a line `</deliverable>`";
 
 /// Why a session's deliverable could not be read.
-enum ReadFailure {
+pub(crate) enum ReadFailure {
     /// The Archive could not be indexed or read: why.
     Archive(String),
     /// The session is not in the Archive.
@@ -4310,7 +4321,7 @@ enum ReadFailure {
 
 impl ReadFailure {
     /// The failure as a step's failure reason.
-    fn into_reason(self) -> String {
+    pub(crate) fn into_reason(self) -> String {
         match self {
             ReadFailure::Archive(reason) => reason,
             ReadFailure::NotInArchive => "session not found in the Archive".to_string(),
@@ -4346,7 +4357,10 @@ pub fn step_skill_paths(
 /// skill, in the given order: `.agents/skills/` first, then
 /// `.claude/skills/`, the same lookup as `template check`. `Err` names the
 /// first skill that is in neither.
-fn skill_paths(project_root: &Path, skills: &[String]) -> std::result::Result<Vec<String>, String> {
+pub(crate) fn skill_paths(
+    project_root: &Path,
+    skills: &[String],
+) -> std::result::Result<Vec<String>, String> {
     skills
         .iter()
         .map(|name| {
@@ -4375,7 +4389,7 @@ fn items_failure(errors: &[TemplateError]) -> String {
 
 /// A failure reason on one line: its lines trimmed, blank ones dropped,
 /// joined by a space.
-fn one_line(reason: &str) -> String {
+pub(crate) fn one_line(reason: &str) -> String {
     reason
         .lines()
         .map(str::trim)
@@ -4491,7 +4505,7 @@ fn retry_refusal_message(refusal: RetryRefusal) -> String {
 
 /// Why a process that ended is a failure: its exit code or the signal that
 /// killed it. `None` for exit code `0`.
-fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
+pub(crate) fn exit_failure(status: std::io::Result<ExitStatus>) -> Option<String> {
     match status {
         Ok(status) if status.success() => None,
         Ok(status) => Some(match (status.code(), status.signal()) {
@@ -4616,7 +4630,7 @@ fn send_error_messages(reader: &mut impl BufRead, messages: &Sender<String>) {
 
 /// Reads and drops the rest of the current line, up to and including its
 /// line break.
-fn skip_rest_of_line(reader: &mut impl BufRead) {
+pub(crate) fn skip_rest_of_line(reader: &mut impl BufRead) {
     let mut rest = Vec::new();
     loop {
         rest.clear();
@@ -4652,7 +4666,7 @@ fn opencode_failure(exit_reason: &str, error_message: Option<&str>) -> ProcessFa
 /// session is not in the Archive yet, up to `delay`, so an index older
 /// than the exit is never read. `Err` says why not: the Archive failed, or
 /// the session has nothing to hand on.
-fn read_deliverable(
+pub(crate) fn read_deliverable(
     db_path: &Path,
     writer: &Sender<WriterRequest>,
     adapter: &'static (dyn SourceAdapter + Sync),
@@ -4707,7 +4721,7 @@ pub fn default_name(template: &str, now: DateTime<Local>) -> String {
     format!("{template} {}", now.format("%Y-%m-%d %H:%M"))
 }
 
-fn source_of(source: StepSource) -> Source {
+pub(crate) fn source_of(source: StepSource) -> Source {
     match source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,

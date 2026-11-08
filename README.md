@@ -456,8 +456,8 @@ is checked as a trigger and any other file as a template.
 ## Triggers
 
 A **Trigger** launches a Workflow by itself when a condition is met: a cron due
-time, the end of another Workflow, the result of a command (the agent kind comes
-later). It
+time, the end of another Workflow, the result of a command, what an agent
+finds. It
 is a versioned file of your repository, like a template:
 `.vibetrace/triggers/<name>.yaml` at the repository root, the file name
 without `.yaml` being the trigger's name (`.yaml` only, directly in that
@@ -616,10 +616,53 @@ new Occurrence, and the Subject is the pull request, so one Workflow runs per
 pull request at a time (the next pushes wait, then one Workflow takes the most
 recent). A script such as `gh pr list --json ... | jq -c ...` does the job.
 
+**`agent`**: when judgement is needed (drafts, labels, ambiguous cases), `serve`
+runs a short autonomous session every `every`, and what the agent finds are
+the Occurrences. It costs tokens at each check, so use a `command` when a
+script can tell.
+
+```yaml
+when:
+  agent:
+    every: 30m                                # 1 minute at least
+    source: opencode                          # claude-code, omp or opencode
+    model: anthropic/claude-haiku-5-5
+    effort: low
+    permissions: all                          # optional, default: default
+    skills: []                                # optional
+    values: [pr, branch, base]                # required, possibly empty
+    prompt: |
+      List the open pull requests authored by the gh user that are behind
+      their base... Change nothing.
+```
+
+`source`, `model`, `effort`, `permissions` and `skills` follow the rules of a
+step, errors included (OpenCode's `provider/model` and no `edits`, a skill that
+is in neither `.agents/skills/` nor `.claude/skills/`), and the session is
+always autonomous, in the project root. There is **no `timeout`**: a check
+runs until its process exits, and stopping `serve`, the pause and disarming
+kill it. The `SKILL.md` of its skills are armed with the trigger. vibetrace
+appends to your `prompt` the path of each skill, the deliverable instruction
+of a step, the format of an `occurrences` block (next to the `items` block of
+a step that others repeat over) and the declared `values`; the keys already
+consumed are never sent, deduplication stays vibetrace's. The agent gives its
+Occurrences in one fenced block inside its deliverable, one JSON line each,
+with the lines of a structured command:
+
+````text
+```occurrences
+{"key": "pr-7@3f9c2ab", "subject": "pr-7", "values": {"pr": "7", "branch": "fix-cache", "base": "main"}}
+```
+````
+
+When the process exits, vibetrace indexes the Source and reads the last
+Marked reply of the session's main agent. An empty block means nothing was
+found. A non-zero exit, no Marked reply, no block, several blocks and a bad
+line are Trigger check failures (the good lines still count).
+
 Examples above pass `vibetrace template check` in a repository that has
 `feature-spec`, `feature-impl` and the templates they launch (one Workflow
-input, `scope`, for `deps-update`). The `agent` kind is refused for now, with
-the list of the kinds available. A trigger file is validated strictly like a
+input, `scope`, for `deps-update`). A trigger file is validated strictly like a
 template (ADR 0007, supplemented by ADR 0044): an unknown key, a `when` with
 zero or several kinds, an unknown template, a missing or unknown input, a
 marker that names no value, a bad cron expression and a cycle are errors with
@@ -643,11 +686,11 @@ Arming shows every file as added), the file's errors (Arm is off while there
 are any) and the local choice: the project root or one of its worktrees, or a
 **new Workflow worktree** from a Start point (the Default branch by default),
 made at each launch from the armed ref, which must then be clean. For a
-structured command, the dialog also has an "Include current occurrences" box
-(see Baseline check below).
+structured command or an agent, the dialog also has an "Include current
+occurrences" box (see Baseline check below).
 
 What you accept is the trigger file, the launched template and the `SKILL.md`
-of each skill of its steps, as they are now. Before every check and every
+of each skill of its steps (and of its agent), as they are now. Before every check and every
 launch, vibetrace reads them again: **any difference**, a skill added or
 removed included, makes the trigger **needs review**. No check runs and
 nothing launches until it is armed again, so a `git pull` never runs unread
@@ -697,15 +740,16 @@ like any other.
 
 ### Baseline check
 
-Arming a structured command runs a **Baseline check**: the Occurrences present
-at that moment are consumed without launching anything, so that arming a
+Arming a structured command or an agent runs a **Baseline check**: the
+Occurrences present at that moment are consumed without launching anything, so that arming a
 "rebase my PRs" trigger does not launch ten Workflows at once. Tick "Include
 current occurrences" in the dialog to launch them instead. The Arming is
 recorded at once and the first check starts straight away; every check of that
 Arming consumes its keys and launches nothing until one succeeds (exit 0 and no
 bad line): a failed one is a Trigger check failure like any other, and the
-Occurrences already pending wait for it too. Re-arming runs it again, unless
-the box is ticked. `cron` and `workflow_end` need none (only due times and
+Occurrences already pending wait for it too. For an agent, the Baseline check
+is a **paid session** (the dialog says so next to the box). Re-arming runs it
+again, unless the box is ticked. `cron` and `workflow_end` need none (only due times and
 Workflow ends after the Arming count), nor does edge mode.
 
 ### The pause, and no catch-up

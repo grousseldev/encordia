@@ -31,7 +31,7 @@ pub const KILL_GRACE: Duration = Duration::from_secs(3);
 /// How long the readers of the pipes are waited for once the process ended:
 /// a process it left behind that still holds a pipe is killed after the
 /// first wait.
-const PIPE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const PIPE_WAIT: Duration = Duration::from_secs(1);
 
 /// What to run.
 #[derive(Clone)]
@@ -170,14 +170,14 @@ fn collect(kept: &Receiver<Kept>, group: u32) -> Kept {
 }
 
 /// Whether some process of the group still exists.
-fn group_alive(group: u32) -> bool {
+pub(crate) fn group_alive(group: u32) -> bool {
     // SAFETY: signal 0 only checks that the group exists.
     unsafe { libc::killpg(group as libc::pid_t, 0) == 0 }
 }
 
 /// Ends the process group: `SIGTERM`, then `SIGKILL` once `grace` passed
 /// with a process left in it. The leader is reaped.
-fn end_group(child: &mut Child, group: u32, grace: Duration) {
+pub(crate) fn end_group(child: &mut Child, group: u32, grace: Duration) {
     signal_group(group, libc::SIGTERM);
     let started = Instant::now();
     loop {

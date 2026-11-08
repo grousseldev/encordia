@@ -20126,3 +20126,418 @@ async fn the_trigger_list_says_which_triggers_have_a_baseline_check() {
     let detail = setup.trigger("prs-behind").await;
     assert_eq!(detail["baseline_check"], true, "{detail:#}");
 }
+
+// --- An agent trigger (ticket #402, ADR 0046): `serve` runs one autonomous
+// session per check, in the project root; its last Marked reply holds an
+// `occurrences` block, one JSON line per Occurrence. The Source is a fake
+// whose reply is the content of a file the test writes.
+
+/// The text of a trigger file that launches `nightly` for each pull request
+/// the agent finds. `markers` go in the first line of the agent's prompt, for
+/// the fake Source, which also reads the file its reply comes from there.
+fn agent_trigger(source: &str, markers: &str, reply: &Path, skills: &str) -> String {
+    let model = if source == "opencode" {
+        "anthropic/fake-model"
+    } else {
+        "fake-model"
+    };
+    format!(
+        "\
+version: 1
+description: Rebase the pull requests that are behind their base
+when:
+  agent:
+    every: 1m
+    source: {source}
+    model: {model}
+    effort: low
+    permissions: all
+    skills: [{skills}]
+    values: [title]
+    prompt: \"{markers} FAKE_REPLY_FILE={} look for pull requests behind\"
+template: nightly
+name: \"rebase {{{{subject}}}}\"
+inputs:
+  stamp: \"{{{{title}}}}\"
+",
+        reply.display()
+    )
+}
+
+/// A reply that lists `lines` (see [`pr_line`]) in an `occurrences` block.
+fn found(lines: &str) -> String {
+    format!("These are behind their base.\n\n```occurrences\n{lines}```\n")
+}
+
+impl Setup {
+    /// A clocked repository with the template `nightly` and the agent trigger
+    /// `rebase-my-prs`, armed in the project's root. Returns the file the
+    /// fake Source replies with, which `prepare` may fill before the Arming.
+    async fn armed_agent(
+        markers: &str,
+        include_current: bool,
+        prepare: impl FnOnce(&Path),
+    ) -> (Setup, Arc<AtomicI64>, PathBuf, PathBuf) {
+        Setup::armed_agent_on("claude-code", markers, include_current, prepare).await
+    }
+
+    /// As [`Setup::armed_agent`], the agent running on `source`.
+    async fn armed_agent_on(
+        source: &str,
+        markers: &str,
+        include_current: bool,
+        prepare: impl FnOnce(&Path),
+    ) -> (Setup, Arc<AtomicI64>, PathBuf, PathBuf) {
+        let (clock, seconds) = manual_clock(chrono::Utc::now());
+        let setup = Setup::faked_at(clock).await;
+        setup.git_init_with_origin();
+        let hold = setup.release_path("nightly");
+        setup.write_template("nightly", &nightly_template(&hold));
+        let reply = setup.repo.parent().unwrap().join("agent-reply");
+        std::fs::write(&reply, found("")).unwrap();
+        prepare(&reply);
+        let markers = markers.replace("{dir}", &reply.parent().unwrap().display().to_string());
+        setup.write_trigger(
+            "rebase-my-prs",
+            &agent_trigger(source, &markers, &reply, ""),
+        );
+        let root = setup.repo.display().to_string();
+        setup
+            .arm(
+                "rebase-my-prs",
+                json!({ "cwd": root, "include_current": include_current }),
+            )
+            .await;
+        (setup, seconds, hold, reply)
+    }
+
+    /// How many sessions the agent started, once there are `count` (15
+    /// seconds at most).
+    async fn agent_runs(&self, count: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let runs = self.pwd_of_starts("claude").len();
+            if runs >= count {
+                return runs;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} agent sessions, found {runs}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_agent_check_consumes_what_it_finds_at_arming_then_launches_a_workflow_per_new_occurrence()
+ {
+    let (setup, seconds, _hold, reply) = Setup::armed_agent("", false, |reply| {
+        std::fs::write(
+            reply,
+            found(&format!(
+                "{}{}",
+                pr_line("1@a", "1", "one"),
+                pr_line("2@a", "2", "two")
+            )),
+        )
+        .unwrap();
+    })
+    .await;
+
+    // The Baseline check: a session in the project root, whose Occurrences
+    // are consumed and launch nothing.
+    setup.agent_runs(1).await;
+    assert_eq!(
+        setup.consumed_count("rebase-my-prs", 2).await,
+        ["1@a", "2@a"]
+    );
+    assert!(
+        setup
+            .consumed_keys("rebase-my-prs")
+            .iter()
+            .all(|key| key.firing_id.is_none())
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while setup.baseline_pending("rebase-my-prs") {
+        assert!(Instant::now() < deadline, "the Baseline check did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        setup.pwd_of_starts("claude"),
+        [setup.repo.display().to_string()]
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // A new pull request, and the two already consumed given again: one
+    // Workflow, for the new one only.
+    std::fs::write(
+        &reply,
+        found(&format!(
+            "{}{}{}",
+            pr_line("1@a", "1", "one"),
+            pr_line("2@a", "2", "two"),
+            pr_line("3@a", "3", "three")
+        )),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["name"], "rebase 3", "{detail:#}");
+    assert_eq!(detail["inputs"][0]["text"], "three");
+    assert_eq!(detail["trigger"]["key"], "3@a");
+    assert_eq!(detail["trigger"]["subject"], "3");
+    assert_eq!(setup.consumed_count("rebase-my-prs", 3).await.len(), 3);
+
+    // Found again, it is not launched again.
+    advance_clock(&seconds, 1);
+    setup.agent_runs(3).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+    assert_eq!(setup.firings("rebase-my-prs").len(), 1);
+
+    // The keys already seen were never sent to the agent: no prompt of its
+    // sessions (the user turns of the files the fake wrote) holds one.
+    let sessions = setup
+        .repo
+        .parent()
+        .unwrap()
+        .join("home/.claude/projects/-fake-project");
+    let mut prompts = 0;
+    for file in std::fs::read_dir(sessions).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        for line in text
+            .lines()
+            .filter(|line| line.contains("\"type\":\"user\""))
+        {
+            prompts += 1;
+            for key in ["1@a", "2@a", "3@a"] {
+                assert!(!line.contains(key), "the prompt holds {key}: {line}");
+            }
+        }
+    }
+    assert_eq!(prompts, 3);
+}
+
+#[tokio::test]
+async fn an_agent_check_runs_each_source_with_the_arguments_of_a_step() {
+    for (source, program) in [
+        ("claude-code", "claude"),
+        ("omp", "omp"),
+        ("opencode", "opencode"),
+    ] {
+        let (setup, _seconds, _hold, _reply) = Setup::armed_agent_on(source, "", true, |reply| {
+            std::fs::write(reply, found(&pr_line("1@a", "1", "one"))).unwrap();
+        })
+        .await;
+
+        let launched = setup.workflows_of("nightly", 1).await;
+
+        let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+        assert_eq!(detail["trigger"]["key"], "1@a", "{source}: {detail:#}");
+        assert_eq!(
+            setup.pwd_of_starts(program)[0],
+            setup.repo.display().to_string(),
+            "{source}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn include_current_makes_the_first_agent_check_launch_what_it_finds() {
+    let (setup, _seconds, _hold, _reply) = Setup::armed_agent("", true, |reply| {
+        std::fs::write(
+            reply,
+            found(&format!(
+                "{}{}",
+                pr_line("1@a", "1", "one"),
+                pr_line("2@a", "2", "two")
+            )),
+        )
+        .unwrap();
+    })
+    .await;
+
+    assert!(!setup.baseline_pending("rebase-my-prs"));
+    let launched = setup.workflows_of("nightly", 2).await;
+    let mut names = Vec::new();
+    for row in &launched {
+        names.push(
+            setup.detail(row["id"].as_i64().unwrap()).await["name"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    names.sort();
+    assert_eq!(names, ["rebase 1", "rebase 2"]);
+}
+
+#[tokio::test]
+async fn a_check_that_gives_no_occurrences_is_a_failure_each_time_and_the_trigger_stays_armed() {
+    // The session ends with a non-zero exit until the file below exists.
+    let (setup, seconds, _hold, reply) =
+        Setup::armed_agent("FAKE_FAIL_UNTIL={dir}/agent-fine", false, |_| {}).await;
+    let fine = reply.parent().unwrap().join("agent-fine");
+
+    // A non-zero exit.
+    let failures = setup.failures_of("rebase-my-prs", 1).await;
+    assert_eq!(failures[0]["reason"], "exit code 3");
+    std::fs::write(&fine, "").unwrap();
+
+    // No block, several blocks.
+    std::fs::write(&reply, "Nothing is behind their base.\n").unwrap();
+    advance_clock(&seconds, 1);
+    let failures = setup.failures_of("rebase-my-prs", 2).await;
+    assert_eq!(
+        failures[0]["reason"],
+        "no ```occurrences block found in the deliverable"
+    );
+    std::fs::write(&reply, format!("{}{}", found(""), found(""))).unwrap();
+    advance_clock(&seconds, 1);
+    let failures = setup.failures_of("rebase-my-prs", 3).await;
+    assert_eq!(
+        failures[0]["reason"],
+        "found 2 ```occurrences blocks, expected exactly one"
+    );
+
+    // Still armed, the Baseline check still pending, nothing consumed or
+    // launched.
+    let detail = setup.trigger("rebase-my-prs").await;
+    assert_eq!(detail["state"], "armed", "{detail:#}");
+    assert!(setup.baseline_pending("rebase-my-prs"));
+    assert!(setup.consumed_keys("rebase-my-prs").is_empty());
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // A good reply ends the Baseline check.
+    std::fs::write(&reply, found(&pr_line("1@a", "1", "one"))).unwrap();
+    advance_clock(&seconds, 1);
+    assert_eq!(setup.consumed_count("rebase-my-prs", 1).await, ["1@a"]);
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_session_with_no_marked_reply_is_a_check_failure() {
+    let (setup, _seconds, _hold, _reply) = Setup::armed_agent("FAKE_UNMARKED", false, |_| {}).await;
+
+    let failures = setup.failures_of("rebase-my-prs", 1).await;
+
+    assert_eq!(
+        failures[0]["reason"],
+        "no deliverable: the session has no reply between `<deliverable>` and `</deliverable>`"
+    );
+    assert_eq!(setup.trigger("rebase-my-prs").await["state"], "armed");
+}
+
+#[tokio::test]
+async fn a_bad_line_of_the_block_is_a_check_failure_and_the_good_lines_still_launch() {
+    let (setup, _seconds, _hold, _reply) = Setup::armed_agent("", true, |reply| {
+        std::fs::write(
+            reply,
+            found(&format!(
+                "{}not json\n{}",
+                pr_line("1@a", "1", "one"),
+                pr_line("2@a", "2", "two")
+            )),
+        )
+        .unwrap();
+    })
+    .await;
+
+    assert_eq!(setup.workflows_of("nightly", 2).await.len(), 2);
+    let failures = setup.failures_of("rebase-my-prs", 1).await;
+    let reason = failures[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("line 2: not a JSON object"), "{reason}");
+}
+
+#[tokio::test]
+async fn disarming_kills_the_agent_check_in_progress() {
+    let (setup, _seconds, _hold, _reply) = Setup::armed_agent("FAKE_HANG", false, |_| {}).await;
+    let pid = setup.hanging(1).await[0];
+
+    let (status, body) = setup
+        .send(
+            "POST",
+            &format!(
+                "/api/projects/{}/triggers/rebase-my-prs/disarm",
+                setup.project_id
+            ),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    setup.wait_gone(pid).await;
+    assert!(setup.failures_of("rebase-my-prs", 0).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_skill_of_an_agent_is_part_of_its_arming_and_a_change_of_it_needs_review() {
+    let (clock, _seconds) = manual_clock(chrono::Utc::now());
+    let setup = Setup::faked_at(clock).await;
+    setup.git_init_with_origin();
+    setup.write_template("nightly", &nightly_template(&setup.release_path("nightly")));
+    setup.write_skill("grilling");
+    let reply = setup.repo.parent().unwrap().join("agent-reply");
+    std::fs::write(&reply, found("")).unwrap();
+    setup.write_trigger(
+        "rebase-my-prs",
+        &agent_trigger("claude-code", "", &reply, "grilling"),
+    );
+    let root = setup.repo.display().to_string();
+
+    let armed = setup.arm("rebase-my-prs", json!({ "cwd": root })).await;
+
+    let texts: Vec<(&str, &str)> = armed["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|text| {
+            (
+                text["role"].as_str().unwrap(),
+                text["path"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("trigger", ".vibetrace/triggers/rebase-my-prs.yaml"),
+            ("template", ".vibetrace/workflows/nightly.yaml"),
+            ("skill", ".agents/skills/tdd/SKILL.md"),
+            ("skill", ".agents/skills/grilling/SKILL.md"),
+        ],
+        "{armed:#}"
+    );
+    assert_eq!(armed["state"], "armed");
+    std::fs::write(
+        setup.repo.join(".agents/skills/grilling/SKILL.md"),
+        "# a change nobody read\n",
+    )
+    .unwrap();
+    assert_eq!(
+        setup.trigger("rebase-my-prs").await["state"],
+        "needs_review"
+    );
+}
+
+#[tokio::test]
+async fn the_trigger_list_says_an_agent_has_a_baseline_check() {
+    let setup = Setup::faked().await;
+    setup.git_init_with_origin();
+    setup.write_template("nightly", &nightly_template(&setup.release_path("nightly")));
+    setup.write_trigger(
+        "rebase-my-prs",
+        &agent_trigger("opencode", "", Path::new("/tmp/reply"), ""),
+    );
+
+    let (status, rows) = setup
+        .get(&format!("/api/projects/{}/triggers", setup.project_id))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows[0]["kind"], "agent", "{rows:#}");
+    assert_eq!(rows[0]["state"], "unarmed");
+    assert_eq!(rows[0]["baseline_check"], true);
+}
