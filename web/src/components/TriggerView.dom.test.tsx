@@ -154,3 +154,53 @@ describe('the trigger page, missed ends', () => {
     )
   })
 })
+
+describe('the trigger page, agent checks', () => {
+  it('totals the cost of its checks and lists their sessions, linked to the session page', () => {
+    open({
+      kind: 'agent',
+      check_cost: { kind: 'estimated', usd: 0.0123, unknown_calls: 2 },
+      check_sessions: [
+        {
+          source: 'claude-code',
+          session_id: 's-2',
+          at: '2026-01-02T04:00:00Z',
+          cost: { kind: 'estimated', usd: 0.01, unknown_calls: 0 },
+        },
+        {
+          source: 'opencode',
+          session_id: 's-1',
+          at: '2026-01-02T03:30:00Z',
+          cost: { kind: 'unknown', usd: null, unknown_calls: 2 },
+        },
+      ],
+    })
+
+    const checks = section('Agent checks')
+    expect(within(checks).getByText('~$0.0123 +?')).toBeTruthy()
+    const rows = within(checks).getAllByRole('row').slice(1)
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]).getByText('~$0.0100')).toBeTruthy()
+    expect(within(rows[0]).getByRole('link').getAttribute('href')).toBe('/sessions/claude-code/s-2')
+    expect(within(rows[1]).getByText('$?')).toBeTruthy()
+    expect(within(rows[1]).getByRole('link').getAttribute('href')).toBe('/sessions/opencode/s-1')
+  })
+
+  it('shows a Recorded cost as recorded', () => {
+    open({ kind: 'agent', check_cost: { kind: 'recorded', usd: 0.5, unknown_calls: 0 } })
+
+    expect(within(section('Agent checks')).getByText('$0.5000')).toBeTruthy()
+  })
+
+  it('says no check ran yet', () => {
+    open({ kind: 'agent', check_cost: { kind: 'unknown', usd: null, unknown_calls: 0 } })
+
+    expect(within(section('Agent checks')).getByText('No check session yet.')).toBeTruthy()
+  })
+
+  it('has no such section for a trigger that is no agent', () => {
+    open({ kind: 'cron', check_cost: null, check_sessions: [] })
+
+    expect(screen.queryByRole('region', { name: 'Agent checks' })).toBeNull()
+  })
+})

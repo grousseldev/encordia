@@ -12,9 +12,16 @@ import type { MissedCause } from '../bindings/MissedCause'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
 import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerPlace } from '../bindings/TriggerPlace'
-import { formatTimestamp, projectPath, templatePath, workflowPath } from '../lib/format'
+import {
+  formatTimestamp,
+  projectPath,
+  sessionPath,
+  templatePath,
+  workflowPath,
+} from '../lib/format'
 import { firingEndedWorkflow } from '../lib/triggerFirings'
 import { triggerBadge } from '../lib/triggerState'
+import { CostText } from './CostText'
 
 export interface TriggerViewProps {
   detail: TriggerDetail
@@ -51,6 +58,11 @@ export function TriggerView({ detail, projectId, projectLabel }: TriggerViewProp
       <Section title="Missed Workflow ends">
         <Missed detail={detail} />
       </Section>
+      {detail.check_cost !== null && (
+        <Section title="Agent checks">
+          <AgentChecks detail={detail} />
+        </Section>
+      )}
     </div>
   )
 }
@@ -224,5 +236,46 @@ function Missed({ detail }: { detail: TriggerDetail }) {
         </li>
       ))}
     </ul>
+  )
+}
+
+function AgentChecks({ detail }: { detail: TriggerDetail }) {
+  return (
+    <>
+      <p className="mt-2 text-sm">
+        {'Total cost of its checks: '}
+        <span className="font-medium">
+          <CostText cost={detail.check_cost ?? undefined} />
+        </span>
+      </p>
+      {detail.check_sessions.length === 0 ? (
+        <Empty>No check session yet.</Empty>
+      ) : (
+        <table className="mt-2 w-full text-left text-sm">
+          <thead>
+            <tr className="border-b border-neutral-200 text-neutral-500">
+              <th className="py-1 pr-3 font-normal">Date</th>
+              <th className="py-1 pr-3 font-normal">Session</th>
+              <th className="py-1 font-normal">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.check_sessions.map((session) => (
+              <tr key={`${session.source}/${session.session_id}`} className="border-b border-neutral-100">
+                <td className="py-1 pr-3">{formatTimestamp(session.at)}</td>
+                <td className="py-1 pr-3">
+                  <Link to={sessionPath(session.source, session.session_id)} className="font-mono text-xs underline">
+                    {session.session_id}
+                  </Link>
+                </td>
+                <td className="py-1">
+                  <CostText cost={session.cost} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
   )
 }

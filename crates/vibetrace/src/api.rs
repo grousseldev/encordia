@@ -538,6 +538,9 @@ struct SessionRow {
     /// The Workflow step this session ran (spec #97); `null` for every
     /// other session.
     workflow: Option<SessionWorkflow>,
+    /// The Trigger this session is an agent check of (milestone 10, ADR
+    /// 0046); `null` for every other session.
+    trigger_check: Option<SessionTriggerCheck>,
 }
 
 impl From<SessionSummary> for SessionRow {
@@ -559,6 +562,26 @@ impl From<SessionSummary> for SessionRow {
             launched: summary.launched,
             name: summary.name,
             workflow: summary.workflow.map(SessionWorkflow::from),
+            trigger_check: summary.trigger_check.map(SessionTriggerCheck::from),
+        }
+    }
+}
+
+/// The Trigger an agent check's session belongs to, as the API serializes
+/// it: what the "trigger check" badge links to (`/projects/<project_id>/
+/// triggers/<name>`).
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SessionTriggerCheck {
+    project_id: i64,
+    name: String,
+}
+
+impl From<archive::SessionTriggerCheck> for SessionTriggerCheck {
+    fn from(check: archive::SessionTriggerCheck) -> Self {
+        SessionTriggerCheck {
+            project_id: check.project_id,
+            name: check.name,
         }
     }
 }
@@ -672,6 +695,9 @@ struct SessionDetail {
     /// The Workflow step this session ran, `null` for every other session.
     /// Same as [`SessionRow::workflow`].
     workflow: Option<SessionWorkflow>,
+    /// The Trigger this session is an agent check of, `null` for every
+    /// other session. Same as [`SessionRow::trigger_check`].
+    trigger_check: Option<SessionTriggerCheck>,
     /// The marked deliverable of the session's main agent
     /// ([`execution::deliverable`], the engine's own rule): what "Step
     /// done" would hand on. `null` for a session of no Workflow and for
@@ -4879,13 +4905,14 @@ async fn resume_workflow(
 }
 
 /// A session as [`read_archived_session`] reads it: its re-parse, the
-/// project it is attached to, its Launched session row and the Workflow
-/// step it ran, if any.
+/// project it is attached to, its Launched session row, the Workflow step
+/// it ran and the trigger it is an agent check of, if any.
 type ArchivedSession = (
     Session,
     Option<archive::SessionProject>,
     Option<archive::LaunchedSession>,
     Option<archive::SessionWorkflow>,
+    Option<archive::SessionTriggerCheck>,
 );
 
 /// Reads one archived session for a request, as every per-session
@@ -4907,18 +4934,21 @@ async fn read_archived_session(
         ));
     };
     let db_path = Arc::clone(&state.db_path);
-    let (outcome, project, launch, workflow) = run_blocking(move || {
+    let (outcome, project, launch, workflow, trigger_check) = run_blocking(move || {
         let conn = archive::open_read_only(&db_path)?;
         let outcome = archive::read_session(&conn, adapter, &session_id)?;
         let project = archive::session_project(&conn, adapter.name(), &session_id)?;
         let launch = archive::session_launch(&conn, adapter.name(), &session_id)?;
         let workflow = archive::session_workflow(&conn, adapter.name(), &session_id)?;
-        Ok((outcome, project, launch, workflow))
+        let trigger_check = archive::session_trigger_check(&conn, adapter.name(), &session_id)?;
+        Ok((outcome, project, launch, workflow, trigger_check))
     })
     .await?;
 
     match outcome {
-        SessionReadOutcome::Found(session) => Ok((session, project, launch, workflow)),
+        SessionReadOutcome::Found(session) => {
+            Ok((session, project, launch, workflow, trigger_check))
+        }
         SessionReadOutcome::NotArchived => Err(Box::new(
             (StatusCode::NOT_FOUND, "session not archived").into_response(),
         )),
@@ -4932,7 +4962,7 @@ async fn session_detail(
     State(state): State<AppState>,
     Path((source, session_id)): Path<(String, String)>,
 ) -> Response {
-    let (mut session, project, launch, workflow) =
+    let (mut session, project, launch, workflow, trigger_check) =
         match read_archived_session(&state, &source, session_id).await {
             Ok(session) => session,
             Err(response) => return *response,
@@ -4991,6 +5021,7 @@ async fn session_detail(
         launched: launch.is_some(),
         name: launch.and_then(|launch| launch.name),
         workflow: workflow.map(SessionWorkflow::from),
+        trigger_check: trigger_check.map(SessionTriggerCheck::from),
         deliverable,
         agent_costs,
         agent_context_windows,
@@ -5169,7 +5200,7 @@ async fn agent_timeline(
     State(state): State<AppState>,
     Path((source, session_id, agent_id)): Path<(String, String, String)>,
 ) -> Response {
-    let (session, _project, _launch, _workflow) =
+    let (session, _project, _launch, _workflow, _trigger_check) =
         match read_archived_session(&state, &source, session_id).await {
             Ok(session) => session,
             Err(response) => return *response,

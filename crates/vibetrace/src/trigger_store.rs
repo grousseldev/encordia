@@ -235,6 +235,14 @@ pub struct CheckSessionLink {
     pub checked_at: DateTime<Utc>,
 }
 
+/// One session of a trigger's agent checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCheckSession {
+    pub source: String,
+    pub session_id: String,
+    pub checked_at: DateTime<Utc>,
+}
+
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -948,4 +956,38 @@ pub fn read_check_session(
         })
     })
     .transpose()
+}
+
+/// The sessions of a trigger's agent checks, newest first.
+pub fn read_check_sessions(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+) -> Result<Vec<StoredCheckSession>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT source, session_id, checked_at FROM trigger_check_sessions
+             WHERE project_id = ?1 AND name = ?2 ORDER BY checked_at DESC, session_id",
+        )
+        .context("preparing the read of the agent check sessions")?;
+    let rows = stmt
+        .query_map(params![project_id, name], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .context("reading the agent check sessions")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading an agent check session")?;
+    rows.into_iter()
+        .map(|(source, session_id, checked_at)| {
+            Ok(StoredCheckSession {
+                source,
+                session_id,
+                checked_at: read_date(&checked_at)?,
+            })
+        })
+        .collect()
 }

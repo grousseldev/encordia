@@ -154,7 +154,6 @@ pub enum WriterRequest {
     },
     /// Link an agent check's session to its trigger
     /// ([`trigger_store::record_check_session`], at now).
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     RecordTriggerCheckSession {
         source: String,
         session_id: String,

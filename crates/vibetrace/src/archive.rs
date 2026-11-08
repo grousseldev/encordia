@@ -3210,6 +3210,9 @@ mod reads {
         /// The step of a Workflow this session ran (spec #97); `None` for
         /// every other session.
         pub workflow: Option<SessionWorkflow>,
+        /// The trigger this session is an agent check of (milestone 10,
+        /// ADR 0046); `None` for every other session.
+        pub trigger_check: Option<SessionTriggerCheck>,
     }
 
     /// A session's project as its summary carries it: the `projects` row's
@@ -3232,6 +3235,31 @@ mod reads {
         /// The item of the repeated step that ran the session; `None` for
         /// a step that does not repeat.
         pub item_id: Option<String>,
+    }
+
+    /// The trigger an agent check's session belongs to: what its "trigger
+    /// check" badge links to.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionTriggerCheck {
+        pub project_id: i64,
+        pub name: String,
+    }
+
+    /// The trigger `(source, session_id)` is an agent check of, whether or
+    /// not the session is archived; `None` for every other session.
+    pub fn session_trigger_check(
+        conn: &Connection,
+        source: &str,
+        session_id: &str,
+    ) -> Result<Option<SessionTriggerCheck>> {
+        Ok(
+            crate::trigger_store::read_check_session(conn, source, session_id)?.map(|link| {
+                SessionTriggerCheck {
+                    project_id: link.project_id,
+                    name: link.name,
+                }
+            }),
+        )
     }
 
     /// The Workflow step (or item) that ran `(source, session_id)`, through
@@ -3388,6 +3416,7 @@ mod reads {
             let project = session_project(conn, &source, &session_id)?;
             let launch = session_launch(conn, &source, &session_id)?;
             let workflow = session_workflow(conn, &source, &session_id)?;
+            let trigger_check = session_trigger_check(conn, &source, &session_id)?;
             let agents = summary_agent_rows(conn, &source, &session_id)?;
             let parse_issue_count = count_parse_issues(conn, &source, &session_id)?;
             let mut session = build_session_summary(
@@ -3402,6 +3431,7 @@ mod reads {
             // Joined here rather than passed to `build_session_summary`,
             // which already takes as many arguments as clippy allows.
             session.summary.workflow = workflow;
+            session.summary.trigger_check = trigger_check;
             if let Some(launch) = launch {
                 session.summary.launched = true;
                 session.summary.name = launch.name;
@@ -3972,6 +4002,7 @@ mod reads {
                 launched: false,
                 name: None,
                 workflow: None,
+                trigger_check: None,
                 started_at,
                 ended_at,
                 main_agent_model,
@@ -4654,13 +4685,14 @@ mod reads {
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredTriggerLink,
-    StoredUnitState, StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_every_workflow,
-    list_projects, list_sessions, list_template_workflows, list_visible_workflows, list_workflows,
-    newest_frozen_template, open_read_only, project_root, read_period_sessions, read_project,
-    read_project_session_calls, read_session, read_session_activity, read_session_agent_calls,
-    read_unit_diff, read_unit_states, read_workflow, session_launch, session_project,
-    session_resume_target, session_workflow,
+    SessionReadOutcome, SessionSummary, SessionTriggerCheck, SessionWorkflow, StoredEarlierSession,
+    StoredTriggerLink, StoredUnitState, StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep,
+    list_every_workflow, list_projects, list_sessions, list_template_workflows,
+    list_visible_workflows, list_workflows, newest_frozen_template, open_read_only, project_root,
+    read_period_sessions, read_project, read_project_session_calls, read_session,
+    read_session_activity, read_session_agent_calls, read_unit_diff, read_unit_states,
+    read_workflow, session_launch, session_project, session_resume_target, session_trigger_check,
+    session_workflow,
 };
 
 #[cfg(test)]
@@ -6795,6 +6827,7 @@ mod tests {
                 launched: false,
                 name: None,
                 workflow: None,
+                trigger_check: None,
                 started_at: None,
                 ended_at: None,
                 main_agent_model: None,

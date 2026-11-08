@@ -681,7 +681,12 @@ impl Manager {
                     });
                 }
                 When::Agent { source, .. } => {
-                    let spec = self.agent_spec(trigger, *source, PathBuf::from(root));
+                    let spec = self.agent_spec(
+                        trigger,
+                        *source,
+                        PathBuf::from(root),
+                        (arming.project_id, arming.name.clone()),
+                    );
                     thread::spawn(move || {
                         end(CheckResult::Agent(agent_check::run(&spec, &cancel)));
                     });
@@ -694,7 +699,13 @@ impl Manager {
 
     /// What the session of the agent check of `trigger` runs: the Source's
     /// program and delays are the Workflow engine's.
-    fn agent_spec(&self, trigger: &Trigger, source: StepSource, root: PathBuf) -> AgentSpec {
+    fn agent_spec(
+        &self,
+        trigger: &Trigger,
+        source: StepSource,
+        root: PathBuf,
+        (project_id, name): (i64, String),
+    ) -> AgentSpec {
         let config = self.launch.workflows.config();
         let program = match source {
             StepSource::ClaudeCode => &config.claude_program,
@@ -703,6 +714,8 @@ impl Manager {
         };
         AgentSpec {
             trigger: trigger.clone(),
+            project_id,
+            name,
             root,
             program: program.clone(),
             path_var: self.path_var.clone(),

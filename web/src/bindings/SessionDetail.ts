@@ -3,6 +3,7 @@ import type { AgentStats } from "./AgentStats";
 import type { Cost } from "./Cost";
 import type { Session } from "./Session";
 import type { SessionProject } from "./SessionProject";
+import type { SessionTriggerCheck } from "./SessionTriggerCheck";
 import type { SessionWorkflow } from "./SessionWorkflow";
 
 /**
@@ -29,6 +30,11 @@ name: string | null,
  * Same as [`SessionRow::workflow`].
  */
 workflow: SessionWorkflow | null, 
+/**
+ * The Trigger this session is an agent check of, `null` for every
+ * other session. Same as [`SessionRow::trigger_check`].
+ */
+trigger_check: SessionTriggerCheck | null, 
 /**
  * The marked deliverable of the session's main agent
  * ([`execution::deliverable`], the engine's own rule): what "Step

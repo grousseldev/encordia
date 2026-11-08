@@ -62,6 +62,7 @@ export function sessionRow(overrides: Partial<SessionRow> = {}): SessionRow {
     launched: false,
     name: null,
     workflow: null,
+    trigger_check: null,
     ...overrides,
   }
 }
@@ -382,6 +383,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
     launched: true,
     name: null,
     workflow: null,
+    trigger_check: null,
     deliverable: null,
     agent_costs: {},
     agent_context_windows: {},
@@ -538,6 +540,8 @@ export function triggerDetail(overrides: Partial<TriggerDetail> = {}): TriggerDe
     firings: [],
     pending: [],
     failures: [],
+    check_sessions: [],
+    check_cost: null,
     ...overrides,
   }
 }

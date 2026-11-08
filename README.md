@@ -660,6 +660,16 @@ Marked reply of the session's main agent. An empty block means nothing was
 found. A non-zero exit, no Marked reply, no block, several blocks and a bad
 line are Trigger check failures (the good lines still count).
 
+Each check is a session **outside any Workflow**. It is linked to its trigger
+and counted in the project's Stats (and in the Home's Activity) as out of
+workflow, so its cost shows without polluting the Workflows list, the Home's
+Workflows in progress or a template's series. In the session lists and on the
+session page it carries a "trigger check" badge that links to the trigger's
+page, and the trigger's page shows the total cost of its checks (Recorded
+cost before Estimated, with a `+?` when calls of an unpriced model are missing
+from it) and their sessions, so you can decide whether a script would do. The
+Baseline check at arming is such a session too, and it is paid.
+
 Examples above pass `vibetrace template check` in a repository that has
 `feature-spec`, `feature-impl` and the templates they launch (one Workflow
 input, `scope`, for `deps-update`). A trigger file is validated strictly like a
@@ -734,7 +744,8 @@ Occurrence gets one **Firing** with an outcome:
   the Firing says it is lost.
 
 The trigger's page (`/projects/:projectId/triggers/:name`) shows the Firings,
-the pending Occurrences, the Trigger check failures and the missed ends. A
+the pending Occurrences, the Trigger check failures and the missed ends (and,
+for an agent, the cost and the sessions of its checks). A
 triggered Workflow is an ordinary Workflow: it costs and counts in the Stats
 like any other.
 
@@ -2874,7 +2885,8 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    when a condition is met, once armed on the machine, in three features:
    10a the mechanism with the `cron` and `workflow_end` kinds (done: see
    Triggers); 10b the `command` kind, with its edge and structured modes and
-   the Baseline check (done: see Triggers); 10c the `agent` kind.
+   the Baseline check (done: see Triggers); 10c the `agent` kind, its checks
+   being sessions outside any Workflow, with their cost (done: see Triggers).
 
 Later: re-run a subagent with an edited prompt, control a running agent.
 
