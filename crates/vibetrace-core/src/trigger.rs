@@ -7,7 +7,7 @@
 //! tree of [`Node`]s of [`crate::workflow`], then checked by hand, so one
 //! pass lists every error.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -15,17 +15,17 @@ use serde::Serialize;
 use serde_saphyr::Spanned;
 
 use crate::cron::{self, Cron};
+use crate::execution::{PromptContext, build_prompt};
 use crate::firing::Occurrence;
 use crate::workflow::{
-    Entry, ID_RULE, Node, Template, TemplateError, describe, describe_as_text, find, invalid_yaml,
-    is_valid_id, line_of, parse, placeholders, text_of,
+    EFFORTS, Effort, Entry, ID_RULE, Node, PERMISSIONS, Permissions, SOURCES, Step, StepSource,
+    Template, TemplateError, describe, describe_as_text, fenced_block, find, invalid_yaml,
+    is_valid_id, line_of, opencode_model_problem, opencode_permissions_problem, parse,
+    placeholders, text_of,
 };
 
-/// The kinds a Trigger can name under `when`, available or not yet.
-const KINDS: [&str; 4] = ["cron", "workflow_end", "command", "agent"];
-
-/// The kinds this version of vibetrace runs.
-pub const AVAILABLE_KINDS: [&str; 3] = ["cron", "workflow_end", "command"];
+/// The kinds a Trigger can name under `when`.
+pub const AVAILABLE_KINDS: [&str; 4] = ["cron", "workflow_end", "command", "agent"];
 
 /// The values a `command` Occurrence adds in edge mode.
 const COMMAND_VALUES: [&str; 2] = ["stdout", "exit-code"];
@@ -37,6 +37,19 @@ const STRUCTURED_COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "
 
 /// The modes of a `command` this version of vibetrace runs.
 const AVAILABLE_COMMAND_MODES: [&str; 2] = ["edge", "structured"];
+
+/// The keys of an `agent`: it has no `timeout`, a check runs until its
+/// process exits.
+const AGENT_KEYS: [&str; 8] = [
+    "every",
+    "source",
+    "model",
+    "effort",
+    "permissions",
+    "skills",
+    "values",
+    "prompt",
+];
 
 /// The shortest `every` of a command (and of an agent).
 const MIN_EVERY: Duration = Duration::from_secs(60);
@@ -131,21 +144,92 @@ impl Trigger {
             When::Cron { .. } => "cron",
             When::WorkflowEnd { .. } => "workflow_end",
             When::Command { .. } => "command",
+            When::Agent { .. } => "agent",
         }
+    }
+
+    /// The session an `agent` check runs, as the step it is run like (the
+    /// arguments and rules of a step, ADR 0026 for OpenCode): autonomous,
+    /// with no gate, no item and no Step input. `None` for any other kind.
+    pub fn agent_step(&self) -> Option<Step> {
+        let When::Agent {
+            source,
+            model,
+            effort,
+            permissions,
+            skills,
+            prompt,
+            ..
+        } = &self.when
+        else {
+            return None;
+        };
+        Some(Step {
+            id: "trigger-check".to_string(),
+            source: *source,
+            model: model.clone(),
+            effort: *effort,
+            interactive: false,
+            gate: false,
+            skills: skills.clone(),
+            needs: Vec::new(),
+            for_each: None,
+            parallel: false,
+            input: None,
+            prompt: prompt.clone(),
+            deliverable: None,
+            permissions: *permissions,
+            deliverables_from: Vec::new(),
+        })
+    }
+
+    /// The prompt of an `agent` check, in this order: the file's `prompt`, a
+    /// line for each skill (`skill_paths`, relative to the repository root),
+    /// the deliverable instruction of a step, the format of the occurrences
+    /// block ([`occurrences_format_instruction`]) and where it goes, then the
+    /// values each Occurrence holds. The keys already consumed are never
+    /// part of it: vibetrace drops them, not the model. `None` for any other
+    /// kind.
+    pub fn agent_prompt(&self, skill_paths: &[String]) -> Option<String> {
+        let step = self.agent_step()?;
+        let When::Agent { values, .. } = &self.when else {
+            return None;
+        };
+        let mut prompt = build_prompt(
+            &step,
+            &PromptContext {
+                skill_paths: skill_paths.to_vec(),
+                ..PromptContext::default()
+            },
+        );
+        prompt.push_str("\n\n");
+        prompt.push_str(&occurrences_format_instruction(values));
+        prompt.push_str("\n\nThe occurrences block goes inside the deliverable.\n\n");
+        prompt.push_str("Each occurrence's `values` object holds a string for ");
+        if values.is_empty() {
+            prompt.push_str("no value: leave it empty.");
+        } else {
+            let names: Vec<String> = values.iter().map(|id| format!("`{id}`")).collect();
+            prompt.push_str(&format!(
+                "each of these values, and for no other: {}.",
+                names.join(", ")
+            ));
+        }
+        Some(prompt)
     }
 
     /// Whether arming runs a Baseline check, which consumes the Occurrences
     /// present at that moment without launching anything: a structured
-    /// command does (an agent will). Edge mode has none (its previous result
-    /// is unknown), nor do `cron` and `workflow_end`, whose Baseline is the
-    /// Arming's date.
+    /// command does, and so does an agent (a paid session). Edge mode has
+    /// none (its previous result is unknown), nor do `cron` and
+    /// `workflow_end`, whose Baseline is the Arming's date.
     pub fn has_baseline_check(&self) -> bool {
         matches!(
             self.when,
             When::Command {
                 mode: CommandMode::Structured { .. },
                 ..
-            }
+            } | When::Agent { .. }
         )
     }
 }
@@ -171,6 +255,21 @@ pub enum When {
         /// The watched template.
         template: String,
         statuses: Vec<EndStatus>,
+    },
+    /// A short autonomous session, with the arguments and rules of a step.
+    Agent {
+        /// How often the agent runs, since the last check started.
+        every: Duration,
+        source: StepSource,
+        model: String,
+        effort: Effort,
+        permissions: Permissions,
+        /// The skills it is told to read, in the file's order.
+        skills: Vec<String>,
+        /// The values each Occurrence it gives holds.
+        values: Vec<String>,
+        /// What the file asks the agent to look for.
+        prompt: String,
     },
 }
 
@@ -591,6 +690,47 @@ pub fn parse_structured(output: &str, cut: bool, declared: &[String]) -> Structu
     }
 }
 
+/// What an agent check is told about the occurrences block its deliverable
+/// must hold: the block, its lines and their keys, with an example whose
+/// values are the `declared` ones. It lives next to [`parse_occurrences`] so
+/// that what vibetrace asks for and what it accepts cannot diverge.
+pub fn occurrences_format_instruction(declared: &[String]) -> String {
+    let values = |value: &str| -> String {
+        let pairs: Vec<String> = declared
+            .iter()
+            .map(|id| format!("\"{id}\":\"{value}\""))
+            .collect();
+        format!("{{{}}}", pairs.join(","))
+    };
+    format!(
+        "The deliverable must list what you found, one occurrence per thing that should launch a workflow. Put the list in exactly one fenced code block whose info string is `occurrences`, with one JSON object per line and nothing else in the block (an empty block means you found nothing). Each object has these keys, and no other:\n\n\
+         - `key` (required, one line, not empty): a stable identity of the occurrence. The same thing found again must get the same key, and a new thing a new one.\n\
+         - `subject` (optional, one line): what the occurrence is about, such as a pull request. Occurrences of the same subject launch one workflow at a time.\n\
+         - `values` (required): an object of strings.\n\n\
+         Example with two occurrences, the second one about no subject:\n\n\
+         ```occurrences\n\
+         {{\"key\":\"item-12@3f9c2ab\",\"subject\":\"item-12\",\"values\":{}}}\n\
+         {{\"key\":\"item-15@81d0e4c\",\"values\":{}}}\n\
+         ```",
+        values("example"),
+        values("example"),
+    )
+}
+
+/// Reads the occurrences block of an agent check's deliverable: the one
+/// fenced block whose info string is `occurrences`, with the line rules of
+/// [`parse_structured`] (line 1 is the first line after the opening fence).
+/// An empty block means no Occurrence. `Err` is the reason of the Trigger
+/// check failure when the deliverable has no such block, several, or one
+/// that is never closed.
+pub fn parse_occurrences(
+    deliverable: &str,
+    declared: &[String],
+) -> Result<StructuredOutput, String> {
+    let block = fenced_block(deliverable, "occurrences")?;
+    Ok(parse_structured(&block, false, declared))
+}
+
 fn structured_line(text: &str, declared: &[String]) -> Result<Occurrence, String> {
     let parsed: serde_json::Value =
         serde_json::from_str(text.trim()).map_err(|err| format!("not a JSON object: {err}"))?;
@@ -706,13 +846,15 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
 /// Validates a trigger's text. A trigger with any error is invalid as a
 /// whole: the result is the trigger, or every error, sorted by line with the
 /// errors that have no line last. `name` is the trigger's name (its file's
-/// stem), `templates` are the repository's and `edges` those of its
-/// `workflow_end` triggers, for the cycle rule.
+/// stem), `templates` are the repository's, `edges` those of its
+/// `workflow_end` triggers, for the cycle rule, and `skills` the names of its
+/// skills, which an agent may list.
 pub fn check(
     name: &str,
     text: &str,
     templates: &[TemplateFacts],
     edges: &[Edge],
+    skills: &HashSet<String>,
 ) -> Result<Trigger, Vec<TemplateError>> {
     let root = match parse(text) {
         Ok(root) => root,
@@ -721,6 +863,7 @@ pub fn check(
     let mut checker = Checker {
         errors: Vec::new(),
         templates: templates.to_vec(),
+        skills: skills.clone(),
         markers: None,
     };
     let trigger = checker.trigger(&root);
@@ -757,6 +900,8 @@ pub fn check(
 struct Checker {
     errors: Vec<TemplateError>,
     templates: Vec<TemplateFacts>,
+    /// The names of the repository's skills.
+    skills: HashSet<String>,
     /// The values the kind provides, once the kind is known.
     markers: Option<Markers>,
 }
@@ -1003,26 +1148,17 @@ impl Checker {
         let name = entry.key.value.as_str();
         let line = line_of(&entry.key.referenced);
         let available = AVAILABLE_KINDS.join(", ");
-        if !KINDS.contains(&name) {
+        if !AVAILABLE_KINDS.contains(&name) {
             self.error(
                 line,
                 format!("unknown kind {name:?}, available kinds: {available}"),
             );
             return None;
         }
-        if !AVAILABLE_KINDS.contains(&name) {
-            self.error(
-                line,
-                format!("kind {name:?} is not available yet, available kinds: {available}"),
-            );
-            if let Node::Map(body) = &entry.value.value {
-                self.declared_values(body);
-            }
-            return None;
-        }
         match name {
             "cron" => self.cron(entry),
             "command" => self.command(entry),
+            "agent" => self.agent(entry),
             _ => self.workflow_end(entry),
         }
     }
@@ -1073,7 +1209,7 @@ impl Checker {
             }
         }
         let run = self.command_run(body, line);
-        let every = self.command_every(body, line);
+        let every = self.every_of("command", body, line);
         let timeout = self.command_timeout(body);
         let mode = self.command_mode(body, line);
         if let Some(CommandMode::Structured { values }) = &mode
@@ -1144,10 +1280,10 @@ impl Checker {
         valid.then_some(run)
     }
 
-    /// The `every` duration, one minute at least.
-    fn command_every(&mut self, body: &[Entry], line: Option<u32>) -> Option<Duration> {
+    /// The `every` duration of the kind `kind`, one minute at least.
+    fn every_of(&mut self, kind: &str, body: &[Entry], line: Option<u32>) -> Option<Duration> {
         let Some(field) = find(body, "every") else {
-            self.error(line, "command: missing required key \"every\"".to_string());
+            self.error(line, format!("{kind}: missing required key \"every\""));
             return None;
         };
         let field_line = line_of(&field.value.referenced);
@@ -1155,7 +1291,7 @@ impl Checker {
             self.error(
                 field_line,
                 format!(
-                    "command: \"every\" must be a string like 30m, found {}",
+                    "{kind}: \"every\" must be a string like 30m, found {}",
                     describe_as_text(&field.value.value)
                 ),
             );
@@ -1165,13 +1301,13 @@ impl Checker {
             Ok(every) if every < MIN_EVERY => {
                 self.error(
                     field_line,
-                    format!("command: every: {text} is under the minimum of 1m"),
+                    format!("{kind}: every: {text} is under the minimum of 1m"),
                 );
                 None
             }
             Ok(every) => Some(every),
             Err(message) => {
-                self.error(field_line, format!("command: every: {message}"));
+                self.error(field_line, format!("{kind}: every: {message}"));
                 None
             }
         }
@@ -1309,6 +1445,226 @@ impl Checker {
                 None
             }
         }
+    }
+
+    fn agent(&mut self, entry: &Entry) -> Option<When> {
+        self.markers = Some(Markers {
+            kind: "agent",
+            values: &[],
+            deliverables: false,
+            declared: Vec::new(),
+            watched: None,
+        });
+        let line = line_of(&entry.key.referenced);
+        let Node::Map(body) = &entry.value.value else {
+            self.error(
+                line,
+                format!(
+                    "\"agent\" must be a mapping with the keys {}, found {}",
+                    AGENT_KEYS.join(", "),
+                    describe(&entry.value.value)
+                ),
+            );
+            return None;
+        };
+        let mut valid = true;
+        for field in body {
+            let key = field.key.value.as_str();
+            if !AGENT_KEYS.contains(&key) {
+                self.error(
+                    line_of(&field.key.referenced),
+                    format!(
+                        "agent: unknown key {key:?}, expected {}",
+                        AGENT_KEYS.join(", ")
+                    ),
+                );
+                valid = false;
+            }
+        }
+        let every = self.every_of("agent", body, line);
+        let source = self.agent_choice(body, "source", &SOURCES, None, line);
+        let model = self.agent_text(body, "model", line);
+        let model = match (source, model) {
+            (Some(StepSource::OpenCode), Some(model)) => {
+                match opencode_model_problem(&model, "agent") {
+                    Some(problem) => {
+                        let model_line =
+                            find(body, "model").and_then(|e| line_of(&e.value.referenced));
+                        self.error(model_line, format!("agent: {problem}"));
+                        None
+                    }
+                    None => Some(model),
+                }
+            }
+            (_, model) => model,
+        };
+        let effort = self.agent_choice(body, "effort", &EFFORTS, None, line);
+        let permissions = self.agent_choice(
+            body,
+            "permissions",
+            &PERMISSIONS,
+            Some(Permissions::Default),
+            line,
+        );
+        let permissions = match (source, permissions) {
+            (Some(StepSource::OpenCode), Some(permissions)) => {
+                match opencode_permissions_problem(false, permissions) {
+                    Some(problem) => {
+                        let permissions_line =
+                            find(body, "permissions").and_then(|e| line_of(&e.value.referenced));
+                        self.error(permissions_line, format!("agent: {problem}"));
+                        None
+                    }
+                    None => Some(permissions),
+                }
+            }
+            (_, permissions) => permissions,
+        };
+        let skills = self.agent_skills(body);
+        let values = if find(body, "values").is_some() {
+            let values = self.declared_values(body);
+            if let Some(markers) = &mut self.markers {
+                markers.declared = values.clone();
+            }
+            Some(values)
+        } else {
+            self.error(line, "agent: missing required key \"values\"".to_string());
+            None
+        };
+        let prompt = self.agent_text(body, "prompt", line);
+        if !valid {
+            return None;
+        }
+        Some(When::Agent {
+            every: every?,
+            source: source?,
+            model: model?,
+            effort: effort?,
+            permissions: permissions?,
+            skills: skills?,
+            values: values?,
+            prompt: prompt?,
+        })
+    }
+
+    /// A required, non-empty string key of an `agent`.
+    fn agent_text(&mut self, body: &[Entry], key: &str, line: Option<u32>) -> Option<String> {
+        let Some(field) = find(body, key) else {
+            self.error(line, format!("agent: missing required key {key:?}"));
+            return None;
+        };
+        let field_line = line_of(&field.value.referenced);
+        match text_of(&field.value.value) {
+            Some(text) if text.trim().is_empty() => {
+                self.error(field_line, format!("agent: {key:?} must not be empty"));
+                None
+            }
+            Some(text) => Some(text),
+            None => {
+                self.error(
+                    field_line,
+                    format!(
+                        "agent: {key:?} must be a string, found {}",
+                        describe_as_text(&field.value.value)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// A key of an `agent` whose value is one of `accepted`'s names, as a
+    /// step's. `default` is what an absent key means; `None` makes it
+    /// required.
+    fn agent_choice<T: Copy>(
+        &mut self,
+        body: &[Entry],
+        key: &str,
+        accepted: &[(&str, T)],
+        default: Option<T>,
+        line: Option<u32>,
+    ) -> Option<T> {
+        let Some(field) = find(body, key) else {
+            if default.is_none() {
+                self.error(line, format!("agent: missing required key {key:?}"));
+            }
+            return default;
+        };
+        let names: Vec<&str> = accepted.iter().map(|(name, _)| *name).collect();
+        let field_line = line_of(&field.value.referenced);
+        let Node::Str(text) = &field.value.value else {
+            self.error(
+                field_line,
+                format!(
+                    "agent: {key:?} must be one of {}, found {}",
+                    names.join(", "),
+                    describe(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        let found = accepted
+            .iter()
+            .find(|(name, _)| name == text)
+            .map(|(_, value)| *value);
+        if found.is_none() {
+            self.error(
+                field_line,
+                format!(
+                    "agent: unknown {key} {text:?}, expected one of {}",
+                    names.join(", ")
+                ),
+            );
+        }
+        found
+    }
+
+    /// The `skills` an agent reads (none when absent): each must be a skill
+    /// of the repository and be listed once.
+    fn agent_skills(&mut self, body: &[Entry]) -> Option<Vec<String>> {
+        let Some(field) = find(body, "skills") else {
+            return Some(Vec::new());
+        };
+        let Node::Seq(items) = &field.value.value else {
+            self.error(
+                line_of(&field.value.referenced),
+                format!(
+                    "agent: \"skills\" must be a list, found {}",
+                    describe(&field.value.value)
+                ),
+            );
+            return None;
+        };
+        let mut skills: Vec<String> = Vec::new();
+        let mut valid = true;
+        for item in items {
+            let line = line_of(&item.referenced);
+            let Some(name) = text_of(&item.value).filter(|name| !name.trim().is_empty()) else {
+                self.error(
+                    line,
+                    format!(
+                        "agent: \"skills\" must hold names, found {}",
+                        describe_as_text(&item.value)
+                    ),
+                );
+                valid = false;
+                continue;
+            };
+            if skills.contains(&name) {
+                self.error(line, format!("agent: \"skills\" lists {name:?} twice"));
+                valid = false;
+            } else if !self.skills.contains(&name) {
+                self.error(
+                    line,
+                    format!(
+                        "agent: skill {name:?} not found in .agents/skills/ or .claude/skills/"
+                    ),
+                );
+                valid = false;
+            }
+            skills.push(name);
+        }
+        valid.then_some(skills)
     }
 
     fn workflow_end(&mut self, entry: &Entry) -> Option<When> {

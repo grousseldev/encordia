@@ -177,9 +177,14 @@ function ArmForm({
           <span>
             Include current occurrences
             <span className="block text-xs text-neutral-500">
-              Arming consumes what the command prints now without launching anything, so it never
-              sets off a burst of Workflows. Tick this to launch them instead.
+              {`Arming consumes what ${detail.kind === 'agent' ? 'the agent finds' : 'the command prints'} now without launching anything, so it never sets off a burst of Workflows. Tick this to launch them instead.`}
             </span>
+            {detail.kind === 'agent' && (
+              <span className="block text-xs text-amber-800">
+                The Baseline check of an agent is a paid session: arming starts an agent session at
+                once, and every later check is a paid session too.
+              </span>
+            )}
           </span>
         </label>
       )}

@@ -1,0 +1,19 @@
+version: 1
+description: Rebase my pull requests that are behind their base branch
+when:
+  agent:
+    every: 30m
+    source: opencode
+    model: anthropic/claude-haiku-5-5
+    effort: lazy
+    permissions: all
+    skills: [tdd]
+    values: [pr, branch]
+    prompt: |
+      List the open pull requests authored by the gh user that are behind
+      their base. Change nothing.
+template: two-inputs
+name: "rebase PR {{pr}}"
+inputs:
+  first: "{{pr}}"
+  second: "{{branch}}"

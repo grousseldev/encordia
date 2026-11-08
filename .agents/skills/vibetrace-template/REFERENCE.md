@@ -321,7 +321,7 @@ A **Trigger** (`.vibetrace/triggers/<name>.yaml`) launches a Workflow of one tem
 - **Name the steps whose deliverable another Workflow reads.** A `workflow_end` trigger reads `{{deliverable-<step>}}` of the watched template, so the step's `deliverable` should say exactly what it holds (an issue number, not a sentence). A step with no deliverable gives an empty text, and a blank input is refused at launch.
 - **Any edit asks for a new review.** The trigger file, the launched template and the `SKILL.md` of every skill of its steps are part of the Arming: after a `git pull` that touches one, the trigger is "needs review" until it is armed again from a diff.
 
-The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming), is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `vibetrace template check` validates triggers too, and `vibetrace template check <file>` treats a file with a top-level `when` key as a trigger.
+The file format of a trigger, with an example for the `cron` kind, one for the `workflow_end` kind and one for a structured `command` (one Workflow per Subject, a Baseline check at arming) and one for an `agent` (a paid session at each check, whose `source`, `model`, `effort`, `permissions` and `skills` follow the rules of a step), is in the [Triggers section of the README](https://github.com/grousseldev/vibetrace/blob/main/README.md#triggers). `vibetrace template check` validates triggers too, and `vibetrace template check <file>` treats a file with a top-level `when` key as a trigger.
 
 ## Common errors
 

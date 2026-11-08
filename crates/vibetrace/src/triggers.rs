@@ -46,10 +46,12 @@ use vibetrace_core::arming::{ArmedTexts, TriggerState, trigger_state};
 use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
-    self, CommandMode, EndStatus, EndedWorkflow, Trigger, TriggerKind, When, edge_occurrence,
-    workflow_end_occurrence,
+    self, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger, TriggerKind, When,
+    edge_occurrence, workflow_end_occurrence,
 };
+use vibetrace_core::workflow::StepSource;
 
+use crate::agent_check::{self, AgentSpec};
 use crate::archive::{self, StoredWorkflow};
 use crate::command_check::{self, CommandOutput, CommandSpec};
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRequest};
@@ -103,7 +105,7 @@ enum Event {
     WorkflowChange(WorkflowChange),
     /// A trigger changed: it was armed, the pause changed, a Firing was made.
     TriggerChange(TriggerChange),
-    /// A command check ended.
+    /// A command or agent check ended.
     CheckDone(CheckDone),
     /// The last [`Triggers`] handle is gone.
     Quit,
@@ -225,14 +227,20 @@ struct CheckStart {
     at: DateTime<Utc>,
 }
 
-/// How a command check ended.
+/// How a command or agent check ended.
 struct CheckDone {
     project_id: i64,
     name: String,
     armed_at: DateTime<Utc>,
     /// The clock's time when the check started: the date of its key.
     checked_at: DateTime<Utc>,
-    result: Result<CommandOutput, String>,
+    result: CheckResult,
+}
+
+/// What a check gave: an `Err` is a Trigger check failure's reason.
+enum CheckResult {
+    Command(Result<CommandOutput, String>),
+    Agent(Result<StructuredOutput, String>),
 }
 
 /// How far the cron timer has looked for the due times of one Arming.
@@ -248,7 +256,7 @@ enum Sensed<'a> {
     Workflow(Option<&'a EndedWorkflow>),
     /// A cron due time was reached.
     Due(DateTime<Utc>),
-    /// The Occurrences a command check found.
+    /// The Occurrences a command or agent check found.
     Found(&'a [Occurrence]),
 }
 
@@ -276,8 +284,8 @@ impl Manager {
                 }
                 Ok(Event::CheckDone(done)) => {
                     let name = done.name.clone();
-                    if let Err(err) = self.command_done(done) {
-                        tracing::warn!(trigger = name, "ending a command check failed: {err:#}");
+                    if let Err(err) = self.check_done(done) {
+                        tracing::warn!(trigger = name, "ending a check failed: {err:#}");
                     }
                 }
                 Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => break,
@@ -288,8 +296,8 @@ impl Manager {
                 if let Err(err) = self.cron_tick() {
                     tracing::warn!("checking the cron triggers failed: {err:#}");
                 }
-                if let Err(err) = self.command_tick() {
-                    tracing::warn!("checking the command triggers failed: {err:#}");
+                if let Err(err) = self.check_tick() {
+                    tracing::warn!("checking the command and agent triggers failed: {err:#}");
                 }
             }
         }
@@ -446,7 +454,9 @@ impl Manager {
             (When::Cron { .. }, Sensed::Due(due)) => {
                 vec![trigger::cron_occurrence(&due.with_timezone(&Local))]
             }
-            (When::Command { .. }, Sensed::Found(occurrences)) => occurrences.to_vec(),
+            (When::Command { .. } | When::Agent { .. }, Sensed::Found(occurrences)) => {
+                occurrences.to_vec()
+            }
             _ => Vec::new(),
         };
         let pending: Vec<Occurrence> =
@@ -552,17 +562,21 @@ impl Manager {
             .map(|_| ())
     }
 
-    /// The command timer: each armed `command` trigger that is not paused,
-    /// does not need review and whose `every` has passed since its last
-    /// check started (a first check has none, so it starts at once) runs its
-    /// command on a thread of its own, which reports to the manager. A check
-    /// that falls due while the previous one runs is skipped. A check in
-    /// progress whose trigger was disarmed or armed again, or while the
-    /// Trigger pause is on, is killed.
-    fn command_tick(&mut self) -> Result<()> {
+    /// The check timer: each armed `command` or `agent` trigger that is not
+    /// paused, does not need review and whose `every` has passed since its
+    /// last check started (a first check has none, so it starts at once) runs
+    /// its command or its agent session on a thread of its own, which reports
+    /// to the manager. A check that falls due while the previous one runs is
+    /// skipped. A check in progress whose trigger was disarmed or armed
+    /// again, or while the Trigger pause is on, is killed.
+    fn check_tick(&mut self) -> Result<()> {
         let now = self.clock.now();
         let conn = archive::open_read_only(&self.launch.db_path)?;
-        let armings = trigger_store::read_armings_of_kind(&conn, TriggerKind::Command.name())?;
+        let mut armings = trigger_store::read_armings_of_kind(&conn, TriggerKind::Command.name())?;
+        armings.extend(trigger_store::read_armings_of_kind(
+            &conn,
+            TriggerKind::Agent.name(),
+        )?);
         let paused = trigger_store::read_pause(&conn)?.paused;
         for ((project_id, name), running) in &self.running {
             let same = armings.iter().any(|arming| {
@@ -600,22 +614,16 @@ impl Manager {
             if !matches!(standing(arming, file, paused), Standing::Runs) {
                 continue;
             }
-            let Some(Trigger {
-                when:
-                    When::Command {
-                        run,
-                        every,
-                        timeout,
-                        ..
-                    },
-                ..
-            }) = &file.trigger
-            else {
+            let Some(trigger) = &file.trigger else {
                 continue;
+            };
+            let every = match &trigger.when {
+                When::Command { every, .. } | When::Agent { every, .. } => *every,
+                _ => continue,
             };
             let due = match self.last_started.get(&key) {
                 Some(start) if start.armed_at == arming.armed_at => {
-                    chrono::Duration::from_std(*every).is_ok_and(|every| now - start.at >= every)
+                    chrono::Duration::from_std(every).is_ok_and(|every| now - start.at >= every)
                 }
                 _ => true,
             };
@@ -647,18 +655,10 @@ impl Manager {
                     at: now,
                 },
             );
-            let spec = CommandSpec {
-                run: run.clone(),
-                root: PathBuf::from(root),
-                timeout: *timeout,
-                path_var: self.path_var.clone(),
-                kill_grace: command_check::KILL_GRACE,
-            };
             let events = self.events.clone();
             let (project_id, name, armed_at) =
                 (arming.project_id, arming.name.clone(), arming.armed_at);
-            thread::spawn(move || {
-                let result = command_check::run(&spec, &cancel);
+            let end = move |result| {
                 let _ = events.send(Event::CheckDone(CheckDone {
                     project_id,
                     name,
@@ -666,19 +666,59 @@ impl Manager {
                     checked_at: now,
                     result,
                 }));
-            });
+            };
+            match &trigger.when {
+                When::Command { run, timeout, .. } => {
+                    let spec = CommandSpec {
+                        run: run.clone(),
+                        root: PathBuf::from(root),
+                        timeout: *timeout,
+                        path_var: self.path_var.clone(),
+                        kill_grace: command_check::KILL_GRACE,
+                    };
+                    thread::spawn(move || {
+                        end(CheckResult::Command(command_check::run(&spec, &cancel)));
+                    });
+                }
+                When::Agent { source, .. } => {
+                    let spec = self.agent_spec(trigger, *source, PathBuf::from(root));
+                    thread::spawn(move || {
+                        end(CheckResult::Agent(agent_check::run(&spec, &cancel)));
+                    });
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
 
-    /// A command check ended. Nothing is recorded when its Arming changed or
-    /// the trigger no longer runs (paused, needs review, invalid). A command
-    /// that could not give a result is a Trigger check failure, recorded
-    /// without disarming. Otherwise the result is an Occurrence or not (edge
-    /// mode), which goes through the Firing decision; the edge result is kept
-    /// for the next check, unless the launch was refused, so that the
-    /// transition comes back at the next check.
-    fn command_done(&mut self, done: CheckDone) -> Result<()> {
+    /// What the session of the agent check of `trigger` runs: the Source's
+    /// program and delays are the Workflow engine's.
+    fn agent_spec(&self, trigger: &Trigger, source: StepSource, root: PathBuf) -> AgentSpec {
+        let config = self.launch.workflows.config();
+        let program = match source {
+            StepSource::ClaudeCode => &config.claude_program,
+            StepSource::Omp => &config.omp_program,
+            StepSource::OpenCode => &config.opencode_program,
+        };
+        AgentSpec {
+            trigger: trigger.clone(),
+            root,
+            program: program.clone(),
+            path_var: self.path_var.clone(),
+            indexed: self.launch.sources.contains(&workflows::source_of(source)),
+            db_path: self.launch.db_path.as_ref().clone(),
+            writer: self.writer.clone(),
+            index_delay: config.index_delay,
+            kill_grace: config.kill_grace,
+        }
+    }
+
+    /// A command or agent check ended. Nothing is recorded when its Arming
+    /// changed or the trigger no longer runs (paused, needs review, invalid).
+    /// A check that could not give a result is a Trigger check failure,
+    /// recorded without disarming.
+    fn check_done(&mut self, done: CheckDone) -> Result<()> {
         let key = (done.project_id, done.name.clone());
         if self
             .running
@@ -702,24 +742,48 @@ impl Manager {
         let Some(file) = files.iter().find(|file| file.name == arming.name) else {
             return Ok(());
         };
-        let Some(Trigger {
-            when: When::Command { mode, .. },
-            ..
-        }) = &file.trigger
-        else {
+        let Some(trigger) = &file.trigger else {
             return Ok(());
         };
         if !matches!(standing(&arming, file, paused), Standing::Runs) {
             return Ok(());
         }
-        let output = match done.result {
+        match (&trigger.when, done.result) {
+            (When::Command { mode, .. }, CheckResult::Command(result)) => {
+                let checked_at = done.checked_at;
+                self.command_done(&conn, &arming, &files, paused, (mode, checked_at), result)
+            }
+            (When::Agent { .. }, CheckResult::Agent(result)) => match result {
+                Ok(parsed) => self.found_done(&conn, &arming, &files, paused, parsed),
+                Err(reason) => self.record_failure(&arming, reason),
+            },
+            // The file changed its kind: its Arming is not the one that ran.
+            _ => Ok(()),
+        }
+    }
+
+    /// The result of a command check. A command that could not give a result
+    /// is a Trigger check failure. Otherwise the result is an Occurrence or
+    /// not (edge mode), which goes through the Firing decision; the edge
+    /// result is kept for the next check, unless the launch was refused, so
+    /// that the transition comes back at the next check.
+    fn command_done(
+        &self,
+        conn: &rusqlite::Connection,
+        arming: &StoredArming,
+        files: &[TriggerFile],
+        paused: bool,
+        (mode, checked_at): (&CommandMode, DateTime<Utc>),
+        result: Result<CommandOutput, String>,
+    ) -> Result<()> {
+        let output = match result {
             Ok(output) => output,
-            Err(reason) => return self.record_failure(&arming, reason),
+            Err(reason) => return self.record_failure(arming, reason),
         };
         let on = match mode {
             CommandMode::Edge { on } => *on,
             CommandMode::Structured { values } => {
-                return self.structured_done(&conn, &arming, &files, paused, values, &output);
+                return self.structured_done(conn, arming, files, paused, values, &output);
             }
         };
         let previous = arming
@@ -730,11 +794,11 @@ impl Manager {
             previous,
             output.exit_code,
             &output.stdout,
-            &done.checked_at.with_timezone(&Local),
+            &checked_at.with_timezone(&Local),
         )
         .into_iter()
         .collect();
-        let refused = self.check(&conn, &arming, &files, Sensed::Found(&found), paused)?;
+        let refused = self.check(conn, arming, files, Sensed::Found(&found), paused)?;
         if !refused {
             let result = if output.exit_code == 0 {
                 EdgeResult::Success
@@ -767,10 +831,7 @@ impl Manager {
 
     /// The result of a structured check. A non-zero exit is a Trigger check
     /// failure (stderr's last line), and so is each bad line of the output;
-    /// the good lines are Occurrences all the same. While the Arming's
-    /// Baseline check is pending they are only consumed, nothing launches,
-    /// and the Baseline check ends with the first check that had no failure;
-    /// afterwards they go through the Firing decision.
+    /// the good lines are Occurrences all the same.
     fn structured_done(
         &self,
         conn: &rusqlite::Connection,
@@ -784,6 +845,22 @@ impl Manager {
             return self.record_failure(arming, exit_failure(output));
         }
         let parsed = trigger::parse_structured(&output.stdout, output.stdout_cut, values);
+        self.found_done(conn, arming, files, paused, parsed)
+    }
+
+    /// The Occurrences a structured command or an agent found. While the
+    /// Arming's Baseline check is pending they are only consumed, nothing
+    /// launches, and the Baseline check ends with the first check that had no
+    /// bad line; afterwards they go through the Firing decision. Each bad
+    /// line is a Trigger check failure.
+    fn found_done(
+        &self,
+        conn: &rusqlite::Connection,
+        arming: &StoredArming,
+        files: &[TriggerFile],
+        paused: bool,
+        parsed: StructuredOutput,
+    ) -> Result<()> {
         if arming.baseline_pending {
             let keys = parsed
                 .occurrences
@@ -1022,6 +1099,7 @@ fn kind_of(when: &When) -> TriggerKind {
         When::Cron { .. } => TriggerKind::Cron,
         When::WorkflowEnd { .. } => TriggerKind::WorkflowEnd,
         When::Command { .. } => TriggerKind::Command,
+        When::Agent { .. } => TriggerKind::Agent,
     }
 }
 

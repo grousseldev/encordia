@@ -564,8 +564,7 @@ async fn arm(
             format!("the files of trigger {name:?} changed since you read them: read them again"),
         ));
     }
-    // Only a structured command and an agent have a Baseline check (10b and
-    // 10c); the agent is not available yet.
+    // Only a structured command and an agent have a Baseline check.
     let baseline_pending = !body.include_current
         && file
             .trigger

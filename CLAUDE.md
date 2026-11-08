@@ -1829,7 +1829,46 @@ Template, use the `vibetrace-template` skill
   The Occurrences of the good lines go through `firing::unconsumed` and
   `firing::decide` as for any kind, so one Workflow is launched per Subject
   and a Subject's pending keys are all consumed by its launch.
-  `Trigger::has_baseline_check()` (a structured command; an agent later) says
+  The `agent` kind (milestone 10c, ADR 0046, ticket #402):
+  `when: {agent: {every, source, model, effort, permissions?, skills?, values,
+  prompt}}`, `every` 1 min at least, **no `timeout`** (a check runs until its
+  process exits; stopping `serve`, the pause and disarming kill its process
+  group, `SIGTERM` then `SIGKILL`), `values` required (`[]` for none, the id
+  rule), `permissions` `default` and `skills` `[]` when absent. `source`,
+  `model`, `effort` and `permissions` follow the rules of a step with the
+  same errors (`workflow::opencode_model_problem` and
+  `opencode_permissions_problem` are shared; the session is autonomous, so
+  OpenCode takes no `edits`), each `skills` name must be in
+  `.agents/skills/` or `.claude/skills/` and be listed once
+  (`trigger::check` gets the repository's skill names as a fifth argument).
+  The markers of the name and the inputs are `{{key}}`, `{{subject}}` and the
+  declared values. The pure `Trigger::agent_step()` is the session as a
+  `Step` (id `trigger-check`, never interactive, no gate), so the argument
+  builders of `workflows/args.rs` serve it; `Trigger::agent_prompt(skill_paths)`
+  is the prompt of `execution::build_prompt` (the file's `prompt`, a line per
+  skill, the deliverable instruction), then
+  `trigger::occurrences_format_instruction(declared)` (next to
+  `ITEMS_FORMAT_INSTRUCTION`, its example is a block `parse_occurrences`
+  accepts), `The occurrences block goes inside the deliverable.` and the
+  declared values; the consumed keys are never part of it. The binary's
+  `agent_check.rs` runs it (`AgentSpec`, `agent_check::run`): in the project
+  root, a session id vibetrace chose for Claude Code and OpenCode (oh-my-pi
+  names its own on its first line), OpenCode's prompt on stdin and its Model
+  variant fallback (ADR 0027), the Source's program and delays those of the
+  Workflow engine (`Workflows::config()`); when the process exits the Source
+  is indexed and `workflows::read_deliverable` reads the last Marked reply of
+  the main agent, whose one `occurrences` fenced block
+  (`trigger::parse_occurrences(deliverable, declared)`, built on
+  `workflow::fenced_block`, the reader of the items block) is read with the
+  line rules of a structured command, an empty block meaning no Occurrence.
+  A non-zero exit (`exit code <n>`, or OpenCode's last error line), no Marked
+  reply, no block, several blocks, a Source this `serve` does not index and a
+  bad line are Trigger check failures; the good lines still count. The manager
+  (`Manager::check_tick`, `check_done`, `found_done`) runs command and agent
+  checks alike: same `every`, overlap and kill rules, and an agent has a
+  Baseline check. The `SKILL.md` of its skills are Arming texts of role
+  `skill`. Its sessions are not yet linked to the trigger (ticket #403).
+  `Trigger::has_baseline_check()` (a structured command or an agent) says
   that arming runs a **Baseline check**: the Arming has `baseline_pending`
   unless the arm request has `include_current: true`, the arm route answers as
   soon as it is recorded, and each check of that Arming consumes its keys with
@@ -1929,7 +1968,7 @@ Template, use the `vibetrace-template` skill
   worktree is made: each launch makes its own. Re-arming replaces the armed
   version and keeps keys, Firings and pending Occurrences.
   `include_current` only matters for a structured command or an agent
-  (`Trigger::has_baseline_check`; the agent is not available yet): without it
+  (`Trigger::has_baseline_check`): without it
   such an Arming has a pending Baseline check (above), for any other trigger
   it is ignored. `TriggerRow` has `baseline_check` (whether arming runs a
   Baseline check; `false` for an invalid or gone file) for the dialog.

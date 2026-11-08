@@ -81,7 +81,7 @@ pub fn conflict_instruction(commit: &str, files: &[String]) -> String {
 /// block itself) last. Lines are counted inside the block: line 1 is the
 /// first line after the opening fence.
 pub fn check_items(deliverable: &str) -> Result<Vec<Item>, Vec<TemplateError>> {
-    let content = block_of(deliverable).map_err(|message| {
+    let content = fenced_block(deliverable, "items").map_err(|message| {
         vec![TemplateError {
             line: None,
             message,
@@ -118,31 +118,31 @@ fn fence(line: &str) -> Option<(usize, &str)> {
     (ticks >= 3).then(|| (ticks, line[ticks..].trim()))
 }
 
-/// The text of the one `items` block of `deliverable`, or what is wrong
-/// with the blocks it has.
-fn block_of(deliverable: &str) -> Result<String, String> {
-    // Each `items` block found, with whether it was closed.
+/// The text of the one block of `deliverable` whose info string is `info`
+/// (`items`, `occurrences`), or what is wrong with the blocks it has.
+pub(crate) fn fenced_block(deliverable: &str, info: &str) -> Result<String, String> {
+    // Each block found, with whether it was closed.
     let mut blocks: Vec<(String, usize, bool)> = Vec::new();
-    // The fence being read: its backtick count and whether it is an `items` one.
+    // The fence being read: its backtick count and whether it is the wanted one.
     let mut open: Option<(usize, bool)> = None;
     let mut content = String::new();
     for line in deliverable.lines() {
         match open {
             None => {
-                if let Some((ticks, info)) = fence(line) {
-                    open = Some((ticks, info == "items"));
+                if let Some((ticks, found)) = fence(line) {
+                    open = Some((ticks, found == info));
                     content.clear();
                 }
             }
-            Some((ticks, is_items)) => {
+            Some((ticks, is_wanted)) => {
                 if let Some((closing, "")) = fence(line)
                     && closing >= ticks
                 {
-                    if is_items {
+                    if is_wanted {
                         blocks.push((std::mem::take(&mut content), ticks, true));
                     }
                     open = None;
-                } else if is_items {
+                } else if is_wanted {
                     content.push_str(line);
                     content.push('\n');
                 }
@@ -154,19 +154,19 @@ fn block_of(deliverable: &str) -> Result<String, String> {
     }
 
     match blocks.len() {
-        0 => Err("no ```items block found in the deliverable".to_string()),
+        0 => Err(format!("no ```{info} block found in the deliverable")),
         1 => {
             let (content, ticks, closed) = blocks.remove(0);
             if closed {
                 Ok(content)
             } else {
                 Err(format!(
-                    "the ```items block is never closed, end it with a line of at least {ticks} backticks"
+                    "the ```{info} block is never closed, end it with a line of at least {ticks} backticks"
                 ))
             }
         }
         count => Err(format!(
-            "found {count} ```items blocks, expected exactly one"
+            "found {count} ```{info} blocks, expected exactly one"
         )),
     }
 }

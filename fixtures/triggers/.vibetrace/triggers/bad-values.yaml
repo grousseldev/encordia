@@ -2,5 +2,9 @@ version: 1
 when:
   agent:
     every: 30m
+    source: omp
+    model: m
+    effort: low
     values: [pr, Bad Id, key, pr]
+    prompt: Look.
 template: no-inputs

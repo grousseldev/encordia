@@ -145,6 +145,59 @@ fn a_cron_trigger_is_checked_alone_and_an_invalid_expression_is_reported_on_its_
     assert!(!invalid.status.success());
 }
 
+/// Spec #387, ticket #402: an agent trigger is accepted like a step would be,
+/// and each rule a step has for its Source, model, effort, permissions and
+/// skills is reported on the line of the trigger.
+#[test]
+fn an_agent_trigger_is_checked_alone_and_what_a_step_would_refuse_is_reported_on_its_line() {
+    let valid = check(
+        &fixtures_dir(),
+        &[
+            "--project",
+            "triggers",
+            "triggers/.vibetrace/triggers/rebase-my-prs.yaml",
+        ],
+    );
+    assert_eq!(
+        stdout(&valid),
+        "trigger rebase-my-prs:\n  ok (agent, launches two-inputs)\n1 trigger(s) checked, 0 invalid\n"
+    );
+    assert!(valid.status.success(), "{}", stderr(&valid));
+
+    let cases = [
+        (
+            "bad-agent-source",
+            "line 6: agent: unknown source \"gemini\", expected one of claude-code, omp, opencode",
+        ),
+        (
+            "bad-agent-model",
+            "line 7: agent: \"model\" must be \"provider/model\" for an OpenCode agent, found \"haiku\"",
+        ),
+        (
+            "bad-agent-effort",
+            "line 8: agent: unknown effort \"lazy\", expected one of low, medium, high, xhigh, max",
+        ),
+        (
+            "bad-agent-permissions",
+            "line 9: agent: OpenCode has no \"edits\" permissions, use default or all",
+        ),
+        (
+            "bad-agent-skill",
+            "line 10: agent: skill \"ghost\" not found in .agents/skills/ or .claude/skills/",
+        ),
+    ];
+    for (name, expected) in cases {
+        let file = format!("triggers/.vibetrace/triggers/{name}.yaml");
+        let invalid = check(&fixtures_dir(), &["--project", "triggers", &file]);
+        assert_eq!(
+            stdout(&invalid),
+            format!("trigger {name}:\n  {expected}\n1 trigger(s) checked, 1 invalid\n"),
+            "{name}"
+        );
+        assert!(!invalid.status.success(), "{name}");
+    }
+}
+
 #[test]
 fn a_file_without_when_is_still_checked_as_a_template() {
     let output = check(

@@ -1,4 +1,0 @@
-version: 1
-when:
-  agent: "every 30m"
-template: no-inputs
