@@ -262,6 +262,9 @@ enum Sensed<'a> {
 
 impl Manager {
     fn run(mut self, inbox: Receiver<Event>) {
+        if let Err(err) = self.retry_every_pending() {
+            tracing::warn!("looking at the pending Occurrences failed: {err:#}");
+        }
         let tick = self.clock.tick();
         let mut last_tick = Instant::now();
         loop {
@@ -584,6 +587,25 @@ impl Manager {
         let paused = trigger_store::read_pause(&conn)?.paused;
         self.check(&conn, &arming, &files, Sensed::Workflow(None), paused)
             .map(|_| ())
+    }
+
+    /// Looks at the pending Occurrences of every armed trigger when the
+    /// manager starts: the Workflow that blocked one may have ended while
+    /// `serve` was off.
+    fn retry_every_pending(&self) -> Result<()> {
+        let armed = {
+            let conn = archive::open_read_only(&self.launch.db_path)?;
+            trigger_store::read_armed(&conn)?
+        };
+        for (project_id, name) in armed {
+            if let Err(err) = self.retry_pending(project_id, &name) {
+                tracing::warn!(
+                    trigger = name,
+                    "looking at the pending Occurrences failed: {err:#}"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The check timer: each armed `command` or `agent` trigger that is not

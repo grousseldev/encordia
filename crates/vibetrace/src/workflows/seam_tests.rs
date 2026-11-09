@@ -18995,6 +18995,29 @@ async fn a_refused_launch_of_pending_occurrences_keeps_nothing_pending_whether_r
     assert!(setup.consumed_keys("spec-to-impl").is_empty());
 }
 
+#[tokio::test]
+async fn a_pending_occurrence_left_when_serve_stopped_is_retried_when_it_starts_again() {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    setup.seed_pending(
+        "spec-to-impl",
+        "late",
+        "77",
+        &[("workflow-name", "late"), ("deliverable-spec", "issue-43")],
+    );
+    // Nothing happens in the project: the pending Occurrence waits.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.workflows_of("impl", 0).await.len(), 0);
+
+    let setup = setup.restarted().await;
+
+    let launched = setup.workflows_of("impl", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], "late", "{detail:#}");
+    assert!(setup.pending_keys("spec-to-impl").is_empty());
+    std::fs::write(&hold, "").unwrap();
+}
+
 // --- A cron trigger launches Workflows (milestone 10, spec #387, ticket #396,
 // ADR 0042): the manager's cron timer reads the injected clock, so a test
 // moves time instead of waiting for it.
