@@ -2884,7 +2884,8 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 10. Triggers: a versioned file that launches a Workflow of the same repository
    when a condition is met, once armed on the machine, in three features:
    10a the mechanism with the `cron` and `workflow_end` kinds (done: see
-   Triggers); 10b the `command` kind, with its edge and structured modes and
+   Triggers, except a trigger row's last check and next due time, #404, and
+   the history of a trigger disarmed then deleted, #405); 10b the `command` kind, with its edge and structured modes and
    the Baseline check (done: see Triggers); 10c the `agent` kind, its checks
    being sessions outside any Workflow, with their cost (done: see Triggers).
 
