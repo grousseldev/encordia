@@ -24,6 +24,7 @@ use vibetrace_core::source::SourceAdapter;
 use crate::api::{self, AppState};
 use crate::git::Git;
 use crate::terminal::{TerminalConfig, Terminals};
+use crate::triggers::{Clock, Triggers};
 use crate::workflows::{DEFAULT_MAX_PARALLEL_ITEMS, WorkflowConfig, Workflows};
 use crate::{Source, archive, watch as source_watch, writer};
 
@@ -218,6 +219,9 @@ struct Setup {
     terminals: Terminals,
     /// The engine's handle: a test shuts the engine down alone through it.
     workflows: Workflows,
+    /// Kept alive: the trigger manager launches the Workflows of the armed
+    /// triggers.
+    _triggers: Triggers,
 }
 
 impl Setup {
@@ -325,12 +329,46 @@ impl Setup {
     }
 
     async fn start_with(
-        (claude, omp, opencode): (bool, bool, bool),
+        fakes: (bool, bool, bool),
         indexed: &[Source],
         seed: impl FnOnce(&mut rusqlite::Connection, i64),
         kill_grace: Duration,
         real_watch: bool,
         max_parallel_items: usize,
+    ) -> Setup {
+        Setup::start_clocked(
+            fakes,
+            indexed,
+            seed,
+            (kill_grace, real_watch, max_parallel_items),
+            Clock::system(),
+        )
+        .await
+    }
+
+    /// All three Sources are fake programs and the trigger manager reads the
+    /// time from `clock`.
+    async fn faked_at(clock: Clock) -> Setup {
+        Setup::start_clocked(
+            (true, true, true),
+            Source::value_variants(),
+            |_, _| {},
+            (
+                Duration::from_millis(300),
+                false,
+                DEFAULT_MAX_PARALLEL_ITEMS,
+            ),
+            clock,
+        )
+        .await
+    }
+
+    async fn start_clocked(
+        (claude, omp, opencode): (bool, bool, bool),
+        indexed: &[Source],
+        seed: impl FnOnce(&mut rusqlite::Connection, i64),
+        (kill_grace, real_watch, max_parallel_items): (Duration, bool, usize),
+        clock: Clock,
     ) -> Setup {
         let temp = tempfile::TempDir::new().unwrap();
         let db_path = temp.path().join("archive.db");
@@ -462,6 +500,8 @@ impl Setup {
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
         };
+        let triggers =
+            Triggers::start(state.launch_context(), state.trigger_changes.clone(), clock);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
         let router = api::router(state.clone());
@@ -487,6 +527,7 @@ impl Setup {
             pids,
             terminals,
             workflows,
+            _triggers: triggers,
         };
         setup.write_skill("tdd");
         setup
@@ -1221,9 +1262,11 @@ async fn a_project_lists_its_workflows_newest_first_and_an_empty_list_is_empty()
             "start",
             "started_at",
             "status",
-            "template_name"
+            "template_name",
+            "trigger"
         ]
     );
+    assert_eq!(rows[0]["trigger"], Value::Null);
 }
 
 #[tokio::test]
@@ -17892,6 +17935,7 @@ impl Setup {
             place,
             inputs: Default::default(),
             workflow_inputs: Default::default(),
+            firing: None,
         }
     }
 
@@ -18148,4 +18192,430 @@ async fn the_function_gives_the_reasons_the_route_answers_for_a_workflow_worktre
     );
 
     setup.assert_no_workflow_worktree_made().await;
+}
+
+// --- A Workflow-end trigger launches a Workflow (milestone 10, spec #387,
+// ticket #394, ADR 0042): armed through the routes, it watches the Workflows
+// of one template that end in the project.
+
+/// Launches an `impl` Workflow for each `flow` Workflow that ends `done`,
+/// with the deliverable of its `spec` step as the `spec-issue` input.
+const SPEC_TO_IMPL: &str = "\
+version: 1
+description: Implement each spec as soon as it is written
+when:
+  workflow_end:
+    template: flow
+template: impl
+name: \"impl — {{workflow-name}}\"
+inputs:
+  spec-issue: \"{{deliverable-spec}}\"
+";
+
+/// The watched template: one step, `spec`, whose Reply is the content of the
+/// file `reply` (and which fails until `fail_until` exists, when given).
+fn spec_template(reply: &Path, fail_until: Option<&Path>) -> String {
+    let fail = fail_until.map_or(String::new(), |path| {
+        format!(" FAKE_FAIL_UNTIL={}", path.display())
+    });
+    template_of(&[step_with(
+        "spec",
+        "omp",
+        &format!("do spec FAKE_REPLY_FILE={}{fail}", reply.display()),
+        "",
+    )])
+}
+
+/// The launched template: one step that holds on `hold` and receives the
+/// `spec-issue` input in its prompt, with a skill.
+fn impl_template(hold: &Path) -> String {
+    format!(
+        "version: 1\ninputs:\n  - id: spec-issue\n    question: Which issue?\nsteps:\n{}",
+        step_with(
+            "build",
+            "omp",
+            &format!(
+                "do build FAKE_WAIT_UNTIL={} {{{{spec-issue}}}}",
+                hold.display()
+            ),
+            "skills: [tdd]"
+        )
+    )
+}
+
+impl Setup {
+    fn write_trigger(&self, name: &str, text: &str) {
+        let dir = self.repo.join(".vibetrace/triggers");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
+    }
+
+    async fn trigger(&self, name: &str) -> Value {
+        let (status, body) = self
+            .get(&format!(
+                "/api/projects/{}/triggers/{name}",
+                self.project_id
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// Arms trigger `name` as it is now, in `place` (`{"cwd": …}` or
+    /// `{"new_worktree": {"from": …}}`).
+    async fn arm(&self, name: &str, place: Value) -> Value {
+        let fingerprint = self.trigger(name).await["fingerprint"].clone();
+        let mut body = place;
+        body["fingerprint"] = fingerprint;
+        let (status, text) = self
+            .send(
+                "POST",
+                &format!("/api/projects/{}/triggers/{name}/arm", self.project_id),
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        json_of(&text)
+    }
+
+    /// Launches `flow` as `name` and waits until it ends.
+    async fn run_flow(&self, name: &str) -> Value {
+        let id = self.launch_ok(json!({ "name": name })).await;
+        self.finished(id).await
+    }
+
+    /// The rows of the project's Workflows of `template`, oldest first, once
+    /// there are `count` of them (15 seconds at most).
+    async fn workflows_of(&self, template: &str, count: usize) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut rows: Vec<Value> = self
+                .workflows()
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["template_name"] == template)
+                .cloned()
+                .collect();
+            rows.reverse();
+            if rows.len() >= count {
+                return rows;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} {template} workflows, found {rows:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn firings(&self, name: &str) -> Vec<crate::trigger_store::StoredFiring> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_firings(&conn, self.project_id, name).unwrap()
+    }
+
+    fn consumed_keys(&self, name: &str) -> Vec<crate::trigger_store::ConsumedKey> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_consumed_keys(&conn, self.project_id, name).unwrap()
+    }
+
+    /// A repository with the watched template `flow` (replying with the
+    /// content of the returned file), the launched template `impl` (holding
+    /// until the second returned file exists) and the trigger `spec-to-impl`
+    /// armed in a new Workflow worktree from `origin/main`.
+    async fn armed_spec_to_impl(&self) -> (PathBuf, PathBuf, String) {
+        let main = self.git_init_with_origin();
+        let reply = self.repo.parent().unwrap().join("reply");
+        let hold = self.release_path("impl");
+        std::fs::write(&reply, "issue-42").unwrap();
+        self.write_template("flow", &spec_template(&reply, None));
+        self.write_template("impl", &impl_template(&hold));
+        self.write_trigger("spec-to-impl", SPEC_TO_IMPL);
+        self.arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+        (reply, hold, main)
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_end_launches_a_workflow_in_a_new_worktree_with_its_trigger_link_firing_and_key()
+{
+    let setup = Setup::faked().await;
+    let (_, hold, main) = setup.armed_spec_to_impl().await;
+
+    let ended = setup.run_flow("first spec").await;
+
+    assert_eq!(ended["status"], "done", "{ended:#}");
+    let ended_id = ended["id"].as_i64().unwrap();
+    let launched = setup.workflows_of("impl", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    let detail = setup.detail(id).await;
+    // The name and the input are the trigger's, markers filled: the ended
+    // Workflow's name and the deliverable of its `spec` step.
+    assert_eq!(detail["name"], "impl — first spec", "{detail:#}");
+    assert_eq!(detail["inputs"][0]["id"], "spec-issue");
+    assert_eq!(detail["inputs"][0]["text"], "issue-42");
+    // It runs in a Workflow worktree of its own, from the armed ref.
+    let dir = PathBuf::from(detail["cwd"].as_str().unwrap());
+    assert_eq!(
+        dir.parent().unwrap(),
+        setup.workflow_worktrees.join(setup.project_id.to_string())
+    );
+    assert_eq!(
+        detail["start"],
+        json!({ "ref": "origin/main", "commit": main })
+    );
+    // It says which Firing launched it.
+    let firings = setup.firings("spec-to-impl");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    let firing = &firings[0];
+    assert_eq!(
+        detail["trigger"],
+        json!({
+            "name": "spec-to-impl",
+            "key": ended_id.to_string(),
+            "subject": ended_id.to_string(),
+            "firing_id": firing.id
+        })
+    );
+    assert_eq!(
+        setup.workflows().await.as_array().unwrap()[0]["trigger"],
+        detail["trigger"]
+    );
+    // The Firing and the consumed key of the ended Workflow.
+    assert_eq!(
+        firing.outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert_eq!(firing.workflow_id, Some(id));
+    assert_eq!(firing.occurrence.key, ended_id.to_string());
+    assert_eq!(firing.occurrence.values["workflow-status"], "done");
+    assert_eq!(firing.consumed_keys, [ended_id.to_string()]);
+    let keys = setup.consumed_keys("spec-to-impl");
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0].key, ended_id.to_string());
+    assert_eq!(keys[0].firing_id, Some(firing.id));
+    // A Workflow from the Run box has no trigger.
+    assert_eq!(setup.detail(ended_id).await["trigger"], Value::Null);
+    // It counts like any other Workflow in the project's Stats.
+    let (_, stats) = setup
+        .get(&format!("/api/projects/{}/stats", setup.project_id))
+        .await;
+    let counted = stats["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|template| template["name"] == "impl")
+        .unwrap_or_else(|| panic!("{stats:#}"));
+    assert_eq!(counted["workflow_count"], 1);
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+}
+
+#[tokio::test]
+async fn two_ended_workflows_launch_two_workflows_in_parallel() {
+    let setup = Setup::faked().await;
+    let (reply, hold, _) = setup.armed_spec_to_impl().await;
+
+    let first = setup.run_flow("first").await["id"].as_i64().unwrap();
+    std::fs::write(&reply, "issue-43").unwrap();
+    let second = setup.run_flow("second").await["id"].as_i64().unwrap();
+
+    let launched = setup.workflows_of("impl", 2).await;
+    let mut details = Vec::new();
+    for row in &launched {
+        details.push(setup.detail(row["id"].as_i64().unwrap()).await);
+    }
+    // Both run at once, each in its own Workflow worktree, for its own spec.
+    for detail in &details {
+        assert_eq!(detail["status"], "running", "{detail:#}");
+    }
+    assert_ne!(details[0]["cwd"], details[1]["cwd"]);
+    assert_eq!(details[0]["inputs"][0]["text"], "issue-42");
+    assert_eq!(details[1]["inputs"][0]["text"], "issue-43");
+    assert_eq!(details[0]["trigger"]["key"], first.to_string());
+    assert_eq!(details[1]["trigger"]["key"], second.to_string());
+    assert_eq!(setup.firings("spec-to-impl").len(), 2);
+    std::fs::write(&hold, "").unwrap();
+    for detail in &details {
+        setup.finished(detail["id"].as_i64().unwrap()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_that_ended_before_the_arming_does_not_fire() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    let reply = setup.repo.parent().unwrap().join("reply");
+    let hold = setup.release_path("impl");
+    std::fs::write(&reply, "issue-42").unwrap();
+    setup.write_template("flow", &spec_template(&reply, None));
+    setup.write_template("impl", &impl_template(&hold));
+    let before = setup.run_flow("before").await["id"].as_i64().unwrap();
+    setup.write_trigger("spec-to-impl", SPEC_TO_IMPL);
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+    assert!(!main.is_empty());
+
+    let after = setup.run_flow("after").await["id"].as_i64().unwrap();
+
+    let launched = setup.workflows_of("impl", 1).await;
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], after.to_string(), "{detail:#}");
+    assert_eq!(detail["name"], "impl — after");
+    let keys: Vec<String> = setup
+        .consumed_keys("spec-to-impl")
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+    assert_eq!(keys, [after.to_string()]);
+    assert!(!keys.contains(&before.to_string()));
+    assert_eq!(setup.workflows_of("impl", 1).await.len(), 1);
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_trigger_file_template_or_skill_needs_review_and_nothing_fires_until_it_is_armed_again()
+ {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    let place = json!({ "new_worktree": { "from": "origin/main" } });
+    for what in ["the trigger file", "the template", "a skill"] {
+        match what {
+            "the trigger file" => setup.write_trigger(
+                "spec-to-impl",
+                &format!("{SPEC_TO_IMPL}# a change of mind\n"),
+            ),
+            "the template" => setup.write_template(
+                "impl",
+                &format!("{}# a change of plan\n", impl_template(&hold)),
+            ),
+            _ => std::fs::write(
+                setup.repo.join(".agents/skills/tdd/SKILL.md"),
+                "# skill, edited\n",
+            )
+            .unwrap(),
+        }
+        assert_eq!(
+            setup.trigger("spec-to-impl").await["state"],
+            "needs_review",
+            "{what}"
+        );
+        setup.run_flow(what).await;
+        setup.arm("spec-to-impl", place.clone()).await;
+        assert_eq!(
+            setup.trigger("spec-to-impl").await["state"],
+            "armed",
+            "{what}"
+        );
+    }
+
+    // Nothing fired for the Workflows that ended in the meantime; armed
+    // again, the trigger fires for the next one.
+    let after = setup.run_flow("armed again").await["id"].as_i64().unwrap();
+    let launched = setup.workflows_of("impl", 1).await;
+    assert_eq!(launched.len(), 1, "{launched:?}");
+    let detail = setup.detail(launched[0]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], after.to_string(), "{detail:#}");
+    assert_eq!(setup.firings("spec-to-impl").len(), 1);
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn a_workflow_that_fails_is_retried_and_ends_done_has_one_key() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    assert!(!main.is_empty());
+    let reply = setup.repo.parent().unwrap().join("reply");
+    let hold = setup.release_path("impl");
+    let (_, fixed_path) = setup.fail_until("spec");
+    std::fs::write(&reply, "issue-42").unwrap();
+    setup.write_template("flow", &spec_template(&reply, Some(&fixed_path)));
+    setup.write_template("impl", &impl_template(&hold));
+    // A failed Workflow has no deliverable to hand on, and a blank input is
+    // refused: the input is the status of the ended Workflow.
+    setup.write_trigger(
+        "spec-to-impl",
+        &SPEC_TO_IMPL
+            .replace(
+                "    template: flow\n",
+                "    template: flow\n    status: [failed, done]\n",
+            )
+            .replace("{{deliverable-spec}}", "{{workflow-status}}"),
+    );
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    let failed = setup.run_flow("flaky").await;
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let failed_id = failed["id"].as_i64().unwrap();
+    setup.workflows_of("impl", 1).await;
+    std::fs::write(&fixed_path, "").unwrap();
+    let (status, body) = setup.retry(failed_id, "spec").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let done = setup.finished(failed_id).await;
+    assert_eq!(done["status"], "done", "{done:#}");
+    // The Workflow that ended `done` after its failure fires nothing more:
+    // the next Workflow to end is the second one fired.
+    let next = setup.run_flow("steady").await["id"].as_i64().unwrap();
+
+    let launched = setup.workflows_of("impl", 2).await;
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    let firings = setup.firings("spec-to-impl");
+    let keys: Vec<&str> = firings
+        .iter()
+        .rev()
+        .map(|firing| firing.occurrence.key.as_str())
+        .collect();
+    assert_eq!(keys, [failed_id.to_string(), next.to_string()]);
+    assert_eq!(
+        setup.detail(launched[0]["id"].as_i64().unwrap()).await["trigger"]["key"],
+        failed_id.to_string()
+    );
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn a_trigger_without_a_name_names_its_workflow_after_itself_and_the_launch_time_on_its_clock()
+{
+    let at = chrono::DateTime::parse_from_rfc3339("2026-03-14T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let setup = Setup::faked_at(Clock::from_fn(move || at)).await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    setup.write_trigger(
+        "spec-to-impl",
+        &SPEC_TO_IMPL.replace("name: \"impl — {{workflow-name}}\"\n", ""),
+    );
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    setup.run_flow("first spec").await;
+
+    let launched = setup.workflows_of("impl", 1).await;
+    let name = launched[0]["name"].as_str().unwrap();
+    // The launch time of the injected clock, not the day of the test run.
+    assert!(name.starts_with("spec-to-impl 2026-03-1"), "{name}");
+    let local = at.with_timezone(&chrono::Local);
+    assert_eq!(
+        name,
+        format!("spec-to-impl {}", local.format("%Y-%m-%d %H:%M"))
+    );
+    std::fs::write(&hold, "").unwrap();
 }

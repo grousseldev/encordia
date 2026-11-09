@@ -111,6 +111,7 @@ use crate::terminal::{
     LaunchError, OpenCodeIds, ResumeRequest, Resumed, StepEvent, StepEventKind, StepLaunch,
     StepLink, StepResume, Terminals, find_program, new_session_id, signal_group,
 };
+use crate::trigger_store::NewFiring;
 use crate::writer::WriterRequest;
 
 /// How many Workflow changes a subscriber may lag behind.
@@ -219,6 +220,9 @@ pub struct WorkflowChange {
 pub struct LaunchWorkflow {
     pub workflow: NewWorkflow,
     pub skill_paths: HashMap<String, Vec<String>>,
+    /// The Firing of the Trigger that launches the Workflow, written with
+    /// it; `None` for a launch of the Run box.
+    pub firing: Option<NewFiring>,
 }
 
 /// What deciding a gate did.
@@ -381,7 +385,7 @@ pub enum ResumeOutcome {
 
 enum Request {
     Launch {
-        launch: LaunchWorkflow,
+        launch: Box<LaunchWorkflow>,
         reply: oneshot::Sender<Result<i64>>,
     },
     /// From a stdout thread: oh-my-pi printed its session id. `epoch` is
@@ -625,7 +629,10 @@ impl Workflows {
     pub async fn launch(&self, launch: LaunchWorkflow) -> Result<i64> {
         let (reply, answer) = oneshot::channel();
         self.requests
-            .send(Request::Launch { launch, reply })
+            .send(Request::Launch {
+                launch: Box::new(launch),
+                reply,
+            })
             .map_err(|_| manager_gone())?;
         answer.await.map_err(|_| manager_gone())?
     }
@@ -1145,7 +1152,7 @@ impl Manager {
         for request in inbox {
             match request {
                 Request::Launch { launch, reply } => {
-                    let _ = reply.send(self.launch(launch));
+                    let _ = reply.send(self.launch(*launch));
                 }
                 Request::SessionKnown {
                     workflow_id,
@@ -1506,6 +1513,7 @@ impl Manager {
         let workflow_inputs = launch.workflow.workflow_inputs.clone();
         let workflow_id = ask_writer(&self.writer, |reply| WriterRequest::CreateWorkflow {
             workflow: launch.workflow,
+            firing: launch.firing,
             reply,
         })?;
         self.announce(workflow_id, project_id);

@@ -25,6 +25,7 @@ pub mod claude_code;
 pub mod cron;
 pub mod diff;
 pub mod execution;
+pub mod firing;
 mod fs_util;
 pub mod model;
 pub mod omp;

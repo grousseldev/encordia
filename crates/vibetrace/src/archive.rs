@@ -23,6 +23,7 @@ use vibetrace_core::stats::{PeriodProject, PeriodSession, SessionCalls};
 use vibetrace_core::workflow::Item;
 
 use crate::project;
+use crate::trigger_store;
 
 /// Splits a session file's raw bytes into its lines (each without its
 /// terminating `\n`; a `\r` right before it is kept, never stripped) and
@@ -1981,6 +1982,45 @@ pub fn create_workflow(
     let tx = conn
         .transaction()
         .context("starting the workflow transaction")?;
+    let id = insert_workflow(&tx, workflow, started_at)?;
+    tx.commit().context("committing the workflow")?;
+    Ok(id)
+}
+
+/// [`create_workflow`] for a Workflow a Trigger launches (milestone 10, spec
+/// #387): the Workflow, its Firing (recorded as `launched` with the
+/// Workflow's id), the keys the Firing consumes and the pending Occurrences
+/// it drops are written in one transaction, and the Workflow links to its
+/// Firing (`workflows.firing_id`). Returns the Workflow's id.
+pub fn create_triggered_workflow(
+    conn: &mut Connection,
+    workflow: &NewWorkflow,
+    firing: &trigger_store::NewFiring,
+    started_at: DateTime<Utc>,
+) -> Result<i64> {
+    let tx = conn
+        .transaction()
+        .context("starting the workflow transaction")?;
+    let id = insert_workflow(&tx, workflow, started_at)?;
+    let firing = trigger_store::NewFiring {
+        workflow_id: Some(id),
+        ..firing.clone()
+    };
+    let firing_id = trigger_store::record_firing_in(&tx, &firing, started_at)?;
+    tx.execute(
+        "UPDATE workflows SET firing_id = ?2 WHERE id = ?1",
+        params![id, firing_id],
+    )
+    .context("linking the workflow to its Firing")?;
+    tx.commit().context("committing the workflow")?;
+    Ok(id)
+}
+
+fn insert_workflow(
+    tx: &rusqlite::Transaction,
+    workflow: &NewWorkflow,
+    started_at: DateTime<Utc>,
+) -> Result<i64> {
     let inputs = if workflow.workflow_inputs.is_empty() {
         None
     } else {
@@ -2020,7 +2060,6 @@ pub fn create_workflow(
         )
         .context("recording a workflow step")?;
     }
-    tx.commit().context("committing the workflow")?;
     Ok(id)
 }
 
@@ -4000,8 +4039,21 @@ mod reads {
         /// (schema v17); `None` for any other Workflow and for one
         /// recorded before.
         pub start: Option<WorkflowStart>,
+        /// The Firing that launched the Workflow (schema v19); `None` for a
+        /// Workflow of the Run box and for one recorded before.
+        pub trigger: Option<StoredTriggerLink>,
         /// One per step of the template, in the order they were recorded.
         pub steps: Vec<StoredWorkflowStep>,
+    }
+
+    /// The Firing a Workflow was launched by: its trigger, the Occurrence
+    /// key and Subject, and the Firing's id.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredTriggerLink {
+        pub name: String,
+        pub key: String,
+        pub subject: Option<String>,
+        pub firing_id: i64,
     }
 
     /// One row of `workflow_steps`. For a step that repeats over another
@@ -4240,7 +4292,10 @@ mod reads {
             .prepare(&format!(
                 "SELECT id, project_id, template_name, template_text, name, cwd,
                         started_at, ended_at, stop_reason, cancelled_at, inputs,
-                        start_ref, start_commit
+                        start_ref, start_commit, firing_id,
+                        (SELECT name FROM trigger_firings WHERE id = workflows.firing_id),
+                        (SELECT key FROM trigger_firings WHERE id = workflows.firing_id),
+                        (SELECT subject FROM trigger_firings WHERE id = workflows.firing_id)
                  FROM workflows WHERE {condition} ORDER BY id DESC"
             ))
             .context("preparing the workflows read")?;
@@ -4260,6 +4315,10 @@ mod reads {
                     row.get::<_, Option<String>>(10)?,
                     row.get::<_, Option<String>>(11)?,
                     row.get::<_, Option<String>>(12)?,
+                    row.get::<_, Option<i64>>(13)?,
+                    row.get::<_, Option<String>>(14)?,
+                    row.get::<_, Option<String>>(15)?,
+                    row.get::<_, Option<String>>(16)?,
                 ))
             })
             .context("reading the workflows")?
@@ -4281,6 +4340,10 @@ mod reads {
             inputs,
             start_ref,
             start_commit,
+            firing_id,
+            firing_name,
+            firing_key,
+            firing_subject,
         ) in rows
         {
             let stop_reason = match reason {
@@ -4310,6 +4373,15 @@ mod reads {
                 start: start_ref
                     .zip(start_commit)
                     .map(|(reference, commit)| WorkflowStart { reference, commit }),
+                trigger: match (firing_id, firing_name, firing_key) {
+                    (Some(firing_id), Some(name), Some(key)) => Some(StoredTriggerLink {
+                        name,
+                        key,
+                        subject: firing_subject,
+                        firing_id,
+                    }),
+                    _ => None,
+                },
                 steps: read_workflow_steps(conn, id)?,
             });
         }
@@ -4570,9 +4642,9 @@ mod reads {
 
 pub use reads::{
     LaunchedSession, ProjectKey, ProjectReadOutcome, ProjectSummary, SessionProject,
-    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredUnitState,
-    StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_every_workflow, list_projects,
-    list_sessions, list_template_workflows, list_visible_workflows, list_workflows,
+    SessionReadOutcome, SessionSummary, SessionWorkflow, StoredEarlierSession, StoredTriggerLink,
+    StoredUnitState, StoredWorkflow, StoredWorkflowItem, StoredWorkflowStep, list_every_workflow,
+    list_projects, list_sessions, list_template_workflows, list_visible_workflows, list_workflows,
     newest_frozen_template, open_read_only, project_root, read_period_sessions, read_project,
     read_project_session_calls, read_session, read_session_activity, read_session_agent_calls,
     read_unit_diff, read_unit_states, read_workflow, session_launch, session_project,

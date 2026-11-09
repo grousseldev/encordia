@@ -167,9 +167,13 @@ pub enum WriterRequest {
     },
     /// Record a Workflow and its pending steps
     /// ([`archive::create_workflow`], `started_at` = now); the reply is
-    /// its id.
+    /// its id. A Workflow a Trigger launches carries its `firing`, written
+    /// in the same transaction with the keys it consumes and the pending
+    /// Occurrences it drops, and linked from the Workflow
+    /// ([`archive::create_triggered_workflow`]).
     CreateWorkflow {
         workflow: archive::NewWorkflow,
+        firing: Option<trigger_store::NewFiring>,
         reply: Sender<Result<i64>>,
     },
     /// Record a change of a step of a Workflow
@@ -465,12 +469,19 @@ pub fn spawn(
                         chrono::Utc::now(),
                     ));
                 }
-                WriterRequest::CreateWorkflow { workflow, reply } => {
-                    let _ = reply.send(archive::create_workflow(
-                        &mut conn,
-                        &workflow,
-                        chrono::Utc::now(),
-                    ));
+                WriterRequest::CreateWorkflow {
+                    workflow,
+                    firing,
+                    reply,
+                } => {
+                    let now = chrono::Utc::now();
+                    let created = match &firing {
+                        Some(firing) => {
+                            archive::create_triggered_workflow(&mut conn, &workflow, firing, now)
+                        }
+                        None => archive::create_workflow(&mut conn, &workflow, now),
+                    };
+                    let _ = reply.send(created);
                 }
                 WriterRequest::UpdateWorkflowStep { update, reply } => {
                     let _ = reply.send(archive::update_workflow_step(
@@ -1458,6 +1469,128 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(arming.last_refusal, None);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    fn new_workflow(project_id: i64) -> archive::NewWorkflow {
+        archive::NewWorkflow {
+            project_id,
+            template_name: "impl".to_string(),
+            template_text: "version: 1\n".to_string(),
+            name: "impl run".to_string(),
+            cwd: "/repo".to_string(),
+            workflow_inputs: Default::default(),
+            start: None,
+            steps: vec![archive::NewWorkflowStep {
+                step_id: "build".to_string(),
+                source: "omp".to_string(),
+                input: None,
+            }],
+        }
+    }
+
+    fn create_workflow(
+        request_tx: &Sender<WriterRequest>,
+        workflow: archive::NewWorkflow,
+        firing: Option<NewFiring>,
+    ) -> Result<i64> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        request_tx
+            .send(WriterRequest::CreateWorkflow {
+                workflow,
+                firing,
+                reply,
+            })
+            .unwrap();
+        answer.recv().unwrap()
+    }
+
+    fn workflow_count(db_path: &std::path::Path) -> i64 {
+        archive::open_read_only(db_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM workflows", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_workflow_launched_by_a_trigger_is_written_with_its_firing_keys_and_link_in_one_write() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let mut launched = firing(project, "chain", FiringOutcome::Launched, "12");
+        launched.occurrence = occurrence("12", Some("12"), &[("workflow-id", "12")]);
+        launched.consumed_keys = vec!["12".to_string()];
+
+        let id =
+            create_workflow(&request_tx, new_workflow(project), Some(launched.clone())).unwrap();
+
+        let conn = archive::open_read_only(&db_path).unwrap();
+        let firings = trigger_store::read_firings(&conn, project, "chain").unwrap();
+        assert_eq!(firings.len(), 1);
+        assert_eq!(
+            firings[0].workflow_id,
+            Some(id),
+            "the Firing names the Workflow"
+        );
+        assert_eq!(firings[0].outcome, FiringOutcome::Launched);
+        let consumed = trigger_store::read_consumed_keys(&conn, project, "chain").unwrap();
+        assert_eq!(consumed.len(), 1);
+        assert_eq!(consumed[0].firing_id, Some(firings[0].id));
+        let stored = archive::read_workflow(&conn, id).unwrap().unwrap();
+        let link = stored.trigger.expect("the Workflow names its Firing");
+        assert_eq!(
+            (
+                link.name.as_str(),
+                link.key.as_str(),
+                link.subject.as_deref()
+            ),
+            ("chain", "12", Some("12"))
+        );
+        assert_eq!(link.firing_id, firings[0].id);
+
+        // A Workflow of the Run box has no link.
+        let plain = create_workflow(&request_tx, new_workflow(project), None).unwrap();
+        let conn = archive::open_read_only(&db_path).unwrap();
+        assert_eq!(
+            archive::read_workflow(&conn, plain)
+                .unwrap()
+                .unwrap()
+                .trigger,
+            None
+        );
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_workflow_whose_firing_cannot_be_written_is_not_written_either() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute_batch("DROP TABLE trigger_consumed_keys")
+            .unwrap();
+        let mut launched = firing(project, "chain", FiringOutcome::Launched, "12");
+        launched.consumed_keys = vec!["12".to_string()];
+
+        let created = create_workflow(&request_tx, new_workflow(project), Some(launched));
+
+        assert!(created.is_err());
+        assert_eq!(workflow_count(&db_path), 0);
+        let conn = archive::open_read_only(&db_path).unwrap();
+        assert!(
+            trigger_store::read_firings(&conn, project, "chain")
+                .unwrap()
+                .is_empty()
+        );
 
         drop(request_tx);
         handle.join().unwrap().unwrap();

@@ -7,12 +7,15 @@
 //! tree of [`Node`]s of [`crate::workflow`], then checked by hand, so one
 //! pass lists every error.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_saphyr::Spanned;
 
 use crate::cron::{self, Cron};
+use crate::firing::Occurrence;
 use crate::workflow::{
     Entry, ID_RULE, Node, Template, TemplateError, describe, describe_as_text, find, invalid_yaml,
     is_valid_id, line_of, parse, placeholders, text_of,
@@ -351,6 +354,104 @@ pub fn substitute(text: &str, values: &[(String, String)]) -> String {
     }
     out.push_str(&text[from..]);
     out
+}
+
+/// A Workflow that ended, as a `workflow_end` trigger reads it: the facts of
+/// its end and the deliverable of each of its steps (`""` for a step with
+/// none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedWorkflow {
+    pub id: i64,
+    pub name: String,
+    pub template: String,
+    pub status: EndStatus,
+    pub ended_at: DateTime<Utc>,
+    pub deliverables: Vec<(String, String)>,
+}
+
+impl EndStatus {
+    /// The status as the `workflow-status` value spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            EndStatus::Done => "done",
+            EndStatus::Failed => "failed",
+        }
+    }
+}
+
+/// The Occurrence a `workflow_end` trigger finds in `ended`, if any: the
+/// Workflow is of the `watched` template, ended in one of `statuses` and
+/// strictly after the trigger was armed (`armed_at`: the Baseline of this
+/// kind, so arming never replays the past). The key and the Subject are the
+/// Workflow's id; the values are `workflow-id`, `workflow-name`,
+/// `workflow-status` and `deliverable-<step>` for each step.
+pub fn workflow_end_occurrence(
+    watched: &str,
+    statuses: &[EndStatus],
+    armed_at: DateTime<Utc>,
+    ended: &EndedWorkflow,
+) -> Option<Occurrence> {
+    if ended.template != watched || !statuses.contains(&ended.status) || ended.ended_at <= armed_at
+    {
+        return None;
+    }
+    let id = ended.id.to_string();
+    let mut values = BTreeMap::new();
+    values.insert("workflow-id".to_string(), id.clone());
+    values.insert("workflow-name".to_string(), ended.name.clone());
+    values.insert(
+        "workflow-status".to_string(),
+        ended.status.name().to_string(),
+    );
+    for (step, deliverable) in &ended.deliverables {
+        values.insert(format!("deliverable-{step}"), deliverable.clone());
+    }
+    Some(Occurrence {
+        key: id.clone(),
+        subject: Some(id),
+        values,
+    })
+}
+
+/// What a trigger gives the Workflow it launches for one Occurrence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchTexts {
+    /// The Workflow's name, cleaned and cut ([`sanitize_name`]); `None` when
+    /// the file gives none or it is blank, and the default name applies.
+    pub name: Option<String>,
+    /// The text of each Workflow input, by input id.
+    pub inputs: BTreeMap<String, String>,
+}
+
+/// The name and the Workflow inputs of the Workflow `trigger` launches for
+/// `occurrence`: each marker is replaced in one pass by `{{key}}`,
+/// `{{subject}}` (empty without a Subject) or one of the Occurrence's
+/// values, so an inserted text is never read for markers again.
+pub fn launch_texts(trigger: &Trigger, occurrence: &Occurrence) -> LaunchTexts {
+    let mut values = vec![
+        ("key".to_string(), occurrence.key.clone()),
+        (
+            "subject".to_string(),
+            occurrence.subject.clone().unwrap_or_default(),
+        ),
+    ];
+    values.extend(
+        occurrence
+            .values
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
+    let name = trigger
+        .name
+        .as_ref()
+        .map(|name| sanitize_name(&substitute(name, &values)))
+        .filter(|name| !name.trim().is_empty());
+    let inputs = trigger
+        .inputs
+        .iter()
+        .map(|(id, text)| (id.clone(), substitute(text, &values)))
+        .collect();
+    LaunchTexts { name, inputs }
 }
 
 /// A duration as a trigger file writes it (`every`, `timeout`): a positive

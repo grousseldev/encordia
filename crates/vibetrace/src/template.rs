@@ -60,6 +60,8 @@ pub struct TriggerFile {
     pub kind: Option<TriggerKind>,
     /// The template it names, read even from an invalid file.
     pub template: Option<String>,
+    /// The validated trigger; `None` when the file has errors.
+    pub trigger: Option<Trigger>,
     /// The validation's errors; empty for a valid trigger.
     pub errors: Vec<TemplateError>,
     /// In order: the trigger file, the launched template, then the
@@ -97,7 +99,10 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
                     text,
                 });
             }
-            let mut errors = report.result.err().unwrap_or_default();
+            let (trigger, mut errors) = match report.result {
+                Ok(trigger) => (Some(trigger), Vec::new()),
+                Err(errors) => (None, errors),
+            };
             if let Some(name) = &template {
                 let (found, unreadable) = template_texts(repo, name, &template_files, &skills);
                 texts.extend(found);
@@ -110,6 +115,7 @@ pub fn read_triggers(repo: &Path) -> Result<Vec<TriggerFile>> {
                 description: peek.as_ref().and_then(|peek| peek.description.clone()),
                 kind: peek.as_ref().and_then(|peek| peek.kind),
                 template,
+                trigger,
                 errors,
                 texts,
             }
