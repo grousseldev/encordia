@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use vibetrace_core::source::{SourceAdapter, SourceError};
 
 use crate::archive::{self, IndexCounts, SessionChange};
+use crate::trigger_store;
 use crate::watch::{self, WatchedSource};
 
 /// One Source to fully index at startup: its adapter and the root to
@@ -74,6 +75,86 @@ pub enum WriterRequest {
         source: String,
         tracked: bool,
         reply: Sender<Result<bool>>,
+    },
+    /// Record an Arming, replacing the trigger's current one
+    /// ([`trigger_store::arm`], `armed_at` = now).
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    ArmTrigger {
+        arming: trigger_store::NewArming,
+        reply: Sender<Result<()>>,
+    },
+    /// Disarm a trigger ([`trigger_store::disarm`]); the reply is whether it
+    /// had an Arming.
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    DisarmTrigger {
+        project_id: i64,
+        name: String,
+        removed: bool,
+        reply: Sender<Result<bool>>,
+    },
+    /// Record a Firing with the keys it consumes and the pending entries it
+    /// adds or drops, in one write ([`trigger_store::record_firing`], at
+    /// now); the reply is the Firing's id.
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    RecordFiring {
+        firing: trigger_store::NewFiring,
+        reply: Sender<Result<i64>>,
+    },
+    /// Consume keys with no Firing, as a Baseline check does
+    /// ([`trigger_store::consume_keys`], at now); `ends_baseline` clears the
+    /// trigger's pending Baseline check.
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    ConsumeTriggerKeys {
+        project_id: i64,
+        name: String,
+        keys: Vec<String>,
+        ends_baseline: bool,
+        reply: Sender<Result<()>>,
+    },
+    /// Add and drop pending Occurrences of a trigger
+    /// ([`trigger_store::update_pending`], at now).
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    UpdateTriggerPending {
+        project_id: i64,
+        name: String,
+        add: Vec<trigger_store::Occurrence>,
+        drop: Vec<String>,
+        reply: Sender<Result<()>>,
+    },
+    /// Record a Trigger check failure
+    /// ([`trigger_store::record_check_failure`], at now).
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    RecordTriggerCheckFailure {
+        project_id: i64,
+        name: String,
+        reason: String,
+        reply: Sender<Result<()>>,
+    },
+    /// Keep the edge mode's last result with the trigger's Arming
+    /// ([`trigger_store::set_edge_result`]).
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    SetTriggerEdgeResult {
+        project_id: i64,
+        name: String,
+        result: trigger_store::EdgeResult,
+        reply: Sender<Result<()>>,
+    },
+    /// Turn the Trigger pause on or off ([`trigger_store::set_pause`], at
+    /// now); the reply is whether the pause changed.
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    SetTriggerPause {
+        paused: bool,
+        reply: Sender<Result<bool>>,
+    },
+    /// Link an agent check's session to its trigger
+    /// ([`trigger_store::record_check_session`], at now).
+    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
+    RecordTriggerCheckSession {
+        source: String,
+        session_id: String,
+        project_id: i64,
+        name: String,
+        reply: Sender<Result<()>>,
     },
     /// Record that `session_id` of `source` ran in a Terminal
     /// ([`archive::record_launched_session`], `launched_at` = now).
@@ -271,6 +352,100 @@ pub fn spawn(
                         &conn,
                         &source,
                         tracked,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::ArmTrigger { arming, reply } => {
+                    let _ = reply.send(trigger_store::arm(&mut conn, &arming, chrono::Utc::now()));
+                }
+                WriterRequest::DisarmTrigger {
+                    project_id,
+                    name,
+                    removed,
+                    reply,
+                } => {
+                    let _ =
+                        reply.send(trigger_store::disarm(&mut conn, project_id, &name, removed));
+                }
+                WriterRequest::RecordFiring { firing, reply } => {
+                    let _ = reply.send(trigger_store::record_firing(
+                        &mut conn,
+                        &firing,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::ConsumeTriggerKeys {
+                    project_id,
+                    name,
+                    keys,
+                    ends_baseline,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::consume_keys(
+                        &mut conn,
+                        project_id,
+                        &name,
+                        &keys,
+                        ends_baseline,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::UpdateTriggerPending {
+                    project_id,
+                    name,
+                    add,
+                    drop,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::update_pending(
+                        &mut conn,
+                        project_id,
+                        &name,
+                        &add,
+                        &drop,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::RecordTriggerCheckFailure {
+                    project_id,
+                    name,
+                    reason,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::record_check_failure(
+                        &conn,
+                        project_id,
+                        &name,
+                        &reason,
+                        chrono::Utc::now(),
+                    ));
+                }
+                WriterRequest::SetTriggerEdgeResult {
+                    project_id,
+                    name,
+                    result,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::set_edge_result(
+                        &conn, project_id, &name, result,
+                    ));
+                }
+                WriterRequest::SetTriggerPause { paused, reply } => {
+                    let _ = reply.send(trigger_store::set_pause(&conn, paused, chrono::Utc::now()));
+                }
+                WriterRequest::RecordTriggerCheckSession {
+                    source,
+                    session_id,
+                    project_id,
+                    name,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::record_check_session(
+                        &conn,
+                        &source,
+                        &session_id,
+                        project_id,
+                        &name,
                         chrono::Utc::now(),
                     ));
                 }
@@ -952,6 +1127,622 @@ mod tests {
         assert_eq!(model.as_deref(), Some("opus"));
         assert_eq!(name.as_deref(), Some("renamed"));
         assert_eq!(again_at, launched_at);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    // --- Trigger user data (spec #387, ticket #389): one round trip per
+    // request, through the writer thread and the read-only connection.
+
+    use crate::trigger_store::{
+        self, ArmedPlace, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence, StoredPause,
+        TriggerText,
+    };
+
+    fn ask<T>(
+        request_tx: &Sender<WriterRequest>,
+        request: impl FnOnce(Sender<Result<T>>) -> WriterRequest,
+    ) -> T {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        request_tx.send(request(reply_tx)).unwrap();
+        reply_rx.recv().unwrap().unwrap()
+    }
+
+    fn text(role: &str, path: &str, text: &str) -> TriggerText {
+        TriggerText {
+            role: role.to_string(),
+            path: path.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    fn arming(project_id: i64, name: &str) -> NewArming {
+        NewArming {
+            project_id,
+            name: name.to_string(),
+            kind: "workflow_end".to_string(),
+            place: ArmedPlace::Cwd("/work/app".to_string()),
+            baseline_pending: false,
+            texts: vec![
+                text("trigger", ".vibetrace/triggers/a.yaml", "version: 1\n"),
+                text("template", ".vibetrace/workflows/t.yaml", "steps: []\n"),
+            ],
+        }
+    }
+
+    fn arm(request_tx: &Sender<WriterRequest>, arming: NewArming) {
+        ask(request_tx, |reply| WriterRequest::ArmTrigger {
+            arming,
+            reply,
+        });
+    }
+
+    fn disarm(
+        request_tx: &Sender<WriterRequest>,
+        project_id: i64,
+        name: &str,
+        removed: bool,
+    ) -> bool {
+        ask(request_tx, |reply| WriterRequest::DisarmTrigger {
+            project_id,
+            name: name.to_string(),
+            removed,
+            reply,
+        })
+    }
+
+    /// A declared project of a temporary repository, the one a trigger belongs to.
+    fn declared_project(request_tx: &Sender<WriterRequest>, temp: &Path) -> i64 {
+        let repo = temp.join("app");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        declare(request_tx, &repo).unwrap().id
+    }
+
+    fn age_seconds(date: chrono::DateTime<chrono::Utc>) -> i64 {
+        chrono::Utc::now()
+            .signed_duration_since(date)
+            .num_seconds()
+            .abs()
+    }
+
+    #[test]
+    fn arming_records_the_place_and_the_texts_and_arming_again_replaces_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+
+        let mut first = arming(project, "chain");
+        first.baseline_pending = true;
+        arm(&request_tx, first);
+        arm(&request_tx, arming(project, "other"));
+        let read = |name: &str| {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            trigger_store::read_arming(&conn, project, name).unwrap()
+        };
+
+        let stored = read("chain").expect("armed");
+        assert_eq!(stored.kind, "workflow_end");
+        assert_eq!(stored.place, ArmedPlace::Cwd("/work/app".to_string()));
+        assert!(stored.baseline_pending);
+        assert_eq!(stored.edge_result, None);
+        assert_eq!(stored.last_refusal, None);
+        assert!(!stored.removed);
+        assert!(age_seconds(stored.armed_at) < 60, "{:?}", stored.armed_at);
+        assert_eq!(
+            stored.texts,
+            vec![
+                text("trigger", ".vibetrace/triggers/a.yaml", "version: 1\n"),
+                text("template", ".vibetrace/workflows/t.yaml", "steps: []\n"),
+            ]
+        );
+
+        let mut again = arming(project, "chain");
+        again.place = ArmedPlace::NewWorktree {
+            from: "origin/main".to_string(),
+        };
+        again.texts = vec![text(
+            "trigger",
+            ".vibetrace/triggers/a.yaml",
+            "version: 1\n# v2\n",
+        )];
+        arm(&request_tx, again);
+
+        let stored = read("chain").expect("still armed");
+        assert_eq!(
+            stored.place,
+            ArmedPlace::NewWorktree {
+                from: "origin/main".to_string()
+            }
+        );
+        assert!(!stored.baseline_pending);
+        assert_eq!(
+            stored.texts,
+            vec![text(
+                "trigger",
+                ".vibetrace/triggers/a.yaml",
+                "version: 1\n# v2\n"
+            )]
+        );
+        assert_eq!(read("other").expect("untouched").texts.len(), 2);
+        let conn = archive::open_read_only(&db_path).unwrap();
+        let names: Vec<String> = trigger_store::read_armings(&conn, project)
+            .unwrap()
+            .into_iter()
+            .map(|arming| arming.name)
+            .collect();
+        assert_eq!(names, ["chain", "other"]);
+        assert!(
+            trigger_store::read_armings(&conn, project + 1)
+                .unwrap()
+                .is_empty()
+        );
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn disarming_deletes_the_arming_and_a_removed_trigger_keeps_its_row_without_texts() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        let read = || {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            trigger_store::read_arming(&conn, project, "chain").unwrap()
+        };
+
+        assert!(
+            !disarm(&request_tx, project, "chain", false),
+            "nothing was armed"
+        );
+        arm(&request_tx, arming(project, "chain"));
+        assert!(disarm(&request_tx, project, "chain", false));
+        assert_eq!(read(), None);
+
+        arm(&request_tx, arming(project, "chain"));
+        assert!(disarm(&request_tx, project, "chain", true));
+        let removed = read().expect("the row of a removed trigger is kept");
+        assert!(removed.removed);
+        assert_eq!(removed.kind, "workflow_end");
+        assert!(removed.texts.is_empty());
+
+        arm(&request_tx, arming(project, "chain"));
+        let rearmed = read().unwrap();
+        assert!(!rearmed.removed);
+        assert_eq!(rearmed.texts.len(), 2);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    fn occurrence(key: &str, subject: Option<&str>, values: &[(&str, &str)]) -> Occurrence {
+        Occurrence {
+            key: key.to_string(),
+            subject: subject.map(str::to_string),
+            values: values
+                .iter()
+                .map(|(id, value)| (id.to_string(), value.to_string()))
+                .collect(),
+        }
+    }
+
+    fn firing(project_id: i64, name: &str, outcome: FiringOutcome, key: &str) -> NewFiring {
+        NewFiring {
+            project_id,
+            name: name.to_string(),
+            occurrence: occurrence(key, None, &[]),
+            outcome,
+            reason: None,
+            workflow_id: None,
+            lapsed: false,
+            consumed_keys: Vec::new(),
+            pending_add: Vec::new(),
+            pending_drop: Vec::new(),
+        }
+    }
+
+    fn record_firing(request_tx: &Sender<WriterRequest>, firing: NewFiring) -> i64 {
+        ask(request_tx, |reply| WriterRequest::RecordFiring {
+            firing,
+            reply,
+        })
+    }
+
+    fn update_pending(
+        request_tx: &Sender<WriterRequest>,
+        project_id: i64,
+        add: Vec<Occurrence>,
+        drop: &[&str],
+    ) {
+        ask(request_tx, |reply| WriterRequest::UpdateTriggerPending {
+            project_id,
+            name: "chain".to_string(),
+            add,
+            drop: drop.iter().map(|key| key.to_string()).collect(),
+            reply,
+        });
+    }
+
+    #[test]
+    fn firings_are_recorded_newest_first_with_their_consumed_keys_and_pending_changes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let conn = || archive::open_read_only(&db_path).unwrap();
+
+        // A deferral keeps its Occurrence pending, and a lapsed one says so.
+        let mut deferred = firing(project, "chain", FiringOutcome::Deferred, "pr-12@aa");
+        deferred.occurrence = occurrence("pr-12@aa", Some("pr-12"), &[("pr", "12")]);
+        deferred.reason = Some("workflow 3 of pr-12 is running".to_string());
+        deferred.pending_add = vec![deferred.occurrence.clone()];
+        let deferred_id = record_firing(&request_tx, deferred);
+        let pending = trigger_store::read_pending(&conn(), project, "chain").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].occurrence,
+            occurrence("pr-12@aa", Some("pr-12"), &[("pr", "12")])
+        );
+        assert!(age_seconds(pending[0].found_at) < 60);
+        assert!(
+            trigger_store::read_consumed_keys(&conn(), project, "chain")
+                .unwrap()
+                .is_empty(),
+            "a deferral consumes nothing"
+        );
+
+        // A refusal is remembered as the last one.
+        let mut refused = firing(project, "chain", FiringOutcome::Refused, "pr-13@bb");
+        refused.reason = Some("skill \"review\" not found".to_string());
+        refused.lapsed = true;
+        let refused_id = record_firing(&request_tx, refused);
+        let arming = trigger_store::read_arming(&conn(), project, "chain")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            arming.last_refusal.as_deref(),
+            Some("skill \"review\" not found")
+        );
+
+        // A launch consumes its key and the pending ones of its Subject, in
+        // the same write, and forgets the last refusal.
+        let mut launched = firing(project, "chain", FiringOutcome::Launched, "pr-12@bb");
+        launched.occurrence = occurrence("pr-12@bb", Some("pr-12"), &[("pr", "12")]);
+        launched.workflow_id = Some(7);
+        launched.consumed_keys = vec!["pr-12@aa".to_string(), "pr-12@bb".to_string()];
+        launched.pending_drop = vec!["pr-12@aa".to_string()];
+        let launched_id = record_firing(&request_tx, launched);
+
+        let read = conn();
+        let firings = trigger_store::read_firings(&read, project, "chain").unwrap();
+        assert_eq!(
+            firings.iter().map(|firing| firing.id).collect::<Vec<_>>(),
+            [launched_id, refused_id, deferred_id]
+        );
+        let launched = &firings[0];
+        assert_eq!(launched.outcome, FiringOutcome::Launched);
+        assert_eq!(launched.workflow_id, Some(7));
+        assert_eq!(launched.occurrence.subject.as_deref(), Some("pr-12"));
+        assert_eq!(launched.occurrence.values["pr"], "12");
+        assert_eq!(launched.consumed_keys, ["pr-12@aa", "pr-12@bb"]);
+        assert!(!launched.lapsed);
+        assert!(age_seconds(launched.fired_at) < 60);
+        assert_eq!(firings[1].outcome, FiringOutcome::Refused);
+        assert_eq!(
+            firings[1].reason.as_deref(),
+            Some("skill \"review\" not found")
+        );
+        assert!(firings[1].lapsed);
+        assert_eq!(firings[2].outcome, FiringOutcome::Deferred);
+        let consumed = trigger_store::read_consumed_keys(&read, project, "chain").unwrap();
+        assert_eq!(
+            consumed
+                .iter()
+                .map(|key| (key.key.as_str(), key.firing_id))
+                .collect::<Vec<_>>(),
+            [
+                ("pr-12@aa", Some(launched_id)),
+                ("pr-12@bb", Some(launched_id))
+            ]
+        );
+        assert!(
+            trigger_store::read_pending(&read, project, "chain")
+                .unwrap()
+                .is_empty()
+        );
+        let arming = trigger_store::read_arming(&read, project, "chain")
+            .unwrap()
+            .unwrap();
+        assert_eq!(arming.last_refusal, None);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn consumed_keys_without_a_firing_end_the_baseline_check_and_a_key_is_consumed_once() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        let mut pending_baseline = arming(project, "chain");
+        pending_baseline.baseline_pending = true;
+        arm(&request_tx, pending_baseline);
+        let consume = |keys: &[&str], ends_baseline: bool| {
+            ask(&request_tx, |reply| WriterRequest::ConsumeTriggerKeys {
+                project_id: project,
+                name: "chain".to_string(),
+                keys: keys.iter().map(|key| key.to_string()).collect(),
+                ends_baseline,
+                reply,
+            })
+        };
+
+        consume(&["a", "b"], false);
+        let read = || {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            (
+                trigger_store::read_arming(&conn, project, "chain")
+                    .unwrap()
+                    .unwrap()
+                    .baseline_pending,
+                trigger_store::read_consumed_keys(&conn, project, "chain").unwrap(),
+            )
+        };
+        let (baseline_pending, keys) = read();
+        assert!(baseline_pending, "a check that did not succeed leaves it");
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|key| key.firing_id.is_none()));
+        let first_date = keys[0].consumed_at;
+
+        consume(&["a", "c"], true);
+        let (baseline_pending, keys) = read();
+        assert!(!baseline_pending);
+        assert_eq!(
+            keys.iter().map(|key| key.key.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(keys[0].consumed_at, first_date, "kept, not consumed again");
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn pending_occurrences_are_added_updated_and_dropped() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let read = || {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            trigger_store::read_pending(&conn, project, "chain").unwrap()
+        };
+
+        update_pending(
+            &request_tx,
+            project,
+            vec![
+                occurrence("a", Some("s"), &[("n", "1")]),
+                occurrence("b", None, &[]),
+            ],
+            &[],
+        );
+        let first = read();
+        assert_eq!(
+            first
+                .iter()
+                .map(|p| p.occurrence.key.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+
+        // The same key again carries its newest values, found date kept.
+        update_pending(
+            &request_tx,
+            project,
+            vec![occurrence("a", Some("s"), &[("n", "2")])],
+            &["b", "never-pending"],
+        );
+        let second = read();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].occurrence.values["n"], "2");
+        assert_eq!(second[0].found_at, first[0].found_at);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn disarming_drops_the_pending_occurrences_and_keeps_the_keys_and_the_history_and_arming_again_keeps_them_all()
+     {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let mut launched = firing(project, "chain", FiringOutcome::Launched, "a");
+        launched.consumed_keys = vec!["a".to_string()];
+        launched.pending_add = vec![occurrence("p", None, &[])];
+        record_firing(&request_tx, launched);
+        let counts = || {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            (
+                trigger_store::read_pending(&conn, project, "chain")
+                    .unwrap()
+                    .len(),
+                trigger_store::read_consumed_keys(&conn, project, "chain")
+                    .unwrap()
+                    .len(),
+                trigger_store::read_firings(&conn, project, "chain")
+                    .unwrap()
+                    .len(),
+            )
+        };
+        assert_eq!(counts(), (1, 1, 1));
+
+        disarm(&request_tx, project, "chain", false);
+        assert_eq!(counts(), (0, 1, 1));
+
+        update_pending(&request_tx, project, vec![occurrence("q", None, &[])], &[]);
+        arm(&request_tx, arming(project, "chain"));
+        assert_eq!(counts(), (1, 1, 1), "re-arming keeps all three");
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn check_failures_are_recorded_newest_first_without_disarming() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+
+        for reason in ["program \"check.sh\" not found", "timed out after 60 s"] {
+            ask(&request_tx, |reply| {
+                WriterRequest::RecordTriggerCheckFailure {
+                    project_id: project,
+                    name: "chain".to_string(),
+                    reason: reason.to_string(),
+                    reply,
+                }
+            });
+        }
+
+        let conn = archive::open_read_only(&db_path).unwrap();
+        let failures = trigger_store::read_check_failures(&conn, project, "chain").unwrap();
+        assert_eq!(
+            failures
+                .iter()
+                .map(|failure| failure.reason.as_str())
+                .collect::<Vec<_>>(),
+            ["timed out after 60 s", "program \"check.sh\" not found"]
+        );
+        assert!(age_seconds(failures[0].failed_at) < 60);
+        assert!(
+            trigger_store::read_check_failures(&conn, project, "other")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            trigger_store::read_arming(&conn, project, "chain")
+                .unwrap()
+                .is_some()
+        );
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn the_edge_result_is_kept_with_the_arming_and_reset_by_the_next_one() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let read = || {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            trigger_store::read_arming(&conn, project, "chain")
+                .unwrap()
+                .unwrap()
+                .edge_result
+        };
+        let set = |result: EdgeResult| {
+            ask(&request_tx, |reply| WriterRequest::SetTriggerEdgeResult {
+                project_id: project,
+                name: "chain".to_string(),
+                result,
+                reply,
+            })
+        };
+        assert_eq!(read(), None);
+
+        set(EdgeResult::Failure);
+        assert_eq!(read(), Some(EdgeResult::Failure));
+        set(EdgeResult::Success);
+        assert_eq!(read(), Some(EdgeResult::Success));
+        arm(&request_tx, arming(project, "chain"));
+        assert_eq!(read(), None);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn the_pause_is_recorded_with_its_date_reported_when_it_changes_and_survives_a_restart() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let read = |path: &Path| {
+            trigger_store::read_pause(&archive::open_read_only(path).unwrap()).unwrap()
+        };
+        let set = |request_tx: &Sender<WriterRequest>, paused: bool| {
+            ask(request_tx, |reply| WriterRequest::SetTriggerPause {
+                paused,
+                reply,
+            })
+        };
+        assert_eq!(
+            read(&db_path),
+            StoredPause {
+                paused: false,
+                since: None
+            }
+        );
+
+        assert!(!set(&request_tx, false), "already running");
+        assert!(set(&request_tx, true));
+        let paused = read(&db_path);
+        assert!(paused.paused);
+        let since = paused.since.expect("a pause says since when");
+        assert!(age_seconds(since) < 60);
+        assert!(!set(&request_tx, true), "already paused");
+        assert_eq!(read(&db_path).since, Some(since), "the date is kept");
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        assert_eq!(read(&db_path).since, Some(since), "survives a restart");
+        assert!(set(&request_tx, false));
+        assert!(!read(&db_path).paused);
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn an_agent_check_session_is_linked_to_its_trigger() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        let link = |session_id: &str| {
+            let conn = archive::open_read_only(&db_path).unwrap();
+            trigger_store::read_check_session(&conn, "opencode", session_id).unwrap()
+        };
+
+        ask(&request_tx, |reply| {
+            WriterRequest::RecordTriggerCheckSession {
+                source: "opencode".to_string(),
+                session_id: "ses_check".to_string(),
+                project_id: project,
+                name: "rebase-my-prs".to_string(),
+                reply,
+            }
+        });
+
+        let found = link("ses_check").expect("linked");
+        assert_eq!(found.project_id, project);
+        assert_eq!(found.name, "rebase-my-prs");
+        assert!(age_seconds(found.checked_at) < 60);
+        assert_eq!(link("ses_other"), None);
 
         drop(request_tx);
         handle.join().unwrap().unwrap();
