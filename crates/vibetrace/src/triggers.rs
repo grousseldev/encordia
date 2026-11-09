@@ -510,14 +510,31 @@ impl Manager {
                 FiringDecision::Defer {
                     occurrence,
                     newly_pending,
+                    refreshed,
                 } => {
                     if newly_pending {
                         self.defer(arming, kind, occurrence);
+                    } else if refreshed {
+                        self.refresh_pending(arming, occurrence)?;
                     }
                 }
             }
         }
         Ok(refused)
+    }
+
+    /// Gives a pending Occurrence found again the Subject and values it was
+    /// found with now, keeping its found date.
+    fn refresh_pending(&self, arming: &StoredArming, occurrence: Occurrence) -> Result<()> {
+        ask_writer(&self.writer, |reply| WriterRequest::UpdateTriggerPending {
+            project_id: arming.project_id,
+            name: arming.name.clone(),
+            add: vec![occurrence],
+            drop: Vec::new(),
+            reply,
+        })?;
+        self.announce(arming);
+        Ok(())
     }
 
     /// Records that the end of Workflow `workflow_id` produced no Occurrence

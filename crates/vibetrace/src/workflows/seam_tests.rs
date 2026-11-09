@@ -20087,6 +20087,77 @@ async fn occurrences_of_a_busy_subject_wait_and_one_launch_consumes_every_pendin
 }
 
 #[tokio::test]
+async fn a_pending_key_found_again_with_new_values_launches_with_them() {
+    let (setup, seconds, hold, files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files)
+        })
+        .await;
+    setup.runs(&files, 1).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while setup.baseline_pending("prs-behind") {
+        assert!(Instant::now() < deadline, "the Baseline check did not end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Pull request 7's Workflow starts and waits on `hold`.
+    std::fs::write(&files.output, pr_line("7@a", "7", "first")).unwrap();
+    advance_clock(&seconds, 1);
+    let launched = setup.workflows_of("nightly", 1).await;
+    let first = launched[0]["id"].as_i64().unwrap();
+
+    // A new push waits while it runs.
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}",
+            pr_line("7@a", "7", "first"),
+            pr_line("7@b", "7", "old")
+        ),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while setup.pending_keys("prs-behind").is_empty() {
+        assert!(Instant::now() < deadline, "the Occurrence was not deferred");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // The next check finds the same key with a new value: it stays pending
+    // with that value.
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}",
+            pr_line("7@a", "7", "first"),
+            pr_line("7@b", "7", "new")
+        ),
+    )
+    .unwrap();
+    advance_clock(&seconds, 1);
+    setup.runs(&files, 4).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let pending = &setup.trigger("prs-behind").await["pending"];
+        if pending[0]["values"]["title"] == "new" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the pending values were not refreshed: {pending:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(first).await;
+    let launched = setup.workflows_of("nightly", 2).await;
+    let second = setup.detail(launched[1]["id"].as_i64().unwrap()).await;
+    assert_eq!(second["trigger"]["key"], "7@b");
+    assert_eq!(second["inputs"][0]["text"], "new");
+}
+
+#[tokio::test]
 async fn the_trigger_list_says_which_triggers_have_a_baseline_check() {
     let setup = Setup::faked().await;
     setup.git_init_with_origin();

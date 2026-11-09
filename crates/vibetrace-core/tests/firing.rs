@@ -165,10 +165,12 @@ fn a_pending_occurrence_whose_subject_is_still_blocked_stays_pending_without_a_n
             FiringDecision::Defer {
                 occurrence: waiting,
                 newly_pending: false,
+                refreshed: false,
             },
             FiringDecision::Defer {
                 occurrence: again,
                 newly_pending: true,
+                refreshed: false,
             },
         ]
     );
@@ -189,6 +191,49 @@ fn a_key_found_again_while_pending_is_not_a_new_deferral() {
         [FiringDecision::Defer {
             occurrence: pending,
             newly_pending: false,
+            refreshed: false,
+        }]
+    );
+}
+
+#[test]
+fn a_key_found_again_while_pending_with_new_values_is_kept_pending_with_them() {
+    let pending = with_value(occurrence("c1", Some("pr-1")), "title", "old");
+    let again = with_value(occurrence("c1", Some("pr-1")), "title", "new");
+
+    let decisions = decide(
+        std::slice::from_ref(&again),
+        std::slice::from_ref(&pending),
+        &[subject("pr-1")],
+    );
+
+    assert_eq!(
+        decisions,
+        [FiringDecision::Defer {
+            occurrence: again,
+            newly_pending: false,
+            refreshed: true,
+        }]
+    );
+}
+
+#[test]
+fn a_key_found_again_while_pending_launches_with_its_most_recent_values() {
+    let pending = with_value(occurrence("c1", Some("pr-1")), "title", "old");
+    let again = with_value(occurrence("c1", Some("pr-1")), "title", "new");
+
+    let decisions = decide(
+        std::slice::from_ref(&again),
+        std::slice::from_ref(&pending),
+        &[],
+    );
+
+    assert_eq!(
+        decisions,
+        [FiringDecision::Launch {
+            occurrence: again,
+            consumed_keys: vec!["c1".to_string()],
+            pending_drop: vec!["c1".to_string()],
         }]
     );
 }
@@ -206,6 +251,7 @@ fn an_occurrence_whose_subject_has_a_workflow_running_or_waiting_is_deferred_and
             FiringDecision::Defer {
                 occurrence: found[0].clone(),
                 newly_pending: true,
+                refreshed: false,
             },
             FiringDecision::Launch {
                 occurrence: found[1].clone(),

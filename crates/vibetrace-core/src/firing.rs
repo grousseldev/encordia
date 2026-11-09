@@ -100,16 +100,21 @@ pub enum FiringDecision {
     },
     /// A Workflow of the same trigger and Subject is running or waiting:
     /// the key is not consumed and the Occurrence stays pending.
+    /// `refreshed`: a pending key found again with another Subject or other
+    /// values, which its pending entry takes.
     Defer {
         occurrence: Occurrence,
         newly_pending: bool,
+        refreshed: bool,
     },
 }
 
 /// The decisions for the Occurrences a check left (`remaining`, consumed
 /// keys already dropped) together with those already `pending` in the
 /// Archive, one group per Subject in the order each Subject first appears,
-/// pending ones before new ones. No Subject is a group of its own.
+/// pending ones before new ones. No Subject is a group of its own. A
+/// pending key found again keeps its place and takes the values it was found
+/// with now.
 ///
 /// `blocked` holds the Subject of each Workflow of the trigger that is
 /// `running` or `waiting` (see [`blocking_subjects`]). A blocked group is
@@ -121,32 +126,38 @@ pub fn decide(
     pending: &[Occurrence],
     blocked: &[Option<String>],
 ) -> Vec<FiringDecision> {
-    let mut all: Vec<(Occurrence, bool)> = pending
+    let mut all: Vec<(Occurrence, bool, bool)> = pending
         .iter()
-        .map(|occurrence| (occurrence.clone(), true))
+        .map(
+            |kept| match remaining.iter().find(|found| found.key == kept.key) {
+                Some(found) => (found.clone(), true, found != kept),
+                None => (kept.clone(), true, false),
+            },
+        )
         .collect();
     for occurrence in remaining {
         if !pending.iter().any(|kept| kept.key == occurrence.key) {
-            all.push((occurrence.clone(), false));
+            all.push((occurrence.clone(), false, false));
         }
     }
     let mut subjects: Vec<Option<String>> = Vec::new();
-    for (occurrence, _) in &all {
+    for (occurrence, _, _) in &all {
         if !subjects.contains(&occurrence.subject) {
             subjects.push(occurrence.subject.clone());
         }
     }
     let mut decisions = Vec::new();
     for subject in subjects {
-        let group: Vec<&(Occurrence, bool)> = all
+        let group: Vec<&(Occurrence, bool, bool)> = all
             .iter()
-            .filter(|(occurrence, _)| occurrence.subject == subject)
+            .filter(|(occurrence, _, _)| occurrence.subject == subject)
             .collect();
         if blocked.contains(&subject) {
-            for (occurrence, was_pending) in group {
+            for (occurrence, was_pending, refreshed) in group {
                 decisions.push(FiringDecision::Defer {
                     occurrence: occurrence.clone(),
                     newly_pending: !was_pending,
+                    refreshed: *refreshed,
                 });
             }
         } else {
@@ -155,12 +166,12 @@ pub fn decide(
                 occurrence: latest,
                 consumed_keys: group
                     .iter()
-                    .map(|(occurrence, _)| occurrence.key.clone())
+                    .map(|(occurrence, _, _)| occurrence.key.clone())
                     .collect(),
                 pending_drop: group
                     .iter()
-                    .filter(|(_, was_pending)| *was_pending)
-                    .map(|(occurrence, _)| occurrence.key.clone())
+                    .filter(|(_, was_pending, _)| *was_pending)
+                    .map(|(occurrence, _, _)| occurrence.key.clone())
                     .collect(),
             });
         }
