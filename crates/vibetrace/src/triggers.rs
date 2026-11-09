@@ -497,13 +497,20 @@ impl Manager {
                         trigger,
                         occurrence.clone(),
                         consumed_keys,
-                        pending_drop,
+                        pending_drop.clone(),
                     );
                     match launched {
                         Ok(()) => last_refusal = None,
                         Err(reason) => {
                             refused = true;
-                            self.refuse(arming, kind, occurrence, reason, &mut last_refusal)
+                            self.refuse(
+                                arming,
+                                kind,
+                                occurrence,
+                                pending_drop,
+                                reason,
+                                &mut last_refusal,
+                            )?
                         }
                     }
                 }
@@ -975,21 +982,33 @@ impl Manager {
     /// Records the Firing of an Occurrence whose launch was refused for
     /// `reason`, unless the trigger's last recorded refusal had the same one
     /// (`last_refusal`, which this updates). Its key stays unconsumed and
-    /// nothing is kept pending.
+    /// nothing is kept pending: the pending keys of the refused launch
+    /// (`pending_drop`) are dropped, recorded or not.
     fn refuse(
         &self,
         arming: &StoredArming,
         kind: TriggerKind,
         occurrence: Occurrence,
+        pending_drop: Vec<String>,
         reason: String,
         last_refusal: &mut Option<String>,
-    ) {
+    ) -> Result<()> {
         let Some(record) = firing::refusal_record(kind, last_refusal.as_deref(), &reason) else {
             tracing::debug!(
                 trigger = arming.name,
                 "the launch was refused again: {reason}"
             );
-            return;
+            if !pending_drop.is_empty() {
+                ask_writer(&self.writer, |reply| WriterRequest::UpdateTriggerPending {
+                    project_id: arming.project_id,
+                    name: arming.name.clone(),
+                    add: Vec::new(),
+                    drop: pending_drop,
+                    reply,
+                })?;
+                self.announce(arming);
+            }
+            return Ok(());
         };
         let recorded = self.record(
             arming,
@@ -1003,12 +1022,13 @@ impl Manager {
                 lapsed: record.lost,
                 consumed_keys: Vec::new(),
                 pending_add: Vec::new(),
-                pending_drop: Vec::new(),
+                pending_drop,
             },
         );
         if recorded {
             *last_refusal = Some(reason);
         }
+        Ok(())
     }
 
     /// Records the Firing of an Occurrence deferred because a Workflow of its

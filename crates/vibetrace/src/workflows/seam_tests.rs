@@ -18957,6 +18957,44 @@ async fn a_refused_launch_keeps_its_key_unconsumed_and_is_recorded_once_per_reas
     std::fs::write(&hold, "").unwrap();
 }
 
+#[tokio::test]
+async fn a_refused_launch_of_pending_occurrences_keeps_nothing_pending_whether_recorded_or_not() {
+    let setup = Setup::faked().await;
+    setup.armed_spec_to_impl_from("feature").await;
+    setup.git(&["branch", "-D", "feature"]);
+    setup.seed_pending("spec-to-impl", "early", "77", &[("workflow-name", "early")]);
+
+    // The refusal is recorded, and the pending Occurrence goes with it.
+    setup.run_flow("first").await;
+    let firings = setup.firings_of("spec-to-impl", 1).await;
+    assert_eq!(
+        firings[0].outcome,
+        crate::trigger_store::FiringOutcome::Refused
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !setup.pending_keys("spec-to-impl").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the refused pending Occurrence was kept"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Refused again for the same reason, not recorded: still nothing pending.
+    setup.seed_pending("spec-to-impl", "late", "78", &[("workflow-name", "late")]);
+    setup.run_flow("second").await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !setup.pending_keys("spec-to-impl").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the refused pending Occurrence was kept"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(setup.firings("spec-to-impl").len(), 1);
+    assert!(setup.consumed_keys("spec-to-impl").is_empty());
+}
+
 // --- A cron trigger launches Workflows (milestone 10, spec #387, ticket #396,
 // ADR 0042): the manager's cron timer reads the injected clock, so a test
 // moves time instead of waiting for it.
