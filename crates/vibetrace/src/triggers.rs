@@ -831,6 +831,7 @@ impl Manager {
             previous,
             output.exit_code,
             &output.stdout,
+            output.stdout_cut,
             &checked_at.with_timezone(&Local),
         )
         .into_iter()
