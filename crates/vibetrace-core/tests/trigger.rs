@@ -1047,7 +1047,15 @@ fn an_edge_command_fires_on_the_transition_into_the_result_it_names() {
     use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
 
     // Passing then failing is a transition into failure.
-    let found = edge_occurrence(EdgeOn::Failure, Some(true), 2, "boom\n", &checked_at()).unwrap();
+    let found = edge_occurrence(
+        EdgeOn::Failure,
+        Some(true),
+        2,
+        "boom\n",
+        false,
+        &checked_at(),
+    )
+    .unwrap();
 
     assert_eq!(found.key, "exit:2@2026-11-06T10:30:00+01:00");
     assert_eq!(found.subject, None);
@@ -1058,18 +1066,42 @@ fn an_edge_command_fires_on_the_transition_into_the_result_it_names() {
         .collect();
     assert_eq!(values, [("exit-code", "2"), ("stdout", "boom\n")]);
     // Failing then passing is one into success.
-    let found = edge_occurrence(EdgeOn::Success, Some(false), 0, "", &checked_at()).unwrap();
+    let found = edge_occurrence(EdgeOn::Success, Some(false), 0, "", false, &checked_at()).unwrap();
     assert_eq!(found.key, "exit:0@2026-11-06T10:30:00+01:00");
+}
+
+#[test]
+fn a_cut_edge_stdout_ends_with_the_truncation_mark_once_substituted() {
+    use vibetrace_core::trigger::{EdgeOn, MAX_VALUE_BYTES, edge_occurrence, substitute};
+
+    let stdout = "x".repeat(MAX_VALUE_BYTES);
+    let cut = edge_occurrence(EdgeOn::Failure, None, 1, &stdout, true, &checked_at()).unwrap();
+    let whole = edge_occurrence(EdgeOn::Failure, None, 1, &stdout, false, &checked_at()).unwrap();
+    let inserted = |found: &vibetrace_core::firing::Occurrence| {
+        let values: Vec<(String, String)> = found.values.clone().into_iter().collect();
+        substitute("{{stdout}}", &values)
+    };
+
+    let text = inserted(&cut);
+    assert!(text.len() <= MAX_VALUE_BYTES, "{}", text.len());
+    assert!(text.starts_with("xxx"));
+    assert!(
+        text.ends_with("x… [truncated]"),
+        "{}",
+        &text[text.len() - 30..]
+    );
+    assert_eq!(text.matches("[truncated]").count(), 1);
+    assert_eq!(inserted(&whole), stdout);
 }
 
 #[test]
 fn an_edge_command_fires_on_its_first_result_after_the_arming_when_it_matches() {
     use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
 
-    assert!(edge_occurrence(EdgeOn::Failure, None, 1, "", &checked_at()).is_some());
-    assert!(edge_occurrence(EdgeOn::Success, None, 0, "", &checked_at()).is_some());
+    assert!(edge_occurrence(EdgeOn::Failure, None, 1, "", false, &checked_at()).is_some());
+    assert!(edge_occurrence(EdgeOn::Success, None, 0, "", false, &checked_at()).is_some());
     assert_eq!(
-        edge_occurrence(EdgeOn::Failure, None, 0, "", &checked_at()),
+        edge_occurrence(EdgeOn::Failure, None, 0, "", false, &checked_at()),
         None
     );
 }
@@ -1079,15 +1111,15 @@ fn an_edge_command_that_stays_in_the_result_it_names_or_goes_the_other_way_fires
     use vibetrace_core::trigger::{EdgeOn, edge_occurrence};
 
     assert_eq!(
-        edge_occurrence(EdgeOn::Failure, Some(false), 1, "", &checked_at()),
+        edge_occurrence(EdgeOn::Failure, Some(false), 1, "", false, &checked_at()),
         None
     );
     assert_eq!(
-        edge_occurrence(EdgeOn::Failure, Some(false), 0, "", &checked_at()),
+        edge_occurrence(EdgeOn::Failure, Some(false), 0, "", false, &checked_at()),
         None
     );
     assert_eq!(
-        edge_occurrence(EdgeOn::Success, Some(true), 0, "", &checked_at()),
+        edge_occurrence(EdgeOn::Success, Some(true), 0, "", false, &checked_at()),
         None
     );
 }

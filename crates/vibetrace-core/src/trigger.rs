@@ -594,12 +594,15 @@ where
 /// the result is the one `on` names and the previous result was not (or there
 /// was none yet since the Arming: `previous_succeeded` is `None`). Its key is
 /// `exit:<n>@<check date>` (RFC 3339, to the second), it has no Subject and
-/// its values are `exit-code` and `stdout`.
+/// its values are `exit-code` and `stdout`. `stdout_cut` says the runner cut
+/// stdout at 64 KiB: the value then ends with the truncation mark, within
+/// the [`MAX_VALUE_BYTES`] cap.
 pub fn edge_occurrence<Tz: chrono::TimeZone>(
     on: EdgeOn,
     previous_succeeded: Option<bool>,
     exit_code: i32,
     stdout: &str,
+    stdout_cut: bool,
     checked_at: &DateTime<Tz>,
 ) -> Option<Occurrence>
 where
@@ -615,7 +618,16 @@ where
     }
     let mut values = BTreeMap::new();
     values.insert("exit-code".to_string(), exit_code.to_string());
-    values.insert("stdout".to_string(), stdout.to_string());
+    let stdout = if stdout_cut {
+        let mut end = stdout.len().min(MAX_VALUE_BYTES - TRUNCATION_MARK.len());
+        while !stdout.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}{TRUNCATION_MARK}", &stdout[..end])
+    } else {
+        stdout.to_string()
+    };
+    values.insert("stdout".to_string(), stdout);
     Some(Occurrence {
         key: format!("exit:{exit_code}@{}", cron::due_key(checked_at)),
         subject: None,
