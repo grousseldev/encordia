@@ -2087,7 +2087,9 @@ Template, use the `vibetrace-template` skill
   runs a check with no new Occurrence for that trigger when it has pending
   ones, so they launch, or defer again, once nothing holds the trigger back.
   The arming and pause routes send that event, as the manager does after a
-  Firing. Triggered Workflows
+  Firing; the manager also does it for every armed trigger when it starts
+  (`retry_every_pending`), as the blocking Workflow may have ended while
+  `serve` was off. Triggered Workflows
   are ordinary Workflows: they cost and count in the Stats like any other.
   `WorkflowRow` and `WorkflowDetail` gain `trigger: {name, key, subject,
   firing_id} | null` (`WorkflowTriggerLink`, read from `workflows.firing_id`).
