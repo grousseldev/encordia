@@ -4688,7 +4688,7 @@ fn read_deliverable(
 /// Sends the writer thread the request `make` builds around a reply
 /// channel, and waits for its answer: how the manager and its helper
 /// threads write to the Archive.
-fn ask_writer<T>(
+pub(crate) fn ask_writer<T>(
     writer: &Sender<WriterRequest>,
     make: impl FnOnce(Sender<Result<T>>) -> WriterRequest,
 ) -> Result<T> {

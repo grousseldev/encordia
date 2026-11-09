@@ -413,6 +413,22 @@ pub fn workflow_end_occurrence(
     })
 }
 
+/// The Occurrence of the cron due time `due`: its key is [`cron::due_key`]
+/// (so a repeated hour has two), it has no Subject and its one value is
+/// `scheduled-at`, the due time on its wall clock.
+pub fn cron_occurrence<Tz: chrono::TimeZone>(due: &DateTime<Tz>) -> Occurrence
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let mut values = BTreeMap::new();
+    values.insert("scheduled-at".to_string(), cron::scheduled_at(due));
+    Occurrence {
+        key: cron::due_key(due),
+        subject: None,
+        values,
+    }
+}
+
 /// What a trigger gives the Workflow it launches for one Occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchTexts {

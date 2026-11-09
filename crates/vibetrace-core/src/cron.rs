@@ -204,6 +204,27 @@ impl Cron {
         }
     }
 
+    /// The last due time in the window after `after` and not after `until`
+    /// (in the time zone of `after`), or `None` when there is none: what a
+    /// timer that was not looking for a while takes as the due time it
+    /// missed by the least.
+    pub fn latest_due_between<Tz: TimeZone>(
+        &self,
+        after: &DateTime<Tz>,
+        until: &DateTime<Tz>,
+    ) -> Option<DateTime<Tz>> {
+        let mut latest = None;
+        let mut from = after.clone();
+        while let Some(due) = self.next_after(&from) {
+            if due > *until {
+                break;
+            }
+            from = due.clone();
+            latest = Some(due);
+        }
+        latest
+    }
+
     /// The first wall-clock minute at or after `from` that the fields allow.
     fn first_match_from(&self, from: NaiveDateTime, last_year: i32) -> Option<NaiveDateTime> {
         let mut at = from;

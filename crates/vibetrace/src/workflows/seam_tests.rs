@@ -9,6 +9,8 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -544,8 +546,12 @@ impl Setup {
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
         };
-        let triggers =
-            Triggers::start(state.launch_context(), state.trigger_changes.clone(), clock);
+        let triggers = Triggers::start(
+            state.launch_context(),
+            state.trigger_changes.clone(),
+            state.writer.clone(),
+            clock,
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
         let router = api::router(state.clone());
@@ -18369,18 +18375,24 @@ impl Setup {
     /// until the second returned file exists) and the trigger `spec-to-impl`
     /// armed in a new Workflow worktree from `origin/main`.
     async fn armed_spec_to_impl(&self) -> (PathBuf, PathBuf, String) {
+        self.armed_spec_to_impl_from("origin/main").await
+    }
+
+    /// [`Self::armed_spec_to_impl`] in a new Workflow worktree from `from`
+    /// (`origin/main` or a branch made with [`Self::push_branch`]).
+    async fn armed_spec_to_impl_from(&self, from: &str) -> (PathBuf, PathBuf, String) {
         let main = self.git_init_with_origin();
+        if from != "origin/main" {
+            self.push_branch(from);
+        }
         let reply = self.repo.parent().unwrap().join("reply");
         let hold = self.release_path("impl");
         std::fs::write(&reply, "issue-42").unwrap();
         self.write_template("flow", &spec_template(&reply, None));
         self.write_template("impl", &impl_template(&hold));
         self.write_trigger("spec-to-impl", SPEC_TO_IMPL);
-        self.arm(
-            "spec-to-impl",
-            json!({ "new_worktree": { "from": "origin/main" } }),
-        )
-        .await;
+        self.arm("spec-to-impl", json!({ "new_worktree": { "from": from } }))
+            .await;
         (reply, hold, main)
     }
 }
@@ -18664,6 +18676,474 @@ async fn a_trigger_without_a_name_names_its_workflow_after_itself_and_the_launch
     std::fs::write(&hold, "").unwrap();
 }
 
+// --- Deferral by Subject, pending Occurrences and one refusal record per
+// reason (milestone 10, spec #387, ticket #395, ADR 0043).
+
+/// `impl` with a gate: the Workflow it launches waits for the user's approval
+/// after its step, so it is `waiting` (and blocks its Subject) until then.
+fn gated_impl_template() -> String {
+    format!(
+        "version: 1\ninputs:\n  - id: spec-issue\n    question: Which issue?\nsteps:\n{}",
+        step_with(
+            "build",
+            "omp",
+            "do build {{spec-issue}}",
+            "skills: [tdd]\ngate: true"
+        )
+    )
+}
+
+impl Setup {
+    /// The Firings of trigger `name`, oldest first, once there are `count`
+    /// of them (15 seconds at most).
+    async fn firings_of(
+        &self,
+        name: &str,
+        count: usize,
+    ) -> Vec<crate::trigger_store::StoredFiring> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut firings = self.firings(name);
+            firings.reverse();
+            if firings.len() >= count {
+                return firings;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} firings, found {firings:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn pending_keys(&self, name: &str) -> Vec<String> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_pending(&conn, self.project_id, name)
+            .unwrap()
+            .into_iter()
+            .map(|pending| pending.occurrence.key)
+            .collect()
+    }
+
+    /// Puts an Occurrence among the trigger's pending ones, as a deferral
+    /// leaves it in the Archive.
+    fn seed_pending(&self, name: &str, key: &str, subject: &str, values: &[(&str, &str)]) {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.state
+            .writer
+            .send(crate::writer::WriterRequest::UpdateTriggerPending {
+                project_id: self.project_id,
+                name: name.to_string(),
+                add: vec![crate::trigger_store::Occurrence {
+                    key: key.to_string(),
+                    subject: Some(subject.to_string()),
+                    values: values
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string()))
+                        .collect(),
+                }],
+                drop: Vec::new(),
+                reply,
+            })
+            .unwrap();
+        answer.recv().unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_pending_occurrence_waits_while_its_subjects_workflow_waits_for_its_gate_then_launches_when_it_ends()
+ {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    assert!(!main.is_empty());
+    let reply = setup.repo.parent().unwrap().join("reply");
+    std::fs::write(&reply, "issue-42").unwrap();
+    setup.write_template("flow", &spec_template(&reply, None));
+    setup.write_template("impl", &gated_impl_template());
+    setup.write_trigger("spec-to-impl", SPEC_TO_IMPL);
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+    let first = setup.run_flow("first").await["id"].as_i64().unwrap();
+    let blocking = setup.workflows_of("impl", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+    setup.waiting(blocking, "build").await;
+    // A second Occurrence of the same Subject was deferred earlier.
+    setup.seed_pending(
+        "spec-to-impl",
+        "late",
+        &first.to_string(),
+        &[
+            ("workflow-name", "late comment"),
+            ("deliverable-spec", "issue-43"),
+        ],
+    );
+
+    // Another Workflow ends meanwhile: its own Subject launches, while the
+    // pending Occurrence stays pending and consumed nothing.
+    let second = setup.run_flow("second").await["id"].as_i64().unwrap();
+    let other = setup.workflows_of("impl", 2).await[1]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(setup.pending_keys("spec-to-impl"), ["late"]);
+    let keys: Vec<String> = setup
+        .consumed_keys("spec-to-impl")
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+    assert_eq!(keys, [first.to_string(), second.to_string()]);
+    assert_eq!(setup.workflows_of("impl", 2).await.len(), 2);
+
+    // The blocking Workflow leaves `waiting`: the pending one is retried.
+    let (status, body) = setup.approve(blocking, "build").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let launched = setup.workflows_of("impl", 3).await;
+    let late = setup.detail(launched[2]["id"].as_i64().unwrap()).await;
+    assert_eq!(late["name"], "impl — late comment", "{late:#}");
+    assert_eq!(late["inputs"][0]["text"], "issue-43");
+    assert_eq!(late["trigger"]["key"], "late");
+    assert_eq!(late["trigger"]["subject"], first.to_string());
+    assert_eq!(setup.pending_keys("spec-to-impl"), Vec::<String>::new());
+    let firings = setup.firings_of("spec-to-impl", 3).await;
+    let last = &firings[2];
+    assert_eq!(last.outcome, crate::trigger_store::FiringOutcome::Launched);
+    assert_eq!(last.occurrence.key, "late");
+    assert_eq!(last.consumed_keys, ["late"]);
+    assert!(
+        setup
+            .consumed_keys("spec-to-impl")
+            .iter()
+            .any(|key| key.key == "late")
+    );
+    for id in [other, launched[2]["id"].as_i64().unwrap()] {
+        setup.approve(id, "build").await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_launch_keeps_its_key_unconsumed_and_is_recorded_once_per_reason_and_a_refused_workflow_end_is_lost()
+ {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl_from("feature").await;
+    // The Start point the trigger was armed on is gone: every launch is
+    // refused for the same reason.
+    setup.git(&["branch", "-D", "feature"]);
+
+    let first = setup.run_flow("first").await["id"].as_i64().unwrap();
+    setup.run_flow("second").await;
+    setup.run_flow("third").await;
+    // A refusal that is not recorded leaves nothing to wait for: give the
+    // manager time to check the last end before the branch comes back.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    setup.push_branch("feature");
+    let fourth = setup.run_flow("fourth").await["id"].as_i64().unwrap();
+    setup.workflows_of("impl", 1).await;
+
+    let firings = setup.firings_of("spec-to-impl", 2).await;
+    assert_eq!(firings.len(), 2, "{firings:?}");
+    let refused = &firings[0];
+    assert_eq!(
+        refused.outcome,
+        crate::trigger_store::FiringOutcome::Refused
+    );
+    assert_eq!(refused.occurrence.key, first.to_string());
+    assert!(
+        refused
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("feature"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.workflow_id, None);
+    assert!(refused.lapsed, "a refused Workflow end does not come back");
+    assert!(refused.consumed_keys.is_empty());
+    assert_eq!(
+        firings[1].outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert_eq!(firings[1].occurrence.key, fourth.to_string());
+    // No refused key was consumed.
+    let keys: Vec<String> = setup
+        .consumed_keys("spec-to-impl")
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+    assert_eq!(keys, [fourth.to_string()]);
+
+    // The launch forgot the last reason: the same refusal is recorded again.
+    setup.git(&["branch", "-D", "feature"]);
+    let fifth = setup.run_flow("fifth").await["id"].as_i64().unwrap();
+    let firings = setup.firings_of("spec-to-impl", 3).await;
+    assert_eq!(firings.len(), 3, "{firings:?}");
+    assert_eq!(
+        firings[2].outcome,
+        crate::trigger_store::FiringOutcome::Refused
+    );
+    assert_eq!(firings[2].occurrence.key, fifth.to_string());
+    std::fs::write(&hold, "").unwrap();
+}
+
+// --- A cron trigger launches Workflows (milestone 10, spec #387, ticket #396,
+// ADR 0042): the manager's cron timer reads the injected clock, so a test
+// moves time instead of waiting for it.
+
+/// Launches a `nightly` Workflow at each due time (every minute, in the local
+/// time of the machine), the due time as its input.
+const EVERY_MINUTE: &str = "\
+version: 1
+description: Every minute
+when:
+  cron: \"* * * * *\"
+template: nightly
+name: \"night {{scheduled-at}}\"
+inputs:
+  stamp: \"{{scheduled-at}}\"
+";
+
+/// The launched template: one step that holds on `hold` and receives the
+/// `stamp` input in its prompt, with a skill.
+fn nightly_template(hold: &Path) -> String {
+    format!(
+        "version: 1\ninputs:\n  - id: stamp\n    question: When?\nsteps:\n{}",
+        step_with(
+            "build",
+            "omp",
+            &format!("do build FAKE_WAIT_UNTIL={} {{{{stamp}}}}", hold.display()),
+            "skills: [tdd]"
+        )
+    )
+}
+
+/// A clock a test moves: its time, in seconds since the epoch.
+fn manual_clock(start: chrono::DateTime<chrono::Utc>) -> (Clock, std::sync::Arc<AtomicI64>) {
+    let seconds = std::sync::Arc::new(AtomicI64::new(start.timestamp()));
+    let read = std::sync::Arc::clone(&seconds);
+    let clock = Clock::from_fn(move || {
+        chrono::DateTime::from_timestamp(read.load(Ordering::SeqCst), 0).unwrap()
+    });
+    (clock, seconds)
+}
+
+fn move_clock(seconds: &AtomicI64, to: chrono::DateTime<chrono::Utc>) {
+    seconds.store(to.timestamp(), Ordering::SeqCst);
+}
+
+/// The first minute boundary strictly after `at`.
+fn next_minute(at: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp((at.timestamp() / 60 + 1) * 60, 0).unwrap()
+}
+
+/// How a due time reads as an Occurrence key: RFC 3339 with the offset of the
+/// machine's local time.
+fn local_key(due: chrono::DateTime<chrono::Utc>) -> String {
+    due.with_timezone(&chrono::Local)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+fn local_stamp(due: chrono::DateTime<chrono::Utc>) -> String {
+    due.with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+impl Setup {
+    /// A repository with the template `nightly` (holding until the returned
+    /// file exists) and the trigger `every-minute`, armed in a new Workflow
+    /// worktree from `from`, on a clock that starts `offset` from the real
+    /// time. Gives the clock's handle, the file and the Arming's date.
+    async fn armed_every_minute(
+        offset: chrono::Duration,
+        from: &str,
+    ) -> (
+        Setup,
+        Arc<AtomicI64>,
+        PathBuf,
+        chrono::DateTime<chrono::Utc>,
+    ) {
+        let (clock, seconds) = manual_clock(chrono::Utc::now() + offset);
+        let setup = Setup::faked_at(clock).await;
+        setup.git_init_with_origin();
+        if from != "origin/main" {
+            setup.push_branch(from);
+        }
+        let hold = setup.release_path("nightly");
+        setup.write_template("nightly", &nightly_template(&hold));
+        setup.write_trigger("every-minute", EVERY_MINUTE);
+        let armed = setup
+            .arm("every-minute", json!({ "new_worktree": { "from": from } }))
+            .await;
+        let armed_at = chrono::DateTime::parse_from_rfc3339(armed["armed_at"].as_str().unwrap())
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        (setup, seconds, hold, armed_at)
+    }
+}
+
+#[tokio::test]
+async fn a_cron_due_time_launches_a_workflow_in_a_new_worktree_with_its_link_firing_and_key() {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+
+    // The due times before the Arming do not count.
+    move_clock(&seconds, armed_at - chrono::Duration::seconds(60));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(setup.firings("every-minute").is_empty());
+
+    let due = next_minute(armed_at);
+    move_clock(&seconds, due + chrono::Duration::seconds(5));
+
+    let launched = setup.workflows_of("nightly", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    let detail = setup.detail(id).await;
+    // The due time fills `{{scheduled-at}}` on the machine's local time.
+    assert_eq!(
+        detail["name"],
+        format!("night {}", local_stamp(due)),
+        "{detail:#}"
+    );
+    assert_eq!(detail["inputs"][0]["text"], local_stamp(due));
+    let dir = PathBuf::from(detail["cwd"].as_str().unwrap());
+    assert_eq!(
+        dir.parent().unwrap(),
+        setup.workflow_worktrees.join(setup.project_id.to_string())
+    );
+    let firings = setup.firings("every-minute");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(
+        firings[0].outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert_eq!(firings[0].workflow_id, Some(id));
+    assert_eq!(firings[0].occurrence.key, local_key(due));
+    assert_eq!(
+        detail["trigger"],
+        json!({
+            "name": "every-minute",
+            "key": local_key(due),
+            "subject": null,
+            "firing_id": firings[0].id
+        })
+    );
+    let keys = setup.consumed_keys("every-minute");
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0].key, local_key(due));
+    assert_eq!(keys[0].firing_id, Some(firings[0].id));
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+}
+
+#[tokio::test]
+async fn a_cron_due_time_while_the_previous_workflow_runs_lapses_and_the_next_one_launches() {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    let first_due = next_minute(armed_at);
+    move_clock(&seconds, first_due + chrono::Duration::seconds(5));
+    let running = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    // Two more due times pass while the Workflow still runs.
+    let lapsed_due = first_due + chrono::Duration::seconds(60);
+    move_clock(&seconds, lapsed_due + chrono::Duration::seconds(5));
+    let firings = setup.firings_of("every-minute", 2).await;
+
+    assert_eq!(firings.len(), 2, "{firings:?}");
+    let lapsed = &firings[1];
+    assert_eq!(
+        lapsed.outcome,
+        crate::trigger_store::FiringOutcome::Deferred
+    );
+    assert_eq!(lapsed.occurrence.key, local_key(lapsed_due));
+    assert!(lapsed.lapsed, "{lapsed:?}");
+    assert_eq!(lapsed.workflow_id, None);
+    // It is not kept pending, its key is not consumed and no Workflow was made.
+    assert_eq!(setup.pending_keys("every-minute"), Vec::<String>::new());
+    let keys: Vec<String> = setup
+        .consumed_keys("every-minute")
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+    assert_eq!(keys, [local_key(first_due)]);
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+
+    // Once the Workflow ended nothing is waiting for it: the next due time
+    // launches again.
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(running).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+    let next_due = lapsed_due + chrono::Duration::seconds(60);
+    move_clock(&seconds, next_due + chrono::Duration::seconds(5));
+    let launched = setup.workflows_of("nightly", 2).await;
+    let detail = setup.detail(launched[1]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], local_key(next_due), "{detail:#}");
+}
+
+#[tokio::test]
+async fn a_refused_cron_due_time_is_lost_and_recorded_once_for_the_same_reason() {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "feature").await;
+    // The Start point the trigger was armed on is gone: every launch is
+    // refused for the same reason.
+    setup.git(&["branch", "-D", "feature"]);
+    let first_due = next_minute(armed_at);
+
+    move_clock(&seconds, first_due + chrono::Duration::seconds(5));
+    let firings = setup.firings_of("every-minute", 1).await;
+    move_clock(&seconds, first_due + chrono::Duration::seconds(60 + 5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The second due time was refused for the same reason: not recorded again.
+    assert_eq!(setup.firings("every-minute").len(), 1);
+    let refused = &firings[0];
+    assert_eq!(
+        refused.outcome,
+        crate::trigger_store::FiringOutcome::Refused
+    );
+    assert_eq!(refused.occurrence.key, local_key(first_due));
+    assert!(
+        refused
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("feature"),
+        "{refused:?}"
+    );
+    assert!(refused.lapsed, "a refused due time does not come back");
+    assert_eq!(setup.consumed_keys("every-minute").len(), 0);
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(!hold.exists());
+}
+
+#[tokio::test]
+async fn the_due_times_missed_while_serve_was_off_are_not_caught_up() {
+    // `serve` starts three days after the Arming: the manager's clock starts
+    // there, and every due time in between passed while it was off.
+    let (setup, seconds, hold, _) =
+        Setup::armed_every_minute(chrono::Duration::days(3), "origin/main").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(setup.firings("every-minute").is_empty());
+
+    let started = chrono::DateTime::from_timestamp(seconds.load(Ordering::SeqCst), 0).unwrap();
+    let due = next_minute(started);
+    move_clock(&seconds, due + chrono::Duration::seconds(5));
+
+    let launched = setup.workflows_of("nightly", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    let detail = setup.detail(id).await;
+    assert_eq!(detail["trigger"]["key"], local_key(due), "{detail:#}");
+    assert_eq!(setup.firings("every-minute").len(), 1);
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+}
+
 // --- Trigger pause and missed Workflow ends (milestone 10, spec #387,
 // ticket #397, ADR 0043): one global switch suspends every trigger and
 // outlives a restart of `serve`.
@@ -18774,39 +19254,6 @@ async fn nothing_launches_while_paused_and_a_workflow_that_ends_then_is_recorded
 }
 
 impl Setup {
-    /// What a deferral leaves in the Archive: `key` pending for trigger
-    /// `name`, about `subject`, with `values`.
-    fn seed_pending(&self, name: &str, key: &str, subject: &str, values: &[(&str, &str)]) {
-        let (reply, answer) = std::sync::mpsc::channel();
-        self.state
-            .writer
-            .send(crate::writer::WriterRequest::UpdateTriggerPending {
-                project_id: self.project_id,
-                name: name.to_string(),
-                add: vec![crate::trigger_store::Occurrence {
-                    key: key.to_string(),
-                    subject: Some(subject.to_string()),
-                    values: values
-                        .iter()
-                        .map(|(id, value)| (id.to_string(), value.to_string()))
-                        .collect(),
-                }],
-                drop: Vec::new(),
-                reply,
-            })
-            .unwrap();
-        answer.recv().unwrap().unwrap();
-    }
-
-    fn pending_keys(&self, name: &str) -> Vec<String> {
-        let conn = archive::open_read_only(&self.db_path).unwrap();
-        crate::trigger_store::read_pending(&conn, self.project_id, name)
-            .unwrap()
-            .into_iter()
-            .map(|pending| pending.occurrence.key)
-            .collect()
-    }
-
     /// Checks that the Workflow launched for the pending `key` carries the
     /// trigger's name and input filled from its values, and that the key
     /// left the pending ones for the consumed ones.

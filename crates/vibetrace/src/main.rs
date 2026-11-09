@@ -630,6 +630,7 @@ async fn run_serve(
     let _triggers = triggers::Triggers::start(
         state.launch_context(),
         state.trigger_changes.clone(),
+        state.writer.clone(),
         triggers::Clock::system(),
     );
     api::serve(listener, state).await.context("serving HTTP")?;

@@ -733,7 +733,7 @@ mod kind {
 
 // --- Workflow-end Occurrences and what a trigger launches (ticket #394).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use vibetrace_core::firing::Occurrence;
 use vibetrace_core::trigger::{EndedWorkflow, launch_texts, workflow_end_occurrence};
 
@@ -905,4 +905,25 @@ fn the_subject_marker_is_empty_without_a_subject() {
     let texts = launch_texts(&trigger, &occurrence_of(None, &[]));
 
     assert_eq!(texts.inputs["spec-issue"], "[]");
+}
+
+// --- Cron Occurrences (ticket #396).
+
+#[test]
+fn a_cron_due_time_is_an_occurrence_keyed_by_its_rfc_3339_text_with_no_subject() {
+    let due = chrono::FixedOffset::east_opt(2 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 3, 14, 3, 0, 0)
+        .unwrap();
+
+    let found = vibetrace_core::trigger::cron_occurrence(&due);
+
+    assert_eq!(found.key, "2026-03-14T03:00:00+02:00");
+    assert_eq!(found.subject, None);
+    let values: Vec<(&str, &str)> = found
+        .values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(values, [("scheduled-at", "2026-03-14 03:00")]);
 }

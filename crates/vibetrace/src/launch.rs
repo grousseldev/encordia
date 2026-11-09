@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 
 use chrono::Utc;
 use serde::Serialize;
@@ -18,16 +17,14 @@ use vibetrace_core::workflow::TemplateError;
 use crate::archive::{self, SessionSummary};
 use crate::trigger_store::NewFiring;
 use crate::workflows::{self, Workflows};
-use crate::writer::WriterRequest;
 use crate::{Source, project, template, terminal, workflow_worktree, worktree};
 
 /// What the launch path needs of `serve`: the Archive to read the project
-/// from, the writer thread, the Workflow engine, the Sources `serve` indexes
-/// and the directory Workflow worktrees are created under.
+/// from, the Workflow engine, the Sources `serve` indexes and the directory
+/// Workflow worktrees are created under.
 #[derive(Clone)]
 pub struct LaunchContext {
     pub db_path: Arc<PathBuf>,
-    pub writer: Sender<WriterRequest>,
     pub prices: Arc<PriceHistory>,
     pub workflows: Workflows,
     pub sources: Arc<Vec<Source>>,
