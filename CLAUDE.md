@@ -1776,6 +1776,30 @@ Template, use the `vibetrace-template` skill
   triggers (X to X included, file name order, error on the `workflow_end`
   line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
   `substitute` (one pass) and `parse_duration` for the later tickets.
+  Archive schema v19 (milestone 10, spec #387, ticket #389, ADRs 0042 and
+  0043; one migration from v18 in one transaction, every row kept) holds the
+  user data of Triggers, which indexing and `rebuild_derived` never read,
+  rebuild or delete. A trigger is identified by (`project_id`, `name`).
+  New tables: `trigger_armings` (the current Arming only: kind, `armed_at`,
+  the local choice as `place_cwd` or `place_from`, `baseline_pending`, the
+  edge mode's `edge_result`, `last_refusal`, `removed`), `trigger_texts` (the
+  accepted texts in order: role, path, text), `trigger_consumed_keys` (kept
+  forever, with the Firing that consumed them, NULL for a Baseline check),
+  `trigger_pending`, `trigger_firings` (outcome `launched | deferred |
+  refused`, reason, Workflow id, `lapsed`, consumed keys),
+  `trigger_check_failures`, `trigger_pause` (one row means paused, with its
+  `since`) and `trigger_check_sessions` (the link from an agent check's
+  session to its trigger, 10c); `workflows` gains the nullable `firing_id`
+  (NULL for every migrated row and every Run box launch). The module
+  `trigger_store` holds the types and the reads and writes; every write goes
+  through the writer thread's `WriterRequest::ArmTrigger`, `DisarmTrigger`
+  (drops the texts and the pending Occurrences, keeps keys and Firings;
+  `removed` keeps the flagged row), `RecordFiring` (the Firing, its consumed
+  keys and its pending changes in one transaction; a refusal becomes the
+  last refusal, a launch forgets it), `ConsumeTriggerKeys` (a Baseline
+  check's keys, `ends_baseline`), `UpdateTriggerPending`,
+  `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `SetTriggerPause` and
+  `RecordTriggerCheckSession`. Nothing sends them yet.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
   hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
   a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and

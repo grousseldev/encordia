@@ -18,6 +18,7 @@ mod subscription;
 mod template;
 mod terminal;
 mod token;
+mod trigger_store;
 mod watch;
 mod workflow_worktree;
 mod workflows;

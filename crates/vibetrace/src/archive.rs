@@ -73,7 +73,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -92,6 +92,7 @@ const MIGRATIONS: [&str; 18] = [
     MIGRATION_V16_SQL,
     MIGRATION_V17_SQL,
     MIGRATION_V18_SQL,
+    MIGRATION_V19_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -606,6 +607,128 @@ CREATE TABLE subscription_sources (
     tracked INTEGER NOT NULL,
     tracked_at TEXT NOT NULL
 );
+";
+
+/// The v18 -> v19 step (spec #387, ticket #389, ADR 0042 and 0043): the user
+/// data of Triggers. Nothing here is derived from a Source's files: indexing
+/// and `rebuild_derived` never read, rebuild or delete it. A trigger is
+/// identified by (`project_id`, `name`).
+///
+/// - `trigger_armings`: one row per Arming, the current one only (re-arming
+///   replaces it). `place_cwd` or `place_from` (exactly one is set) is the
+///   local choice: a directory, or the ref a new Workflow worktree starts
+///   from. `baseline_pending` is 1 until a check has consumed the
+///   Occurrences present at Arming; `edge_result` is the edge mode's last
+///   result (`success` | `failure`), reset at each Arming; `last_refusal` the
+///   reason of the last recorded refusal, reset by a launch and by an
+///   Arming; `removed` is 1 when the trigger's file is gone.
+/// - `trigger_texts`: the texts the Arming accepted, in order (`position`),
+///   each with its role and path.
+/// - `trigger_consumed_keys`: the Occurrence keys that never launch again,
+///   kept forever, with the Firing that consumed them (NULL for a Baseline
+///   check).
+/// - `trigger_pending`: the Occurrences deferred, to retry, with their
+///   `values` as a JSON object.
+/// - `trigger_firings`: what vibetrace decided for each Occurrence
+///   (`outcome` `launched` | `deferred` | `refused`), `lapsed` when a cron
+///   due time lapsed or a refused one is lost, `consumed_keys` as a JSON
+///   array.
+/// - `trigger_check_failures`: the Trigger check failures.
+/// - `trigger_pause`: the Trigger pause, at most one row (`id` 1); no row
+///   means not paused.
+/// - `trigger_check_sessions`: the link from an agent check's session to its
+///   trigger.
+///
+/// `workflows.firing_id` links a Workflow to the Firing that launched it;
+/// NULL for every migrated Workflow and every Run box launch.
+const MIGRATION_V19_SQL: &str = "
+CREATE TABLE trigger_armings (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    armed_at TEXT NOT NULL,
+    place_cwd TEXT,
+    place_from TEXT,
+    baseline_pending INTEGER NOT NULL,
+    edge_result TEXT,
+    last_refusal TEXT,
+    removed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, name),
+    FOREIGN KEY (project_id) REFERENCES projects (id)
+);
+
+CREATE TABLE trigger_texts (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    path TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (project_id, name, position),
+    FOREIGN KEY (project_id, name) REFERENCES trigger_armings (project_id, name)
+);
+
+CREATE TABLE trigger_consumed_keys (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    key TEXT NOT NULL,
+    consumed_at TEXT NOT NULL,
+    firing_id INTEGER,
+    PRIMARY KEY (project_id, name, key)
+);
+
+CREATE TABLE trigger_pending (
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    key TEXT NOT NULL,
+    subject TEXT,
+    found_values TEXT NOT NULL,
+    found_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, name, key)
+);
+
+CREATE TABLE trigger_firings (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    fired_at TEXT NOT NULL,
+    key TEXT NOT NULL,
+    subject TEXT,
+    found_values TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    workflow_id INTEGER,
+    lapsed INTEGER NOT NULL,
+    consumed_keys TEXT NOT NULL
+);
+
+CREATE INDEX trigger_firings_by_trigger ON trigger_firings (project_id, name);
+
+CREATE TABLE trigger_check_failures (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    failed_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+
+CREATE INDEX trigger_check_failures_by_trigger ON trigger_check_failures (project_id, name);
+
+CREATE TABLE trigger_pause (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    since TEXT NOT NULL
+);
+
+CREATE TABLE trigger_check_sessions (
+    source TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    project_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (source, session_id)
+);
+
+ALTER TABLE workflows ADD COLUMN firing_id INTEGER;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -1728,7 +1851,7 @@ fn model_price_row(row: &rusqlite::Row) -> rusqlite::Result<ModelPrice> {
 
 /// One date the Archive stores as RFC 3339 text, back into UTC: the one
 /// parser of its date columns.
-fn parse_utc(text: &str) -> std::result::Result<DateTime<Utc>, chrono::ParseError> {
+pub(crate) fn parse_utc(text: &str) -> std::result::Result<DateTime<Utc>, chrono::ParseError> {
     DateTime::parse_from_rfc3339(text).map(|date| date.with_timezone(&Utc))
 }
 
@@ -4565,6 +4688,14 @@ mod tests {
                 "sessions",
                 "subscription_sources",
                 "tool_calls",
+                "trigger_armings",
+                "trigger_check_failures",
+                "trigger_check_sessions",
+                "trigger_consumed_keys",
+                "trigger_firings",
+                "trigger_pause",
+                "trigger_pending",
+                "trigger_texts",
                 "workflow_items",
                 "workflow_sessions",
                 "workflow_steps",
@@ -7617,12 +7748,17 @@ mod tests {
             // Turn it into what a v1 Archive holds: no project, launched
             // session or workflow tables.
             conn.execute_batch(
-                "DROP TABLE llm_calls; DROP TABLE model_prices; \
+                "ALTER TABLE workflows DROP COLUMN firing_id; \
+                 DROP TABLE llm_calls; DROP TABLE model_prices; \
                  DROP TABLE workflow_items; DROP TABLE workflow_sessions; \
                  DROP TABLE workflow_steps; DROP TABLE workflows; \
                  DROP TABLE workflow_unit_states; ALTER TABLE tool_calls DROP COLUMN ended_at; \
                  DROP TABLE launched_sessions; DROP TABLE session_projects; DROP TABLE projects; \
-                 DROP TABLE subscription_sources;",
+                 DROP TABLE subscription_sources; \
+                 DROP TABLE trigger_armings; DROP TABLE trigger_texts; \
+                 DROP TABLE trigger_consumed_keys; DROP TABLE trigger_pending; \
+                 DROP TABLE trigger_firings; DROP TABLE trigger_check_failures; \
+                 DROP TABLE trigger_pause; DROP TABLE trigger_check_sessions;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
@@ -9282,6 +9418,15 @@ mod tests {
                  ALTER TABLE workflows DROP COLUMN start_ref;
                  ALTER TABLE workflows DROP COLUMN start_commit;
                  DROP TABLE IF EXISTS subscription_sources;
+                 ALTER TABLE workflows DROP COLUMN firing_id;
+                 DROP TABLE IF EXISTS trigger_armings;
+                 DROP TABLE IF EXISTS trigger_texts;
+                 DROP TABLE IF EXISTS trigger_consumed_keys;
+                 DROP TABLE IF EXISTS trigger_pending;
+                 DROP TABLE IF EXISTS trigger_firings;
+                 DROP TABLE IF EXISTS trigger_check_failures;
+                 DROP TABLE IF EXISTS trigger_pause;
+                 DROP TABLE IF EXISTS trigger_check_sessions;
                  PRAGMA user_version = 10;",
             )
             .unwrap();
@@ -10142,7 +10287,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 18);
+        assert_eq!(version, SCHEMA_VERSION);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -10153,6 +10298,154 @@ mod tests {
         assert_eq!(count("projects"), 1);
         assert_eq!(count("workflows"), 1);
         assert_eq!(count("launched_sessions"), 1);
+    }
+
+    // --- Schema v19 (spec #387, ticket #389, ADR 0042 and 0043): the user
+    // data of Triggers.
+
+    const TRIGGER_TABLES: [&str; 8] = [
+        "trigger_armings",
+        "trigger_texts",
+        "trigger_consumed_keys",
+        "trigger_pending",
+        "trigger_firings",
+        "trigger_check_failures",
+        "trigger_pause",
+        "trigger_check_sessions",
+    ];
+
+    #[test]
+    fn opening_a_v18_archive_adds_empty_trigger_tables_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..18] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO workflows (id, project_id, template_name, template_text, name, cwd, started_at)
+                 VALUES (1, 1, 'feature', 'version: 1\nsteps: []\n', 'a run', '/work/app', '2026-09-21T09:00:00Z');
+                 INSERT INTO workflow_steps (workflow_id, step_id, source, status)
+                 VALUES (1, 'build', 'omp', 'running');
+                 INSERT INTO launched_sessions (source, session_id, requested_model, name, launched_at)
+                 VALUES ('opencode', 's1', NULL, 'a name', '2026-09-21T09:00:00Z');
+                 INSERT INTO subscription_sources (source, tracked, tracked_at)
+                 VALUES ('opencode', 1, '2026-11-02T10:00:00.000Z');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 18).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 19);
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        for table in TRIGGER_TABLES {
+            assert_eq!(count(table), 0, "{table}");
+        }
+        assert_eq!(count("projects"), 1);
+        assert_eq!(count("workflows"), 1);
+        assert_eq!(count("workflow_steps"), 1);
+        assert_eq!(count("launched_sessions"), 1);
+        assert_eq!(count("subscription_sources"), 1);
+        let firing: Option<i64> = conn
+            .query_row("SELECT firing_id FROM workflows WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(firing, None, "a migrated Workflow has no trigger link");
+    }
+
+    #[test]
+    fn indexing_and_rebuilding_the_derived_rows_leave_the_trigger_data_alone() {
+        use crate::trigger_store::{
+            self as store, ArmedPlace, EdgeResult, FiringOutcome, NewArming, NewFiring, Occurrence,
+            TriggerText,
+        };
+        let temp = tempfile::TempDir::new().unwrap();
+        let sessions = temp.path().join("sessions");
+        let mut conn = in_memory_archive();
+        let project = add_project(&conn, "/work/app");
+        let at: DateTime<Utc> = "2026-11-02T10:00:00Z".parse().unwrap();
+        let occurrence = Occurrence {
+            key: "k1".to_string(),
+            subject: Some("pr-1".to_string()),
+            values: BTreeMap::from([("pr".to_string(), "1".to_string())]),
+        };
+        store::arm(
+            &mut conn,
+            &NewArming {
+                project_id: project,
+                name: "chain".to_string(),
+                kind: "workflow_end".to_string(),
+                place: ArmedPlace::Cwd("/work/app".to_string()),
+                baseline_pending: true,
+                texts: vec![TriggerText {
+                    role: "trigger".to_string(),
+                    path: ".vibetrace/triggers/chain.yaml".to_string(),
+                    text: "version: 1\n".to_string(),
+                }],
+            },
+            at,
+        )
+        .unwrap();
+        store::set_edge_result(&conn, project, "chain", EdgeResult::Failure).unwrap();
+        store::record_firing(
+            &mut conn,
+            &NewFiring {
+                project_id: project,
+                name: "chain".to_string(),
+                occurrence: occurrence.clone(),
+                outcome: FiringOutcome::Deferred,
+                reason: Some("running".to_string()),
+                workflow_id: None,
+                lapsed: false,
+                consumed_keys: vec!["old".to_string()],
+                pending_add: vec![occurrence],
+                pending_drop: Vec::new(),
+            },
+            at,
+        )
+        .unwrap();
+        store::record_check_failure(&conn, project, "chain", "timed out", at).unwrap();
+        store::set_pause(&conn, true, at).unwrap();
+        store::record_check_session(&conn, "claude-code", "s1", project, "chain", at).unwrap();
+        let snapshot = |conn: &Connection| {
+            (
+                store::read_armings(conn, project).unwrap(),
+                store::read_firings(conn, project, "chain").unwrap(),
+                store::read_consumed_keys(conn, project, "chain").unwrap(),
+                store::read_pending(conn, project, "chain").unwrap(),
+                store::read_check_failures(conn, project, "chain").unwrap(),
+                store::read_pause(conn).unwrap(),
+                store::read_check_session(conn, "claude-code", "s1").unwrap(),
+            )
+        };
+        let before = snapshot(&conn);
+
+        write_claude_session(&sessions, "s1", None, "2026-09-20T10:00:00Z");
+        index_source(&mut conn, &ClaudeCodeAdapter, &sessions).unwrap();
+        let tx = conn.transaction().unwrap();
+        rebuild_derived(&tx, &ClaudeCodeAdapter, CLAUDE_CODE, "s1").unwrap();
+        tx.commit().unwrap();
+
+        assert_eq!(snapshot(&conn), before);
+        assert_eq!(before.0.len(), 1);
+        assert_eq!(before.1.len(), 1);
     }
 
     #[test]
