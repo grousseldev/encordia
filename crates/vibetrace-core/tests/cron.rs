@@ -399,3 +399,39 @@ fn a_due_time_is_keyed_by_its_rfc_3339_text_with_its_offset_and_named_by_its_wal
     assert_eq!(due_key(&second_pass), "2026-10-25T02:30:00+01:00");
     assert_eq!(scheduled_at(&first_pass), "2026-10-25 02:30");
 }
+
+#[test]
+fn the_latest_due_time_in_a_window_is_the_last_one_after_its_start_and_not_after_its_end() {
+    let rule = cron("*/10 * * * *");
+    let from = utc(2026, 11, 6, 12, 0);
+
+    let latest = |end: DateTime<Utc>| rule.latest_due_between(&from, &end);
+
+    // Not the start itself, not past the end.
+    assert_eq!(latest(utc(2026, 11, 6, 12, 9)), None);
+    assert_eq!(
+        latest(utc(2026, 11, 6, 12, 10)).map(|due| due.to_rfc3339()),
+        Some("2026-11-06T12:10:00+00:00".to_string())
+    );
+    // Several due times in one window: the last one.
+    assert_eq!(
+        latest(utc(2026, 11, 6, 13, 25)).map(|due| due.to_rfc3339()),
+        Some("2026-11-06T13:20:00+00:00".to_string())
+    );
+    // An empty or backwards window.
+    assert_eq!(rule.latest_due_between(&from, &from), None);
+}
+
+#[test]
+fn the_latest_due_time_of_a_window_over_a_repeated_hour_is_its_first_pass() {
+    let rule = cron("30 2 * * *");
+    let from = local(10, 24, 12, 0);
+    let end = TestZone
+        .with_ymd_and_hms(2026, 10, 25, 2, 40, 0)
+        .latest()
+        .unwrap();
+
+    let due = rule.latest_due_between(&from, &end).unwrap();
+
+    assert_eq!(due.to_rfc3339(), "2026-10-25T02:30:00+02:00");
+}

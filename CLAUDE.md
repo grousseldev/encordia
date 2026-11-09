@@ -1864,10 +1864,11 @@ Template, use the `vibetrace-template` skill
   nor an Arming: texts and pending Occurrences dropped, keys and Firings
   kept. `GET /api/events` sends `trigger-change {project_id, name}`
   (`trigger_store::TriggerChange`, `AppState.trigger_changes`) on every
-  Arming, disarming, removal and launch seen; a read or a refusal sends
-  none. `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id,
-  cause: "paused" | "needs_review", at}`, newest first). Not built yet: last
-  check, next due time, Firings in the routes, pending.
+  Arming, disarming, removal, launch, deferral and recorded refusal seen; a
+  read, or a refusal repeated for a reason already recorded, sends none.
+  `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id, cause:
+  "paused" | "needs_review", at}`, newest first). Not built yet: last check,
+  next due time, Firings in the routes, pending.
   Trigger pause (ticket #397, ADR 0043): `GET /api/trigger-pause` and `PUT`
   `{paused}` give `{paused, since}` (`TriggerPause`; `since` is `null` when
   not paused, and pausing again keeps the date it began), outside the project
@@ -1883,44 +1884,78 @@ Template, use the `vibetrace-template` skill
   engine's `workflow-change` broadcast to the manager's channel, and the
   manager handles one event at a time, running the launch path on the
   Tokio runtime it was started in (`Handle::block_on`). Its `Clock` is
-  injectable (`Clock::system()`; a test gives its own) and names the default
-  Workflow name `<trigger> <YYYY-MM-DD HH:MM>` in local time. Only the
-  `workflow_end` kind is built. On a `workflow-change` of a Workflow that has
-  ended `done` or `failed`, each armed `workflow_end` trigger of its project
-  runs one check, in order: the files are read again and the trigger runs no
-  check unless its state is `armed` (`needs_review`, `invalid` and `removed`
-  fire nothing), the pure `vibetrace_core::trigger::workflow_end_occurrence`
-  yields the Occurrence (the Workflow is of the watched template, its status
-  is listed and it ended strictly after the Arming: the Baseline of this
-  kind; key and Subject are its id; values `workflow-id`, `workflow-name`,
-  `workflow-status` and `deliverable-<step>` of each step, `""` for a step
-  with none), `firing::unconsumed` drops the keys already consumed (so a
-  Workflow that fails, is retried and ends `done` has one key) and
-  `firing::decide` gives `FiringDecision::Launch` for each remaining
-  Occurrence. The launch fills the name and the Workflow inputs of the file
-  with `trigger::launch_texts` (markers in one pass, the name cleaned and cut
-  to 100 characters, a blank name giving the default one), then calls
-  `launch::launch_workflow` with the Arming's place (`cwd`, or a new Workflow
-  worktree from the armed ref) and a `NewFiring`, so the Workflow, its Firing
-  and its consumed key are one write; the manager then sends `trigger-change`.
-  While the Trigger pause is on, or the trigger needs review, a check
-  launches nothing: the Workflow end that would have given an Occurrence (not
-  already consumed) is recorded as missed (`trigger_missed`, `MissedCause`
-  `paused` or `needs_review`; the pause wins when both hold; an `invalid` or
-  `removed` trigger records nothing), and is not replayed once the pause is
-  lifted or the trigger armed again. Pending Occurrences stay pending then. A
-  second listener thread forwards `trigger-change` to the manager, which
-  (unless paused, and only for a trigger that is `armed`) launches each
-  pending Occurrence of that trigger: its key is consumed and leaves the
-  pending ones in the launch's transaction. The arming and pause routes send
-  that event, as the manager does after a launch. `LaunchContext` carries the
-  writer thread's sender for the manager's own writes. A refusal of the
-  launch path is logged at `warn` and nothing more yet (a
-  blank input, such as `{{deliverable-<step>}}` of a step with no
-  deliverable, is one). Triggered Workflows are ordinary Workflows: they cost
-  and count in the Stats like any other. `WorkflowRow` and `WorkflowDetail`
-  gain `trigger: {name, key, subject, firing_id} | null`
-  (`WorkflowTriggerLink`, read from `workflows.firing_id`).
+  injectable (`Clock::system()`; a test gives its own, `Clock::from_fn`) and
+  names the default Workflow name `<trigger> <YYYY-MM-DD HH:MM>` in local
+  time. The `cron` and `workflow_end` kinds are built. The cron timer (ticket
+  #396) is the manager's own loop: it waits on its channel for at most the
+  clock's tick (1 s; 10 ms for a test clock) and then, for each armed `cron`
+  trigger of every project, looks at the due times in `(looked until, now]`,
+  where the window starts at the later of the Arming's `armed_at` and the
+  manager's start (so a due time before the Arming, or while `serve` was off,
+  never fires and nothing is caught up) and moves on to `now` whatever the
+  check does. The latest due time of the window
+  (`Cron::latest_due_between`, in the machine's local time) is the one
+  Occurrence (`trigger::cron_occurrence`: key `cron::due_key`, no Subject,
+  value `scheduled-at`), so a clock that jumped past several due times gives
+  one check. A cron due time deferred because a Workflow of the trigger is
+  `running` or `waiting` lapses (`firing::deferral_record`): a `deferred`
+  Firing with `lapsed` set, nothing kept pending, its key unconsumed. On every `workflow-change`, each armed trigger
+  of the project runs one check, in order: the files are read again and the
+  trigger runs no check unless its state is `armed` (`needs_review`,
+  `invalid` and `removed` fire nothing); for a `workflow_end` trigger and a
+  Workflow that has ended `done` or `failed`, the pure
+  `vibetrace_core::trigger::workflow_end_occurrence` yields the Occurrence
+  (the Workflow is of the watched template, its status is listed and it ended
+  strictly after the Arming: the Baseline of this kind; key and Subject are
+  its id; values `workflow-id`, `workflow-name`, `workflow-status` and
+  `deliverable-<step>` of each step, `""` for a step with none);
+  `firing::unconsumed` drops the keys already consumed (so a Workflow that
+  fails, is retried and ends `done` has one key); and `firing::decide` (ticket
+  #395, ADR 0043) takes those remaining Occurrences, the trigger's pending
+  Occurrences (`trigger_pending`) and the Subjects of the trigger's Workflows
+  that are `running` or `waiting` (`firing::blocking_subjects` over the
+  Workflows whose Firing names the trigger: `stopped`, `failed`, `done` and
+  `cancelled` do not block). It works per Subject, no Subject being a group of
+  its own, pending ones before new ones: a blocked group is `Defer` (each
+  Occurrence stays pending, its key unconsumed, and a Firing `deferred` is
+  recorded the first time only), any other group is one `Launch` that takes
+  the values of its most recent Occurrence and consumes the keys of the whole
+  group, dropping those that were pending. A check with no new Occurrence and
+  nothing pending does nothing, so a pending Occurrence is retried on the next
+  `workflow-change`, which is the blocking Workflow leaving `running` and
+  `waiting`; pending ones stay pending while the trigger is not `armed`
+  or the Trigger pause is on (ticket #397, below). The launch fills the name and
+  the Workflow inputs of the file with `trigger::launch_texts` (markers in one
+  pass, the name cleaned and cut to 100 characters, a blank name giving the
+  default one), then calls `launch::launch_workflow` with the Arming's place
+  (`cwd`, or a new Workflow worktree from the armed ref) and a `NewFiring`, so
+  the Workflow, its Firing, its consumed keys and its pending drops are one
+  write; the manager then sends `trigger-change`. A refusal of the launch path
+  (any `LaunchRefusal`, its message the reason) is a `refused` Firing that
+  keeps its key unconsumed and keeps nothing pending, written by the manager
+  through `WriterRequest::RecordFiring` only when `firing::refusal_record`
+  says the reason differs from the Arming's `last_refusal` (the same reason
+  over several checks is one Firing; a launch or a re-arming forgets it, so
+  the next refusal is recorded again); for a `cron` or `workflow_end` trigger
+  the Firing has `lapsed` set, "lost", as its sensor never gives that
+  Occurrence again, for a `command` or `agent` one it does not (a blank input,
+  such as `{{deliverable-<step>}}` of a step with no deliverable, is a
+  refusal). `Triggers::start` takes the writer's sender. While the Trigger
+  pause is on, or the trigger needs review, a check launches nothing and the
+  pending Occurrences stay pending (ticket #397): the Workflow end that would
+  have given an Occurrence (not already consumed) is recorded as missed
+  (`trigger_missed`, `MissedCause` `paused` or `needs_review`; the pause wins
+  when both hold; an `invalid` or `removed` trigger records nothing) and is
+  not replayed once the pause is lifted or the trigger armed again, and a cron
+  due time then is lost, as `serve` being off loses it. A second listener
+  thread forwards `trigger-change` to the manager, which (`retry_pending`)
+  runs a check with no new Occurrence for that trigger when it has pending
+  ones, so they launch, or defer again, once nothing holds the trigger back.
+  The arming and pause routes send that event, as the manager does after a
+  Firing. Triggered Workflows
+  are ordinary Workflows: they cost and count in the Stats like any other.
+  `WorkflowRow` and `WorkflowDetail` gain `trigger: {name, key, subject,
+  firing_id} | null` (`WorkflowTriggerLink`, read from `workflows.firing_id`).
   The web (ticket #393): the project page's Overview has a "Triggers" section
   (`ProjectTriggers`, not for "No project") with one row per trigger (kind,
   template, state badge from `lib/triggerState.ts`, latest check failure, the

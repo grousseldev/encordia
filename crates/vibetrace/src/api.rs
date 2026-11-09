@@ -120,7 +120,6 @@ impl AppState {
     pub fn launch_context(&self) -> LaunchContext {
         LaunchContext {
             db_path: Arc::clone(&self.db_path),
-            writer: self.writer.clone(),
             prices: Arc::clone(&self.prices),
             workflows: self.workflows.clone(),
             sources: Arc::clone(&self.sources),

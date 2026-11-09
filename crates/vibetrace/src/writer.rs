@@ -95,7 +95,6 @@ pub enum WriterRequest {
     /// Record a Firing with the keys it consumes and the pending entries it
     /// adds or drops, in one write ([`trigger_store::record_firing`], at
     /// now); the reply is the Firing's id.
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     RecordFiring {
         firing: trigger_store::NewFiring,
         reply: Sender<Result<i64>>,

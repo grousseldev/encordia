@@ -415,6 +415,28 @@ pub fn read_armings(conn: &Connection, project_id: i64) -> Result<Vec<StoredArmi
     Ok(armings)
 }
 
+/// Every live Arming of `kind` in every project, by project then trigger
+/// name, with its texts: what a timer looks at.
+pub fn read_armings_of_kind(conn: &Connection, kind: &str) -> Result<Vec<StoredArming>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT * FROM trigger_armings WHERE kind = ?1 AND removed = 0
+             ORDER BY project_id, name",
+        )
+        .context("preparing the read of the Armings of a kind")?;
+    let mut armings = stmt
+        .query_map(params![kind], |row| Ok(arming_from_row(row)))
+        .context("reading the Armings of a kind")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .context("reading an Arming")?
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    for arming in &mut armings {
+        arming.texts = read_texts(conn, arming.project_id, &arming.name)?;
+    }
+    Ok(armings)
+}
+
 fn write_pending(
     tx: &rusqlite::Transaction,
     project_id: i64,
