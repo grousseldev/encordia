@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -27,8 +27,8 @@ use std::time::Duration;
 use vibetrace_core::trigger::{self, StructuredOutput, Trigger, When};
 use vibetrace_core::workflow::{Step, StepSource};
 
-use crate::command_check::{PIPE_WAIT, end_group};
-use crate::terminal::{OpenCodeIds, find_program, new_session_id, signal_group};
+use crate::command_check::{Interrupted, collect, wait_group};
+use crate::terminal::{OpenCodeIds, find_program, new_session_id};
 use crate::workflows::{self, args};
 use crate::writer::WriterRequest;
 
@@ -219,20 +219,12 @@ fn start_process(
         });
     }
     let seen = read_output(child.stdout.take().expect("stdout is piped"), step.source);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {}
-            Err(err) => {
-                end_group(&mut child, group, spec.kill_grace);
-                return Err(format!("cannot wait for the process: {err}"));
-            }
-        }
-        if cancelled.load(Ordering::SeqCst) {
-            end_group(&mut child, group, spec.kill_grace);
+    let status = match wait_group(&mut child, cancelled, None, spec.kill_grace) {
+        Ok(status) => Ok(status),
+        Err(Interrupted::Wait(err)) => return Err(format!("cannot wait for the process: {err}")),
+        Err(Interrupted::Cancelled | Interrupted::TimedOut) => {
             return Err("the check was cancelled".to_string());
         }
-        thread::sleep(Duration::from_millis(10));
     };
     let seen = collect(&seen, group);
     let failure = workflows::exit_failure(status).map(|reason| match &seen.error {
@@ -278,14 +270,4 @@ fn read_output(stdout: ChildStdout, source: StepSource) -> Receiver<Seen> {
         let _ = done.send(found);
     });
     seen
-}
-
-/// What the reader saw once the process ended. A process left behind in the
-/// group that still holds the pipe is killed, so the check cannot hang.
-fn collect(seen: &Receiver<Seen>, group: u32) -> Seen {
-    if let Ok(seen) = seen.recv_timeout(PIPE_WAIT) {
-        return seen;
-    }
-    signal_group(group, libc::SIGKILL);
-    seen.recv_timeout(PIPE_WAIT).unwrap_or_default()
 }

@@ -60,6 +60,7 @@ pub struct CommandOutput {
 }
 
 /// What one pipe kept.
+#[derive(Default)]
 struct Kept {
     bytes: Vec<u8>,
     /// More than [`OUTPUT_LIMIT`] bytes came through.
@@ -84,25 +85,15 @@ pub fn run(spec: &CommandSpec, cancelled: &AtomicBool) -> Result<CommandOutput, 
     let group = child.id();
     let stdout = read_limited(Box::new(child.stdout.take().expect("stdout is piped")));
     let stderr = read_limited(Box::new(child.stderr.take().expect("stderr is piped")));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(err) => {
-                end_group(&mut child, group, spec.kill_grace);
-                return Err(format!("cannot wait for {}: {err}", spec.run[0]));
-            }
+    let status = match wait_group(&mut child, cancelled, Some(spec.timeout), spec.kill_grace) {
+        Ok(status) => status,
+        Err(Interrupted::Wait(err)) => {
+            return Err(format!("cannot wait for {}: {err}", spec.run[0]));
         }
-        if cancelled.load(Ordering::SeqCst) {
-            end_group(&mut child, group, spec.kill_grace);
-            return Err("the check was cancelled".to_string());
-        }
-        if started.elapsed() >= spec.timeout {
-            end_group(&mut child, group, spec.kill_grace);
+        Err(Interrupted::Cancelled) => return Err("the check was cancelled".to_string()),
+        Err(Interrupted::TimedOut) => {
             return Err(format!("timed out after {} s", spec.timeout.as_secs()));
         }
-        thread::sleep(Duration::from_millis(10));
     };
     let stdout = collect(&stdout, group);
     let stderr = collect(&stderr, group);
@@ -156,17 +147,52 @@ fn read_limited(mut pipe: Box<dyn Read + Send>) -> Receiver<Kept> {
     kept
 }
 
-/// What a reader kept once the process ended. A process left behind in the
-/// group that still holds the pipe is killed, so the check cannot hang.
-fn collect(kept: &Receiver<Kept>, group: u32) -> Kept {
-    if let Ok(kept) = kept.recv_timeout(PIPE_WAIT) {
-        return kept;
+/// What the reader of a pipe of process group `group` sent once its process
+/// ended (nothing when it sent nothing). A process left behind in the group
+/// that still holds the pipe is killed, so the check cannot hang.
+pub(crate) fn collect<T: Default>(reader: &Receiver<T>, group: u32) -> T {
+    if let Ok(sent) = reader.recv_timeout(PIPE_WAIT) {
+        return sent;
     }
     signal_group(group, libc::SIGKILL);
-    kept.recv_timeout(PIPE_WAIT).unwrap_or(Kept {
-        bytes: Vec::new(),
-        cut: false,
-    })
+    reader.recv_timeout(PIPE_WAIT).unwrap_or_default()
+}
+
+/// Why a check's process group was ended before its leader exited.
+pub(crate) enum Interrupted {
+    /// Waiting for the leader failed.
+    Wait(std::io::Error),
+    Cancelled,
+    TimedOut,
+}
+
+/// Waits for `child`, the leader of its own process group, to exit. When
+/// waiting fails, `cancelled` is set or `timeout` passes (`None`: never),
+/// the group is ended first ([`end_group`], with `grace`).
+pub(crate) fn wait_group(
+    child: &mut Child,
+    cancelled: &AtomicBool,
+    timeout: Option<Duration>,
+    grace: Duration,
+) -> Result<ExitStatus, Interrupted> {
+    let group = child.id();
+    let started = Instant::now();
+    loop {
+        let interrupted = match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if cancelled.load(Ordering::SeqCst) => Some(Interrupted::Cancelled),
+            Ok(None) if timeout.is_some_and(|timeout| started.elapsed() >= timeout) => {
+                Some(Interrupted::TimedOut)
+            }
+            Ok(None) => None,
+            Err(err) => Some(Interrupted::Wait(err)),
+        };
+        if let Some(interrupted) = interrupted {
+            end_group(child, group, grace);
+            return Err(interrupted);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Whether some process of the group still exists.
