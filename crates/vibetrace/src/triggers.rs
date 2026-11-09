@@ -482,7 +482,7 @@ impl Manager {
             return Ok(false);
         }
         let blocked = blocked_subjects(conn, arming.project_id, &arming.name)?;
-        let kind = kind_of(&trigger.when);
+        let kind = trigger.when.kind();
         let mut last_refusal = arming.last_refusal.clone();
         let mut refused = false;
         for decision in firing::decide(&remaining, &pending, &blocked) {
@@ -1143,16 +1143,6 @@ const DEFERRED_REASON: &str =
 /// Why a cron due time was deferred and lapsed.
 const LAPSED_REASON: &str =
     "a Workflow of this trigger is still running or waiting: this due time lapsed";
-
-/// The kind a trigger's `when` names.
-fn kind_of(when: &When) -> TriggerKind {
-    match when {
-        When::Cron { .. } => TriggerKind::Cron,
-        When::WorkflowEnd { .. } => TriggerKind::WorkflowEnd,
-        When::Command { .. } => TriggerKind::Command,
-        When::Agent { .. } => TriggerKind::Agent,
-    }
-}
 
 /// The Subjects that block their group: those of the Workflows trigger `name`
 /// launched in the project that are `running` or `waiting` now.

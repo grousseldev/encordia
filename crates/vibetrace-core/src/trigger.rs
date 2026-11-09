@@ -140,12 +140,7 @@ pub struct Trigger {
 impl Trigger {
     /// The kind's name, as the file spells it.
     pub fn kind(&self) -> &'static str {
-        match self.when {
-            When::Cron { .. } => "cron",
-            When::WorkflowEnd { .. } => "workflow_end",
-            When::Command { .. } => "command",
-            When::Agent { .. } => "agent",
-        }
+        self.when.kind().name()
     }
 
     /// The session an `agent` check runs, as the step it is run like (the
@@ -271,6 +266,18 @@ pub enum When {
         /// What the file asks the agent to look for.
         prompt: String,
     },
+}
+
+impl When {
+    /// The kind this `when` names.
+    pub fn kind(&self) -> TriggerKind {
+        match self {
+            When::Cron { .. } => TriggerKind::Cron,
+            When::WorkflowEnd { .. } => TriggerKind::WorkflowEnd,
+            When::Command { .. } => TriggerKind::Command,
+            When::Agent { .. } => TriggerKind::Agent,
+        }
+    }
 }
 
 /// How a `command` turns its results into Occurrences.
