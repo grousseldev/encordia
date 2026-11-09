@@ -78,14 +78,12 @@ pub enum WriterRequest {
     },
     /// Record an Arming, replacing the trigger's current one
     /// ([`trigger_store::arm`], `armed_at` = now).
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     ArmTrigger {
         arming: trigger_store::NewArming,
         reply: Sender<Result<()>>,
     },
     /// Disarm a trigger ([`trigger_store::disarm`]); the reply is whether it
     /// had an Arming.
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     DisarmTrigger {
         project_id: i64,
         name: String,
@@ -111,7 +109,6 @@ pub enum WriterRequest {
     },
     /// Add and drop pending Occurrences of a trigger
     /// ([`trigger_store::update_pending`], at now).
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     UpdateTriggerPending {
         project_id: i64,
         name: String,
@@ -147,7 +144,6 @@ pub enum WriterRequest {
     },
     /// Turn the Trigger pause on or off ([`trigger_store::set_pause`], at
     /// now); the reply is whether the pause changed.
-    #[allow(dead_code)] // sent by the trigger manager and routes, later tickets
     SetTriggerPause {
         paused: bool,
         reply: Sender<Result<bool>>,

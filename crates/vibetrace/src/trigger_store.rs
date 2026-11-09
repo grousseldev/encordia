@@ -6,11 +6,7 @@
 //! User data like `projects`: indexing and `rebuild_derived` never read,
 //! rebuild or delete it. Every write is made by the writer thread, through a
 //! [`crate::writer::WriterRequest`]; a trigger is identified by its project
-//! and its name. Nothing calls these functions yet outside the writer: the
-//! trigger manager and the routes come in later tickets, so the module
-//! allows dead code until they land.
-
-#![allow(dead_code)]
+//! and its name.
 
 use std::collections::BTreeMap;
 
