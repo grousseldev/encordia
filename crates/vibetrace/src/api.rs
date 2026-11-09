@@ -2532,6 +2532,32 @@ struct WorkflowRow {
     /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
     /// before schema v17 included.
     start: Option<WorkflowStart>,
+    /// The Trigger that launched the Workflow (milestone 10, spec #387);
+    /// `null` for a launch of the Run box and for any Workflow recorded
+    /// before schema v19.
+    trigger: Option<WorkflowTriggerLink>,
+}
+
+/// The Firing a Workflow was launched by: its trigger's name, the Occurrence
+/// key and Subject (`null` without one) and the Firing's id.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct WorkflowTriggerLink {
+    name: String,
+    key: String,
+    subject: Option<String>,
+    firing_id: i64,
+}
+
+impl From<&archive::StoredTriggerLink> for WorkflowTriggerLink {
+    fn from(link: &archive::StoredTriggerLink) -> Self {
+        WorkflowTriggerLink {
+            name: link.name.clone(),
+            key: link.key.clone(),
+            subject: link.subject.clone(),
+            firing_id: link.firing_id,
+        }
+    }
 }
 
 /// The Start point a Workflow worktree was created at: its ref and the
@@ -2593,6 +2619,8 @@ struct WorkflowDetail {
     /// (milestone 6j, ADR 0032); `null` for any other Workflow, one recorded
     /// before schema v17 included.
     start: Option<WorkflowStart>,
+    /// The Trigger that launched the Workflow, as for [`WorkflowRow`].
+    trigger: Option<WorkflowTriggerLink>,
     /// The Workflow inputs the template declares, each with the text the
     /// user gave at launch, in the frozen template's order (milestone 6i,
     /// ADR 0031); empty for a template that declares none and for a
@@ -2813,6 +2841,7 @@ fn workflow_row(stored: &archive::StoredWorkflow) -> anyhow::Result<WorkflowRow>
         started_at: stored.started_at,
         ended_at: stored.ended_at,
         start: stored.start.as_ref().map(WorkflowStart::from),
+        trigger: stored.trigger.as_ref().map(WorkflowTriggerLink::from),
     })
 }
 
@@ -3429,6 +3458,7 @@ fn workflow_detail_json(
         ended_at: stored.ended_at,
         cancelled_at: stored.cancelled_at,
         start: stored.start.as_ref().map(WorkflowStart::from),
+        trigger: stored.trigger.as_ref().map(WorkflowTriggerLink::from),
         inputs,
         stats: workflow_stats(stored, &view.steps, &steps_figures, figures),
         steps: view
@@ -3778,6 +3808,7 @@ async fn launch_workflow(
         },
         inputs: body.inputs,
         workflow_inputs: body.workflow_inputs,
+        firing: None,
     };
     match launch::launch_workflow(&state.launch_context(), request).await {
         Ok(launched) => (StatusCode::CREATED, Json(launched)).into_response(),

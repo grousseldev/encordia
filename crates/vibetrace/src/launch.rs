@@ -15,6 +15,7 @@ use vibetrace_core::pricing::PriceHistory;
 use vibetrace_core::workflow::TemplateError;
 
 use crate::archive::{self, SessionSummary};
+use crate::trigger_store::NewFiring;
 use crate::workflows::{self, Workflows};
 use crate::{Source, project, template, terminal, workflow_worktree, worktree};
 
@@ -42,6 +43,9 @@ pub struct LaunchRequest {
     /// The text of each Workflow input the template declares, by input id
     /// (milestone 6i, ADR 0031).
     pub workflow_inputs: BTreeMap<String, String>,
+    /// The Firing of the Trigger this launch is for, written with the
+    /// Workflow; `None` for the Run box.
+    pub firing: Option<NewFiring>,
 }
 
 /// Where a launched Workflow runs.
@@ -266,6 +270,7 @@ pub async fn launch_workflow(
                     .collect(),
             },
             skill_paths,
+            firing: request.firing,
         })
         .await;
     match launched {

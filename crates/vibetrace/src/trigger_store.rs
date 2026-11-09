@@ -125,12 +125,7 @@ impl FiringOutcome {
 }
 
 /// One Occurrence a check found: a key, an optional Subject and values.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Occurrence {
-    pub key: String,
-    pub subject: Option<String>,
-    pub values: BTreeMap<String, String>,
-}
+pub use vibetrace_core::firing::Occurrence;
 
 /// A Firing to record, with what it changes in the same transaction: the
 /// keys it consumes and the pending Occurrences it adds or drops.
@@ -448,6 +443,18 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
 /// leaves it.
 pub fn record_firing(conn: &mut Connection, firing: &NewFiring, at: DateTime<Utc>) -> Result<i64> {
     let tx = conn.transaction().context("starting the Firing")?;
+    let id = record_firing_in(&tx, firing, at)?;
+    tx.commit().context("committing the Firing")?;
+    Ok(id)
+}
+
+/// [`record_firing`] inside `tx`, which the caller commits: how a launch
+/// writes its Workflow and its Firing together.
+pub fn record_firing_in(
+    tx: &rusqlite::Transaction,
+    firing: &NewFiring,
+    at: DateTime<Utc>,
+) -> Result<i64> {
     tx.execute(
         "INSERT INTO trigger_firings
             (project_id, name, fired_at, key, subject, found_values, outcome, reason,
@@ -470,7 +477,7 @@ pub fn record_firing(conn: &mut Connection, firing: &NewFiring, at: DateTime<Utc
     .context("recording the Firing")?;
     let id = tx.last_insert_rowid();
     write_consumed(
-        &tx,
+        tx,
         firing.project_id,
         &firing.name,
         &firing.consumed_keys,
@@ -478,7 +485,7 @@ pub fn record_firing(conn: &mut Connection, firing: &NewFiring, at: DateTime<Utc
         at,
     )?;
     write_pending(
-        &tx,
+        tx,
         firing.project_id,
         &firing.name,
         &firing.pending_add,
@@ -502,7 +509,6 @@ pub fn record_firing(conn: &mut Connection, firing: &NewFiring, at: DateTime<Utc
         }
         FiringOutcome::Deferred => {}
     }
-    tx.commit().context("committing the Firing")?;
     Ok(id)
 }
 

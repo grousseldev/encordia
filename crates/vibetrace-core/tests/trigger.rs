@@ -730,3 +730,179 @@ mod kind {
         );
     }
 }
+
+// --- Workflow-end Occurrences and what a trigger launches (ticket #394).
+
+use chrono::{DateTime, Utc};
+use vibetrace_core::firing::Occurrence;
+use vibetrace_core::trigger::{EndedWorkflow, launch_texts, workflow_end_occurrence};
+
+fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn ended(template: &str, status: EndStatus, end: &str) -> EndedWorkflow {
+    EndedWorkflow {
+        id: 12,
+        name: "first spec".to_string(),
+        template: template.to_string(),
+        status,
+        ended_at: at(end),
+        deliverables: vec![
+            ("grill".to_string(), "questions".to_string()),
+            ("spec".to_string(), "issue-42".to_string()),
+        ],
+    }
+}
+
+#[test]
+fn a_watched_workflow_that_ends_in_a_listed_status_after_the_arming_is_an_occurrence() {
+    let found = workflow_end_occurrence(
+        "feature-spec",
+        &[EndStatus::Done],
+        at("2026-03-01T10:00:00Z"),
+        &ended("feature-spec", EndStatus::Done, "2026-03-01T10:05:00Z"),
+    )
+    .unwrap();
+
+    assert_eq!(found.key, "12");
+    assert_eq!(found.subject.as_deref(), Some("12"));
+    let values: Vec<(&str, &str)> = found
+        .values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("deliverable-grill", "questions"),
+            ("deliverable-spec", "issue-42"),
+            ("workflow-id", "12"),
+            ("workflow-name", "first spec"),
+            ("workflow-status", "done"),
+        ]
+    );
+}
+
+#[test]
+fn a_workflow_of_another_template_a_status_not_listed_or_an_end_before_the_arming_is_none() {
+    let armed = at("2026-03-01T10:00:00Z");
+    let after = "2026-03-01T10:05:00Z";
+
+    let other_template = ended("feature-impl", EndStatus::Done, after);
+    let not_listed = ended("feature-spec", EndStatus::Failed, after);
+    let before = ended("feature-spec", EndStatus::Done, "2026-03-01T09:59:59Z");
+    let same_instant = ended("feature-spec", EndStatus::Done, "2026-03-01T10:00:00Z");
+
+    for workflow in [other_template, not_listed, before, same_instant] {
+        assert_eq!(
+            workflow_end_occurrence("feature-spec", &[EndStatus::Done], armed, &workflow),
+            None,
+            "{workflow:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_end_is_an_occurrence_when_failed_is_listed() {
+    let found = workflow_end_occurrence(
+        "feature-spec",
+        &[EndStatus::Failed, EndStatus::Done],
+        at("2026-03-01T10:00:00Z"),
+        &ended("feature-spec", EndStatus::Failed, "2026-03-01T10:05:00Z"),
+    )
+    .unwrap();
+
+    assert_eq!(found.values["workflow-status"], "failed");
+}
+
+fn occurrence_of(subject: Option<&str>, values: &[(&str, &str)]) -> Occurrence {
+    Occurrence {
+        key: "12".to_string(),
+        subject: subject.map(str::to_string),
+        values: values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn the_name_and_the_inputs_have_their_markers_filled_from_the_occurrence() {
+    let trigger = valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "name: \"impl {{workflow-name}} #{{key}}\"\ninputs:\n  spec-issue: \"{{deliverable-spec}} for {{subject}}\"\n",
+    ));
+    let found = occurrence_of(
+        Some("12"),
+        &[
+            ("workflow-name", "first spec"),
+            ("deliverable-spec", "issue-42"),
+        ],
+    );
+
+    let texts = launch_texts(&trigger, &found);
+
+    assert_eq!(texts.name.as_deref(), Some("impl first spec #12"));
+    assert_eq!(
+        texts.inputs.into_iter().collect::<Vec<_>>(),
+        [("spec-issue".to_string(), "issue-42 for 12".to_string())]
+    );
+}
+
+#[test]
+fn a_name_is_cleaned_and_cut_never_refused_and_a_missing_or_blank_name_is_none() {
+    let named = |name: &str| {
+        valid(&trigger_text(
+            "feature-spec",
+            "no-inputs",
+            &format!("name: \"{name}\"\n"),
+        ))
+    };
+    let found = occurrence_of(None, &[("workflow-name", "two\nlines\u{7}")]);
+
+    let cleaned = launch_texts(&named("run {{workflow-name}}"), &found)
+        .name
+        .unwrap();
+    let blank = launch_texts(&named("   "), &found).name;
+    let absent = launch_texts(
+        &valid(&trigger_text("feature-spec", "no-inputs", "")),
+        &found,
+    )
+    .name;
+    let long = launch_texts(&named(&"é".repeat(150)), &found).name.unwrap();
+
+    assert_eq!(cleaned, "run two lines ");
+    assert_eq!((blank, absent), (None, None));
+    assert_eq!(long, "é".repeat(100));
+}
+
+#[test]
+fn an_inserted_value_is_never_read_for_markers_again() {
+    let trigger = valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "inputs:\n  spec-issue: \"{{deliverable-spec}}\"\n",
+    ));
+    let found = occurrence_of(None, &[("deliverable-spec", "{{key}} and {{subject}}")]);
+
+    let texts = launch_texts(&trigger, &found);
+
+    assert_eq!(texts.inputs["spec-issue"], "{{key}} and {{subject}}");
+}
+
+#[test]
+fn the_subject_marker_is_empty_without_a_subject() {
+    let trigger = valid(&trigger_text(
+        "feature-spec",
+        "feature-impl",
+        "inputs:\n  spec-issue: \"[{{subject}}]\"\n",
+    ));
+
+    let texts = launch_texts(&trigger, &occurrence_of(None, &[]));
+
+    assert_eq!(texts.inputs["spec-issue"], "[]");
+}

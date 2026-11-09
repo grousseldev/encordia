@@ -1775,7 +1775,7 @@ Template, use the `vibetrace-template` skill
   `cancelled`, no repeat, not empty) and the cycle rule between `workflow_end`
   triggers (X to X included, file name order, error on the `workflow_end`
   line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
-  `substitute` (one pass) and `parse_duration` for the later tickets.
+  `substitute` (one pass) and `parse_duration`.
   Archive schema v19 (milestone 10, spec #387, ticket #389, ADRs 0042 and
   0043; one migration from v18 in one transaction, every row kept) holds the
   user data of Triggers, which indexing and `rebuild_derived` never read,
@@ -1799,8 +1799,12 @@ Template, use the `vibetrace-template` skill
   last refusal, a launch forgets it), `ConsumeTriggerKeys` (a Baseline
   check's keys, `ends_baseline`), `UpdateTriggerPending`,
   `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `SetTriggerPause` and
-  `RecordTriggerCheckSession`. Only `ArmTrigger` and `DisarmTrigger` are sent
-  so far, by the Arming routes below.
+  `RecordTriggerCheckSession`. `ArmTrigger` and `DisarmTrigger` are sent by
+  the Arming routes below; `CreateWorkflow` carries an optional `firing` (a
+  `NewFiring`) that the trigger manager's launches fill: the Workflow, its
+  `launched` Firing (with the Workflow's id), its consumed keys and its
+  pending drops are one transaction (`archive::create_triggered_workflow`)
+  and `workflows.firing_id` links the Workflow to the Firing.
   Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
   from the web only; a Trigger does nothing until armed. The routes (token,
   `Origin` and `Host` guard as every `/api` route, all four in the security
@@ -1857,9 +1861,41 @@ Template, use the `vibetrace-template` skill
   nor an Arming: texts and pending Occurrences dropped, keys and Firings
   kept. `GET /api/events` sends `trigger-change {project_id, name}`
   (`trigger_store::TriggerChange`, `AppState.trigger_changes`) on every
-  Arming, disarming and removal seen; a read or a refusal sends none. Not
-  built yet: last check, next due time, Firings, pending, missed ends, the
-  pause route.
+  Arming, disarming, removal and launch seen; a read or a refusal sends
+  none. Not built yet: last check, next due time, Firings in the routes,
+  pending, missed ends, the pause route.
+  The trigger manager (ticket #394, ADR 0042; `triggers.rs`) is one thread
+  `serve` starts (`Triggers::start`, kept alive by its handle), with threads
+  and channels and no shared lock: a listener thread forwards the Workflow
+  engine's `workflow-change` broadcast to the manager's channel, and the
+  manager handles one event at a time, running the launch path on the
+  Tokio runtime it was started in (`Handle::block_on`). Its `Clock` is
+  injectable (`Clock::system()`; a test gives its own) and names the default
+  Workflow name `<trigger> <YYYY-MM-DD HH:MM>` in local time. Only the
+  `workflow_end` kind is built. On a `workflow-change` of a Workflow that has
+  ended `done` or `failed`, each armed `workflow_end` trigger of its project
+  runs one check, in order: the files are read again and the trigger runs no
+  check unless its state is `armed` (`needs_review`, `invalid` and `removed`
+  fire nothing), the pure `vibetrace_core::trigger::workflow_end_occurrence`
+  yields the Occurrence (the Workflow is of the watched template, its status
+  is listed and it ended strictly after the Arming: the Baseline of this
+  kind; key and Subject are its id; values `workflow-id`, `workflow-name`,
+  `workflow-status` and `deliverable-<step>` of each step, `""` for a step
+  with none), `firing::unconsumed` drops the keys already consumed (so a
+  Workflow that fails, is retried and ends `done` has one key) and
+  `firing::decide` gives `FiringDecision::Launch` for each remaining
+  Occurrence. The launch fills the name and the Workflow inputs of the file
+  with `trigger::launch_texts` (markers in one pass, the name cleaned and cut
+  to 100 characters, a blank name giving the default one), then calls
+  `launch::launch_workflow` with the Arming's place (`cwd`, or a new Workflow
+  worktree from the armed ref) and a `NewFiring`, so the Workflow, its Firing
+  and its consumed key are one write; the manager then sends `trigger-change`.
+  A refusal of the launch path is logged at `warn` and nothing more yet (a
+  blank input, such as `{{deliverable-<step>}}` of a step with no
+  deliverable, is one). Triggered Workflows are ordinary Workflows: they cost
+  and count in the Stats like any other. `WorkflowRow` and `WorkflowDetail`
+  gain `trigger: {name, key, subject, firing_id} | null`
+  (`WorkflowTriggerLink`, read from `workflows.firing_id`).
   The web (ticket #393): the project page's Overview has a "Triggers" section
   (`ProjectTriggers`, not for "No project") with one row per trigger (kind,
   template, state badge from `lib/triggerState.ts`, latest check failure, the

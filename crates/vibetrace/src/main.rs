@@ -19,6 +19,7 @@ mod template;
 mod terminal;
 mod token;
 mod trigger_store;
+mod triggers;
 mod watch;
 mod workflow_worktree;
 mod workflows;
@@ -626,6 +627,11 @@ async fn run_serve(
         subscriptions,
         trigger_changes: broadcast::channel(16).0,
     };
+    let _triggers = triggers::Triggers::start(
+        state.launch_context(),
+        state.trigger_changes.clone(),
+        triggers::Clock::system(),
+    );
     api::serve(listener, state).await.context("serving HTTP")?;
 
     if let Ok(Err(err)) = writer_result_rx.try_recv() {

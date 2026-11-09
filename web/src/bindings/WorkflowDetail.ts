@@ -5,6 +5,7 @@ import type { WorkflowStart } from "./WorkflowStart";
 import type { WorkflowStats } from "./WorkflowStats";
 import type { WorkflowStatus } from "./WorkflowStatus";
 import type { WorkflowStepRow } from "./WorkflowStepRow";
+import type { WorkflowTriggerLink } from "./WorkflowTriggerLink";
 
 /**
  * Body of `GET /api/workflows/{id}`: one Workflow, its steps in the
@@ -22,6 +23,10 @@ cancelled_at: string | null,
  * before schema v17 included.
  */
 start: WorkflowStart | null, 
+/**
+ * The Trigger that launched the Workflow, as for [`WorkflowRow`].
+ */
+trigger: WorkflowTriggerLink | null, 
 /**
  * The Workflow inputs the template declares, each with the text the
  * user gave at launch, in the frozen template's order (milestone 6i,
