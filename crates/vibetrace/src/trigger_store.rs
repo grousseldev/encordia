@@ -14,6 +14,8 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use vibetrace_core::trigger::CheckResult;
+
 use crate::archive::parse_utc;
 
 /// One of the texts an Arming accepted: its role (`trigger`, `template`,
@@ -90,7 +92,41 @@ pub struct StoredArming {
     pub last_refusal: Option<String>,
     /// The trigger's file is gone: the row is kept, the trigger is not armed.
     pub removed: bool,
+    /// The start of the latest `command` or `agent` check: the base of
+    /// `every`.
+    pub check_started_at: Option<DateTime<Utc>>,
+    /// A `command` or `agent` check has started and has not ended.
+    pub check_in_progress: bool,
+    /// The latest finished check of this Arming.
+    pub last_check: Option<LastCheck>,
     pub texts: Vec<ArmingText>,
+}
+
+/// The latest finished Trigger check of an Arming (spec #407, ADR 0047).
+/// For a `cron` due time or a `workflow_end` end looked at, the start and the
+/// end are the same instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastCheck {
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub result: CheckResult,
+    /// The check was the Baseline check.
+    pub baseline: bool,
+    /// The Workflow whose end a `workflow_end` check looked at.
+    pub workflow_id: Option<i64>,
+}
+
+/// One of the two writes of a Trigger check, dated by the manager's `Clock`.
+// Nothing sends a check yet (ticket #414 is the storage; the manager does in
+// #415 to #417): only the tests build one.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckPhase {
+    /// A `command` or `agent` check starts at `started_at`.
+    Start { started_at: DateTime<Utc> },
+    /// A check ends. With no `last_check` (it was killed, or the trigger no
+    /// longer runs) only "in progress" is cleared.
+    End { last_check: Option<LastCheck> },
 }
 
 /// What vibetrace decided for one Occurrence.
@@ -249,8 +285,8 @@ fn read_date(text: &str) -> Result<DateTime<Utc>> {
 
 /// Records an Arming at `at`, replacing the trigger's current one and its
 /// texts, in one transaction. The consumed keys, the Firings and the pending
-/// Occurrences are kept; the edge result, the last refusal and the `removed`
-/// flag are reset.
+/// Occurrences are kept; the edge result, the last refusal, the `removed`
+/// flag and the Last check with the check in progress are reset.
 pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Result<()> {
     let tx = conn.transaction().context("starting the Arming")?;
     let (cwd, from) = match &arming.place {
@@ -263,7 +299,10 @@ pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Resu
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (project_id, name) DO UPDATE SET
             kind = ?3, armed_at = ?4, place_cwd = ?5, place_from = ?6, baseline_pending = ?7,
-            edge_result = NULL, last_refusal = NULL, removed = 0",
+            edge_result = NULL, last_refusal = NULL, removed = 0,
+            check_started_at = NULL, check_in_progress = NULL, last_check_started_at = NULL,
+            last_check_ended_at = NULL, last_check_outcome = NULL, last_check_found = NULL,
+            last_check_baseline = NULL, last_check_workflow_id = NULL",
         params![
             arming.project_id,
             arming.name,
@@ -359,8 +398,97 @@ fn arming_from_row(row: &Row) -> Result<StoredArming> {
         edge_result: edge_result.as_deref().map(EdgeResult::parse).transpose()?,
         last_refusal: row.get("last_refusal")?,
         removed: row.get("removed")?,
+        check_started_at: read_optional_date(row.get("check_started_at")?)?,
+        check_in_progress: row
+            .get::<_, Option<bool>>("check_in_progress")?
+            .unwrap_or(false),
+        last_check: last_check_from_row(row)?,
         texts: Vec::new(),
     })
+}
+
+fn read_optional_date(text: Option<String>) -> Result<Option<DateTime<Utc>>> {
+    text.as_deref().map(read_date).transpose()
+}
+
+fn last_check_from_row(row: &Row) -> Result<Option<LastCheck>> {
+    let outcome: Option<String> = row.get("last_check_outcome")?;
+    let Some(outcome) = outcome else {
+        return Ok(None);
+    };
+    let result = match outcome.as_str() {
+        "found" => CheckResult::Found {
+            occurrences: row
+                .get::<_, Option<u32>>("last_check_found")?
+                .context("a found check has no count")?,
+        },
+        "failed" => CheckResult::Failed,
+        other => bail!("unknown check outcome {other:?}"),
+    };
+    let started_at: Option<String> = row.get("last_check_started_at")?;
+    let ended_at: Option<String> = row.get("last_check_ended_at")?;
+    Ok(Some(LastCheck {
+        started_at: read_date(&started_at.context("a check has no start")?)?,
+        ended_at: read_date(&ended_at.context("a check has no end")?)?,
+        result,
+        baseline: row
+            .get::<_, Option<bool>>("last_check_baseline")?
+            .unwrap_or(false),
+        workflow_id: row.get("last_check_workflow_id")?,
+    }))
+}
+
+/// Writes one phase of a Trigger check for the Arming (`project_id`, `name`,
+/// `armed_at`), and returns whether it was written: an Arming that is no
+/// longer the current one (a re-arming, a disarming) is left as it is, so a
+/// check that ends late never brings back a stale Last check.
+pub fn record_check(
+    conn: &Connection,
+    project_id: i64,
+    name: &str,
+    armed_at: DateTime<Utc>,
+    phase: &CheckPhase,
+) -> Result<bool> {
+    let changed = match phase {
+        CheckPhase::Start { started_at } => conn.execute(
+            "UPDATE trigger_armings SET check_started_at = ?4, check_in_progress = 1
+             WHERE project_id = ?1 AND name = ?2 AND armed_at = ?3",
+            params![project_id, name, stamp(armed_at), stamp(*started_at)],
+        ),
+        CheckPhase::End { last_check: None } => conn.execute(
+            "UPDATE trigger_armings SET check_in_progress = 0
+             WHERE project_id = ?1 AND name = ?2 AND armed_at = ?3",
+            params![project_id, name, stamp(armed_at)],
+        ),
+        CheckPhase::End {
+            last_check: Some(check),
+        } => {
+            let (outcome, found) = match check.result {
+                CheckResult::Found { occurrences } => ("found", Some(occurrences)),
+                CheckResult::Failed => ("failed", None),
+            };
+            conn.execute(
+                "UPDATE trigger_armings SET check_in_progress = 0,
+                    last_check_started_at = ?4, last_check_ended_at = ?5,
+                    last_check_outcome = ?6, last_check_found = ?7,
+                    last_check_baseline = ?8, last_check_workflow_id = ?9
+                 WHERE project_id = ?1 AND name = ?2 AND armed_at = ?3",
+                params![
+                    project_id,
+                    name,
+                    stamp(armed_at),
+                    stamp(check.started_at),
+                    stamp(check.ended_at),
+                    outcome,
+                    found,
+                    check.baseline,
+                    check.workflow_id
+                ],
+            )
+        }
+    }
+    .context("recording a Trigger check")?;
+    Ok(changed > 0)
 }
 
 fn read_texts(conn: &Connection, project_id: i64, name: &str) -> Result<Vec<ArmingText>> {

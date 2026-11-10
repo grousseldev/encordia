@@ -547,6 +547,16 @@ impl EndStatus {
     }
 }
 
+/// The result of a finished Trigger check (spec #407, ADR 0047): it found
+/// `occurrences` Occurrences (possibly none, counted before the consumed keys
+/// are set aside), or it failed (the reason is the Trigger check failure the
+/// manager records, not copied here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckResult {
+    Found { occurrences: u32 },
+    Failed,
+}
+
 /// The Occurrence a `workflow_end` trigger finds in `ended`, if any: the
 /// Workflow is of the `watched` template, ended in one of `statuses` and
 /// strictly after the trigger was armed (`armed_at`: the Baseline of this

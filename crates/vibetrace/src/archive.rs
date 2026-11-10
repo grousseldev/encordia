@@ -74,7 +74,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 19] = [
+const MIGRATIONS: [&str; 20] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -94,6 +94,7 @@ const MIGRATIONS: [&str; 19] = [
     MIGRATION_V17_SQL,
     MIGRATION_V18_SQL,
     MIGRATION_V19_SQL,
+    MIGRATION_V20_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -742,6 +743,32 @@ CREATE TABLE trigger_check_sessions (
 );
 
 ALTER TABLE workflows ADD COLUMN firing_id INTEGER;
+";
+
+/// The v19 -> v20 step (spec #407, ticket #414, ADR 0047): a trigger's Last
+/// check is kept with its Arming. `trigger_armings` gains nullable columns,
+/// all NULL for every migrated row and reset to NULL at each Arming. User
+/// data: indexing and `rebuild_derived` never read, rebuild or delete them.
+///
+/// - `check_started_at`: the start of the latest `command` or `agent` check,
+///   the base of `every`;
+/// - `check_in_progress`: 1 from the start of such a check to its end;
+/// - `last_check_started_at` and `last_check_ended_at`: the latest finished
+///   check;
+/// - `last_check_outcome` (`found` | `failed`), `last_check_found` (the number
+///   of Occurrences, NULL when failed) and `last_check_baseline` (1 for the
+///   Baseline check);
+/// - `last_check_workflow_id`: the Workflow whose end a `workflow_end` check
+///   looked at.
+const MIGRATION_V20_SQL: &str = "
+ALTER TABLE trigger_armings ADD COLUMN check_started_at TEXT;
+ALTER TABLE trigger_armings ADD COLUMN check_in_progress INTEGER;
+ALTER TABLE trigger_armings ADD COLUMN last_check_started_at TEXT;
+ALTER TABLE trigger_armings ADD COLUMN last_check_ended_at TEXT;
+ALTER TABLE trigger_armings ADD COLUMN last_check_outcome TEXT;
+ALTER TABLE trigger_armings ADD COLUMN last_check_found INTEGER;
+ALTER TABLE trigger_armings ADD COLUMN last_check_baseline INTEGER;
+ALTER TABLE trigger_armings ADD COLUMN last_check_workflow_id INTEGER;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -10468,7 +10495,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 19);
+        assert_eq!(version, SCHEMA_VERSION);
         let count = |table: &str| -> i64 {
             conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -10489,6 +10516,107 @@ mod tests {
             })
             .unwrap();
         assert_eq!(firing, None, "a migrated Workflow has no trigger link");
+    }
+
+    // --- Schema v20 (spec #407, ticket #414, ADR 0047): a trigger's Last check
+    // is kept with its Arming.
+
+    const LAST_CHECK_COLUMNS: [&str; 8] = [
+        "check_started_at",
+        "check_in_progress",
+        "last_check_started_at",
+        "last_check_ended_at",
+        "last_check_outcome",
+        "last_check_found",
+        "last_check_baseline",
+        "last_check_workflow_id",
+    ];
+
+    fn columns_of(conn: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_archive_opens_at_v20_with_the_last_check_columns_on_the_armings() {
+        let temp = tempfile::TempDir::new().unwrap();
+
+        let conn = open(&temp.path().join("archive.db")).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 20);
+        let columns = columns_of(&conn, "trigger_armings");
+        for column in LAST_CHECK_COLUMNS {
+            assert!(columns.contains(&column.to_string()), "{column}");
+        }
+    }
+
+    #[test]
+    fn opening_a_v19_archive_adds_the_last_check_columns_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..19] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO trigger_armings
+                    (project_id, name, kind, armed_at, place_cwd, baseline_pending, edge_result)
+                 VALUES (1, 'chain', 'command', '2026-11-02T10:00:00.000Z', '/work/app', 0, 'failure');
+                 INSERT INTO trigger_texts (project_id, name, position, role, path, text)
+                 VALUES (1, 'chain', 0, 'trigger', '.vibetrace/triggers/chain.yaml', 'version: 1');
+                 INSERT INTO trigger_consumed_keys (project_id, name, key, consumed_at)
+                 VALUES (1, 'chain', 'k1', '2026-11-02T10:01:00.000Z');
+                 INSERT INTO trigger_firings
+                    (project_id, name, fired_at, key, found_values, outcome, lapsed, consumed_keys)
+                 VALUES (1, 'chain', '2026-11-02T10:01:00.000Z', 'k1', '{}', 'launched', 0, '[\"k1\"]');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 19).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 20);
+        let columns = columns_of(&conn, "trigger_armings");
+        for column in LAST_CHECK_COLUMNS {
+            assert!(columns.contains(&column.to_string()), "{column}");
+        }
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("trigger_armings"), 1);
+        assert_eq!(count("trigger_texts"), 1);
+        assert_eq!(count("trigger_consumed_keys"), 1);
+        assert_eq!(count("trigger_firings"), 1);
+        let (edge_result, started, ended): (Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT edge_result, check_started_at, last_check_ended_at FROM trigger_armings",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            edge_result.as_deref(),
+            Some("failure"),
+            "the Arming is untouched"
+        );
+        assert_eq!((started, ended), (None, None), "no check is known yet");
     }
 
     #[test]
@@ -10525,6 +10653,34 @@ mod tests {
         )
         .unwrap();
         store::set_edge_result(&conn, project, "chain", EdgeResult::Failure).unwrap();
+        let armed_at = store::read_arming(&conn, project, "chain")
+            .unwrap()
+            .unwrap()
+            .armed_at;
+        store::record_check(
+            &conn,
+            project,
+            "chain",
+            armed_at,
+            &store::CheckPhase::Start { started_at: at },
+        )
+        .unwrap();
+        store::record_check(
+            &conn,
+            project,
+            "chain",
+            armed_at,
+            &store::CheckPhase::End {
+                last_check: Some(store::LastCheck {
+                    started_at: at,
+                    ended_at: at,
+                    result: vibetrace_core::trigger::CheckResult::Found { occurrences: 2 },
+                    baseline: false,
+                    workflow_id: Some(3),
+                }),
+            },
+        )
+        .unwrap();
         store::record_firing(
             &mut conn,
             &NewFiring {
