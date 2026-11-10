@@ -12,13 +12,13 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use vibetrace_core::arming::{ArmedTexts, ArmingText, TriggerState, fingerprint, trigger_state};
 use vibetrace_core::diff::{FileDiff, line_diff};
 use vibetrace_core::pricing::CostSum;
 use vibetrace_core::stats::CallsStats;
-use vibetrace_core::trigger::TriggerKind;
+use vibetrace_core::trigger::{CheckResult, NextDue as CoreNextDue, TriggerKind, next_due};
 use vibetrace_core::workflow::TemplateError;
 
 use super::{
@@ -83,6 +83,79 @@ struct TriggerRow {
     /// for an invalid or gone file.
     baseline_check: bool,
     latest_failure: Option<TriggerFailure>,
+    /// The latest finished Trigger check of the current Arming (spec #407);
+    /// `None` when it has none, and for an unarmed, invalid or removed
+    /// trigger. Still served while paused or needing review.
+    last_check: Option<LastCheck>,
+    /// The start of the `command` or `agent` check in progress; `None` for
+    /// any other kind, when none runs, and while the trigger does not run.
+    checking_since: Option<DateTime<Utc>>,
+    /// When vibetrace next checks the trigger on its own, computed now;
+    /// `None` when there is none.
+    next_due: Option<NextDue>,
+}
+
+/// How a finished Trigger check ended.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+enum CheckOutcome {
+    Found,
+    Failed,
+}
+
+/// The Last check of a trigger. For a `cron` due time or a `workflow_end` end
+/// looked at, `started_at` and `ended_at` are the same instant.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct LastCheck {
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    outcome: CheckOutcome,
+    /// The Occurrences found, counted before the consumed keys are set aside;
+    /// `None` for a failed check.
+    found: Option<u32>,
+    baseline: bool,
+    /// The Workflow whose end a `workflow_end` check looked at.
+    workflow_id: Option<i64>,
+}
+
+impl From<&trigger_store::LastCheck> for LastCheck {
+    fn from(stored: &trigger_store::LastCheck) -> LastCheck {
+        let (outcome, found) = match stored.result {
+            CheckResult::Found { occurrences } => (CheckOutcome::Found, Some(occurrences)),
+            CheckResult::Failed => (CheckOutcome::Failed, None),
+        };
+        LastCheck {
+            started_at: stored.started_at,
+            ended_at: stored.ended_at,
+            outcome,
+            found,
+            baseline: stored.baseline,
+            workflow_id: stored.workflow_id,
+        }
+    }
+}
+
+/// The Next due time of a trigger: a time, or one of the two things a client
+/// must not guess from a past date.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+enum NextDue {
+    At(DateTime<Utc>),
+    AtOnce,
+    AfterCurrentCheck,
+}
+
+impl From<CoreNextDue> for NextDue {
+    fn from(due: CoreNextDue) -> NextDue {
+        match due {
+            CoreNextDue::At(at) => NextDue::At(at),
+            CoreNextDue::AtOnce => NextDue::AtOnce,
+            CoreNextDue::AfterCurrentCheck => NextDue::AfterCurrentCheck,
+        }
+    }
 }
 
 /// One text an Arming accepts or accepted, as the arming dialog shows it:
@@ -233,6 +306,8 @@ struct Entry {
     missed: Vec<StoredMissed>,
     firings: Vec<StoredFiring>,
     pending: Vec<StoredPending>,
+    /// The Trigger pause is on.
+    paused: bool,
 }
 
 impl Entry {
@@ -254,6 +329,20 @@ impl Entry {
 
     fn row(&self) -> TriggerRow {
         let file = self.file.as_ref();
+        let state = self.state();
+        // Only a trigger that is armed here, or waits to be armed again, has
+        // a Last check to show.
+        let arming = self
+            .live_arming()
+            .filter(|_| matches!(state, TriggerState::Armed | TriggerState::NeedsReview));
+        let when = file
+            .and_then(|file| file.trigger.as_ref())
+            .map(|trigger| &trigger.when);
+        let runs = state == TriggerState::Armed && !self.paused;
+        let checks_by_command = matches!(
+            when.map(|when| when.kind()),
+            Some(TriggerKind::Command | TriggerKind::Agent)
+        );
         TriggerRow {
             name: self.name.clone(),
             description: file.and_then(|file| file.description.clone()),
@@ -265,12 +354,31 @@ impl Entry {
                     .and_then(|arming| TriggerKind::parse(&arming.kind)),
             },
             template: file.and_then(|file| file.template.clone()),
-            state: self.state(),
+            state,
             errors: file.map(|file| file.errors.clone()).unwrap_or_default(),
             baseline_check: file
                 .and_then(|file| file.trigger.as_ref())
                 .is_some_and(|trigger| trigger.has_baseline_check()),
             latest_failure: self.failures.first().map(failure_of),
+            last_check: arming
+                .and_then(|arming| arming.last_check.as_ref())
+                .map(LastCheck::from),
+            checking_since: arming
+                .filter(|arming| runs && checks_by_command && arming.check_in_progress)
+                .and_then(|arming| arming.check_started_at),
+            next_due: when
+                .and_then(|when| {
+                    next_due(
+                        when,
+                        state,
+                        self.paused,
+                        arming.and_then(|arming| arming.check_started_at),
+                        arming.is_some_and(|arming| arming.check_in_progress),
+                        Utc::now(),
+                        &Local,
+                    )
+                })
+                .map(NextDue::from),
         }
     }
 
@@ -428,6 +536,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
         };
         let files = template::read_triggers(&PathBuf::from(&root))?;
         let armings = trigger_store::read_armings(&conn, project_id)?;
+        let paused = trigger_store::read_pause(&conn)?.paused;
         let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
         for file in files {
             entries.insert(
@@ -440,6 +549,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     missed: Vec::new(),
                     firings: Vec::new(),
                     pending: Vec::new(),
+                    paused,
                 },
             );
         }
@@ -455,6 +565,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
                     missed: Vec::new(),
                     firings: Vec::new(),
                     pending: Vec::new(),
+                    paused,
                 })
                 .arming = Some(arming);
         }
