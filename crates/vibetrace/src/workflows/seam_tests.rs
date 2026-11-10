@@ -19275,6 +19275,118 @@ async fn the_due_times_missed_while_serve_was_off_are_not_caught_up() {
     setup.finished(id).await;
 }
 
+// --- A cron due time reached is the trigger's Last check (milestone 10a, spec
+// #407, ticket #416, ADR 0047): dated at the due time, not at the tick.
+
+#[tokio::test]
+async fn a_cron_due_time_reached_is_the_last_check_dated_at_the_due_time_and_survives_a_restart() {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    assert_eq!(setup.arming_of("every-minute").last_check, None);
+    let mut changes = setup.state.trigger_changes.subscribe();
+    let due = next_minute(armed_at);
+
+    // The timer notices the due time 5 seconds late: the Last check says 03:00
+    // and not 03:00:05, and the open pages are told.
+    move_clock(&seconds, due + chrono::Duration::seconds(5));
+    next_change_of(&mut changes, "every-minute").await;
+
+    let arming = setup
+        .arming_when("every-minute", "the due time to be recorded", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(due, 1)));
+    assert_eq!(arming.check_started_at, None);
+    assert!(!arming.check_in_progress);
+
+    // Nothing is checked while the trigger is paused: the value read back
+    // after a restart is the one the Archive kept.
+    setup.pause(true).await;
+    let id = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+    let setup = setup.restarted().await;
+    assert_eq!(
+        setup.arming_of("every-minute").last_check,
+        Some(found_check(due, 1))
+    );
+}
+
+#[tokio::test]
+async fn a_cron_due_time_deferred_because_its_workflow_still_runs_is_still_the_last_check() {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    let first_due = next_minute(armed_at);
+    move_clock(&seconds, first_due + chrono::Duration::seconds(5));
+    let running = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    let second_due = first_due + chrono::Duration::seconds(60);
+    move_clock(&seconds, second_due + chrono::Duration::seconds(5));
+    let firings = setup.firings_of("every-minute", 2).await;
+
+    assert_eq!(
+        firings[1].outcome,
+        crate::trigger_store::FiringOutcome::Deferred
+    );
+    let arming = setup
+        .arming_when("every-minute", "the deferred due time", |arming| {
+            arming.last_check == Some(found_check(second_due, 1))
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(second_due, 1)));
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(running).await;
+}
+
+#[tokio::test]
+async fn a_cron_due_time_lost_during_the_pause_or_while_the_trigger_needs_review_is_not_a_last_check()
+ {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    let first_due = next_minute(armed_at);
+    move_clock(&seconds, first_due + chrono::Duration::seconds(5));
+    let running = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+    setup
+        .arming_when("every-minute", "the first due time", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(running).await;
+
+    // A due time reached during the Trigger pause is lost.
+    setup.pause(true).await;
+    let paused_due = first_due + chrono::Duration::seconds(60);
+    move_clock(&seconds, paused_due + chrono::Duration::seconds(5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        setup.arming_of("every-minute").last_check,
+        Some(found_check(first_due, 1))
+    );
+
+    // So is one reached while the trigger needs review.
+    setup.pause(false).await;
+    setup.write_trigger(
+        "every-minute",
+        &format!("{EVERY_MINUTE}# a change nobody read\n"),
+    );
+    assert_eq!(setup.trigger("every-minute").await["state"], "needs_review");
+    let review_due = paused_due + chrono::Duration::seconds(60);
+    move_clock(&seconds, review_due + chrono::Duration::seconds(5));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        setup.arming_of("every-minute").last_check,
+        Some(found_check(first_due, 1))
+    );
+}
+
 // --- Trigger pause and missed Workflow ends (milestone 10, spec #387,
 // ticket #397, ADR 0043): one global switch suspends every trigger and
 // outlives a restart of `serve`.
