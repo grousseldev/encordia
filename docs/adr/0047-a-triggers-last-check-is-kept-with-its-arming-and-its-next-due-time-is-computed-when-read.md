@@ -24,5 +24,5 @@ Spec #387 asked each trigger row for its last check and its next due time, and m
 - Archive schema v20.
 - Two writes and two `trigger-change` events per `command` or `agent` check. `every` is at least 60 s, so the load stays small.
 - Arming again clears the Last check, and disarming deletes it. The Last check of a trigger disarmed then removed is #405's subject.
-- Just after a restart, the Next due time of a `command` or `agent` trigger is "at once" for about a second, since a check still does not honour `every` across a restart.
+- Just after a restart, the Next due time of a `command` or `agent` trigger is "at once" for about a second, since a check still does not honour `every` across a restart. If `serve` stopped during a check, its "in progress" flag is still set for that second: the row says "checking since" the old start and, once `every` has passed, "Next after the current check" instead of "at once", until the check `serve` starts at once writes its own start.
 - `workflow_end` gains a pure rule that tells "not my template" from "my template", so the end of a Workflow of another template no longer counts as a check of the trigger.
