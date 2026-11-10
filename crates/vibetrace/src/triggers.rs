@@ -57,8 +57,8 @@ use crate::command_check::{self, CommandOutput, CommandSpec};
 use crate::launch::{self, LaunchContext, LaunchPlace, LaunchRequest};
 use crate::template::{self, TriggerFile};
 use crate::trigger_store::{
-    self, ArmedPlace, EdgeResult, FiringOutcome, MissedCause, NewFiring, StoredArming,
-    TriggerChange,
+    self, ArmedPlace, CheckPhase, EdgeResult, FiringOutcome, LastCheck, MissedCause, NewFiring,
+    StoredArming, TriggerChange,
 };
 use crate::workflows::{self, WorkflowChange, ask_writer};
 use crate::writer::WriterRequest;
@@ -225,6 +225,13 @@ struct RunningCheck {
 struct CheckStart {
     armed_at: DateTime<Utc>,
     at: DateTime<Utc>,
+}
+
+/// What a command or agent check that was recorded gave.
+struct Finished {
+    result: trigger::CheckResult,
+    /// It was the Arming's Baseline check.
+    baseline: bool,
 }
 
 /// How a command or agent check ended.
@@ -701,6 +708,8 @@ impl Manager {
                     at: now,
                 },
             );
+            let phase = CheckPhase::Start { started_at: now };
+            self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
             let events = self.events.clone();
             let (project_id, name, armed_at) =
                 (arming.project_id, arming.name.clone(), arming.armed_at);
@@ -777,6 +786,10 @@ impl Manager {
     /// changed or the trigger no longer runs (paused, needs review, invalid).
     /// A check that could not give a result is a Trigger check failure,
     /// recorded without disarming.
+    ///
+    /// Whatever happens the Arming's check in progress ends: its result is
+    /// the Last check when one was recorded, and nothing otherwise (the
+    /// write only touches the Arming that ran the check).
     fn check_done(&mut self, done: CheckDone) -> Result<()> {
         let key = (done.project_id, done.name.clone());
         if self
@@ -786,38 +799,90 @@ impl Manager {
         {
             self.running.remove(&key);
         }
+        let (project_id, name) = (done.project_id, done.name.clone());
+        let (armed_at, started_at) = (done.armed_at, done.checked_at);
+        let recorded = self.record_result(done);
+        let last_check = match &recorded {
+            Ok(Some(finished)) => Some(LastCheck {
+                started_at,
+                ended_at: self.clock.now(),
+                result: finished.result,
+                baseline: finished.baseline,
+                workflow_id: None,
+            }),
+            _ => None,
+        };
+        let phase = CheckPhase::End { last_check };
+        self.write_check(project_id, &name, armed_at, phase);
+        recorded.map(|_| ())
+    }
+
+    /// Records what a command or agent check gave, and what it was: `None`
+    /// when nothing was recorded because its Arming changed or the trigger
+    /// no longer runs.
+    fn record_result(&self, done: CheckDone) -> Result<Option<Finished>> {
         let conn = archive::open_read_only(&self.launch.db_path)?;
         let Some(arming) = trigger_store::read_arming(&conn, done.project_id, &done.name)? else {
-            return Ok(());
+            return Ok(None);
         };
         if arming.removed || arming.armed_at != done.armed_at {
-            return Ok(());
+            return Ok(None);
         }
         let Some(root) = archive::project_root(&conn, done.project_id)? else {
-            return Ok(());
+            return Ok(None);
         };
         let files = template::read_triggers(Path::new(&root))?;
         let paused = trigger_store::read_pause(&conn)?.paused;
         let Some(file) = files.iter().find(|file| file.name == arming.name) else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(trigger) = &file.trigger else {
-            return Ok(());
+            return Ok(None);
         };
         if !matches!(standing(&arming, file, paused), Standing::Runs) {
-            return Ok(());
+            return Ok(None);
         }
-        match (&trigger.when, done.result) {
+        let result = match (&trigger.when, done.result) {
             (When::Command { mode, .. }, CheckResult::Command(result)) => {
                 let checked_at = done.checked_at;
-                self.command_done(&conn, &arming, &files, paused, (mode, checked_at), result)
+                self.command_done(&conn, &arming, &files, paused, (mode, checked_at), result)?
             }
             (When::Agent { .. }, CheckResult::Agent(result)) => match result {
-                Ok(parsed) => self.found_done(&conn, &arming, &files, paused, parsed),
-                Err(reason) => self.record_failure(&arming, reason),
+                Ok(parsed) => self.found_done(&conn, &arming, &files, paused, parsed)?,
+                Err(reason) => {
+                    self.record_failure(&arming, reason)?;
+                    trigger::CheckResult::Failed
+                }
             },
             // The file changed its kind: its Arming is not the one that ran.
-            _ => Ok(()),
+            _ => return Ok(None),
+        };
+        Ok(Some(Finished {
+            result,
+            baseline: arming.baseline_pending,
+        }))
+    }
+
+    /// Writes one phase of a Trigger check, dated by the clock, and tells the
+    /// open pages when something was written (the Arming is still the one the
+    /// check ran for).
+    fn write_check(&self, project_id: i64, name: &str, armed_at: DateTime<Utc>, phase: CheckPhase) {
+        let written = ask_writer(&self.writer, |reply| WriterRequest::RecordTriggerCheck {
+            project_id,
+            name: name.to_string(),
+            armed_at,
+            phase,
+            reply,
+        });
+        match written {
+            Ok(true) => {
+                let _ = self.changes.send(TriggerChange {
+                    project_id,
+                    name: name.to_string(),
+                });
+            }
+            Ok(false) => {}
+            Err(err) => tracing::warn!(trigger = name, "recording a check failed: {err:#}"),
         }
     }
 
@@ -834,10 +899,13 @@ impl Manager {
         paused: bool,
         (mode, checked_at): (&CommandMode, DateTime<Utc>),
         result: Result<CommandOutput, String>,
-    ) -> Result<()> {
+    ) -> Result<trigger::CheckResult> {
         let output = match result {
             Ok(output) => output,
-            Err(reason) => return self.record_failure(arming, reason),
+            Err(reason) => {
+                self.record_failure(arming, reason)?;
+                return Ok(trigger::CheckResult::Failed);
+            }
         };
         let on = match mode {
             CommandMode::Edge { on } => *on,
@@ -858,6 +926,7 @@ impl Manager {
         )
         .into_iter()
         .collect();
+        let occurrences = found.len() as u32;
         let refused = self.check(conn, arming, files, Sensed::Found(&found), paused)?;
         if !refused {
             let result = if output.exit_code == 0 {
@@ -872,7 +941,7 @@ impl Manager {
                 reply,
             })?;
         }
-        Ok(())
+        Ok(trigger::CheckResult::Found { occurrences })
     }
 
     /// Records a Trigger check failure and tells the open pages.
@@ -900,9 +969,10 @@ impl Manager {
         paused: bool,
         values: &[String],
         output: &CommandOutput,
-    ) -> Result<()> {
+    ) -> Result<trigger::CheckResult> {
         if output.exit_code != 0 {
-            return self.record_failure(arming, exit_failure(output));
+            self.record_failure(arming, exit_failure(output))?;
+            return Ok(trigger::CheckResult::Failed);
         }
         let parsed = trigger::parse_structured(&output.stdout, output.stdout_cut, values);
         self.found_done(conn, arming, files, paused, parsed)
@@ -920,7 +990,9 @@ impl Manager {
         files: &[TriggerFile],
         paused: bool,
         parsed: StructuredOutput,
-    ) -> Result<()> {
+    ) -> Result<trigger::CheckResult> {
+        let occurrences = parsed.occurrences.len() as u32;
+        let failed = parsed.failure().is_some();
         if arming.baseline_pending {
             let keys = parsed
                 .occurrences
@@ -948,7 +1020,11 @@ impl Manager {
                 paused,
             )?;
         }
-        Ok(())
+        Ok(if failed {
+            trigger::CheckResult::Failed
+        } else {
+            trigger::CheckResult::Found { occurrences }
+        })
     }
 
     /// Launches the Workflow of `trigger` for `occurrence` through the shared

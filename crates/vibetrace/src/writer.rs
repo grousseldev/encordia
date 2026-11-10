@@ -135,9 +135,7 @@ pub enum WriterRequest {
     /// Write the start or the end of a trigger's check, dated by the caller
     /// ([`trigger_store::record_check`]); keyed by the Arming's `armed_at`,
     /// the reply is whether that Arming was still current and the write made.
-    /// Nothing sends it yet (ticket #414): the trigger manager does in #415
-    /// to #417.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The trigger manager sends it.
     RecordTriggerCheck {
         project_id: i64,
         name: String,

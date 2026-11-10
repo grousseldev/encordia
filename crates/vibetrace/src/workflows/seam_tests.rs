@@ -20779,3 +20779,309 @@ async fn the_page_of_a_trigger_that_is_no_agent_has_no_check_sessions() {
     assert_eq!(detail["check_sessions"], json!([]));
     assert_eq!(detail["check_cost"], Value::Null);
 }
+
+// --- The Last check of a command or agent trigger (milestone 10a, spec #407,
+// ticket #415, ADR 0047): the manager writes the start and the end of each
+// check, dated by its clock, and announces a `trigger-change` after each.
+
+impl Setup {
+    fn arming_of(&self, name: &str) -> crate::trigger_store::StoredArming {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        crate::trigger_store::read_arming(&conn, self.project_id, name)
+            .unwrap()
+            .expect("armed")
+    }
+
+    /// The Arming of trigger `name` once `reached` holds for it (15 seconds
+    /// at most).
+    async fn arming_when(
+        &self,
+        name: &str,
+        what: &str,
+        reached: impl Fn(&crate::trigger_store::StoredArming) -> bool,
+    ) -> crate::trigger_store::StoredArming {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let arming = self.arming_of(name);
+            if reached(&arming) {
+                return arming;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {arming:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// The next `trigger-change` of `name` (15 seconds at most).
+async fn next_change_of(
+    changes: &mut broadcast::Receiver<crate::trigger_store::TriggerChange>,
+    name: &str,
+) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if changes.recv().await.unwrap().name == name {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("no trigger-change");
+}
+
+fn clock_at(seconds: &AtomicI64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds.load(Ordering::SeqCst), 0).unwrap()
+}
+
+fn found_check(
+    at: chrono::DateTime<chrono::Utc>,
+    occurrences: u32,
+) -> crate::trigger_store::LastCheck {
+    crate::trigger_store::LastCheck {
+        started_at: at,
+        ended_at: at,
+        result: vibetrace_core::trigger::CheckResult::Found { occurrences },
+        baseline: false,
+        workflow_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_command_check_that_finds_nothing_is_the_last_check_at_the_clocks_dates_with_a_trigger_change()
+ {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_state_script(files)
+        })
+        .await;
+    let first = clock_at(&seconds);
+
+    // The first check passes: nothing found, at the date the clock gave.
+    let arming = setup
+        .arming_when("tests-red", "the first check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(first, 0)));
+    assert_eq!(arming.check_started_at, Some(first));
+    assert!(!arming.check_in_progress);
+
+    // The next one announces its start and its end.
+    let mut changes = setup.state.trigger_changes.subscribe();
+    let second = advance_clock(&seconds, 1);
+    next_change_of(&mut changes, "tests-red").await;
+    next_change_of(&mut changes, "tests-red").await;
+    let arming = setup.arming_of("tests-red");
+    assert_eq!(arming.last_check, Some(found_check(second, 0)));
+    assert!(!arming.check_in_progress);
+    assert_eq!(setup.runs(&files, 2).await, 2);
+}
+
+#[tokio::test]
+async fn a_check_counts_the_occurrences_it_found_also_when_their_keys_were_already_consumed() {
+    let (setup, seconds, _hold, _files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(
+                &files.output,
+                format!(
+                    "{}{}",
+                    pr_line("1@a", "1", "one"),
+                    pr_line("2@a", "2", "two")
+                ),
+            )
+            .unwrap();
+        })
+        .await;
+    let first = clock_at(&seconds);
+
+    // The Baseline check consumes both: it found 2, and is marked.
+    let arming = setup
+        .arming_when("prs-behind", "the Baseline check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    let mut baseline = found_check(first, 2);
+    baseline.baseline = true;
+    assert_eq!(arming.last_check, Some(baseline));
+
+    // The same two lines at the next check: already consumed, still found 2.
+    let second = advance_clock(&seconds, 1);
+    let arming = setup
+        .arming_when("prs-behind", "the second check to end", |arming| {
+            arming
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.started_at == second)
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(second, 2)));
+    assert!(setup.firings("prs-behind").is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_check_is_failed_and_its_reason_stays_in_the_check_failure_only() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(&files.state, "4").unwrap();
+            std::fs::write(&files.output, pr_line("1@a", "1", "one")).unwrap();
+        })
+        .await;
+    let failed = |at, baseline| crate::trigger_store::LastCheck {
+        started_at: at,
+        ended_at: at,
+        result: vibetrace_core::trigger::CheckResult::Failed,
+        baseline,
+        workflow_id: None,
+    };
+    let first = clock_at(&seconds);
+
+    // A failed Baseline check is `failed` and `baseline`.
+    let arming = setup
+        .arming_when("prs-behind", "the failed check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(failed(first, true)));
+    assert_eq!(
+        setup.failures_of("prs-behind", 1).await[0]["reason"],
+        "exited with code 4: gh: rate limited"
+    );
+
+    // The Baseline check works at last, then a later check fails again.
+    std::fs::write(&files.state, "0").unwrap();
+    let second = advance_clock(&seconds, 1);
+    let arming = setup
+        .arming_when("prs-behind", "the Baseline check to end", |arming| {
+            arming
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.started_at == second)
+        })
+        .await;
+    let mut baseline = found_check(second, 1);
+    baseline.baseline = true;
+    assert_eq!(arming.last_check, Some(baseline));
+    std::fs::write(&files.state, "4").unwrap();
+    let third = advance_clock(&seconds, 1);
+    let arming = setup
+        .arming_when("prs-behind", "the third check to end", |arming| {
+            arming
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.started_at == third)
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(failed(third, false)));
+}
+
+#[tokio::test]
+async fn a_check_in_progress_is_set_while_it_runs_and_cleared_by_its_end_each_announced() {
+    let mut changes = None;
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            changes = Some(setup.state.trigger_changes.subscribe());
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
+                    files.log.display(),
+                    files.release.display()
+                ),
+            )
+        })
+        .await;
+    let mut changes = changes.unwrap();
+    let first = clock_at(&seconds);
+
+    // The Arming announced itself, then the check announces its start.
+    next_change_of(&mut changes, "tests-red").await;
+    next_change_of(&mut changes, "tests-red").await;
+    let arming = setup.arming_of("tests-red");
+    assert!(arming.check_in_progress);
+    assert_eq!(arming.check_started_at, Some(first));
+    assert_eq!(arming.last_check, None);
+
+    // Its end is announced and clears the flag.
+    std::fs::write(&files.release, "").unwrap();
+    next_change_of(&mut changes, "tests-red").await;
+    let arming = setup.arming_of("tests-red");
+    assert!(!arming.check_in_progress);
+    assert_eq!(arming.last_check, Some(found_check(first, 0)));
+}
+
+#[tokio::test]
+async fn a_check_killed_by_the_pause_leaves_the_last_check_as_it_was_and_ends_the_check_in_progress()
+ {
+    // The check ends at once, unless `pids` (here a flag) exists: then it
+    // waits for `release`.
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "echo run >> {}\nwhile [ -f {} ] && [ ! -f {} ]; do sleep 0.05; done\n",
+                    files.log.display(),
+                    files.pids.display(),
+                    files.release.display()
+                ),
+            )
+        })
+        .await;
+    let first = clock_at(&seconds);
+    setup
+        .arming_when("tests-red", "the first check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    std::fs::write(&files.pids, "").unwrap();
+    let second = advance_clock(&seconds, 1);
+    setup
+        .arming_when("tests-red", "the second check to start", |arming| {
+            arming.check_in_progress
+        })
+        .await;
+
+    setup.pause(true).await;
+
+    let arming = setup
+        .arming_when("tests-red", "the killed check to end", |arming| {
+            !arming.check_in_progress
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(first, 0)));
+    assert_eq!(arming.check_started_at, Some(second));
+}
+
+#[tokio::test]
+async fn arming_again_resets_the_last_check() {
+    let (setup, seconds, _hold, _files) =
+        Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
+            setup.write_state_script(files)
+        })
+        .await;
+    let first = clock_at(&seconds);
+    let arming = setup
+        .arming_when("tests-red", "the first check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await;
+    assert_eq!(arming.last_check, Some(found_check(first, 0)));
+    // Paused, so that no check starts again before the assertions.
+    setup.pause(true).await;
+
+    setup
+        .arm(
+            "tests-red",
+            json!({ "cwd": setup.repo.display().to_string() }),
+        )
+        .await;
+
+    let arming = setup.arming_of("tests-red");
+    assert_eq!(arming.last_check, None);
+    assert_eq!(arming.check_started_at, None);
+    assert!(!arming.check_in_progress);
+}
