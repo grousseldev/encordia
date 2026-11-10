@@ -923,6 +923,50 @@ fn a_failed_end_is_an_occurrence_when_failed_is_listed() {
     assert_eq!(found.values["workflow-status"], "failed");
 }
 
+use vibetrace_core::trigger::{CheckResult, workflow_end_check};
+
+#[test]
+fn the_end_of_a_watched_workflow_after_the_arming_is_a_check_that_found_one_when_its_status_is_listed()
+ {
+    let check = workflow_end_check(
+        "feature-spec",
+        &[EndStatus::Done],
+        at("2026-03-01T10:00:00Z"),
+        &ended("feature-spec", EndStatus::Done, "2026-03-01T10:05:00Z"),
+    );
+
+    assert_eq!(check, Some(CheckResult::Found { occurrences: 1 }));
+}
+
+#[test]
+fn the_end_of_a_watched_workflow_with_a_status_not_listed_is_a_check_that_found_nothing() {
+    let check = workflow_end_check(
+        "feature-spec",
+        &[EndStatus::Done],
+        at("2026-03-01T10:00:00Z"),
+        &ended("feature-spec", EndStatus::Failed, "2026-03-01T10:05:00Z"),
+    );
+
+    assert_eq!(check, Some(CheckResult::Found { occurrences: 0 }));
+}
+
+#[test]
+fn the_end_of_another_template_or_at_or_before_the_arming_is_not_a_check() {
+    let armed = at("2026-03-01T10:00:00Z");
+
+    let other_template = ended("feature-impl", EndStatus::Done, "2026-03-01T10:05:00Z");
+    let before = ended("feature-spec", EndStatus::Done, "2026-03-01T09:59:59Z");
+    let same_instant = ended("feature-spec", EndStatus::Failed, "2026-03-01T10:00:00Z");
+
+    for workflow in [other_template, before, same_instant] {
+        assert_eq!(
+            workflow_end_check("feature-spec", &[EndStatus::Done], armed, &workflow),
+            None,
+            "{workflow:?}"
+        );
+    }
+}
+
 fn occurrence_of(subject: Option<&str>, values: &[(&str, &str)]) -> Occurrence {
     Occurrence {
         key: "12".to_string(),

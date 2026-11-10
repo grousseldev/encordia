@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use chrono::SubsecRound;
 use clap::ValueEnum;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -21084,4 +21085,150 @@ async fn arming_again_resets_the_last_check() {
     assert_eq!(arming.last_check, None);
     assert_eq!(arming.check_started_at, None);
     assert!(!arming.check_in_progress);
+}
+
+// --- The Last check of a workflow_end trigger (milestone 10a, spec #407,
+// ticket #417, ADR 0047): the end of a Workflow of its template that it looked
+// at, dated by that Workflow's end.
+
+impl Setup {
+    /// When Workflow `id` ended, to the millisecond a check keeps.
+    fn ended_at_of(&self, id: i64) -> chrono::DateTime<chrono::Utc> {
+        let conn = archive::open_read_only(&self.db_path).unwrap();
+        archive::read_workflow(&conn, id)
+            .unwrap()
+            .and_then(|stored| stored.ended_at)
+            .expect("an ended Workflow")
+            .trunc_subsecs(3)
+    }
+
+    /// The Last check of `name`, once it is `workflow_id`'s (15 seconds at
+    /// most).
+    async fn last_check_of_workflow(
+        &self,
+        name: &str,
+        workflow_id: i64,
+    ) -> crate::trigger_store::LastCheck {
+        self.arming_when(name, "the Workflow's end to be checked", |arming| {
+            arming
+                .last_check
+                .as_ref()
+                .is_some_and(|check| check.workflow_id == Some(workflow_id))
+        })
+        .await
+        .last_check
+        .unwrap()
+    }
+}
+
+fn workflow_end_check_of(
+    ended_at: chrono::DateTime<chrono::Utc>,
+    workflow_id: i64,
+    occurrences: u32,
+) -> crate::trigger_store::LastCheck {
+    crate::trigger_store::LastCheck {
+        workflow_id: Some(workflow_id),
+        ..found_check(ended_at, occurrences)
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_workflow_of_its_template_is_the_last_check_with_its_id_and_end_date_and_a_trigger_change()
+ {
+    // A clock a day ahead: the date of the check is the Workflow's end, not
+    // the manager's time.
+    let (clock, _seconds) = manual_clock(chrono::Utc::now() + chrono::Duration::days(1));
+    let setup = Setup::faked_at(clock).await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    assert_eq!(setup.arming_of("spec-to-impl").last_check, None);
+    let mut changes = setup.state.trigger_changes.subscribe();
+
+    let ended = setup.run_flow("first spec").await["id"].as_i64().unwrap();
+
+    next_change_of(&mut changes, "spec-to-impl").await;
+    let check = setup.last_check_of_workflow("spec-to-impl", ended).await;
+    assert_eq!(
+        check,
+        workflow_end_check_of(setup.ended_at_of(ended), ended, 1)
+    );
+    // Looked at, it launched: the Firing is not the Last check.
+    assert_eq!(setup.firings_of("spec-to-impl", 1).await.len(), 1);
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn the_end_of_a_workflow_of_another_template_changes_nothing() {
+    let setup = Setup::faked().await;
+    let (reply, hold, _) = setup.armed_spec_to_impl().await;
+    setup.write_template("other", &spec_template(&reply, None));
+    let ours = setup.run_flow("ours").await["id"].as_i64().unwrap();
+    let before = setup.last_check_of_workflow("spec-to-impl", ours).await;
+    setup.firings_of("spec-to-impl", 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut changes = setup.state.trigger_changes.subscribe();
+
+    let other = setup
+        .launch_ok(json!({ "template": "other", "name": "theirs" }))
+        .await;
+    setup.finished(other).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(setup.arming_of("spec-to-impl").last_check, Some(before));
+    assert!(changes.try_recv().is_err());
+    assert_eq!(setup.firings("spec-to-impl").len(), 1);
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
+async fn an_end_with_a_status_not_listed_is_a_check_that_found_nothing() {
+    let setup = Setup::faked().await;
+    let main = setup.git_init_with_origin();
+    assert!(!main.is_empty());
+    let reply = setup.repo.parent().unwrap().join("reply");
+    let hold = setup.release_path("impl");
+    let (_, fixed_path) = setup.fail_until("spec");
+    std::fs::write(&reply, "issue-42").unwrap();
+    setup.write_template("flow", &spec_template(&reply, Some(&fixed_path)));
+    setup.write_template("impl", &impl_template(&hold));
+    setup.write_trigger("spec-to-impl", SPEC_TO_IMPL);
+    setup
+        .arm(
+            "spec-to-impl",
+            json!({ "new_worktree": { "from": "origin/main" } }),
+        )
+        .await;
+
+    let failed = setup.run_flow("flaky").await;
+
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let id = failed["id"].as_i64().unwrap();
+    let check = setup.last_check_of_workflow("spec-to-impl", id).await;
+    assert_eq!(check, workflow_end_check_of(setup.ended_at_of(id), id, 0));
+    assert!(setup.firings("spec-to-impl").is_empty());
+    assert!(setup.consumed_keys("spec-to-impl").is_empty());
+}
+
+#[tokio::test]
+async fn an_end_missed_during_the_pause_or_while_the_trigger_needs_review_is_not_a_last_check() {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    setup.pause(true).await;
+
+    setup.run_flow("during the pause").await;
+
+    setup.missed("spec-to-impl", 1).await;
+    assert_eq!(setup.arming_of("spec-to-impl").last_check, None);
+
+    setup.pause(false).await;
+    setup.write_trigger(
+        "spec-to-impl",
+        &format!("{SPEC_TO_IMPL}# a change of mind\n"),
+    );
+    assert_eq!(setup.trigger("spec-to-impl").await["state"], "needs_review");
+
+    setup.run_flow("while it needs review").await;
+
+    setup.missed("spec-to-impl", 2).await;
+    assert_eq!(setup.arming_of("spec-to-impl").last_check, None);
+    std::fs::write(&hold, "").unwrap();
 }
