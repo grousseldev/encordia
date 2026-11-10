@@ -132,6 +132,19 @@ pub enum WriterRequest {
         result: trigger_store::EdgeResult,
         reply: Sender<Result<()>>,
     },
+    /// Write the start or the end of a trigger's check, dated by the caller
+    /// ([`trigger_store::record_check`]); keyed by the Arming's `armed_at`,
+    /// the reply is whether that Arming was still current and the write made.
+    /// Nothing sends it yet (ticket #414): the trigger manager does in #415
+    /// to #417.
+    #[cfg_attr(not(test), allow(dead_code))]
+    RecordTriggerCheck {
+        project_id: i64,
+        name: String,
+        armed_at: chrono::DateTime<chrono::Utc>,
+        phase: trigger_store::CheckPhase,
+        reply: Sender<Result<bool>>,
+    },
     /// Record that the end of a Workflow produced no Occurrence of a trigger
     /// ([`trigger_store::record_missed`], at now); the reply is whether it
     /// was recorded now.
@@ -433,6 +446,17 @@ pub fn spawn(
                 } => {
                     let _ = reply.send(trigger_store::set_edge_result(
                         &conn, project_id, &name, result,
+                    ));
+                }
+                WriterRequest::RecordTriggerCheck {
+                    project_id,
+                    name,
+                    armed_at,
+                    phase,
+                    reply,
+                } => {
+                    let _ = reply.send(trigger_store::record_check(
+                        &conn, project_id, &name, armed_at, &phase,
                     ));
                 }
                 WriterRequest::RecordTriggerMissed {
@@ -1861,6 +1885,294 @@ mod tests {
         assert_eq!(read(), Some(EdgeResult::Success));
         arm(&request_tx, arming(project, "chain"));
         assert_eq!(read(), None);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    // --- A trigger's Last check (spec #407, ticket #414, ADR 0047).
+
+    use crate::trigger_store::{CheckPhase, LastCheck};
+    use vibetrace_core::trigger::CheckResult;
+
+    fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+        text.parse().unwrap()
+    }
+
+    fn finished(started: &str, ended: &str, result: CheckResult) -> LastCheck {
+        LastCheck {
+            started_at: at(started),
+            ended_at: at(ended),
+            result,
+            baseline: false,
+            workflow_id: None,
+        }
+    }
+
+    fn record_check(
+        request_tx: &Sender<WriterRequest>,
+        project_id: i64,
+        armed_at: chrono::DateTime<chrono::Utc>,
+        phase: CheckPhase,
+    ) -> bool {
+        ask(request_tx, |reply| WriterRequest::RecordTriggerCheck {
+            project_id,
+            name: "chain".to_string(),
+            armed_at,
+            phase,
+            reply,
+        })
+    }
+
+    fn read_chain(db_path: &Path, project: i64) -> trigger_store::StoredArming {
+        let conn = archive::open_read_only(db_path).unwrap();
+        trigger_store::read_arming(&conn, project, "chain")
+            .unwrap()
+            .expect("armed")
+    }
+
+    #[test]
+    fn a_check_start_and_end_are_written_with_the_dates_they_carry_and_read_back() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let armed_at = read_chain(&db_path, project).armed_at;
+        let fresh = read_chain(&db_path, project);
+        assert_eq!(fresh.check_started_at, None);
+        assert!(!fresh.check_in_progress);
+        assert_eq!(fresh.last_check, None);
+
+        assert!(record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::Start {
+                started_at: at("2026-11-02T10:00:00Z")
+            }
+        ));
+        let running = read_chain(&db_path, project);
+        assert_eq!(running.check_started_at, Some(at("2026-11-02T10:00:00Z")));
+        assert!(running.check_in_progress);
+        assert_eq!(running.last_check, None);
+
+        let check = LastCheck {
+            baseline: true,
+            ..finished(
+                "2026-11-02T10:00:00Z",
+                "2026-11-02T10:00:07Z",
+                CheckResult::Found { occurrences: 3 },
+            )
+        };
+        assert!(record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::End {
+                last_check: Some(check.clone())
+            }
+        ));
+        let done = read_chain(&db_path, project);
+        assert_eq!(done.check_started_at, Some(at("2026-11-02T10:00:00Z")));
+        assert!(!done.check_in_progress);
+        assert_eq!(done.last_check, Some(check));
+
+        let failed = LastCheck {
+            workflow_id: Some(12),
+            ..finished(
+                "2026-11-02T10:10:00Z",
+                "2026-11-02T10:10:00Z",
+                CheckResult::Failed,
+            )
+        };
+        assert!(record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::End {
+                last_check: Some(failed.clone())
+            }
+        ));
+        assert_eq!(read_chain(&db_path, project).last_check, Some(failed));
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_check_end_with_no_result_clears_in_progress_and_keeps_the_last_check_and_the_start() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let armed_at = read_chain(&db_path, project).armed_at;
+        let check = finished(
+            "2026-11-02T10:00:00Z",
+            "2026-11-02T10:00:07Z",
+            CheckResult::Found { occurrences: 0 },
+        );
+        record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::Start {
+                started_at: at("2026-11-02T10:00:00Z"),
+            },
+        );
+        record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::End {
+                last_check: Some(check.clone()),
+            },
+        );
+        record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::Start {
+                started_at: at("2026-11-02T10:10:00Z"),
+            },
+        );
+        assert!(read_chain(&db_path, project).check_in_progress);
+
+        assert!(record_check(
+            &request_tx,
+            project,
+            armed_at,
+            CheckPhase::End { last_check: None }
+        ));
+
+        let stored = read_chain(&db_path, project);
+        assert!(!stored.check_in_progress);
+        assert_eq!(stored.check_started_at, Some(at("2026-11-02T10:10:00Z")));
+        assert_eq!(stored.last_check, Some(check));
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_check_write_for_an_arming_that_is_no_longer_current_changes_nothing() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        arm(&request_tx, arming(project, "chain"));
+        let old_arming = read_chain(&db_path, project).armed_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        arm(&request_tx, arming(project, "chain"));
+        assert_ne!(read_chain(&db_path, project).armed_at, old_arming);
+        let before = read_chain(&db_path, project);
+
+        assert!(!record_check(
+            &request_tx,
+            project,
+            old_arming,
+            CheckPhase::Start {
+                started_at: at("2026-11-02T10:00:00Z")
+            }
+        ));
+        assert!(!record_check(
+            &request_tx,
+            project,
+            old_arming,
+            CheckPhase::End {
+                last_check: Some(finished(
+                    "2026-11-02T10:00:00Z",
+                    "2026-11-02T10:00:07Z",
+                    CheckResult::Failed
+                ))
+            }
+        ));
+        assert!(!record_check(
+            &request_tx,
+            project,
+            old_arming,
+            CheckPhase::End { last_check: None }
+        ));
+
+        assert_eq!(read_chain(&db_path, project), before);
+
+        drop(request_tx);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn arming_again_resets_the_check_and_disarming_deletes_it_while_a_removed_file_keeps_it() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let db_path = temp.path().join("archive.db");
+        let (request_tx, handle) = spawn_idle_writer(&db_path);
+        let project = declared_project(&request_tx, temp.path());
+        let record_all = |request_tx: &Sender<WriterRequest>| {
+            let armed_at = read_chain(&db_path, project).armed_at;
+            record_check(
+                request_tx,
+                project,
+                armed_at,
+                CheckPhase::Start {
+                    started_at: at("2026-11-02T10:00:00Z"),
+                },
+            );
+            record_check(
+                request_tx,
+                project,
+                armed_at,
+                CheckPhase::Start {
+                    started_at: at("2026-11-02T10:10:00Z"),
+                },
+            );
+            record_check(
+                request_tx,
+                project,
+                armed_at,
+                CheckPhase::End {
+                    last_check: Some(finished(
+                        "2026-11-02T10:00:00Z",
+                        "2026-11-02T10:00:07Z",
+                        CheckResult::Found { occurrences: 1 },
+                    )),
+                },
+            );
+            record_check(
+                request_tx,
+                project,
+                armed_at,
+                CheckPhase::Start {
+                    started_at: at("2026-11-02T10:20:00Z"),
+                },
+            );
+        };
+
+        arm(&request_tx, arming(project, "chain"));
+        record_all(&request_tx);
+        let used = read_chain(&db_path, project);
+        assert!(used.check_in_progress);
+        assert!(used.last_check.is_some());
+        arm(&request_tx, arming(project, "chain"));
+        let reset = read_chain(&db_path, project);
+        assert_eq!(reset.check_started_at, None);
+        assert!(!reset.check_in_progress);
+        assert_eq!(reset.last_check, None);
+
+        record_all(&request_tx);
+        assert!(disarm(&request_tx, project, "chain", true));
+        let removed = read_chain(&db_path, project);
+        assert!(removed.removed);
+        assert!(removed.check_in_progress);
+        assert!(
+            removed.last_check.is_some(),
+            "a removed file keeps its check"
+        );
+        assert!(disarm(&request_tx, project, "chain", false));
+        let conn = archive::open_read_only(&db_path).unwrap();
+        assert_eq!(
+            trigger_store::read_arming(&conn, project, "chain").unwrap(),
+            None
+        );
 
         drop(request_tx);
         handle.join().unwrap().unwrap();

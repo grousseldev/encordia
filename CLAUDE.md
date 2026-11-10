@@ -62,7 +62,7 @@ subscription" switch; the Home has a "Subscriptions" block for the Tracked
 Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
 network); OpenCode, on explicit confirmation, with its own access token read
 from `opencode.db` on each check, never stored, renewed or written. A
-**Trigger** (milestone 10, ADRs 0042 to 0046, spec #387; 10a ships the mechanism
+**Trigger** (milestone 10, ADRs 0042 to 0047, specs #387 and #407; 10a ships the mechanism
 with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes) and 10c the
 `agent` kind) is a versioned file `.vibetrace/triggers/<name>.yaml` that
 launches a Workflow of a template of the same repository when its condition is
@@ -1929,13 +1929,35 @@ Template, use the `vibetrace-template` skill
   last refusal, a launch forgets it), `ConsumeTriggerKeys` (a Baseline
   check's keys, `ends_baseline`), `UpdateTriggerPending`,
   `RecordTriggerCheckFailure`, `SetTriggerEdgeResult`, `RecordTriggerMissed`
-  (once per Workflow: a retried one keeps its first record), `SetTriggerPause`
-  and `RecordTriggerCheckSession`. `ArmTrigger` and `DisarmTrigger` are sent by
+  (once per Workflow: a retried one keeps its first record), `SetTriggerPause`,
+  `RecordTriggerCheckSession` and `RecordTriggerCheck` (schema v20, below).
+  `ArmTrigger` and `DisarmTrigger` are sent by
   the Arming routes below; `CreateWorkflow` carries an optional `firing` (a
   `NewFiring`) that the trigger manager's launches fill: the Workflow, its
   `launched` Firing (with the Workflow's id), its consumed keys and its
   pending drops are one transaction (`archive::create_triggered_workflow`)
   and `workflows.firing_id` links the Workflow to the Firing.
+  Archive schema v20 (spec #407, ticket #414, ADR 0047; one migration from v19
+  in one transaction, every row kept) keeps a trigger's **Last check** with its
+  Arming: `trigger_armings` gains nullable columns, NULL for every migrated row
+  and reset to NULL by each Arming (disarming deletes them with the row, a
+  removed file keeps them, indexing and `rebuild_derived` never touch them):
+  `check_started_at` (the start of the latest `command` or `agent` check, the
+  base of `every`), `check_in_progress`, and the finished Last check,
+  `last_check_started_at`, `last_check_ended_at`, `last_check_outcome` (`found`
+  | `failed`), `last_check_found` (NULL when failed), `last_check_baseline` and
+  `last_check_workflow_id` (`workflow_end`). `WriterRequest::RecordTriggerCheck
+  {project_id, name, armed_at, phase, reply}` writes them
+  (`trigger_store::record_check`, `CheckPhase`): *start* (`command` and `agent`:
+  writes `check_started_at`, sets in progress) and *end* (writes the
+  `LastCheck`, whose `vibetrace_core::trigger::CheckResult` is `Found
+  {occurrences}` or `Failed`, and clears in progress; an end with no result only
+  clears it). The dates travel in the request (they come from the manager's
+  `Clock`), the write is keyed by the Arming (`armed_at`) and the reply says
+  whether that Arming was still current: a write for an Arming that is no
+  longer current changes nothing. `StoredArming` carries the values. Nothing
+  sends the request yet and the API does not serve the values (tickets #415 to
+  #419).
   Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
   from the web only; a Trigger does nothing until armed. The routes (token,
   `Origin` and `Host` guard as every `/api` route, all four in the security

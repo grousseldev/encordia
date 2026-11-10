@@ -358,6 +358,14 @@ _Avoid_: run, trigger event, launch (that is the Workflow's), execution
 A Trigger check that could not produce occurrences (missing program, timeout, unreadable output, no Marked reply). It is recorded on the Trigger without disarming it.
 _Avoid_: error, Step warning, Template warning
 
+**Last check**:
+The latest finished Trigger check of the current Arming, with its date and its result: the Occurrences it found (possibly none), failed, or the Baseline check. For cron it is the latest due time reached; for Workflow end, the latest end of a Workflow of its template.
+_Avoid_: last run, last poll, latest failure (that is a Trigger check failure), last fire
+
+**Next due time**:
+When vibetrace will next make a Trigger check of an armed Trigger on its own: for cron, its next due time; for command and agent, the start of the latest check plus `every`, or "at once", or "after the current check". There is none for Workflow end, during the Trigger pause, or while the trigger needs review.
+_Avoid_: next run, schedule, next poll, next fire, ETA
+
 **Trigger pause**:
 The global switch that suspends every Trigger check.
 _Avoid_: disable, stop (Stop belongs to a Workflow), mute
