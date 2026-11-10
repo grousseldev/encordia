@@ -339,7 +339,7 @@ impl Entry {
             .and_then(|file| file.trigger.as_ref())
             .map(|trigger| &trigger.when);
         let runs = state == TriggerState::Armed && !self.paused;
-        let checks_by_command = matches!(
+        let checks_every = matches!(
             when.map(|when| when.kind()),
             Some(TriggerKind::Command | TriggerKind::Agent)
         );
@@ -364,7 +364,7 @@ impl Entry {
                 .and_then(|arming| arming.last_check.as_ref())
                 .map(LastCheck::from),
             checking_since: arming
-                .filter(|arming| runs && checks_by_command && arming.check_in_progress)
+                .filter(|arming| runs && checks_every && arming.check_in_progress)
                 .and_then(|arming| arming.check_started_at),
             next_due: when
                 .and_then(|when| {
