@@ -9605,22 +9605,40 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// Writes one phase of a check for the current Arming of `name`, as the
-    /// writer thread does.
+    /// Writes one phase of a check for the current Arming of `name` through
+    /// a writer thread, as the trigger manager does.
     fn record_phase(
         path: &Path,
         project: i64,
         name: &str,
         phase: crate::trigger_store::CheckPhase,
     ) {
-        let conn = Connection::open(path).unwrap();
-        let arming = crate::trigger_store::read_arming(&conn, project, name)
-            .unwrap()
-            .expect("armed");
-        assert!(
-            crate::trigger_store::record_check(&conn, project, name, arming.armed_at, &phase)
+        let armed_at =
+            crate::trigger_store::read_arming(&Connection::open(path).unwrap(), project, name)
                 .unwrap()
+                .expect("armed")
+                .armed_at;
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        let writer = crate::writer::spawn(
+            archive::open(path).unwrap(),
+            Vec::new(),
+            Vec::new(),
+            request_rx,
+            std::sync::mpsc::channel().0,
         );
+        let (reply, written) = std::sync::mpsc::channel();
+        request_tx
+            .send(WriterRequest::RecordTriggerCheck {
+                project_id: project,
+                name: name.to_string(),
+                armed_at,
+                phase,
+                reply,
+            })
+            .unwrap();
+        assert!(written.recv().unwrap().unwrap(), "the Arming is current");
+        drop(request_tx);
+        writer.join().unwrap().unwrap();
     }
 
     fn last_check(
@@ -9638,7 +9656,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_armed_trigger_row_and_detail_serve_the_last_check_seeded_through_the_store() {
+    async fn an_armed_trigger_row_and_detail_serve_the_last_check_seeded_through_the_writer() {
         use crate::trigger_store::CheckPhase;
         use vibetrace_core::trigger::CheckResult;
         let (temp, path) = temp_archive();
