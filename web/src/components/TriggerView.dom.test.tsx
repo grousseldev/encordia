@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
-import { firing, pendingOccurrence, triggerDetail } from '../test-data'
+import { TRIGGER_NOW, firing, localInstant, pendingOccurrence, triggerDetail } from '../test-data'
 import { TriggerView } from './TriggerView'
 
 afterEach(cleanup)
@@ -38,6 +38,85 @@ describe('the trigger page, header', () => {
     open({ state: 'armed', place: { new_worktree: { from: 'origin/main' } } })
 
     expect(screen.getByText('Workflow worktree from origin/main', { exact: false })).toBeTruthy()
+  })
+})
+
+describe('the trigger page, Last check and Next due time', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(TRIGGER_NOW))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const time = (day: number, hour: number, minute: number) =>
+    new Date(2026, 0, day, hour, minute).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const lastCheck = (overrides: Partial<NonNullable<TriggerDetail['last_check']>> = {}) => ({
+    started_at: localInstant(2, 9, 0),
+    ended_at: localInstant(2, 9, 0),
+    outcome: 'found' as const,
+    found: 3,
+    baseline: false,
+    workflow_id: null,
+    ...overrides,
+  })
+
+  it('shows the Last check under Armed, with its occurrences and Baseline mark', () => {
+    open({ state: 'armed', armed_at: localInstant(1, 8, 0), last_check: lastCheck({ baseline: true }) })
+
+    expect(screen.getByText(`Last check ${time(2, 9, 0)} · 3 occurrences · baseline`)).toBeTruthy()
+  })
+
+  it('words each result: one occurrence, nothing found, failed', () => {
+    open({ state: 'armed', last_check: lastCheck({ found: 1 }) })
+    expect(screen.getByText(`Last check ${time(2, 9, 0)} · 1 occurrence`)).toBeTruthy()
+    cleanup()
+
+    open({ state: 'armed', last_check: lastCheck({ found: 0 }) })
+    expect(screen.getByText(`Last check ${time(2, 9, 0)} · nothing found`)).toBeTruthy()
+    cleanup()
+
+    open({ state: 'armed', last_check: lastCheck({ outcome: 'failed', found: null, baseline: true }) })
+    expect(screen.getByText(`Last check ${time(2, 9, 0)} · failed · baseline`)).toBeTruthy()
+  })
+
+  it('says since when a check is running, and when the trigger is next due', () => {
+    open({ state: 'armed', checking_since: localInstant(2, 11, 55), next_due: 'after_current_check' })
+
+    expect(screen.getByText(`checking since ${time(2, 11, 55)}`)).toBeTruthy()
+    expect(screen.getByText('Next after the current check')).toBeTruthy()
+    cleanup()
+
+    open({ state: 'armed', next_due: 'at_once' })
+    expect(screen.getByText('Next at once')).toBeTruthy()
+    cleanup()
+
+    open({ state: 'armed', next_due: { at: localInstant(2, 15, 32) } })
+    expect(screen.getByText(`Next ${time(2, 15, 32)}`)).toBeTruthy()
+  })
+
+  it('shows no line when there is none', () => {
+    open({ state: 'armed' })
+
+    expect(screen.queryByText('Last check', { exact: false })).toBeNull()
+    expect(screen.queryByText('checking since', { exact: false })).toBeNull()
+    expect(screen.queryByText('Next', { exact: false })).toBeNull()
+  })
+
+  it('adds the date when the time is not today, and keeps the relative time in the title', () => {
+    open({
+      state: 'armed',
+      last_check: lastCheck({ ended_at: localInstant(2, 11, 48) }),
+      next_due: { at: localInstant(3, 3, 0) },
+    })
+
+    const next = screen.getByText('Next', { exact: false })
+    expect(next.textContent).toContain(
+      new Date(2026, 0, 3).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+    )
+    expect(next.getAttribute('title')).toBe('in 15 h')
+    expect(screen.getByText('Last check', { exact: false }).getAttribute('title')).toBe('12 min ago')
   })
 })
 
