@@ -15,6 +15,7 @@ import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { formatTimestamp, triggerPath } from '../lib/format'
 import { triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
+import { TriggerCheckLines } from './TriggerCheckLines'
 
 /** The Trigger pause and its switch, owned by the page. */
 export interface TriggerPauseControl {
@@ -162,6 +163,7 @@ function TriggerList({
               {trigger.description !== null && (
                 <p className="mt-1 text-neutral-600">{trigger.description}</p>
               )}
+              <TriggerCheckLines trigger={trigger} className="mt-1 flex flex-wrap gap-x-6 text-neutral-600" />
               {trigger.latest_failure !== null && (
                 <p className="mt-1 text-red-700">
                   {`Check failed ${formatTimestamp(trigger.latest_failure.at)}: ${trigger.latest_failure.reason}`}

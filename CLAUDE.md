@@ -2177,12 +2177,21 @@ Template, use the `vibetrace-template` skill
   shown as a stale-files message and the detail is read again. `live.ts`
   invalidates the `triggers` queries (`triggerKeys`) on `trigger-change`
   (that project's, and the pause), on a `workflow-change` (that project's), and on `resync`
-  and reconnecting (all). The next due time and last check wait for the
-  server fields.
+  and reconnecting (all). Each row also shows, when there is one, "Last check
+  14:32 · 3 occurrences" (or "· 1 occurrence", "· nothing found", "· failed",
+  with "· baseline" appended for a Baseline check), "checking since 15:32"
+  while a `command` or `agent` check runs, and "Next 15:32", "Next at once" or
+  "Next after the current check" (spec #407, ticket #420;
+  `TriggerCheckLines`, `lib/triggerChecks.ts`). Times are absolute, in the
+  browser's zone, with the date when it is not today; the relative time ("in 4
+  min", "12 min ago") is only in the `title`. No timer: nothing changes between
+  two `trigger-change` events (this joins milestone 4a's open question about
+  live relative times).
   The trigger page (ticket #398, `/projects/:projectId/triggers/:name`,
   `TriggerPage` and `TriggerView`, each trigger name of the section links to
-  it) shows the header (kind, template, state badge, description, armed date,
-  place, the file's errors) and, each with an empty state, the Firings table
+  it) shows the header (kind, template, state badge, description, armed date
+  with the same Last check, "checking since" and Next lines under it, place,
+  the file's errors) and, each with an empty state, the Firings table
   (date, key, Subject, outcome, reason, a link to the Workflow; `lapsed` reads
   "due time lapsed" or, for a refusal, "lost"), the pending Occurrences, the
   Trigger check failures and the missed ends ("missed: Workflow <id> ended

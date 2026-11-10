@@ -495,6 +495,15 @@ export function startPoint(overrides: Partial<StartPoint> = {}): StartPoint {
   }
 }
 
+/** The instant the trigger tests treat as now: noon, local time, 2 January 2026. */
+export const TRIGGER_NOW = localInstant(2, 12, 0)
+
+/** An RFC 3339 instant from a local day of January 2026, hour and minute:
+ * the web shows times in the browser's zone, so a test builds them in it. */
+export function localInstant(day: number, hour: number, minute: number): string {
+  return new Date(2026, 0, day, hour, minute).toISOString()
+}
+
 /** An armed cron trigger of the `deps` template, overridden field by field. */
 export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
   return {

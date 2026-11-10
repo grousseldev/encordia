@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerRow } from '../bindings/TriggerRow'
-import { triggerPause, triggerRow } from '../test-data'
+import type { LastCheck } from '../bindings/LastCheck'
+import { TRIGGER_NOW, localInstant, triggerPause, triggerRow } from '../test-data'
 import { ProjectTriggers } from './ProjectTriggers'
 
 function render(triggers: TriggerRow[] | null, error: string | null = null) {
@@ -116,5 +117,110 @@ describe('ProjectTriggers', () => {
     )
 
     expect(markup.match(/<button[^>]*disabled=""/g)).toHaveLength(2)
+  })
+})
+
+function check(overrides: Partial<LastCheck> = {}): LastCheck {
+  return {
+    started_at: localInstant(2, 9, 0),
+    ended_at: localInstant(2, 9, 0),
+    outcome: 'found',
+    found: 3,
+    baseline: false,
+    workflow_id: null,
+    ...overrides,
+  }
+}
+
+function time(day: number, hour: number, minute: number): string {
+  return new Date(2026, 0, day, hour, minute).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+}
+
+describe('ProjectTriggers, Last check and Next due time', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(TRIGGER_NOW))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function line(overrides: Partial<TriggerRow>): string {
+    return render([triggerRow({ state: 'armed', ...overrides })])
+  }
+
+  it('says how many occurrences the last check found', () => {
+    expect(line({ last_check: check({ found: 3 }) })).toContain(
+      `Last check ${time(2, 9, 0)} · 3 occurrences`,
+    )
+    expect(line({ last_check: check({ found: 1 }) })).toContain(
+      `Last check ${time(2, 9, 0)} · 1 occurrence<`,
+    )
+  })
+
+  it('says nothing found when the last check found none', () => {
+    expect(line({ last_check: check({ found: 0 }) })).toContain(
+      `Last check ${time(2, 9, 0)} · nothing found`,
+    )
+  })
+
+  it('says a check failed, and marks a Baseline check', () => {
+    const failed = line({ last_check: check({ outcome: 'failed', found: null }) })
+    const baseline = line({ last_check: check({ baseline: true }) })
+    const both = line({ last_check: check({ outcome: 'failed', found: null, baseline: true }) })
+
+    expect(failed).toContain(`Last check ${time(2, 9, 0)} · failed<`)
+    expect(baseline).toContain(`Last check ${time(2, 9, 0)} · 3 occurrences · baseline`)
+    expect(both).toContain(`Last check ${time(2, 9, 0)} · failed · baseline`)
+  })
+
+  it('says since when a check is running', () => {
+    expect(line({ checking_since: localInstant(2, 11, 55) })).toContain(
+      `checking since ${time(2, 11, 55)}`,
+    )
+  })
+
+  it('says when the trigger is next due, at once, or after the current check', () => {
+    expect(line({ next_due: { at: localInstant(2, 15, 32) } })).toContain(
+      `Next ${time(2, 15, 32)}`,
+    )
+    expect(line({ next_due: 'at_once' })).toContain('Next at once')
+    expect(line({ next_due: 'after_current_check' })).toContain('Next after the current check')
+  })
+
+  it('shows no line when there is no last check, no running check and no next due time', () => {
+    const markup = line({})
+
+    expect(markup).not.toContain('Last check')
+    expect(markup).not.toContain('checking since')
+    expect(markup).not.toContain('Next')
+  })
+
+  it('adds the date when the time is not today', () => {
+    const date = new Date(2026, 0, 3).toLocaleDateString([], { month: 'short', day: 'numeric' })
+    const markup = line({
+      last_check: check({ ended_at: localInstant(1, 23, 0) }),
+      next_due: { at: localInstant(3, 3, 0) },
+    })
+
+    expect(markup).toContain(new Date(2026, 0, 1).toLocaleDateString([], { month: 'short', day: 'numeric' }))
+    expect(markup).toContain(date)
+    expect(line({ last_check: check() })).not.toContain(
+      new Date(2026, 0, 2).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+    )
+  })
+
+  it('keeps the relative time in the title', () => {
+    const markup = line({
+      last_check: check({ ended_at: localInstant(2, 11, 48) }),
+      next_due: { at: localInstant(2, 12, 4) },
+    })
+
+    expect(markup).toContain('title="12 min ago"')
+    expect(markup).toContain('title="in 4 min"')
+    expect(markup).not.toContain('>12 min ago<')
   })
 })

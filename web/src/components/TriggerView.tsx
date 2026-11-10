@@ -22,6 +22,7 @@ import {
 import { firingEndedWorkflow } from '../lib/triggerFirings'
 import { triggerBadge } from '../lib/triggerState'
 import { CostText } from './CostText'
+import { TriggerCheckLines } from './TriggerCheckLines'
 
 export interface TriggerViewProps {
   detail: TriggerDetail
@@ -113,6 +114,7 @@ function TriggerHeader({ detail, projectId, projectLabel }: TriggerViewProps) {
         {detail.armed_at !== null && <span>{`Armed ${formatTimestamp(detail.armed_at)}`}</span>}
         {detail.place !== null && <span>{placeText(detail.place)}</span>}
       </p>
+      <TriggerCheckLines trigger={detail} className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600" />
       {detail.errors.length > 0 && (
         <ul className="mt-2 flex flex-col gap-1 text-sm">
           {detail.errors.map((problem, index) => (
