@@ -506,6 +506,9 @@ export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
     errors: [],
     baseline_check: false,
     latest_failure: null,
+    last_check: null,
+    checking_since: null,
+    next_due: null,
     ...overrides,
   }
 }

@@ -9074,7 +9074,8 @@ mod tests {
             serde_json::json!({
                 "name": "nightly", "description": "Every night", "kind": "cron",
                 "template": "deps", "state": "unarmed", "errors": [], "baseline_check": false,
-                "latest_failure": null,
+                "latest_failure": null, "last_check": null, "checking_since": null,
+                "next_due": null,
             })
         );
         assert_eq!(rows[0]["name"], "broken");
@@ -9596,6 +9597,270 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    const WATCHER: &str = "version: 1\nwhen:\n  command:\n    run: [./check.sh]\n    every: 1m\n    on: failure\ntemplate: deps\n";
+
+    fn at_time(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    /// Writes one phase of a check for the current Arming of `name`, as the
+    /// writer thread does.
+    fn record_phase(
+        path: &Path,
+        project: i64,
+        name: &str,
+        phase: crate::trigger_store::CheckPhase,
+    ) {
+        let conn = Connection::open(path).unwrap();
+        let arming = crate::trigger_store::read_arming(&conn, project, name)
+            .unwrap()
+            .expect("armed");
+        assert!(
+            crate::trigger_store::record_check(&conn, project, name, arming.armed_at, &phase)
+                .unwrap()
+        );
+    }
+
+    fn last_check(
+        started: &str,
+        ended: &str,
+        result: vibetrace_core::trigger::CheckResult,
+    ) -> crate::trigger_store::LastCheck {
+        crate::trigger_store::LastCheck {
+            started_at: at_time(started),
+            ended_at: at_time(ended),
+            result,
+            baseline: false,
+            workflow_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_armed_trigger_row_and_detail_serve_the_last_check_seeded_through_the_store() {
+        use crate::trigger_store::CheckPhase;
+        use vibetrace_core::trigger::CheckResult;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        record_phase(
+            &path,
+            id,
+            "nightly",
+            CheckPhase::End {
+                last_check: Some(crate::trigger_store::LastCheck {
+                    baseline: true,
+                    workflow_id: Some(12),
+                    ..last_check(
+                        "2026-01-02T03:00:00Z",
+                        "2026-01-02T03:00:00Z",
+                        CheckResult::Found { occurrences: 3 },
+                    )
+                }),
+            },
+        );
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+
+        let expected_last_check = serde_json::json!({
+            "started_at": "2026-01-02T03:00:00Z", "ended_at": "2026-01-02T03:00:00Z",
+            "outcome": "found", "found": 3, "baseline": true, "workflow_id": 12,
+        });
+        for row in [&listed[0], &detail] {
+            assert_eq!(row["last_check"], expected_last_check, "{row}");
+            assert_eq!(row["checking_since"], Value::Null, "{row}");
+            let due = row["next_due"]["at"].as_str().expect("a cron due time");
+            assert!(at_time(due) > Utc::now(), "{due}");
+        }
+        assert_eq!(listed[0]["next_due"], detail["next_due"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_served_with_no_count() {
+        use crate::trigger_store::CheckPhase;
+        use vibetrace_core::trigger::CheckResult;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        record_phase(
+            &path,
+            id,
+            "nightly",
+            CheckPhase::End {
+                last_check: Some(last_check(
+                    "2026-01-02T03:00:00Z",
+                    "2026-01-02T03:00:07Z",
+                    CheckResult::Failed,
+                )),
+            },
+        );
+
+        let (_, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
+
+        assert_eq!(
+            listed[0]["last_check"],
+            serde_json::json!({
+                "started_at": "2026-01-02T03:00:00Z", "ended_at": "2026-01-02T03:00:07Z",
+                "outcome": "failed", "found": null, "baseline": false, "workflow_id": null,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn checking_since_is_served_only_while_a_check_is_in_progress_and_the_trigger_runs() {
+        use crate::trigger_store::CheckPhase;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCHER)]).await;
+        arm_at_root(&router, id, "watch", &repo).await;
+        let uri = format!("/api/projects/{id}/triggers");
+
+        let (_, listed) = request(&router, &uri).await;
+        assert_eq!(listed[0]["checking_since"], Value::Null, "{}", listed[0]);
+
+        record_phase(
+            &path,
+            id,
+            "watch",
+            CheckPhase::Start {
+                started_at: at_time("2026-01-02T03:00:00Z"),
+            },
+        );
+        let (_, listed) = request(&router, &uri).await;
+        assert_eq!(listed[0]["checking_since"], "2026-01-02T03:00:00Z");
+
+        record_phase(&path, id, "watch", CheckPhase::End { last_check: None });
+        let (_, listed) = request(&router, &uri).await;
+        assert_eq!(listed[0]["checking_since"], Value::Null, "{}", listed[0]);
+
+        record_phase(
+            &path,
+            id,
+            "watch",
+            CheckPhase::Start {
+                started_at: at_time("2026-01-02T03:10:00Z"),
+            },
+        );
+        let (status, _) = json_request(
+            &router,
+            "PUT",
+            "/api/trigger-pause",
+            serde_json::json!({ "paused": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, listed) = request(&router, &uri).await;
+        assert_eq!(listed[0]["checking_since"], Value::Null, "{}", listed[0]);
+    }
+
+    #[tokio::test]
+    async fn a_command_trigger_is_due_at_a_time_at_once_or_after_the_current_check() {
+        use crate::trigger_store::CheckPhase;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCHER)]).await;
+        arm_at_root(&router, id, "watch", &repo).await;
+        let uri = format!("/api/projects/{id}/triggers/watch");
+        let start = |started_at: &str| CheckPhase::Start {
+            started_at: at_time(started_at),
+        };
+
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(detail["next_due"], "at_once", "no check yet");
+
+        record_phase(&path, id, "watch", start("2999-01-01T00:00:00Z"));
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(
+            detail["next_due"],
+            serde_json::json!({ "at": "2999-01-01T00:01:00Z" }),
+            "one `every` after the start of the latest check"
+        );
+
+        record_phase(&path, id, "watch", start("2020-01-01T00:00:00Z"));
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(
+            detail["next_due"], "after_current_check",
+            "`every` has passed while a check runs"
+        );
+
+        record_phase(&path, id, "watch", CheckPhase::End { last_check: None });
+        let (_, detail) = request(&router, &uri).await;
+        assert_eq!(
+            detail["next_due"], "at_once",
+            "`every` has passed, nothing runs"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_trigger_pause_takes_the_next_due_time_and_keeps_the_last_check() {
+        use crate::trigger_store::CheckPhase;
+        use vibetrace_core::trigger::CheckResult;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        let check = last_check(
+            "2026-01-02T03:00:00Z",
+            "2026-01-02T03:00:00Z",
+            CheckResult::Found { occurrences: 0 },
+        );
+        record_phase(
+            &path,
+            id,
+            "nightly",
+            CheckPhase::End {
+                last_check: Some(check),
+            },
+        );
+        let uri = format!("/api/projects/{id}/triggers");
+        assert!(request(&router, &uri).await.1[0]["next_due"].is_object());
+
+        json_request(
+            &router,
+            "PUT",
+            "/api/trigger-pause",
+            serde_json::json!({ "paused": true }),
+        )
+        .await;
+        let (_, listed) = request(&router, &uri).await;
+
+        assert_eq!(listed[0]["state"], "armed");
+        assert_eq!(listed[0]["next_due"], Value::Null, "{}", listed[0]);
+        assert_eq!(listed[0]["last_check"]["found"], 0, "{}", listed[0]);
+    }
+
+    #[tokio::test]
+    async fn a_trigger_that_needs_review_keeps_its_last_check_and_a_removed_one_serves_none() {
+        use crate::trigger_store::CheckPhase;
+        use vibetrace_core::trigger::CheckResult;
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        record_phase(
+            &path,
+            id,
+            "nightly",
+            CheckPhase::End {
+                last_check: Some(last_check(
+                    "2026-01-02T03:00:00Z",
+                    "2026-01-02T03:00:00Z",
+                    CheckResult::Found { occurrences: 1 },
+                )),
+            },
+        );
+        let uri = format!("/api/projects/{id}/triggers/nightly");
+
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "changed\n").unwrap();
+        let (_, review) = request(&router, &uri).await;
+        assert_eq!(review["state"], "needs_review");
+        assert_eq!(review["last_check"]["found"], 1, "{review}");
+        assert_eq!(review["next_due"], Value::Null, "{review}");
+
+        std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\n").unwrap();
+        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+        let (_, removed) = request(&router, &uri).await;
+        assert_eq!(removed["state"], "removed");
+        assert_eq!(removed["last_check"], Value::Null, "{removed}");
+        assert_eq!(removed["next_due"], Value::Null, "{removed}");
     }
 
     #[tokio::test]

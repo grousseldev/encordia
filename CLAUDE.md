@@ -2045,8 +2045,23 @@ Template, use the `vibetrace-template` skill
   at the start and at the end of a `command` or `agent` check; a
   read, or a refusal repeated for a reason already recorded, sends none.
   `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id, cause:
-  "paused" | "needs_review", at}`, newest first). Not built yet: the last
-  check and the next due time of a row.
+  "paused" | "needs_review", at}`, newest first).
+  `TriggerRow` also gives, and `TriggerDetail` with it through its flattened
+  row (spec #407, ticket #419, ADR 0047; no new route and no new SSE event
+  type, so `API_ROUTES` does not change), `last_check`, `checking_since` and
+  `next_due`, read when the row is built: `last_check` is `{started_at,
+  ended_at, outcome: "found" | "failed", found, baseline, workflow_id}`
+  (`found` is the Occurrences the check yielded, `null` when it failed;
+  `workflow_id` is for `workflow_end` only) or `null` when the current Arming
+  has no finished check, and for every `unarmed`, `invalid` or `removed`
+  trigger (it is still served for an `armed` trigger under the Trigger pause
+  and for a `needs_review` one); `checking_since` (RFC 3339) is the start of
+  the check in progress, for `command` and `agent` only, and only while the
+  trigger runs (`armed`, no pause), else `null`; `next_due` is `{at}`,
+  `"at_once"`, `"after_current_check"` or `null`, from the pure rule
+  `vibetrace_core::trigger::next_due` with `now = Utc::now()` and the local
+  zone (`null` for `workflow_end` and for a trigger that does not run). The
+  ts-rs bindings `LastCheck`, `CheckOutcome` and `NextDue` come with them.
   Trigger pause (ticket #397, ADR 0043): `GET /api/trigger-pause` and `PUT`
   `{paused}` give `{paused, since}` (`TriggerPause`; `since` is `null` when
   not paused, and pausing again keeps the date it began), outside the project
