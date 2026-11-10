@@ -9,7 +9,7 @@
 //! - [`pricing`]: API-equivalent cost from a price table.
 //! - [`workflow`]: template parsing and validation.
 //! - [`arming`]: the fingerprint and the state of a Trigger's Arming.
-//! - [`trigger`]: trigger parsing and validation.
+//! - [`trigger`]: trigger parsing and validation, and the Next due time.
 //! - [`cron`]: the cron rule of a trigger and its next due time.
 //! - [`diff`]: the Step diff's shapes and the parsing of git's diff text.
 //! - [`execution`]: the rules of a Workflow's execution (startable steps,
