@@ -377,17 +377,12 @@ impl Manager {
             // does with it; a due time lost while the trigger does not run
             // is no check at all.
             if matches!(standing(arming, file, paused), Standing::Runs) {
-                let due_check = LastCheck {
-                    started_at: due.with_timezone(&Utc),
-                    ended_at: due.with_timezone(&Utc),
-                    result: CheckResult::Found { occurrences: 1 },
-                    baseline: false,
-                    workflow_id: None,
-                };
-                let phase = CheckPhase::End {
-                    last_check: Some(due_check),
-                };
-                self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
+                self.write_instant_check(
+                    arming,
+                    due.with_timezone(&Utc),
+                    CheckResult::Found { occurrences: 1 },
+                    None,
+                );
             }
             let checked = self.check(
                 &conn,
@@ -581,12 +576,24 @@ impl Manager {
         {
             return;
         }
+        self.write_instant_check(arming, ended_at, result, Some(ended.id));
+    }
+
+    /// Writes the Last check of a check with no duration (a cron due time, a
+    /// Workflow end looked at): it starts and ends at `at`.
+    fn write_instant_check(
+        &self,
+        arming: &StoredArming,
+        at: DateTime<Utc>,
+        result: CheckResult,
+        workflow_id: Option<i64>,
+    ) {
         let last_check = LastCheck {
-            started_at: ended_at,
-            ended_at,
+            started_at: at,
+            ended_at: at,
             result,
             baseline: false,
-            workflow_id: Some(ended.id),
+            workflow_id,
         };
         let phase = CheckPhase::End {
             last_check: Some(last_check),
