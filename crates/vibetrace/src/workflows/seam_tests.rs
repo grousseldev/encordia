@@ -21292,6 +21292,34 @@ async fn the_end_of_a_workflow_of_another_template_changes_nothing() {
 }
 
 #[tokio::test]
+async fn an_end_already_looked_at_or_an_earlier_one_is_not_written_again() {
+    let setup = Setup::faked().await;
+    let (_, hold, _) = setup.armed_spec_to_impl().await;
+    let first = setup.run_flow("first").await["id"].as_i64().unwrap();
+    setup.last_check_of_workflow("spec-to-impl", first).await;
+    let latest = setup.run_flow("latest").await["id"].as_i64().unwrap();
+    let before = setup.last_check_of_workflow("spec-to-impl", latest).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut changes = setup.state.trigger_changes.subscribe();
+
+    for workflow_id in [latest, first] {
+        setup
+            .workflows
+            .changes
+            .send(crate::workflows::WorkflowChange {
+                workflow_id,
+                project_id: setup.project_id,
+            })
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(setup.arming_of("spec-to-impl").last_check, Some(before));
+    assert!(changes.try_recv().is_err());
+    std::fs::write(&hold, "").unwrap();
+}
+
+#[tokio::test]
 async fn an_end_with_a_status_not_listed_is_a_check_that_found_nothing() {
     let setup = Setup::faked().await;
     let main = setup.git_init_with_origin();
