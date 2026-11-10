@@ -10,10 +10,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use serde_saphyr::Spanned;
 
+use crate::arming::TriggerState;
 use crate::cron::{self, Cron};
 use crate::execution::{PromptContext, build_prompt};
 use crate::firing::Occurrence;
@@ -277,6 +278,58 @@ impl When {
             When::Command { .. } => TriggerKind::Command,
             When::Agent { .. } => TriggerKind::Agent,
         }
+    }
+}
+
+/// When vibetrace will next check a trigger on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextDue {
+    /// At this time.
+    At(DateTime<Utc>),
+    /// The first check of an Arming, or one whose time has passed with
+    /// nothing running: it starts right away.
+    AtOnce,
+    /// `every` has passed while a check is still running: the next check
+    /// waits for it to end.
+    AfterCurrentCheck,
+}
+
+/// The Next due time of a trigger (spec #407, ADR 0047), computed when read
+/// and never stored. `None` when there is none: a `workflow_end` trigger, and
+/// a trigger that does not run (`state` is not `Armed`, or `paused`).
+/// `last_check_started` is the start of the latest `command` or `agent`
+/// check, `checking` whether one is running now, and `zone` the time zone a
+/// cron expression is read in.
+pub fn next_due<Tz: TimeZone>(
+    when: &When,
+    state: TriggerState,
+    paused: bool,
+    last_check_started: Option<DateTime<Utc>>,
+    checking: bool,
+    now: DateTime<Utc>,
+    zone: &Tz,
+) -> Option<NextDue> {
+    if state != TriggerState::Armed || paused {
+        return None;
+    }
+    match when {
+        When::Cron { rule, .. } => rule
+            .next_after(&now.with_timezone(zone))
+            .map(|due| NextDue::At(due.with_timezone(&Utc))),
+        When::Command { every, .. } | When::Agent { every, .. } => {
+            let Some(started) = last_check_started else {
+                return Some(NextDue::AtOnce);
+            };
+            let due = started.checked_add_signed(chrono::Duration::from_std(*every).ok()?)?;
+            if due > now {
+                Some(NextDue::At(due))
+            } else if checking {
+                Some(NextDue::AfterCurrentCheck)
+            } else {
+                Some(NextDue::AtOnce)
+            }
+        }
+        _ => None,
     }
 }
 
