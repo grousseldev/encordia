@@ -46,8 +46,8 @@ use vibetrace_core::arming::{ArmedTexts, TriggerState, trigger_state};
 use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
-    self, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger, TriggerKind, When,
-    edge_occurrence, workflow_end_check, workflow_end_occurrence,
+    self, CheckResult, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger,
+    TriggerKind, When, edge_occurrence, workflow_end_check, workflow_end_occurrence,
 };
 use vibetrace_core::workflow::StepSource;
 
@@ -229,7 +229,7 @@ struct CheckStart {
 
 /// What a command or agent check that was recorded gave.
 struct Finished {
-    result: trigger::CheckResult,
+    result: CheckResult,
     /// It was the Arming's Baseline check.
     baseline: bool,
 }
@@ -241,11 +241,11 @@ struct CheckDone {
     armed_at: DateTime<Utc>,
     /// The clock's time when the check started: the date of its key.
     checked_at: DateTime<Utc>,
-    result: CheckResult,
+    result: CheckOutput,
 }
 
 /// What a check gave: an `Err` is a Trigger check failure's reason.
-enum CheckResult {
+enum CheckOutput {
     Command(Result<CommandOutput, String>),
     Agent(Result<StructuredOutput, String>),
 }
@@ -380,7 +380,7 @@ impl Manager {
                 let due_check = LastCheck {
                     started_at: due.with_timezone(&Utc),
                     ended_at: due.with_timezone(&Utc),
-                    result: trigger::CheckResult::Found { occurrences: 1 },
+                    result: CheckResult::Found { occurrences: 1 },
                     baseline: false,
                     workflow_id: None,
                 };
@@ -786,7 +786,7 @@ impl Manager {
                         kill_grace: command_check::KILL_GRACE,
                     };
                     thread::spawn(move || {
-                        end(CheckResult::Command(command_check::run(&spec, &cancel)));
+                        end(CheckOutput::Command(command_check::run(&spec, &cancel)));
                     });
                 }
                 When::Agent { source, .. } => {
@@ -797,7 +797,7 @@ impl Manager {
                         (arming.project_id, arming.name.clone()),
                     );
                     thread::spawn(move || {
-                        end(CheckResult::Agent(agent_check::run(&spec, &cancel)));
+                        end(CheckOutput::Agent(agent_check::run(&spec, &cancel)));
                     });
                 }
                 _ => {}
@@ -897,15 +897,15 @@ impl Manager {
             return Ok(None);
         }
         let result = match (&trigger.when, done.result) {
-            (When::Command { mode, .. }, CheckResult::Command(result)) => {
+            (When::Command { mode, .. }, CheckOutput::Command(result)) => {
                 let checked_at = done.checked_at;
                 self.command_done(&conn, &arming, &files, paused, (mode, checked_at), result)?
             }
-            (When::Agent { .. }, CheckResult::Agent(result)) => match result {
+            (When::Agent { .. }, CheckOutput::Agent(result)) => match result {
                 Ok(parsed) => self.found_done(&conn, &arming, &files, paused, parsed)?,
                 Err(reason) => {
                     self.record_failure(&arming, reason)?;
-                    trigger::CheckResult::Failed
+                    CheckResult::Failed
                 }
             },
             // The file changed its kind: its Arming is not the one that ran.
@@ -953,12 +953,12 @@ impl Manager {
         paused: bool,
         (mode, checked_at): (&CommandMode, DateTime<Utc>),
         result: Result<CommandOutput, String>,
-    ) -> Result<trigger::CheckResult> {
+    ) -> Result<CheckResult> {
         let output = match result {
             Ok(output) => output,
             Err(reason) => {
                 self.record_failure(arming, reason)?;
-                return Ok(trigger::CheckResult::Failed);
+                return Ok(CheckResult::Failed);
             }
         };
         let on = match mode {
@@ -995,7 +995,7 @@ impl Manager {
                 reply,
             })?;
         }
-        Ok(trigger::CheckResult::Found { occurrences })
+        Ok(CheckResult::Found { occurrences })
     }
 
     /// Records a Trigger check failure and tells the open pages.
@@ -1023,10 +1023,10 @@ impl Manager {
         paused: bool,
         values: &[String],
         output: &CommandOutput,
-    ) -> Result<trigger::CheckResult> {
+    ) -> Result<CheckResult> {
         if output.exit_code != 0 {
             self.record_failure(arming, exit_failure(output))?;
-            return Ok(trigger::CheckResult::Failed);
+            return Ok(CheckResult::Failed);
         }
         let parsed = trigger::parse_structured(&output.stdout, output.stdout_cut, values);
         self.found_done(conn, arming, files, paused, parsed)
@@ -1044,7 +1044,7 @@ impl Manager {
         files: &[TriggerFile],
         paused: bool,
         parsed: StructuredOutput,
-    ) -> Result<trigger::CheckResult> {
+    ) -> Result<CheckResult> {
         let occurrences = parsed.occurrences.len() as u32;
         let failed = parsed.failure().is_some();
         if arming.baseline_pending {
@@ -1075,9 +1075,9 @@ impl Manager {
             )?;
         }
         Ok(if failed {
-            trigger::CheckResult::Failed
+            CheckResult::Failed
         } else {
-            trigger::CheckResult::Found { occurrences }
+            CheckResult::Found { occurrences }
         })
     }
 
