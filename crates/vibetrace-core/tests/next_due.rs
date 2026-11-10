@@ -102,7 +102,7 @@ fn agent_when() -> When {
 
 /// The Next due time of a `command` or `agent` trigger that runs, whose
 /// latest check started at `started` and checks every 10 minutes.
-fn polled_next(
+fn next_due_of_armed(
     when: &When,
     started: Option<DateTime<Utc>>,
     checking: bool,
@@ -125,11 +125,11 @@ fn a_command_or_agent_trigger_is_next_due_one_every_after_its_latest_check_start
         let started = Some(utc(11, 10, 12, 0));
         // Finished or not, the base is the start of the check.
         assert_eq!(
-            polled_next(&when, started, false, utc(11, 10, 12, 4)),
+            next_due_of_armed(&when, started, false, utc(11, 10, 12, 4)),
             Some(NextDue::At(utc(11, 10, 12, 10)))
         );
         assert_eq!(
-            polled_next(&when, started, true, utc(11, 10, 12, 4)),
+            next_due_of_armed(&when, started, true, utc(11, 10, 12, 4)),
             Some(NextDue::At(utc(11, 10, 12, 10)))
         );
     }
@@ -139,7 +139,7 @@ fn a_command_or_agent_trigger_is_next_due_one_every_after_its_latest_check_start
 fn a_command_or_agent_trigger_that_has_had_no_check_is_next_due_at_once() {
     for when in [command_when(), agent_when()] {
         assert_eq!(
-            polled_next(&when, None, false, utc(11, 10, 12, 4)),
+            next_due_of_armed(&when, None, false, utc(11, 10, 12, 4)),
             Some(NextDue::AtOnce)
         );
     }
@@ -151,16 +151,16 @@ fn a_due_time_that_has_passed_is_at_once_when_nothing_runs_and_after_the_current
     for when in [command_when(), agent_when()] {
         let started = Some(utc(11, 10, 12, 0));
         assert_eq!(
-            polled_next(&when, started, false, utc(11, 10, 12, 25)),
+            next_due_of_armed(&when, started, false, utc(11, 10, 12, 25)),
             Some(NextDue::AtOnce)
         );
         assert_eq!(
-            polled_next(&when, started, true, utc(11, 10, 12, 25)),
+            next_due_of_armed(&when, started, true, utc(11, 10, 12, 25)),
             Some(NextDue::AfterCurrentCheck)
         );
         // The due time itself has passed: it is never shown as a time.
         assert_eq!(
-            polled_next(&when, started, false, utc(11, 10, 12, 10)),
+            next_due_of_armed(&when, started, false, utc(11, 10, 12, 10)),
             Some(NextDue::AtOnce)
         );
     }
