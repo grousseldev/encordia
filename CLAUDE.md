@@ -1967,7 +1967,15 @@ Template, use the `vibetrace-template` skill
   Trigger pause, Arming changed, trigger no longer running) still sends the
   end write with no result, which only clears "in progress" of its own Arming.
   The manager sends `trigger-change {project_id, name}` after each of the two
-  writes that changed something (no new event type). A `workflow_end` trigger
+  writes that changed something (no new event type). A `cron` due time
+  reached (ticket #416) sends one *end* write when the timer finds it: the
+  Last check is that due time (its `scheduled-at`, not the tick's time, start
+  and end alike) with `found {occurrences: 1}`, also when the Occurrence is
+  deferred because its Workflow still runs or the launch is refused (the Last
+  check says what was checked, not what was launched). While the trigger does
+  not run (Trigger pause, needs review, invalid) a due time lost is no check
+  and the Last check from before stays.
+  A `workflow_end` trigger
   that runs (ticket #417) sends one *end* write for the end of a Workflow it
   looked at, dated by that Workflow's end (to the millisecond, as the Archive
   keeps it; start and end are the same instant, `workflow_id` is the
@@ -1976,8 +1984,8 @@ Template, use the `vibetrace-template` skill
   an end at or before the Arming (not a check, nothing written), `found 1` for
   a listed status and `found 0` for one that is not. An end the Arming already
   has, or an earlier one, is not written again. While the trigger is paused or
-  needs review the end is recorded as missed and is not a Last check. `cron`
-  and the API come in tickets #416, #419 and #420.
+  needs review the end is recorded as missed and is not a Last check. The
+  API comes in tickets #419 and #420.
   Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
   from the web only; a Trigger does nothing until armed. The routes (token,
   `Origin` and `Host` guard as every `/api` route, all four in the security

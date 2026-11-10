@@ -359,13 +359,13 @@ impl Manager {
                     unread.insert(template::read_triggers(Path::new(&root))?)
                 }
             };
+            let Some(file) = project_files.iter().find(|file| file.name == arming.name) else {
+                continue;
+            };
             let Some(Trigger {
                 when: When::Cron { rule, .. },
                 ..
-            }) = project_files
-                .iter()
-                .find(|file| file.name == arming.name)
-                .and_then(|file| file.trigger.as_ref())
+            }) = file.trigger.as_ref()
             else {
                 continue;
             };
@@ -373,6 +373,22 @@ impl Manager {
             let Some(due) = rule.latest_due_between(&window.0, &window.1) else {
                 continue;
             };
+            // The due time is the Last check, whatever the Firing decision
+            // does with it; a due time lost while the trigger does not run
+            // is no check at all.
+            if matches!(standing(arming, file, paused), Standing::Runs) {
+                let due_check = LastCheck {
+                    started_at: due.with_timezone(&Utc),
+                    ended_at: due.with_timezone(&Utc),
+                    result: trigger::CheckResult::Found { occurrences: 1 },
+                    baseline: false,
+                    workflow_id: None,
+                };
+                let phase = CheckPhase::End {
+                    last_check: Some(due_check),
+                };
+                self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
+            }
             let checked = self.check(
                 &conn,
                 arming,
