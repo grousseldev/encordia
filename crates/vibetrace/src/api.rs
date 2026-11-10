@@ -9599,7 +9599,7 @@ mod tests {
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    const WATCHER: &str = "version: 1\nwhen:\n  command:\n    run: [./check.sh]\n    every: 1m\n    on: failure\ntemplate: deps\n";
+    const EDGE_TRIGGER: &str = "version: 1\nwhen:\n  command:\n    run: [./check.sh]\n    every: 1m\n    on: failure\ntemplate: deps\n";
 
     fn at_time(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
@@ -9712,8 +9712,9 @@ mod tests {
     async fn checking_since_is_served_only_while_a_check_is_in_progress_and_the_trigger_runs() {
         use crate::trigger_store::CheckPhase;
         let (temp, path) = temp_archive();
-        let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCHER)]).await;
-        arm_at_root(&router, id, "watch", &repo).await;
+        let (router, id, repo) =
+            triggers_project(&temp, &path, &[("edge.yaml", EDGE_TRIGGER)]).await;
+        arm_at_root(&router, id, "edge", &repo).await;
         let uri = format!("/api/projects/{id}/triggers");
 
         let (_, listed) = request(&router, &uri).await;
@@ -9722,7 +9723,7 @@ mod tests {
         record_phase(
             &path,
             id,
-            "watch",
+            "edge",
             CheckPhase::Start {
                 started_at: at_time("2026-01-02T03:00:00Z"),
             },
@@ -9730,14 +9731,14 @@ mod tests {
         let (_, listed) = request(&router, &uri).await;
         assert_eq!(listed[0]["checking_since"], "2026-01-02T03:00:00Z");
 
-        record_phase(&path, id, "watch", CheckPhase::End { last_check: None });
+        record_phase(&path, id, "edge", CheckPhase::End { last_check: None });
         let (_, listed) = request(&router, &uri).await;
         assert_eq!(listed[0]["checking_since"], Value::Null, "{}", listed[0]);
 
         record_phase(
             &path,
             id,
-            "watch",
+            "edge",
             CheckPhase::Start {
                 started_at: at_time("2026-01-02T03:10:00Z"),
             },
@@ -9758,9 +9759,10 @@ mod tests {
     async fn a_command_trigger_is_due_at_a_time_at_once_or_after_the_current_check() {
         use crate::trigger_store::CheckPhase;
         let (temp, path) = temp_archive();
-        let (router, id, repo) = triggers_project(&temp, &path, &[("watch.yaml", WATCHER)]).await;
-        arm_at_root(&router, id, "watch", &repo).await;
-        let uri = format!("/api/projects/{id}/triggers/watch");
+        let (router, id, repo) =
+            triggers_project(&temp, &path, &[("edge.yaml", EDGE_TRIGGER)]).await;
+        arm_at_root(&router, id, "edge", &repo).await;
+        let uri = format!("/api/projects/{id}/triggers/edge");
         let start = |started_at: &str| CheckPhase::Start {
             started_at: at_time(started_at),
         };
@@ -9768,7 +9770,7 @@ mod tests {
         let (_, detail) = request(&router, &uri).await;
         assert_eq!(detail["next_due"], "at_once", "no check yet");
 
-        record_phase(&path, id, "watch", start("2999-01-01T00:00:00Z"));
+        record_phase(&path, id, "edge", start("2999-01-01T00:00:00Z"));
         let (_, detail) = request(&router, &uri).await;
         assert_eq!(
             detail["next_due"],
@@ -9776,14 +9778,14 @@ mod tests {
             "one `every` after the start of the latest check"
         );
 
-        record_phase(&path, id, "watch", start("2020-01-01T00:00:00Z"));
+        record_phase(&path, id, "edge", start("2020-01-01T00:00:00Z"));
         let (_, detail) = request(&router, &uri).await;
         assert_eq!(
             detail["next_due"], "after_current_check",
             "`every` has passed while a check runs"
         );
 
-        record_phase(&path, id, "watch", CheckPhase::End { last_check: None });
+        record_phase(&path, id, "edge", CheckPhase::End { last_check: None });
         let (_, detail) = request(&router, &uri).await;
         assert_eq!(
             detail["next_due"], "at_once",
