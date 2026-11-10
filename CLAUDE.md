@@ -1955,9 +1955,20 @@ Template, use the `vibetrace-template` skill
   clears it). The dates travel in the request (they come from the manager's
   `Clock`), the write is keyed by the Arming (`armed_at`) and the reply says
   whether that Arming was still current: a write for an Arming that is no
-  longer current changes nothing. `StoredArming` carries the values. Nothing
-  sends the request yet and the API does not serve the values (tickets #415 to
-  #419).
+  longer current changes nothing. `StoredArming` carries the values. A
+  `command` or `agent` check (ticket #415) sends the *start* write when
+  `check_tick` starts it (dated by the manager's `Clock`) and the *end* write
+  when it ends: `found {occurrences}` (the Occurrences it yielded, before the
+  keys already consumed are set aside; an edge check gives 0 or 1), or `failed`
+  (a command that gave no result, a non-zero exit of a structured command, a
+  bad line of a structured or agent output: the reason stays in the Trigger
+  check failure, not copied), with `baseline` set when it was the Arming's
+  Baseline check. A check that ends with nothing recorded (killed by the
+  Trigger pause, Arming changed, trigger no longer running) still sends the
+  end write with no result, which only clears "in progress" of its own Arming.
+  The manager sends `trigger-change {project_id, name}` after each of the two
+  writes that changed something (no new event type). `cron` and `workflow_end`
+  and the API come in tickets #416 to #419.
   Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
   from the web only; a Trigger does nothing until armed. The routes (token,
   `Origin` and `Host` guard as every `/api` route, all four in the security
@@ -2021,7 +2032,8 @@ Template, use the `vibetrace-template` skill
   nor an Arming: texts and pending Occurrences dropped, keys and Firings
   kept. `GET /api/events` sends `trigger-change {project_id, name}`
   (`trigger_store::TriggerChange`, `AppState.trigger_changes`) on every
-  Arming, disarming, removal, launch, deferral and recorded refusal seen; a
+  Arming, disarming, removal, launch, deferral and recorded refusal seen, and
+  at the start and at the end of a `command` or `agent` check; a
   read, or a refusal repeated for a reason already recorded, sends none.
   `TriggerDetail` also gives `missed: MissedEnd[]` (`{workflow_id, cause:
   "paused" | "needs_review", at}`, newest first). Not built yet: the last

@@ -117,9 +117,6 @@ pub struct LastCheck {
 }
 
 /// One of the two writes of a Trigger check, dated by the manager's `Clock`.
-// Nothing sends a check yet (ticket #414 is the storage; the manager does in
-// #415 to #417): only the tests build one.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckPhase {
     /// A `command` or `agent` check starts at `started_at`.
