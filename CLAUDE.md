@@ -1967,8 +1967,17 @@ Template, use the `vibetrace-template` skill
   Trigger pause, Arming changed, trigger no longer running) still sends the
   end write with no result, which only clears "in progress" of its own Arming.
   The manager sends `trigger-change {project_id, name}` after each of the two
-  writes that changed something (no new event type). `cron` and `workflow_end`
-  and the API come in tickets #416 to #419.
+  writes that changed something (no new event type). A `workflow_end` trigger
+  that runs (ticket #417) sends one *end* write for the end of a Workflow it
+  looked at, dated by that Workflow's end (to the millisecond, as the Archive
+  keeps it; start and end are the same instant, `workflow_id` is the
+  Workflow's): the pure `vibetrace_core::trigger::workflow_end_check(watched,
+  statuses, armed_at, ended)` gives `None` for the end of another template or
+  an end at or before the Arming (not a check, nothing written), `found 1` for
+  a listed status and `found 0` for one that is not. An end the Arming already
+  has, or an earlier one, is not written again. While the trigger is paused or
+  needs review the end is recorded as missed and is not a Last check. `cron`
+  and the API come in tickets #416, #419 and #420.
   Arming (milestone 10, ADR 0042, spec #387, ticket #392) is per machine and
   from the web only; a Trigger does nothing until armed. The routes (token,
   `Origin` and `Host` guard as every `/api` route, all four in the security

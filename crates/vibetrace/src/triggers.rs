@@ -39,7 +39,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, SubsecRound, Utc};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
 use vibetrace_core::arming::{ArmedTexts, TriggerState, trigger_state};
@@ -47,7 +47,7 @@ use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
     self, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger, TriggerKind, When,
-    edge_occurrence, workflow_end_occurrence,
+    edge_occurrence, workflow_end_check, workflow_end_occurrence,
 };
 use vibetrace_core::workflow::StepSource;
 
@@ -450,6 +450,9 @@ impl Manager {
         let Some(trigger) = &file.trigger else {
             return Ok(false);
         };
+        if held_back.is_none() {
+            self.record_workflow_end_check(arming, trigger, sensed);
+        }
         // While its Baseline check is pending nothing launches, not even what
         // an earlier Arming left pending: the check consumes first.
         if arming.baseline_pending && trigger.has_baseline_check() {
@@ -538,6 +541,41 @@ impl Manager {
             }
         }
         Ok(refused)
+    }
+
+    /// The end of a Workflow of its template is the Last check of a
+    /// `workflow_end` trigger that runs, dated by that Workflow's end: the
+    /// end of another template is not a check, and an end the Arming already
+    /// has (or a later one) is not written again.
+    fn record_workflow_end_check(&self, arming: &StoredArming, trigger: &Trigger, sensed: Sensed) {
+        let (When::WorkflowEnd { template, statuses }, Sensed::Workflow(Some(ended))) =
+            (&trigger.when, sensed)
+        else {
+            return;
+        };
+        let Some(result) = workflow_end_check(template, statuses, arming.armed_at, ended) else {
+            return;
+        };
+        // The Archive keeps a check's dates to the millisecond.
+        let ended_at = ended.ended_at.trunc_subsecs(3);
+        if arming
+            .last_check
+            .as_ref()
+            .is_some_and(|last| last.ended_at >= ended_at)
+        {
+            return;
+        }
+        let last_check = LastCheck {
+            started_at: ended_at,
+            ended_at,
+            result,
+            baseline: false,
+            workflow_id: Some(ended.id),
+        };
+        let phase = CheckPhase::End {
+            last_check: Some(last_check),
+        };
+        self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
     }
 
     /// Gives a pending Occurrence found again the Subject and values it was

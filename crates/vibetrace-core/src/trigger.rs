@@ -610,6 +610,24 @@ pub enum CheckResult {
     Failed,
 }
 
+/// The Trigger check the end of `ended` is for a `workflow_end` trigger
+/// (spec #407, ADR 0047): `None` when it is not a check of this trigger (a
+/// Workflow of another template than `watched`, or an end at or before
+/// `armed_at`), otherwise a check that found one Occurrence when the status is
+/// one of `statuses` and none when it is not.
+pub fn workflow_end_check(
+    watched: &str,
+    statuses: &[EndStatus],
+    armed_at: DateTime<Utc>,
+    ended: &EndedWorkflow,
+) -> Option<CheckResult> {
+    if ended.template != watched || ended.ended_at <= armed_at {
+        return None;
+    }
+    let occurrences = u32::from(statuses.contains(&ended.status));
+    Some(CheckResult::Found { occurrences })
+}
+
 /// The Occurrence a `workflow_end` trigger finds in `ended`, if any: the
 /// Workflow is of the `watched` template, ended in one of `statuses` and
 /// strictly after the trigger was armed (`armed_at`: the Baseline of this
