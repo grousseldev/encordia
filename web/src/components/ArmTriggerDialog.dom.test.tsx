@@ -214,6 +214,7 @@ describe('ArmTriggerDialog', () => {
           triggerText({ role: 'skill', path: '.agents/skills/step/SKILL.md', diff: null }),
         ],
       }),
+      { error: 'Refused' },
     )
 
     const scrolls = Array.from(document.querySelectorAll('.overflow-y-auto')).filter((element) =>
@@ -232,6 +233,7 @@ describe('ArmTriggerDialog', () => {
       screen.getByText(/teammates who arm the same trigger/i),
       armButton(),
       screen.getByRole('button', { name: 'Cancel' }),
+      screen.getByRole('alert'),
     ]
     expect(scroll.contains(title)).toBe(false)
     for (const element of footer) {
