@@ -1,0 +1,75 @@
+# Project overview (detail)
+
+Long-form description of what vibetrace does, milestone by milestone. Moved out of `CLAUDE.md` to keep the session context small; read it when you need the history or the scope of a feature.
+
+vibetrace is a local, open-source tool to observe and drive AI-assisted dev
+workflows: it reads the session data written by coding agents (Claude Code,
+then oh-my-pi, then OpenCode), shows agents/subagents as a graph with tokens, duration and
+cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
+and resumes sessions from the browser, (milestone 5, ADRs 0006/0007)
+reads and validates workflow Templates versioned in a repository, and
+(milestones 6a-6e, ADRs 0008-0014) runs their steps (autonomous or
+interactive, repeated per item, retried, resumed) and shows what each one
+changed (a Step diff, read from git): a Workflow is one
+execution of a Template, run inside `serve`. A project's page also shows
+(milestone 6f, ADR 0015) where the repository stands in each of its
+directories (the Repository status, read from git on demand, never written).
+Each agent also shows (milestone 6 bis, ADR 0016) its Context size, the prompt
+of its last LLM call, against its model's Context window from the Price
+table, as a "Context window" gauge. Each LLM call is priced
+(milestone 7a, ADRs 0017 and 0018) with its own model at the price in force
+on its date, from a Price history kept in the Archive, and a step's or item's
+Usage tab shows its Step cost by model and by token kind with its Cache hit
+rate. Its time (milestone 7b, ADR 0019, closes #16) is its Active time, the
+Waiting time of each step and item by cause from a Status history the engine
+writes, and its Rework cost with its counters of failures, Retries, Takeovers
+and gate refusals (and Conflict resolutions, milestone 6h). These figures are followed over time (milestone 7c, ADR
+0020): a project's Stats tab (cost per day, week or month, the time of its
+Workflows, the templates that have Workflows), a template's Workflows tab, a
+Workflow's header figures and a step's context curve, drawn with Recharts. A
+Workflow can be cancelled (milestone 6g, ADR 0021, spec #238): closed for
+good, nothing of it can run again. The merge conflict of a parallel item
+(milestone 6h, ADR 0028, spec #285) is resolved once, in the background, by
+the item's own session in its worktree, then merged again (a Conflict
+resolution). A Template can also declare **Workflow inputs** (milestone 6i,
+ADR 0031, spec #314): top-level `inputs` (`id`, `question`), asked once in the
+Run box before the Step inputs, required, frozen with the Workflow (Archive
+schema v16) and substituted for `{{<id>}}` in the `prompt` of every step, in
+one pass, never interpreted by vibetrace; the Step input is deprecated and
+reported by a Template warning. A Workflow can also run in its own **Workflow
+worktree** (milestone 6j, ADR 0032, spec #328): a detached git worktree that
+vibetrace creates at launch, on request, at a **Start point** (the Default
+branch or a **Clean branch**, read on demand, never fetched) and that it never
+merges or removes. OpenCode is a third Source (milestone 9a,
+ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
+shown with their subagents, Timeline, costs and Stats like the others), and
+(milestone 9b, ADR 0025, spec #263) launched in a Terminal as
+`opencode mini --standalone`, and (milestone 9c, ADRs 0026 and 0027, spec #270)
+run as the Source of a workflow step, autonomous as `opencode run --standalone`
+or interactive as `opencode mini --standalone`. The web UI opens on the
+**Home** (milestone 4a, ADRs 0034 and 0035, spec #344), `/`, which covers every
+project: its Workflows in progress, the **Activity** of a **Period** of 7 or
+30 days (Cost, Sessions, Workflows and Rework cost cards, then the top 5
+projects by cost); the project list is at `/projects` (`?hidden=1` shows the
+hidden ones), and the menu reads Home · Projects · Sessions. Each Source also
+shows, as an indication only, the state of its **Subscription** (milestone 4c,
+ADRs 0036 to 0038, spec #353): the limits of the Anthropic account it is
+logged into, for the Sources the user chose to track (off by default). A
+"Subscriptions" button in the navigation bar, on every page, opens a modal with
+the account, the Measurement channel, "as of", a gauge per limit and a "Track
+subscription" switch; the Home has a "Subscriptions" block for the Tracked
+Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
+network); OpenCode, on explicit confirmation, with its own access token read
+from `opencode.db` on each check, never stored, renewed or written. A
+**Trigger** (milestone 10, ADRs 0042 to 0046, spec #387; 10a ships the mechanism
+with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes) and 10c the
+`agent` kind) is a versioned file `.vibetrace/triggers/<name>.yaml` that
+launches a Workflow of a template of the same repository when its condition is
+met, and does nothing on a machine until the user **arms** it there; code, UI
+and docs never say hook, schedule, automation, rule or watcher for a Trigger,
+nor enable or activate for Arming. Design
+notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`,
+`docs/triggers-design.md` (Triggers: use cases and sequences);
+milestones and their status: `docs/roadmap.md`. To write or edit a workflow
+Template, use the `vibetrace-template` skill
+(`.agents/skills/vibetrace-template/`, its format reference is `REFERENCE.md`).

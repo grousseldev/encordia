@@ -68,4 +68,7 @@ steps:
       new terms (name, definition, terms to avoid) for CONTEXT.md, the ADRs
       (title, decision, considered options, consequences) for docs/adr/, and
       any change to the other docs.
-    deliverable: The spec issue number and its link.
+    deliverable: |
+      Only the spec issue number and its GitHub URL, on one line, as
+      "#<number> <url>". No summary, no title, no other text: this
+      deliverable is passed as is to the feature-impl workflow.
