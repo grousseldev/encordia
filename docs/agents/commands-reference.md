@@ -2024,7 +2024,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   diff through `DiffFiles` scrolls (`max-h-[45vh] overflow-y-auto`); the
   footer under a `border-t` (the unchanged-files count, the place and the
   boxes below, the team warning, the Arm / Cancel buttons and the server's
-  refusal) is always visible. The dialog offers: the errors (Arm is off while there are any, or
+  refusal) stays put, so a long diff no longer pushes it off the window. The dialog offers: the errors (Arm is off while there are any, or
   while a request is on its way), the place (`CwdSelect`, `StartFromSelect`,
   `workflowWorktreeChoice`, a new Workflow worktree from the Default branch by
   default), an unticked "Include current occurrences" box when the detail's
