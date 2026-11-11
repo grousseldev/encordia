@@ -2022,14 +2022,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   off the window (issue #422): the "Launches Workflows of the template …" line,
   the errors and the "Files you accept" heading stay in place; only the per-file
   diff through `DiffFiles` scrolls (`max-h-[45vh] overflow-y-auto`); the
-  footer under a `border-t` (the unchanged-files count, the place and the
-  boxes below, the team warning, the Arm / Cancel buttons and the server's
-  refusal) stays put, so a long diff no longer pushes it off the window. The dialog offers: the errors (Arm is off while there are any, or
-  while a request is on its way), the place (`CwdSelect`, `StartFromSelect`,
-  `workflowWorktreeChoice`, a new Workflow worktree from the Default branch by
-  default), an unticked "Include current occurrences" box when the detail's
-  `baseline_check` is set (a structured command; the request then carries
-  `includeCurrent`, sent as `include_current`) and the team warning. The section's header holds the "Pause all
+  footer under a `border-t` (the unchanged-files count, the place, the
+  "Include current occurrences" box, the team warning, the Arm / Cancel
+  buttons and the server's refusal) stays put, so a long diff no longer
+  pushes it off the window. Arm is off while there are errors or while a
+  request is on its way. The place is `CwdSelect`, `StartFromSelect` and
+  `workflowWorktreeChoice` (a new Workflow worktree from the Default branch by
+  default). The box is unticked and shown when the detail's `baseline_check`
+  is set (a structured command; the request then carries `includeCurrent`,
+  sent as `include_current`). The section's header holds the "Pause all
   triggers" switch (`PauseSwitch`, there even when the project has no trigger;
   `fetchTriggerPause`, `setTriggerPause`, `triggerKeys.pause()`), with "Paused
   since …" when on. The request (`armTrigger`) sends the
