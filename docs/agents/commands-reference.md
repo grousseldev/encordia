@@ -2017,10 +2017,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`ProjectTriggers`, not for "No project") with one row per trigger (kind,
   template, state badge from `lib/triggerState.ts`, latest check failure, the
   file's errors) and Arm / Re-arm / Disarm (none for `invalid` and `removed`).
-  Arm and Re-arm open `ArmTriggerDialog` on the `Dialog` shell, in three parts
-  inside the `<form>` so a long diff never pushes the buttons off the window
-  (issue #422): the title, the "Launches Workflows of the template …" line, the
-  errors and the "Files you accept" heading stay in place; only the per-file
+  Arm and Re-arm open `ArmTriggerDialog` on the `Dialog` shell, whose title
+  sits above a `<form>` in three parts so a long diff never pushes the buttons
+  off the window (issue #422): the "Launches Workflows of the template …" line,
+  the errors and the "Files you accept" heading stay in place; only the per-file
   diff through `DiffFiles` scrolls (`max-h-[45vh] overflow-y-auto`); the
   footer under a `border-t` (the unchanged-files count, the place and the
   boxes below, the team warning, the Arm / Cancel buttons and the server's
