@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
 import type { ArmTarget } from '../lib/triggerArming'
-import { repositoryStatus, startPoint, triggerDetail } from '../test-data'
+import { fileDiff, repositoryStatus, startPoint, triggerDetail, triggerText } from '../test-data'
 import { ArmTriggerDialog } from './ArmTriggerDialog'
 
 afterEach(cleanup)
@@ -191,6 +191,53 @@ describe('ArmTriggerDialog', () => {
     open({ state: 'unavailable', message: 'This trigger is no longer in the project.' })
     expect(screen.getByRole('alert').textContent).toBe('This trigger is no longer in the project.')
     expect(screen.queryByRole('button', { name: 'Arm' })).toBeNull()
+  })
+
+  it('scrolls only the diff files and keeps the choices, the buttons and the title in view', () => {
+    open(
+      ready({
+        kind: 'agent',
+        baseline_check: true,
+        texts: [
+          triggerText(),
+          triggerText({
+            role: 'template',
+            path: '.vibetrace/workflows/deps.yaml',
+            diff: fileDiff({
+              path: '.vibetrace/workflows/deps.yaml',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              patch: '@@ -1 +1 @@\n-name: old\n+name: new\n',
+            }),
+          }),
+          triggerText({ role: 'skill', path: '.agents/skills/step/SKILL.md', diff: null }),
+        ],
+      }),
+    )
+
+    const scrolls = Array.from(document.querySelectorAll('.overflow-y-auto')).filter((element) =>
+      /(^|\s)max-h-/.test(element.className),
+    )
+    expect(scrolls).toHaveLength(1)
+    const scroll = scrolls[0]
+    expect(scroll.textContent).toContain('.vibetrace/triggers/nightly.yaml')
+    expect(scroll.textContent).toContain('.vibetrace/workflows/deps.yaml')
+
+    const title = screen.getByRole('heading', { name: 'Arm nightly' })
+    const footer = [
+      screen.getByText('1 file unchanged.'),
+      screen.getByRole('combobox', { name: 'Working directory' }),
+      screen.getByRole('checkbox', { name: /include current occurrences/i }),
+      screen.getByText(/teammates who arm the same trigger/i),
+      armButton(),
+      screen.getByRole('button', { name: 'Cancel' }),
+    ]
+    expect(scroll.contains(title)).toBe(false)
+    for (const element of footer) {
+      expect(scroll.contains(element)).toBe(false)
+      expect(scroll.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
   })
 
   it('closes on Cancel', () => {

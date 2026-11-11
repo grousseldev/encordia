@@ -106,113 +106,117 @@ function ArmForm({
   }
 
   return (
-    <form onSubmit={submit} className="px-4 py-3">
-      {detail.template !== null && (
-        <p className="text-sm text-neutral-600">
-          {`Launches Workflows of the template ${detail.template}.`}
-        </p>
-      )}
-      {detail.errors.length > 0 && (
-        <section className="mt-3">
-          <h3 className="font-semibold text-red-700">
-            {`Invalid trigger · ${plural(detail.errors.length, 'error')}`}
-          </h3>
-          <ul className="mt-2 flex flex-col gap-1">
-            {detail.errors.map((problem, index) => (
-              <li
-                key={index}
-                className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-1 text-sm"
-              >
-                <span className="w-16 shrink-0 font-mono text-xs text-red-700">
-                  {problem.line === null ? '' : `line ${problem.line}`}
-                </span>
-                <span className="whitespace-pre-wrap">{problem.message}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <section className="mt-3 text-sm">
-        <h3 className="font-semibold">Files you accept</h3>
+    <form onSubmit={submit}>
+      <div className="px-4 py-3">
+        {detail.template !== null && (
+          <p className="text-sm text-neutral-600">
+            {`Launches Workflows of the template ${detail.template}.`}
+          </p>
+        )}
+        {detail.errors.length > 0 && (
+          <section className="mt-3">
+            <h3 className="font-semibold text-red-700">
+              {`Invalid trigger · ${plural(detail.errors.length, 'error')}`}
+            </h3>
+            <ul className="mt-2 flex flex-col gap-1">
+              {detail.errors.map((problem, index) => (
+                <li
+                  key={index}
+                  className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-1 text-sm"
+                >
+                  <span className="w-16 shrink-0 font-mono text-xs text-red-700">
+                    {problem.line === null ? '' : `line ${problem.line}`}
+                  </span>
+                  <span className="whitespace-pre-wrap">{problem.message}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        <h3 className="mt-3 text-sm font-semibold">Files you accept</h3>
+      </div>
+      <div className="max-h-[45vh] overflow-y-auto px-4 pb-3 text-sm">
         <DiffFiles files={files} empty="Nothing changed since it was armed." />
+      </div>
+      <div className="border-t border-neutral-200 px-4 py-3">
         {unchanged > 0 && files.length > 0 && (
-          <p className="mt-2 text-neutral-500">{`${plural(unchanged, 'file')} unchanged.`}</p>
+          <p className="mb-3 text-sm text-neutral-500">{`${plural(unchanged, 'file')} unchanged.`}</p>
         )}
-      </section>
-      <div className="mt-4 flex flex-wrap items-end gap-4">
-        <label className="flex flex-col gap-1 text-sm">
-          Working directory
-          <CwdSelect
-            root={root}
-            worktrees={worktrees}
-            value={place}
-            onChange={setCwd}
-            className={FIELD}
-          >
-            <option value={NEW_WORKFLOW_WORKTREE} disabled={!choice.available}>
-              {choice.available ? 'New Workflow worktree' : 'New Workflow worktree (unavailable)'}
-            </option>
-          </CwdSelect>
-        </label>
-        {place === NEW_WORKFLOW_WORKTREE && choice.available && (
-          <StartFromSelect
-            startPoints={choice.startPoints}
-            value={choice.from}
-            onChange={setChosenFrom}
-            className={FIELD}
-          />
+        <div className="flex flex-wrap items-end gap-4">
+          <label className="flex flex-col gap-1 text-sm">
+            Working directory
+            <CwdSelect
+              root={root}
+              worktrees={worktrees}
+              value={place}
+              onChange={setCwd}
+              className={FIELD}
+            >
+              <option value={NEW_WORKFLOW_WORKTREE} disabled={!choice.available}>
+                {choice.available ? 'New Workflow worktree' : 'New Workflow worktree (unavailable)'}
+              </option>
+            </CwdSelect>
+          </label>
+          {place === NEW_WORKFLOW_WORKTREE && choice.available && (
+            <StartFromSelect
+              startPoints={choice.startPoints}
+              value={choice.from}
+              onChange={setChosenFrom}
+              className={FIELD}
+            />
+          )}
+        </div>
+        {!choice.available && (
+          <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
         )}
-      </div>
-      {!choice.available && (
-        <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
-      )}
-      {detail.baseline_check && (
-        <label className="mt-4 flex items-start gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={includeCurrent}
-            onChange={(event) => setIncludeCurrent(event.target.checked)}
-            className="mt-1"
-          />
-          <span>
-            Include current occurrences
-            <span className="block text-xs text-neutral-500">
-              {`Arming consumes what ${detail.kind === 'agent' ? 'the agent finds' : 'the command prints'} now without launching anything, so it never sets off a burst of Workflows. Tick this to launch them instead.`}
-            </span>
-            {detail.kind === 'agent' && (
-              <span className="block text-xs text-amber-800">
-                The Baseline check of an agent is a paid session: arming starts an agent session at
-                once, and every later check is a paid session too.
+        {detail.baseline_check && (
+          <label className="mt-4 flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={includeCurrent}
+              onChange={(event) => setIncludeCurrent(event.target.checked)}
+              className="mt-1"
+            />
+            <span>
+              Include current occurrences
+              <span className="block text-xs text-neutral-500">
+                {`Arming consumes what ${detail.kind === 'agent' ? 'the agent finds' : 'the command prints'} now without launching anything, so it never sets off a burst of Workflows. Tick this to launch them instead.`}
               </span>
-            )}
-          </span>
-        </label>
-      )}
-      <p className="mt-3 text-sm text-amber-800">
-        Teammates who arm the same trigger launch their own Workflows: it runs once per machine
-        that armed it.
-      </p>
-      <div className="mt-3 flex gap-2">
-        <button
-          type="submit"
-          disabled={armDisabled(detail, pending)}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
-        >
-          {rearm ? 'Re-arm' : 'Arm'}
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
-        >
-          Cancel
-        </button>
-      </div>
-      {error !== null && (
-        <p role="alert" className="mt-2 whitespace-pre-wrap text-sm text-red-600">
-          {error}
+              {detail.kind === 'agent' && (
+                <span className="block text-xs text-amber-800">
+                  The Baseline check of an agent is a paid session: arming starts an agent session at
+                  once, and every later check is a paid session too.
+                </span>
+              )}
+            </span>
+          </label>
+        )}
+        <p className="mt-3 text-sm text-amber-800">
+          Teammates who arm the same trigger launch their own Workflows: it runs once per machine
+          that armed it.
         </p>
-      )}
+        <div className="mt-3 flex gap-2">
+          <button
+            type="submit"
+            disabled={armDisabled(detail, pending)}
+            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          >
+            {rearm ? 'Re-arm' : 'Arm'}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+          >
+            Cancel
+          </button>
+        </div>
+        {error !== null && (
+          <p role="alert" className="mt-2 whitespace-pre-wrap text-sm text-red-600">
+            {error}
+          </p>
+        )}
+      </div>
     </form>
   )
 }
