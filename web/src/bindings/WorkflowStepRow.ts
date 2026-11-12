@@ -12,7 +12,10 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * One step of a [`WorkflowDetail`]: the template API's `Step`, read from
  * the frozen text, what the run recorded for it and what it offers, so
  * the front holds no rule. `waiting_for` is `null` unless the step is
- * `waiting`; `can_take_over` is the pure rule of
+ * `waiting`; `in_step_terminal` is the pure rule of
+ * [`execution::in_step_terminal`] (the step is interactive or taken over,
+ * and `running` or waiting for the user: "Step done" and "Reopen
+ * terminal" apply to it); `can_take_over` is the pure rule of
  * [`execution::can_take_over`]; `taken_over_at` is the date of the
  * step's Takeover; `terminal` is the step's Terminal, `null` until the
  * engine opens one; `can_retry` is the pure rule of
@@ -21,8 +24,8 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * A step that repeats over another (spec #123) has no session, Terminal or
  * action of its own, only its items do (`items` is `null` until they are
  * frozen, then every item in run order): its `waiting_for`, `session`,
- * `taken_over_at` and `terminal` are `null`, `can_take_over` and `can_retry`
- * `false` and `earlier_sessions` empty (the items carry theirs; its own
+ * `taken_over_at` and `terminal` are `null`, `in_step_terminal`,
+ * `can_take_over` and `can_retry` `false` and `earlier_sessions` empty (the items carry theirs; its own
  * `failure` is only set when its items could not be frozen). Its `status`
  * is derived from its items
  * ([`execution::repeated_step_status`]) and its `deliverable` is their
@@ -35,7 +38,7 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * reports on it without failing it, `null` when it has none; a repeated
  * step's is always `null`, its items carry theirs.
  */
-export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, 
+export type WorkflowStepRow = { step: Step, status: StepStatus, input: string | null, waiting_for: WaitingFor | null, in_step_terminal: boolean, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, items: Array<WorkflowItemRow> | null, 
 /**
  * The Step cost and its breakdowns (spec #214): every session of the
  * step, current and earlier, with all their agents; for a repeated

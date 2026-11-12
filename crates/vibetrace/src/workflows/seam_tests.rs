@@ -4060,14 +4060,21 @@ async fn a_step_waiting_for_the_user_refuses_approve_and_refuse_with_409() {
         let step_row = row(&before, step);
         assert_eq!(step_row["status"], "waiting", "{step}");
         assert_eq!(step_row["waiting_for"], "user", "{step}");
+        assert_eq!(step_row["in_step_terminal"], true, "{step}");
         assert_eq!(step_row["can_take_over"], false, "{step}");
 
         let (status, body) = setup.approve(id, step).await;
         assert_eq!(status, StatusCode::CONFLICT, "approve {step}: {body}");
-        assert!(body.contains("user"), "approve {step}: {body}");
+        assert!(
+            body.contains("in its Step terminal"),
+            "approve {step}: {body}"
+        );
         let (status, body) = setup.refuse(id, step, "comment").await;
         assert_eq!(status, StatusCode::CONFLICT, "refuse {step}: {body}");
-        assert!(body.contains("user"), "refuse {step}: {body}");
+        assert!(
+            body.contains("in its Step terminal"),
+            "refuse {step}: {body}"
+        );
         // Nothing changed.
         assert_eq!(setup.detail(id).await, before, "{step}");
     }
@@ -4818,7 +4825,7 @@ async fn a_stop_while_step_done_reads_the_session_wins_and_the_step_done_answers
     assert_eq!(stop.0, StatusCode::NO_CONTENT, "{}", stop.1);
     // The read that ends after the Stop changes nothing.
     assert_eq!(done.0, StatusCode::CONFLICT, "{}", done.1);
-    assert_eq!(done.1, "the step is not waiting for the user");
+    assert_eq!(done.1, "the step is not in its Step terminal");
     let detail = setup.detail(id).await;
     assert_eq!(detail["status"], "stopped", "{detail:#}");
     let talk = row(&detail, "talk");
@@ -4913,9 +4920,10 @@ async fn step_done_on_a_step_that_does_not_wait_for_the_user_answers_409() {
     // Waiting for its gate, pending.
     for step in ["gated", "after"] {
         let before = setup.detail(id).await;
+        assert_eq!(row(&before, step)["in_step_terminal"], false, "{step}");
         let (status, body) = setup.done(id, step).await;
         assert_eq!(status, StatusCode::CONFLICT, "{step}: {body}");
-        assert!(body.contains("waiting for the user"), "{step}: {body}");
+        assert!(body.contains("in its Step terminal"), "{step}: {body}");
         assert_eq!(setup.detail(id).await, before, "{step}");
     }
 
@@ -4924,7 +4932,7 @@ async fn step_done_on_a_step_that_does_not_wait_for_the_user_answers_409() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let (status, body) = setup.done(id, "talk").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("waiting for the user"), "{body}");
+    assert!(body.contains("in its Step terminal"), "{body}");
     assert_eq!(row(&setup.detail(id).await, "talk")["status"], "done");
 }
 
@@ -5183,7 +5191,7 @@ async fn reopen_of_a_step_that_does_not_wait_for_the_user_answers_409() {
         let before = setup.detail(id).await;
         let (status, body) = setup.reopen(id, step).await;
         assert_eq!(status, StatusCode::CONFLICT, "{step}: {body}");
-        assert!(body.contains("waiting for the user"), "{step}: {body}");
+        assert!(body.contains("in its Step terminal"), "{step}: {body}");
         assert_eq!(setup.detail(id).await, before, "{step}");
     }
 
@@ -5192,7 +5200,7 @@ async fn reopen_of_a_step_that_does_not_wait_for_the_user_answers_409() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let (status, body) = setup.reopen(id, "talk").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("waiting for the user"), "{body}");
+    assert!(body.contains("in its Step terminal"), "{body}");
     let (status, body) = setup.stop(id).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let (status, body) = setup.reopen(id, "gated").await;
@@ -7865,6 +7873,7 @@ async fn takeover_of_a_failed_item_resumes_its_session_and_step_done_lets_the_re
         assert_eq!(row(&detail, "implement")["status"], "waiting", "{source}");
         let item = item_row(&detail, "implement", "t2");
         assert_eq!(item["waiting_for"], "user", "{source}");
+        assert_eq!(item["in_step_terminal"], true, "{source}");
         assert_eq!(item["can_take_over"], false, "{source}");
         assert_eq!(
             item_statuses(&detail, "implement"),

@@ -1093,7 +1093,7 @@ async function postStepTerminal(
   return { ok: true, terminalId: terminal_id }
 }
 
-/** Reopens the Terminal of a step waiting for the user (`201`: a new one;
+/** Reopens the Terminal of a step in its Step terminal (`201`: a new one;
  * `200`: the one that still runs the session). */
 export function reopenStepTerminal(step: StepRef): Promise<LaunchResult> {
   return postStepTerminal(step, 'reopen')

@@ -14,7 +14,7 @@ import { terminalPath } from './format'
  * carry: the fields the gate and the actions are drawn from. */
 export type OwnUnit = Pick<
   WorkflowItemRow,
-  'waiting_for' | 'can_take_over' | 'can_retry' | 'session' | 'terminal'
+  'waiting_for' | 'in_step_terminal' | 'can_take_over' | 'can_retry' | 'session' | 'terminal'
 >
 
 /** The unit the gate and actions of the shown step or item are read from:

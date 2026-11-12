@@ -13,9 +13,9 @@ use vibetrace_core::execution::{
     ConflictResolutionState, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction,
     RetryRefusal, StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, UnitWindow,
     WaitingFor, WorkflowStatus, build_prompt, can_retry, can_take_over, conflict_resolution_state,
-    deliverable, diff_overlaps, item_order, marked_reply_count, other_active_item, ready_items,
-    repeated_deliverable, repeated_step_status, resume_action, retry_refusal, startable_steps,
-    takeover_refusal, unit_state, waiting_for, workflow_status,
+    deliverable, diff_overlaps, in_step_terminal, item_order, marked_reply_count,
+    other_active_item, ready_items, repeated_deliverable, repeated_step_status, resume_action,
+    retry_refusal, startable_steps, takeover_refusal, unit_state, waiting_for, workflow_status,
 };
 use vibetrace_core::workflow::{Item, Step, check};
 
@@ -361,6 +361,52 @@ fn what_a_step_waits_for_is_derived_from_how_it_is_driven() {
                     "{kind} step, {status:?}, taken over: {taken_over}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_unit_is_in_its_step_terminal_when_interactive_or_taken_over_and_running_or_waiting() {
+    // (status, taken over, in its Step terminal) for an autonomous step.
+    let autonomous = [
+        (Running, false, false),
+        (Waiting, false, false), // waiting for its gate
+        (Running, true, true),
+        (Waiting, true, true), // taken over: waiting for the user
+        (Pending, true, false),
+        (Done, true, false),
+        (Failed, true, false),
+        (Stopped, true, false),
+        (Pending, false, false),
+        (Done, false, false),
+        (Failed, false, false),
+        (Stopped, false, false),
+    ];
+    let step = last_step("deliverables_from: []");
+    for (status, taken_over, expected) in autonomous {
+        assert_eq!(
+            in_step_terminal(&step, status, taken_over),
+            expected,
+            "autonomous step, {status:?}, taken over: {taken_over}"
+        );
+    }
+    // An interactive step, taken over or not.
+    let interactive = [
+        (Running, true),
+        (Waiting, true),
+        (Pending, false),
+        (Done, false),
+        (Failed, false),
+        (Stopped, false),
+    ];
+    let step = last_interactive_step("deliverables_from: []");
+    for taken_over in [false, true] {
+        for (status, expected) in interactive {
+            assert_eq!(
+                in_step_terminal(&step, status, taken_over),
+                expected,
+                "interactive step, {status:?}, taken over: {taken_over}"
+            );
         }
     }
 }
@@ -1782,6 +1828,7 @@ fn the_waiting_a_unit_does_decides_its_state_with_the_same_rule_as_waiting_for()
 #[test]
 fn a_conflict_resolution_is_failed_for_a_failed_or_taken_over_item_else_follows_the_items_status() {
     use ConflictResolutionState as State;
+    let step = last_step("deliverables_from: []");
     let cases = [
         (Pending, false, State::Running),
         (Running, false, State::Running),
@@ -1798,9 +1845,21 @@ fn a_conflict_resolution_is_failed_for_a_failed_or_taken_over_item_else_follows_
     ];
     for (status, taken_over, expected) in cases {
         assert_eq!(
-            conflict_resolution_state(status, taken_over),
+            conflict_resolution_state(&step, status, taken_over),
             expected,
             "{status:?}, taken over: {taken_over}"
+        );
+    }
+}
+
+#[test]
+fn an_item_in_its_step_terminal_is_never_in_conflict_resolution_whatever_its_status() {
+    let step = last_interactive_step("deliverables_from: []");
+    for status in [Running, Waiting] {
+        assert_eq!(
+            conflict_resolution_state(&step, status, false),
+            ConflictResolutionState::Failed,
+            "{status:?}"
         );
     }
 }
