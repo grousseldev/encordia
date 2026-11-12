@@ -640,7 +640,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Source wrote, `null` when unknown. Claude Code gives it from `stop_reason`
   (`end_turn`, `max_tokens`, `stop_sequence` end it, `tool_use` keeps it going),
   a user interruption line (`[Request interrupted…`), a `system` line of subtype
-  `turn_duration` and the output of a local command (`<local-command-stdout>`);
+  `turn_duration` and the output of a local command such as `/cost` (a user
+  line starting with `<local-command-stdout>` or `<local-command-stderr>`);
   a Prompt or a Tool result keep it in progress, an `isMeta` line or a
   compaction summary is no fact. OpenCode gives it from its rows in session
   order: an `idle` row (`outcome` `succeeded` or `failed`) or an assistant

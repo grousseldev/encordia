@@ -9,7 +9,7 @@ A unit in its Step terminal (an interactive step, an interactive item, a Takeove
 
   | Source | End of an Agent turn | Turn still in progress |
   |---|---|---|
-  | Claude Code | `message.stop_reason` is `end_turn`, `max_tokens` or `stop_sequence`, a user line `[Request interrupted…`, or a `system` line of subtype `turn_duration` | a Prompt, a `tool_result`, or a `stop_reason` of `tool_use` (including on a `text` block) |
+  | Claude Code | `message.stop_reason` is `end_turn`, `max_tokens` or `stop_sequence`, a user line `[Request interrupted…`, a `system` line of subtype `turn_duration`, or the output of a local command such as `/cost` (a user line starting with `<local-command-stdout>` or `<local-command-stderr>`: no model call follows) | a Prompt, a `tool_result`, or a `stop_reason` of `tool_use` (including on a `text` block) |
   | oh-my-pi | `stopReason` is `stop`, `aborted` or `error` | `toolUse`, or a Prompt |
   | OpenCode | a `session_message` row of type `idle` (`outcome` `succeeded` or `failed`), or `finish` of `stop` or `error` | `finish` of `tool-calls`, a message without `time.completed`, or a Prompt |
 
