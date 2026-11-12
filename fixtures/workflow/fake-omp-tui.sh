@@ -15,13 +15,16 @@
 # working directory then the session file), then reads what is typed until
 # it is killed or the terminal closes (read_commands in common.sh: `exit
 # <code>`, `reply <text>`, `reply_marked <text>`, `reply_file <path>`,
-# `session`, `args`, `cwd`). Markers in the first line of the prompt: FAKE_NO_REPLY
-# (the file holds the user turn only), FAKE_UNMARKED (its first Reply is not
-# a Marked reply), FAKE_NO_STATE (no state file at first), FAKE_IGNORE_HUP
-# (see read_commands), FAKE_COMMIT=<file>:<content> and
-# FAKE_DIRTY=<file>:<content> (a new session commits, or leaves
-# uncommitted, a file in its working directory: commit_if_asked and
-# dirty_if_asked in common.sh). It records its pid (record_pid).
+# `work`, `session`, `args`, `cwd`). Every Reply is an end fact of the Agent
+# turn (`stopReason: stop`), `work` an in-progress one (a Tool call with no
+# result, `stopReason: toolUse`), like a user turn. Markers in the first line
+# of the prompt: FAKE_NO_REPLY (the file holds the user turn only),
+# FAKE_UNMARKED (its first Reply is not a Marked reply), FAKE_NO_STATE (no
+# state file at first), FAKE_IGNORE_HUP (see read_commands),
+# FAKE_COMMIT=<file>:<content> and FAKE_DIRTY=<file>:<content> (a new session
+# commits, or leaves uncommitted, a file in its working directory:
+# commit_if_asked and dirty_if_asked in common.sh). It records its pid
+# (record_pid).
 FAKE_NAME=fake-omp-tui
 . "${0%/*}/common.sh"
 
@@ -87,6 +90,15 @@ add_reply() {
   n=$((n + 1))
   printf '{"type":"message","id":"a%s","parentId":"p%s","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}\n' \
     "$n" "$((n - 1))" "$(stamp)" "$(json_escape "$1")" >>"$file"
+}
+
+# add_work: appends a Tool call of the main agent with no result yet, an
+# in-progress fact of its Agent turn (`stopReason: toolUse`): the agent
+# works until a Reply ends the turn.
+add_work() {
+  n=$((n + 1))
+  printf '{"type":"message","id":"a%s","parentId":"p%s","timestamp":"%s","message":{"role":"assistant","content":[{"type":"toolCall","id":"toolu_%s","name":"bash","arguments":{"command":"make build"}}],"api":"anthropic-messages","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse"}}\n' \
+    "$n" "$((n - 1))" "$(stamp)" "$n" >>"$file"
 }
 
 # write_state: the state file, naming the current session file.

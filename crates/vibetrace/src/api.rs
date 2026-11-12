@@ -5638,9 +5638,21 @@ mod tests {
         "7e000600-0000-4000-8000-000000000006",
     ];
 
+    /// The oh-my-pi sessions of the Agent turn, in the same order: ended, in
+    /// progress, text then `toolUse`, aborted, error, Prompt after an end of
+    /// turn.
+    const OMP_TURN_FIXTURE_SESSION_IDS: [&str; 6] = [
+        "7e010100-0000-7000-8000-000000000001",
+        "7e010200-0000-7000-8000-000000000002",
+        "7e010300-0000-7000-8000-000000000003",
+        "7e010400-0000-7000-8000-000000000004",
+        "7e010500-0000-7000-8000-000000000005",
+        "7e010600-0000-7000-8000-000000000006",
+    ];
+
     /// `(adapter, Session store root, Session reference)` for each fixture
     /// session: the 4 file sessions the Archive's own `list_sessions` test
-    /// uses, then the Claude Code sessions of the Agent turn, then the
+    /// uses, then the Claude Code and oh-my-pi sessions of the Agent turn, then the
     /// OpenCode fixture's roots, read from the store at `opencode_root`,
     /// then the OpenCode sessions of the Agent turn, read from the store at
     /// `turns_opencode_root`, then the real OpenCode fixture's root, read
@@ -5687,6 +5699,14 @@ mod tests {
                 fixture_root("turns/claude-code/projects")
                     .join("-Users-demo-code-turns-app")
                     .join(format!("{session_id}.jsonl")),
+            ));
+        }
+        for session_id in OMP_TURN_FIXTURE_SESSION_IDS {
+            cases.push(file_case(
+                &OmpAdapter,
+                fixture_root("turns/omp/sessions")
+                    .join("-Users-demo-code-turns-app")
+                    .join(format!("2026-10-05T09-00-00-000Z_{session_id}.jsonl")),
             ));
         }
         for session_id in crate::opencode_store::FIXTURE_SESSION_IDS {
@@ -5742,6 +5762,7 @@ mod tests {
             &fixture_root("turns/claude-code/projects"),
         )
         .unwrap();
+        index_source(&mut conn, &OmpAdapter, &fixture_root("turns/omp/sessions")).unwrap();
         index_source(
             &mut conn,
             &vibetrace_core::opencode::OpenCodeAdapter,

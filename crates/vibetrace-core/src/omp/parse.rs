@@ -7,7 +7,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use super::raw::{RawAssistantMessage, RawBlock, RawContent, RawLine, RawMessage};
 use crate::model::{
-    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, Usage,
+    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, TurnFact,
+    Usage, agent_turn,
 };
 use crate::tool_result::tool_result_text;
 
@@ -122,6 +123,8 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         timeline: Vec::new(),
     };
     let mut spawns = Spawns::default();
+    // What the messages said about the Agent turn, in session order.
+    let mut turn_facts: Vec<TurnFact> = Vec::new();
 
     // Every assistant message, in file order whatever its branch, is one
     // LLM call; the agent's totals derive from them (ADR 0017).
@@ -158,6 +161,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
 
         match message {
             RawMessage::User(user) => {
+                turn_facts.push(TurnFact::InProgress);
                 push_prompts(&mut agent.timeline, entry.timestamp, &user.content);
             }
             RawMessage::Assistant(assistant) => {
@@ -165,6 +169,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 // (unlike Claude Code, which can split one response over
                 // several lines).
                 calls.push(call_of(assistant, entry.timestamp));
+                turn_facts.extend(assistant.stop_fact());
                 if agent.model.is_none() {
                     agent.model = assistant.model.clone();
                     agent.provider = assistant.provider.clone();
@@ -213,6 +218,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
                 }
             }
             RawMessage::ToolResult(result) => {
+                turn_facts.push(TurnFact::InProgress);
                 if let Some(tool_call_id) = &result.tool_call_id {
                     if let Some(&index) = tool_index.get(tool_call_id) {
                         agent.tool_calls[index].is_error = result.is_error.unwrap_or(false);
@@ -242,6 +248,7 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     }
 
     agent.set_calls(calls);
+    agent.turn = agent_turn(&turn_facts);
 
     (agent, spawns)
 }
@@ -319,6 +326,7 @@ fn push_prompts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AgentTurn;
 
     #[test]
     fn broken_and_unknown_lines_do_not_stop_parsing() {
@@ -334,6 +342,72 @@ mod tests {
         assert_eq!(parsed.issues.len(), 1);
         assert_eq!(parsed.issues[0].line, 2);
         assert!(matches!(parsed.lines[1], RawLine::Unknown));
+    }
+
+    fn turn_of(input: &str) -> Option<AgentTurn> {
+        agent_without_issues(input).turn
+    }
+
+    const PROMPT: &str = r#"{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"go"}]}}"#;
+
+    fn assistant(stop_reason: &str) -> String {
+        format!(
+            r#"{{"type":"message","id":"a1","message":{{"role":"assistant","content":[{{"type":"text","text":"hi"}}],"stopReason":{stop_reason}}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_stop_aborted_or_error_message_ends_the_turn_and_tool_use_keeps_it_in_progress() {
+        for ended in ["stop", "aborted", "error"] {
+            let input = format!("{PROMPT}\n{}", assistant(&format!("\"{ended}\"")));
+            assert_eq!(turn_of(&input), Some(AgentTurn::Ended), "{ended}");
+        }
+
+        let input = format!("{PROMPT}\n{}", assistant("\"toolUse\""));
+        assert_eq!(turn_of(&input), Some(AgentTurn::InProgress));
+    }
+
+    #[test]
+    fn a_stop_reason_that_is_missing_null_unknown_or_not_a_string_is_no_fact() {
+        let after_a_prompt =
+            |stop_reason: &str| turn_of(&format!("{PROMPT}\n{}", assistant(stop_reason)));
+
+        // The Prompt is the last fact: the assistant message adds none.
+        assert_eq!(after_a_prompt("null"), Some(AgentTurn::InProgress));
+        assert_eq!(after_a_prompt("\"length\""), Some(AgentTurn::InProgress));
+        assert_eq!(after_a_prompt("42"), Some(AgentTurn::InProgress));
+        assert_eq!(
+            turn_of(r#"{"type":"message","id":"a1","message":{"role":"assistant"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_tool_result_or_a_prompt_puts_the_turn_back_in_progress() {
+        let ended = format!("{PROMPT}\n{}", assistant("\"stop\""));
+        let result = r#"{"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"t1","content":"ok"}}"#;
+
+        assert_eq!(
+            turn_of(&format!("{ended}\n{result}")),
+            Some(AgentTurn::InProgress)
+        );
+        assert_eq!(
+            turn_of(&format!("{ended}\n{PROMPT}")),
+            Some(AgentTurn::InProgress)
+        );
+    }
+
+    #[test]
+    fn messages_of_another_role_and_other_lines_leave_the_turn_as_it_is() {
+        let ended = format!("{PROMPT}\n{}", assistant("\"stop\""));
+        let developer =
+            r#"{"type":"message","id":"d1","message":{"role":"developer","content":"notice"}}"#;
+        let title = r#"{"type":"title","title":"x"}"#;
+
+        assert_eq!(
+            turn_of(&format!("{ended}\n{developer}\n{title}")),
+            Some(AgentTurn::Ended)
+        );
     }
 
     #[test]

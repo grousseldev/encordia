@@ -625,6 +625,7 @@ mod tests {
     use std::sync::mpsc;
 
     use vibetrace_core::claude_code::ClaudeCodeAdapter;
+    use vibetrace_core::model::AgentTurn;
     use vibetrace_core::omp::OmpAdapter;
     use vibetrace_core::opencode::OpenCodeAdapter;
     use vibetrace_core::pricing::PriceHistory;
@@ -815,7 +816,8 @@ mod tests {
                 source: "omp".to_string(),
                 session_id: "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f".to_string(),
                 kind: SessionChangeKind::Updated,
-                main_agent_turn: None,
+                // The fixture's last message is a tool call with no result.
+                main_agent_turn: Some(AgentTurn::InProgress),
             })
         );
 

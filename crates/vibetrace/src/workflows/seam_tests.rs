@@ -4218,14 +4218,9 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         let detail = setup.waiting_with_terminal(id, "talk").await;
 
         assert_eq!(detail["status"], "waiting", "{source}: {detail:#}");
-        // Opened with its prompt, the step of Claude Code or OpenCode ran
-        // until its agent's Reply ended the Agent turn; oh-my-pi's is not
-        // read yet.
-        let states: &[&str] = if source == "omp" {
-            &["user"]
-        } else {
-            &["running", "user"]
-        };
+        // Opened with its prompt, the step ran until its agent's Reply ended
+        // the Agent turn, whatever the Source.
+        let states: &[&str] = &["running", "user"];
         assert_eq!(setup.states(id, "talk"), states, "{source}");
         assert_eq!(row(&detail, "first")["status"], "done");
         let talk = row(&detail, "talk");
@@ -4653,13 +4648,8 @@ async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiti
         assert!(body.contains(ASK_FOR_DELIVERABLE), "{source}: {body}");
         let still = setup.detail(id).await;
         let talk = row(&still, "talk");
-        // The agent of Claude Code or OpenCode never handed back: its step is
-        // `running`.
-        let status = if source == "omp" {
-            "waiting"
-        } else {
-            "running"
-        };
+        // The agent never handed back: its step is `running`.
+        let status = "running";
         assert_eq!(talk["status"], status, "{source}");
         assert_eq!(talk["terminal"]["id"], terminal_id.as_str(), "{source}");
         assert_eq!(talk["terminal"]["state"], "running", "{source}");
@@ -4779,7 +4769,8 @@ async fn step_done_before_the_source_named_its_session_answers_409_and_works_onc
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body.contains("session"), "{body}");
-    assert_eq!(setup.detail(id).await["steps"][0]["status"], "waiting");
+    // Its session is unknown, so no end of turn tells it the agent handed back.
+    assert_eq!(setup.detail(id).await["steps"][0]["status"], "running");
 
     // The Source switches to a session it names: the step can end.
     setup.type_line(&terminal_id, "session");
@@ -9129,8 +9120,10 @@ async fn resume_of_an_interactive_step_that_had_no_session_yet_opens_a_terminal_
             terminal["state"] == "running" && terminal["id"] != first.as_str()
         })
         .await;
-    assert_eq!(resumed["status"], "waiting", "{resumed:#}");
-    assert_eq!(row(&resumed, "talk")["waiting_for"], "user");
+    // Opened with the step's prompt, as on its first run; its session is
+    // unknown, so no end of turn tells it the agent handed back.
+    assert_eq!(resumed["status"], "running", "{resumed:#}");
+    assert_eq!(row(&resumed, "talk")["waiting_for"], Value::Null);
     assert_eq!(row(&resumed, "talk")["session"], Value::Null);
     assert!(earlier_of(row(&resumed, "talk")).is_empty());
     // It runs the step's prompt as a new session (a resume of a session
@@ -13424,7 +13417,7 @@ async fn step_done_on_an_interactive_item_whose_merge_conflicts_answers_409_and_
     assert_eq!(t2["status"], "waiting", "{t2:#}");
     assert_eq!(t2["waiting_for"], "user", "{t2:#}");
     assert_eq!(t2["conflict_resolution"], Value::Null, "{t2:#}");
-    assert_eq!(setup.states(id, "implement/t2"), ["user"]);
+    assert_eq!(setup.states(id, "implement/t2"), ["running", "user"]);
     assert_eq!(setup.git(&["rev-parse", "HEAD"]), head);
 }
 
@@ -15936,12 +15929,8 @@ async fn an_interactive_step_records_one_user_interval_that_reopen_and_step_done
             )])
             .await;
         setup.exit_source(id, "talk", source).await;
-        // Claude Code's agent worked on the prompt before it handed back.
-        let before: &[&str] = if source == "claude-code" {
-            &["running", "user"]
-        } else {
-            &["user"]
-        };
+        // The agent worked on the prompt before it handed back.
+        let before: &[&str] = &["running", "user"];
         setup.history_is(id, "talk", before).await;
 
         // Reopen terminal changes no state.
@@ -15999,7 +15988,7 @@ impl Setup {
 
 #[tokio::test]
 async fn an_interactive_step_is_running_while_its_agent_works_and_waiting_once_it_handed_back() {
-    for source in ["claude-code", "opencode"] {
+    for source in ["claude-code", "opencode", "omp"] {
         let setup = Setup::faked().await;
         let id = setup
             .run(&[tui_step("talk", source, "FAKE_NO_REPLY Talk it over.", "")])

@@ -573,6 +573,7 @@ impl Workflows {
             queue_recorded: HashSet::new(),
             placing: false,
             opencode_ids: OpenCodeIds::default(),
+            last_turns: HashMap::new(),
         };
         thread::spawn(move || manager.run(inbox));
         {
@@ -1190,6 +1191,11 @@ struct Manager {
     placing: bool,
     /// Creates the session ids of OpenCode steps.
     opencode_ids: OpenCodeIds,
+    /// The Agent turn of the Main agent of every session indexed since
+    /// `serve` started, by (Source, session id): a Source names its session
+    /// (oh-my-pi's state file) after the session was indexed, and that
+    /// session's turn is then known already.
+    last_turns: HashMap<(String, String), Option<AgentTurn>>,
 }
 
 impl Manager {
@@ -2342,7 +2348,24 @@ impl Manager {
                     .status_of(&unit)
                     .filter(|status| active.in_its_step_terminal(*status, &unit));
                 if let (false, Some(status)) = (known, status) {
-                    self.set_status(link.workflow_id, &unit, status, Change::session(session_id));
+                    let source = active
+                        .step(&unit)
+                        .map(|step| source_name(step.source).to_string());
+                    self.set_status(
+                        link.workflow_id,
+                        &unit,
+                        status,
+                        Change::session(session_id.clone()),
+                    );
+                    // The session may have been indexed before it was named.
+                    if let Some(source) = source
+                        && let Some(turn) = self
+                            .last_turns
+                            .get(&(source.clone(), session_id.clone()))
+                            .copied()
+                    {
+                        self.follow_turn(&source, &session_id, turn);
+                    }
                 }
             }
             StepEventKind::SourceExited { .. } => {
@@ -2382,16 +2405,26 @@ impl Manager {
     /// does not report the turn yet ([`reports_agent_turn`]), is left as it
     /// is. A switch takes no place of the parallel queue and frees none.
     fn agent_turn_changed(&mut self, change: archive::SessionChange) {
+        self.last_turns.insert(
+            (change.source.clone(), change.session_id.clone()),
+            change.main_agent_turn,
+        );
+        self.follow_turn(&change.source, &change.session_id, change.main_agent_turn);
+    }
+
+    /// Switches the units in their Step terminal on session `session_id` of
+    /// `source` to what its Main agent's `turn` says ([`Manager::agent_turn_changed`]).
+    fn follow_turn(&mut self, source: &str, session_id: &str, turn: Option<AgentTurn>) {
         let mut switches: Vec<(i64, Unit, StepStatus)> = Vec::new();
         for (workflow_id, active) in &self.active {
-            for (unit, session_id) in &active.sessions {
-                if *session_id != change.session_id {
+            for (unit, unit_session) in &active.sessions {
+                if unit_session != session_id {
                     continue;
                 }
                 let Some(step) = active.step(unit) else {
                     continue;
                 };
-                if !reports_agent_turn(step.source) || source_name(step.source) != change.source {
+                if !reports_agent_turn(step.source) || source_name(step.source) != source {
                     continue;
                 }
                 let Some(status) = active.status_of(unit) else {
@@ -2400,8 +2433,7 @@ impl Manager {
                 if !active.in_its_step_terminal(status, unit) {
                     continue;
                 }
-                let working = change.main_agent_turn == Some(AgentTurn::InProgress)
-                    && active.has_live_terminal(unit);
+                let working = turn == Some(AgentTurn::InProgress) && active.has_live_terminal(unit);
                 let wanted = if working {
                     StepStatus::Running
                 } else {
@@ -4842,7 +4874,10 @@ pub(crate) fn source_of(source: StepSource) -> Source {
 /// for the user while its Terminal is open, as before: nothing would ever
 /// tell it its agent handed back.
 fn reports_agent_turn(source: StepSource) -> bool {
-    matches!(source, StepSource::ClaudeCode | StepSource::OpenCode)
+    matches!(
+        source,
+        StepSource::ClaudeCode | StepSource::OpenCode | StepSource::Omp
+    )
 }
 
 /// The status of a unit whose Step terminal opens with the step's prompt: its

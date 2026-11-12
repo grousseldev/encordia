@@ -648,7 +648,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   with `finish` of `tool-calls` or with no `time.completed` and a `user`
   message keep it in progress (another `finish`, an unknown `outcome` and the
   `synthetic`, `system`, `skill`, `shell` and `compaction` messages are no
-  fact). oh-my-pi gives `null` until its adapter reads it. Nothing displays it and the Archive does not store it
+  fact). oh-my-pi gives it from the assistant message's `stopReason` (`stop`, `aborted`, `error` end it, `toolUse` keeps it going; a Prompt or a Tool result keep it in progress, any other value is no fact). Nothing displays it and the Archive does not store it
   (read from the session file, like `context`), `session-change` is unchanged.
   Each agent also carries its `context`
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
@@ -730,7 +730,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
   done. A unit in its Step terminal on a Source whose adapter reads the
-  Agent turn (Claude Code and OpenCode so far; milestone 6o, spec #424, ADR 0048) is
+  Agent turn (Claude Code, OpenCode and oh-my-pi; milestone 6o, spec #424, ADR 0048) is
   `running` while the Agent turn of its Main agent is in progress and
   `waiting` for the user (`waiting_for: "user"`) once it has ended, and it
   alternates as the user and the agent talk: opened with the prompt it
