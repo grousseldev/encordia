@@ -4326,7 +4326,7 @@ async fn unit_diff_response(
     item_id: Option<&str>,
 ) -> Response {
     let id = match find_unit(state, workflow_segment, step_id, item_id).await {
-        Ok((id, _)) => id,
+        Ok(found) => found.workflow_id,
         Err(response) => return *response,
     };
     let db_path = Arc::clone(&state.db_path);
@@ -4444,23 +4444,31 @@ enum StepTarget {
     /// A route on the step itself, whereas the step repeats: only its items
     /// take actions.
     Repeats,
-    /// The step or item exists; whether it is in its Step terminal.
-    Unit(bool),
+    /// The step or item exists.
+    Unit {
+        in_step_terminal: bool,
+    },
+}
+
+/// The step or item a route targets, as the Archive knows it.
+struct FoundUnit {
+    workflow_id: i64,
+    /// Whether the step or item is in its Step terminal.
+    in_step_terminal: bool,
 }
 
 /// What every route on one step or item starts with: `404` for a
 /// Workflow, step or item the Archive does not know (an item of a step
 /// that does not repeat, or whose items are not frozen yet, is unknown),
 /// `409` for a step route on a step that repeats (`step "<id>" repeats: act
-/// on one of its items`). `Ok` is the Workflow's id and whether the step or
-/// item is in its Step terminal, `Err` the response to send (boxed, as
-/// clippy asks).
+/// on one of its items`). `Err` is the response to send (boxed, as clippy
+/// asks).
 async fn find_unit(
     state: &AppState,
     workflow_segment: &str,
     step_id: &str,
     item_id: Option<&str>,
-) -> Result<(i64, bool), Box<Response>> {
+) -> Result<FoundUnit, Box<Response>> {
     let unknown =
         |message: &'static str| Box::new((StatusCode::NOT_FOUND, message).into_response());
     let Some(id) = parse_workflow_id(workflow_segment) else {
@@ -4480,24 +4488,31 @@ async fn find_unit(
         };
         Ok(match wanted_item {
             None if step.for_each.is_some() => StepTarget::Repeats,
-            None => StepTarget::Unit(execution::in_step_terminal(
-                step,
-                row.status,
-                row.taken_over_at.is_some(),
-            )),
+            None => StepTarget::Unit {
+                in_step_terminal: execution::in_step_terminal(
+                    step,
+                    row.status,
+                    row.taken_over_at.is_some(),
+                ),
+            },
             Some(item_id) => match row.items.iter().find(|item| item.item_id == item_id) {
                 None => StepTarget::UnknownItem,
-                Some(item) => StepTarget::Unit(execution::in_step_terminal(
-                    step,
-                    item.status,
-                    item.taken_over_at.is_some(),
-                )),
+                Some(item) => StepTarget::Unit {
+                    in_step_terminal: execution::in_step_terminal(
+                        step,
+                        item.status,
+                        item.taken_over_at.is_some(),
+                    ),
+                },
             },
         })
     })
     .await;
     match target {
-        Ok(StepTarget::Unit(in_step_terminal)) => Ok((id, in_step_terminal)),
+        Ok(StepTarget::Unit { in_step_terminal }) => Ok(FoundUnit {
+            workflow_id: id,
+            in_step_terminal,
+        }),
         Ok(StepTarget::UnknownStep) => Err(unknown("unknown step")),
         Ok(StepTarget::UnknownItem) => Err(unknown("unknown item")),
         Ok(StepTarget::UnknownWorkflow) => Err(unknown("unknown workflow")),
@@ -4550,7 +4565,7 @@ async fn end_unit(
     item_id: Option<&str>,
 ) -> Response {
     let id = match find_unit(state, workflow_segment, step_id, item_id).await {
-        Ok((id, _)) => id,
+        Ok(found) => found.workflow_id,
         Err(response) => return *response,
     };
     match state.workflows.step_done(id, step_id, item_id).await {
@@ -4607,7 +4622,7 @@ async fn reopen_unit(
     item_id: Option<&str>,
 ) -> Response {
     let id = match find_unit(state, workflow_segment, step_id, item_id).await {
-        Ok((id, _)) => id,
+        Ok(found) => found.workflow_id,
         Err(response) => return *response,
     };
     let opened = |status, terminal_id| {
@@ -4679,7 +4694,7 @@ async fn takeover_unit(
     item_id: Option<&str>,
 ) -> Response {
     let id = match find_unit(state, workflow_segment, step_id, item_id).await {
-        Ok((id, _)) => id,
+        Ok(found) => found.workflow_id,
         Err(response) => return *response,
     };
     match state.workflows.takeover(id, step_id, item_id).await {
@@ -4739,7 +4754,7 @@ async fn retry_unit(
     item_id: Option<&str>,
 ) -> Response {
     let id = match find_unit(state, workflow_segment, step_id, item_id).await {
-        Ok((id, _)) => id,
+        Ok(found) => found.workflow_id,
         Err(response) => return *response,
     };
     match state
@@ -4773,14 +4788,15 @@ async fn decide_gate(
     item_id: Option<&str>,
     refusal: Option<&str>,
 ) -> Response {
-    let (id, in_step_terminal) = match find_unit(state, workflow_segment, step_id, item_id).await {
+    let found = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
+    let id = found.workflow_id;
     if refusal == Some("") {
         return (StatusCode::BAD_REQUEST, "the comment must not be empty").into_response();
     }
-    if in_step_terminal {
+    if found.in_step_terminal {
         return (
             StatusCode::CONFLICT,
             "the step is in its Step terminal, not waiting for a decision",
