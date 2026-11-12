@@ -974,6 +974,7 @@ mod tests {
             usage: Usage::default(),
             recorded_cost: None,
             context: None,
+            turn: None,
             calls,
             tool_calls: tools,
             timeline: Vec::new(),

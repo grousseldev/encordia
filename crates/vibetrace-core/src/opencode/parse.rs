@@ -98,6 +98,7 @@ pub fn build_agent(
         usage: Usage::default(),
         recorded_cost: None,
         context: None,
+        turn: None,
         calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),

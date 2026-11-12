@@ -9,6 +9,12 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   of the per-call model (ADR 0017), three per Source: a model switch inside
   one agent, a compaction, a subagent woken up twice. They sit apart from
   the two roots above so the tests that index those keep their counts.
+- `turns/claude-code/projects/…` holds six synthetic Claude Code sessions of
+  the Agent turn (ADR 0048), one per end or continuation fact: a turn that
+  ended (`end_turn`, then a `turn_duration` line), a tool call with no result,
+  text then `tool_use`, an interruption, an API error and a Prompt after an end
+  of turn. They sit apart from `claude-code/` so the tests that index it keep
+  their counts.
 - `opencode/` holds OpenCode's fixtures as **SQL text**, never a binary
   `.db`: OpenCode keeps its sessions in a database, so a fixture is a file
   that creates `session_v2` and `session_message` as OpenCode v2 does and

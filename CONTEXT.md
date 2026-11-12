@@ -171,7 +171,7 @@ A Workflow that is `running`, `waiting` or `stopped`; what "In progress (N)" cou
 _Avoid_: active workflow (that is `ActiveWorkflow`, the engine's in-memory structure), open workflow, unfinished workflow (a `failed` one is unfinished too)
 
 **Step status**:
-Where one step of a workflow stands: pending, running, waiting (for its gate, or for the user in its terminal), done, failed or stopped. A step whose needed step failed stays pending.
+Where one step of a workflow stands: pending, running, waiting (for its gate, or for the user in its terminal), done, failed or stopped. A step whose needed step failed stays pending. For a unit in its Step terminal, `running` also covers "the Agent turn of its Main agent is in progress", and `waiting` for the user means that Agent turn has ended.
 _Avoid_: state, phase
 
 **Step**:
@@ -309,11 +309,11 @@ From the start to the end of a step, an item or a workflow, or to now while it h
 _Avoid_: total time, wall clock, span
 
 **Waiting time**:
-Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped, other. For a workflow launched before its Status history existed, the whole of it is "not recorded".
+Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped, other. For a workflow launched before its Status history existed, the whole of it is "not recorded". Since milestone 6o the "user" cause no longer counts the agent's work in a Step terminal; Workflows from before keep their single "user" interval.
 _Avoid_: idle time, pause
 
 **Status history**:
-The dated intervals during which a step or an item was running, resolving a merge conflict, waiting for its gate, waiting for the user, waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
+The dated intervals during which a step or an item was running, resolving a merge conflict, waiting for its gate, waiting for the user (in a Step terminal: the Agent turn has ended), waiting for a place in the parallel queue or stopped, written by the engine in the same write as each status change.
 _Avoid_: timeline (that is an agent's), log, events
 
 ### Triggers
@@ -419,6 +419,10 @@ _Avoid_: user message, input, query
 **Reply**:
 Text a model wrote back in an LLM call, as shown to the user; thinking is not part of the reply.
 _Avoid_: answer, response, assistant message, completion
+
+**Agent turn**:
+What an agent does from a Prompt until it hands back: its LLM calls and its Tool calls, Subagents included. It is *in progress* as long as the Source has not recorded its end. It is *ended* when the Source records it: a Reply that calls no tool, an interruption or an error. A Source that writes no fact vibetrace recognises leaves it *unknown*, treated as ended.
+_Avoid_: turn (alone; already avoided for an LLM call), round, exchange, step
 
 **Tool call**:
 One request by an agent to run a tool, with the arguments it passed.

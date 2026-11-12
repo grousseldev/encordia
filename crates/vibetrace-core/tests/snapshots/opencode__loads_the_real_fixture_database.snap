@@ -1,6 +1,5 @@
 ---
 source: crates/vibetrace-core/tests/opencode.rs
-assertion_line: 1035
 expression: sessions
 ---
 - id: ses_eca9d340dffeYAQbLGdj5EybWf
@@ -27,6 +26,7 @@ expression: sessions
         tokens: 57183
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-10-13T13:10:29.728Z"
           ended_at: "2026-10-13T13:10:32.012Z"
@@ -114,6 +114,7 @@ expression: sessions
         tokens: 61554
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-10-13T13:11:23.611Z"
           ended_at: "2026-10-13T13:11:24.696Z"

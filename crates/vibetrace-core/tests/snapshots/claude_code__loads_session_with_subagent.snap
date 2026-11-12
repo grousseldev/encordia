@@ -26,6 +26,7 @@ agents:
       tokens: 19308
       model: claude-sonnet-4-5-20250929
       provider: anthropic
+    turn: in_progress
     calls:
       - started_at: "2026-09-20T10:00:00Z"
         ended_at: "2026-09-20T10:00:05Z"
@@ -120,6 +121,7 @@ agents:
       tokens: 4100
       model: claude-haiku-4-5-20251001
       provider: anthropic
+    turn: in_progress
     calls:
       - started_at: "2026-09-20T10:00:06Z"
         ended_at: "2026-09-20T10:00:09Z"
@@ -233,6 +235,7 @@ agents:
       tokens: 800
       model: claude-haiku-4-5-20251001
       provider: anthropic
+    turn: in_progress
     calls:
       - started_at: "2026-09-20T10:00:36Z"
         ended_at: "2026-09-20T10:00:50Z"

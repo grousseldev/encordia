@@ -231,7 +231,7 @@ fn subagent_files(session_path: &Path) -> Result<Vec<PathBuf>, SourceError> {
 fn first_cwd(lines: &[RawLine]) -> Option<String> {
     lines.iter().find_map(|line| match line {
         RawLine::User(entry) | RawLine::Assistant(entry) => entry.cwd.clone(),
-        RawLine::Unknown => None,
+        RawLine::System(_) | RawLine::Unknown => None,
     })
 }
 
