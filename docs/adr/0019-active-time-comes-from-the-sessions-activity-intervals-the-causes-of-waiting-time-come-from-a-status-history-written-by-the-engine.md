@@ -28,3 +28,5 @@ A unit's (and a Workflow's) **Waiting time** is its **Elapsed time** minus its A
 - Every status write of the engine goes through one rule, so a new way to change a status needs a state to be recorded.
 
 Supplemented by [ADR 0028](0028-a-parallel-item-whose-merge-conflicts-is-resolved-once-by-its-own-session-in-the-background-then-merged-again.md): a sixth state, `resolving`, for an item whose own session resolves a merge conflict (its time with no activity is `other`, never a gate refusal), and a third starting point of the Rework cost, the start of a Conflict resolution, with a `conflict_resolutions` counter.
+
+Amended by [ADR 0048](0048-the-status-of-a-unit-in-its-step-terminal-follows-its-main-agents-agent-turn-read-from-the-sources-session.md): the Status history of a unit in its Step terminal gets one row per switch between `running` and waiting for the user, so the "user" cause of the Waiting time no longer counts the agent's work; past Workflows keep their single "user" interval.

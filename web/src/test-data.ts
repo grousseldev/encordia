@@ -374,6 +374,7 @@ export function sessionDetail(overrides: Partial<SessionDetail> = {}): SessionDe
           usage: { input: 10, output: 5, cache_read: 0, cache_write: 0 },
           recorded_cost: null,
           context: null,
+          turn: null,
           calls: [],
           tool_calls: [],
           timeline: [],

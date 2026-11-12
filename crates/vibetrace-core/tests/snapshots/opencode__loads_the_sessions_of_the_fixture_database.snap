@@ -26,6 +26,7 @@ expression: sessions
         tokens: 4330
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:13:22Z"
           ended_at: "2026-09-21T14:13:25Z"
@@ -110,6 +111,7 @@ expression: sessions
         tokens: 10
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:13:26.200Z"
           ended_at: "2026-09-21T14:13:29Z"
@@ -159,6 +161,7 @@ expression: sessions
         tokens: 360
         model: gpt-5-mini
         provider: openai
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:15:02Z"
           ended_at: "2026-09-21T14:15:03Z"
@@ -215,6 +218,7 @@ expression: sessions
         cache_write: 0
       recorded_cost: ~
       context: ~
+      turn: ~
       calls: []
       tool_calls: []
       timeline:
@@ -246,6 +250,7 @@ expression: sessions
         tokens: 900
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:20:01Z"
           ended_at: "2026-09-21T14:20:05Z"
@@ -394,6 +399,7 @@ expression: sessions
         tokens: 500
         model: claude-sonnet-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:21:41Z"
           ended_at: "2026-09-21T14:22:10Z"
@@ -451,6 +457,7 @@ expression: sessions
         tokens: 380
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:21:42.200Z"
           ended_at: "2026-09-21T14:21:48Z"
@@ -504,6 +511,7 @@ expression: sessions
         tokens: 140
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:21:44.200Z"
           ended_at: "2026-09-21T14:21:46Z"
@@ -545,6 +553,7 @@ expression: sessions
         tokens: 70
         model: claude-haiku-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:21:50.200Z"
           ended_at: "2026-09-21T14:21:55Z"
@@ -591,6 +600,7 @@ expression: sessions
         tokens: 4350
         model: claude-sonnet-5-5
         provider: anthropic
+      turn: ~
       calls:
         - started_at: "2026-09-21T14:23:22Z"
           ended_at: "2026-09-21T14:23:26Z"

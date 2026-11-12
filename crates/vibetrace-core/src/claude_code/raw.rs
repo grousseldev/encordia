@@ -14,13 +14,17 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::model::TurnFact;
+
 /// One line of a transcript. The `type` field picks the variant.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum RawLine {
     User(RawEntry),
     Assistant(RawEntry),
-    /// Any other type ("summary", "system", "file-history-snapshot", ...).
+    /// A line the harness writes itself; only its `subtype` is read.
+    System(RawSystem),
+    /// Any other type ("summary", "file-history-snapshot", ...).
     #[serde(other)]
     Unknown,
 }
@@ -54,6 +58,20 @@ pub struct RawEntry {
     pub is_compact_summary: bool,
 }
 
+/// A `system` line. `subtype` stays a raw value so a reshaped one never
+/// fails the line.
+#[derive(Debug, Deserialize)]
+pub struct RawSystem {
+    pub subtype: Option<Value>,
+}
+
+impl RawSystem {
+    /// `turn_duration`, written once an Agent turn is over.
+    pub fn ends_a_turn(&self) -> bool {
+        self.subtype.as_ref().and_then(Value::as_str) == Some("turn_duration")
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RawMessage {
     /// Id of the API response. One response can be split over several lines
@@ -64,6 +82,22 @@ pub struct RawMessage {
     #[serde(default)]
     pub content: RawContent,
     pub usage: Option<RawUsage>,
+    /// Why the API response stopped (`end_turn`, `tool_use`, ...), raw so a
+    /// reshaped value never fails the line.
+    pub stop_reason: Option<Value>,
+}
+
+impl RawMessage {
+    /// The Agent turn fact of an assistant message: an end for `end_turn`,
+    /// `max_tokens` and `stop_sequence`, in progress for `tool_use`, none
+    /// for anything else.
+    pub fn stop_fact(&self) -> Option<TurnFact> {
+        match self.stop_reason.as_ref()?.as_str()? {
+            "end_turn" | "max_tokens" | "stop_sequence" => Some(TurnFact::Ended),
+            "tool_use" => Some(TurnFact::InProgress),
+            _ => None,
+        }
+    }
 }
 
 /// `content` is either a plain string or a list of blocks.

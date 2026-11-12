@@ -5627,11 +5627,23 @@ mod tests {
         }
     }
 
+    /// The Claude Code sessions of the Agent turn: ended, in progress,
+    /// text then `tool_use`, interrupted, error, Prompt after an end of turn.
+    const TURN_FIXTURE_SESSION_IDS: [&str; 6] = [
+        "7e000100-0000-4000-8000-000000000001",
+        "7e000200-0000-4000-8000-000000000002",
+        "7e000300-0000-4000-8000-000000000003",
+        "7e000400-0000-4000-8000-000000000004",
+        "7e000500-0000-4000-8000-000000000005",
+        "7e000600-0000-4000-8000-000000000006",
+    ];
+
     /// `(adapter, Session store root, Session reference)` for each fixture
     /// session: the 4 file sessions the Archive's own `list_sessions` test
-    /// uses, then the OpenCode fixture's roots, read from the store at
-    /// `opencode_root`, then the real OpenCode fixture's root, read from the
-    /// store at `real_opencode_root`.
+    /// uses, then the Claude Code sessions of the Agent turn, then the
+    /// OpenCode fixture's roots, read from the store at `opencode_root`,
+    /// then the real OpenCode fixture's root, read from the store at
+    /// `real_opencode_root`.
     fn fixture_cases(
         opencode_root: &Path,
         real_opencode_root: &Path,
@@ -5667,6 +5679,14 @@ mod tests {
                     .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
             ),
         ];
+        for session_id in TURN_FIXTURE_SESSION_IDS {
+            cases.push(file_case(
+                &ClaudeCodeAdapter,
+                fixture_root("turns/claude-code/projects")
+                    .join("-Users-demo-code-turns-app")
+                    .join(format!("{session_id}.jsonl")),
+            ));
+        }
         for session_id in crate::opencode_store::FIXTURE_SESSION_IDS {
             cases.push((
                 &vibetrace_core::opencode::OpenCodeAdapter,
@@ -5695,8 +5715,8 @@ mod tests {
         .unwrap();
     }
 
-    /// [`index_fixtures_with_opencode_at`], then the real OpenCode fixture's
-    /// store at `real_opencode_root`.
+    /// [`index_fixtures_with_opencode_at`], then the Agent turn sessions and the
+    /// real OpenCode fixture's store at `real_opencode_root`.
     fn index_fixtures_with_both_opencode_stores_at(
         path: &Path,
         opencode_root: &Path,
@@ -5704,6 +5724,12 @@ mod tests {
     ) {
         index_fixtures_with_opencode_at(path, opencode_root);
         let mut conn = Connection::open(path).unwrap();
+        index_source(
+            &mut conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("turns/claude-code/projects"),
+        )
+        .unwrap();
         index_source(
             &mut conn,
             &vibetrace_core::opencode::OpenCodeAdapter,

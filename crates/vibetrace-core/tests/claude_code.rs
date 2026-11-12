@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::model::{ContextSize, Session, TimelineEntry, ToolResult};
+use vibetrace_core::model::{AgentTurn, ContextSize, Session, TimelineEntry, ToolResult};
 use vibetrace_core::source::{SessionFile, SourceError};
 
 fn fixtures_root() -> PathBuf {
@@ -783,4 +783,98 @@ fn a_tool_call_with_no_result_has_no_end_and_a_repeated_result_gives_the_last() 
         .map(|t| t.ended_at)
         .collect();
     assert_eq!(ends, [at("2026-01-01T00:00:02Z"), None]);
+}
+
+fn turns_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/turns/claude-code/projects/-Users-demo-code-turns-app")
+}
+
+fn load_turn_session(file: &str) -> Session {
+    load(&ClaudeCodeAdapter, &turns_root().join(file)).unwrap()
+}
+
+#[test]
+fn the_main_agent_turn_follows_the_last_fact_of_its_session() {
+    let cases = [
+        // `end_turn`, then a `turn_duration` line.
+        (
+            "7e000100-0000-4000-8000-000000000001.jsonl",
+            Some(AgentTurn::Ended),
+        ),
+        // A tool call with no result.
+        (
+            "7e000200-0000-4000-8000-000000000002.jsonl",
+            Some(AgentTurn::InProgress),
+        ),
+        // Text in the middle of a turn: `stop_reason` is `tool_use`.
+        (
+            "7e000300-0000-4000-8000-000000000003.jsonl",
+            Some(AgentTurn::InProgress),
+        ),
+        // `[Request interrupted by user for tool use]`.
+        (
+            "7e000400-0000-4000-8000-000000000004.jsonl",
+            Some(AgentTurn::Ended),
+        ),
+        // An API error message: `stop_sequence`.
+        (
+            "7e000500-0000-4000-8000-000000000005.jsonl",
+            Some(AgentTurn::Ended),
+        ),
+        // A Prompt after an `end_turn`.
+        (
+            "7e000600-0000-4000-8000-000000000006.jsonl",
+            Some(AgentTurn::InProgress),
+        ),
+    ];
+
+    for (file, expected) in cases {
+        let session = load_turn_session(file);
+
+        assert_eq!(session.issues, Vec::new(), "{file}");
+        assert_eq!(session.main_agent().unwrap().turn, expected, "{file}");
+    }
+}
+
+#[test]
+fn loads_a_session_whose_turn_ended() {
+    let session = load_turn_session("7e000100-0000-4000-8000-000000000001.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_is_in_progress_on_a_tool_with_no_result() {
+    let session = load_turn_session("7e000200-0000-4000-8000-000000000002.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_with_text_in_the_middle_of_a_turn() {
+    let session = load_turn_session("7e000300-0000-4000-8000-000000000003.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_was_interrupted() {
+    let session = load_turn_session("7e000400-0000-4000-8000-000000000004.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_ended_on_an_error() {
+    let session = load_turn_session("7e000500-0000-4000-8000-000000000005.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_with_a_prompt_after_an_end_of_turn() {
+    let session = load_turn_session("7e000600-0000-4000-8000-000000000006.jsonl");
+
+    insta::assert_yaml_snapshot!(session);
 }

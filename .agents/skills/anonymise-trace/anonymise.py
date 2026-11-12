@@ -71,8 +71,9 @@ ROOT_KEEP = frozenset(
 
 # Kept verbatim directly under `message`. See `RawMessage` in raw.rs.
 # `usage` is handled separately: its whole subtree is kept, not just a
-# string directly under that key.
-MESSAGE_KEEP = frozenset({"id", "role", "model"})
+# string directly under that key. `stop_reason` is the end of an Agent turn
+# (ADR 0048): it keeps the fixture's `turn`.
+MESSAGE_KEEP = frozenset({"id", "role", "model", "stop_reason"})
 
 # `message.content[]` blocks tagged `tool_use`: `input` is arbitrary tool
 # arguments and is never on any allowlist. See `RawBlock` in raw.rs.

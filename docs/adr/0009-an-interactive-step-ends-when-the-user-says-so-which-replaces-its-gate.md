@@ -12,3 +12,5 @@ An interactive step runs its Source's own interface in a Terminal, started with 
 
 - The user can click "step done" while the agent is still mid-turn: the deliverable is then the previous Reply. vibetrace shows a live preview of the last Reply next to the button instead of guarding the action.
 - This repository's `feature.yaml` drops `gate` from its interactive steps.
+
+Amended by [ADR 0048](0048-the-status-of-a-unit-in-its-step-terminal-follows-its-main-agents-agent-turn-read-from-the-sources-session.md): a unit in its Step terminal is `running` during its Main agent's Agent turn and `waiting` for the user once it has ended; "Step done" is still how the step ends.

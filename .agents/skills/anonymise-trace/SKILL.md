@@ -103,6 +103,15 @@ Each format's file layout and allowlist is isolated in `anonymise.py` from
 the generic JSON-redaction code (`deep_redact`/`keep_only`), which no
 format's section touches.
 
+## What keeps the end of an Agent turn
+
+A fixture must keep the facts each adapter reads as the end of an Agent turn
+(ADR 0048), so the allowlist keeps them verbatim: Claude Code's
+`message.stop_reason` and the `subtype` of its `system` lines, oh-my-pi's
+`stopReason`, and for OpenCode the `idle` message `type` (and its `outcome`)
+and the `finish` of an assistant message. Do not remove them from the
+allowlist.
+
 ## Manual review before committing
 
 The script has no automated tests: it is validated by hand on first use, and

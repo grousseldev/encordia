@@ -6,9 +6,10 @@ use std::io::BufRead;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::raw::{RawBlock, RawContent, RawEntry, RawLine};
+use super::raw::{RawBlock, RawContent, RawEntry, RawLine, RawMessage};
 use crate::model::{
-    Agent, LlmCallUsage, ParseIssue, SYNTHETIC_MODEL, TimelineEntry, ToolCall, ToolResult, Usage,
+    Agent, LlmCallUsage, ParseIssue, SYNTHETIC_MODEL, TimelineEntry, ToolCall, ToolResult,
+    TurnFact, Usage, agent_turn,
 };
 use crate::tool_result::tool_result_text;
 
@@ -85,11 +86,14 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         // Claude Code never writes a cost in its transcript.
         recorded_cost: None,
         context: None,
+        turn: None,
         calls: Vec::new(),
         tool_calls: Vec::new(),
         timeline: Vec::new(),
     };
     let mut spawns = Spawns::default();
+    // What the lines said about the Agent turn, in session order.
+    let mut turn_facts: Vec<TurnFact> = Vec::new();
 
     // One API response can be split over several lines, each repeating the
     // usage. We keep one entry per response id, taking the max of each
@@ -112,6 +116,12 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         let (entry, is_assistant) = match line {
             RawLine::User(entry) => (entry, false),
             RawLine::Assistant(entry) => (entry, true),
+            RawLine::System(system) => {
+                if system.ends_a_turn() {
+                    turn_facts.push(TurnFact::Ended);
+                }
+                continue;
+            }
             RawLine::Unknown => continue,
         };
 
@@ -128,6 +138,12 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
         let Some(message) = &entry.message else {
             continue;
         };
+
+        turn_facts.extend(if is_assistant {
+            message.stop_fact()
+        } else {
+            user_turn_fact(entry, message)
+        });
 
         if is_assistant {
             if agent.model.is_none() {
@@ -250,7 +266,45 @@ pub fn build_agent(id: &str, parent_id: Option<&str>, lines: &[RawLine]) -> (Age
     }
 
     agent.set_calls(responses.into_iter().map(Response::into_call).collect());
+    agent.turn = agent_turn(&turn_facts);
     (agent, spawns)
+}
+
+/// The Agent turn fact of a `user` line: an interruption or the output of a
+/// local command ends the turn (nothing asked a model), a Tool result or a
+/// Prompt keeps it in progress, and a line the harness wrote (`isMeta`, a
+/// compaction summary) is no fact.
+fn user_turn_fact(entry: &RawEntry, message: &RawMessage) -> Option<TurnFact> {
+    let texts: Vec<&str> = match &message.content {
+        RawContent::Text(text) => vec![text.as_str()],
+        RawContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                RawBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect(),
+    };
+    let ends_the_turn = texts.iter().any(|text| {
+        text.starts_with("[Request interrupted")
+            || text.starts_with("<local-command-stdout>")
+            || text.starts_with("<local-command-stderr>")
+    });
+    if ends_the_turn {
+        return Some(TurnFact::Ended);
+    }
+    let has_tool_result = message
+        .content
+        .blocks()
+        .iter()
+        .any(|block| matches!(block, RawBlock::ToolResult { .. }));
+    if has_tool_result {
+        return Some(TurnFact::InProgress);
+    }
+    if entry.is_meta || entry.is_compact_summary {
+        return None;
+    }
+    Some(TurnFact::InProgress)
 }
 
 /// A `user` line's text becomes a compaction summary when the line is
@@ -309,6 +363,7 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::AgentTurn;
 
     #[test]
     fn broken_and_unknown_lines_do_not_stop_parsing() {
@@ -347,6 +402,113 @@ mod tests {
         let parsed = parse_lines(input.as_bytes(), "test.jsonl");
         assert_eq!(parsed.issues, Vec::new());
         build_agent("main", None, &parsed.lines).0
+    }
+
+    fn turn_of(input: &str) -> Option<AgentTurn> {
+        agent_without_issues(input).turn
+    }
+
+    const PROMPT: &str = r#"{"type":"user","message":{"role":"user","content":"go"}}"#;
+
+    fn assistant(stop_reason: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"hi"}}],"stop_reason":{stop_reason}}}}}"#
+        )
+    }
+
+    #[test]
+    fn an_end_stop_reason_ends_the_turn_and_tool_use_keeps_it_in_progress() {
+        for ended in ["end_turn", "max_tokens", "stop_sequence"] {
+            let input = format!("{PROMPT}\n{}", assistant(&format!("\"{ended}\"")));
+            assert_eq!(turn_of(&input), Some(AgentTurn::Ended), "{ended}");
+        }
+
+        let input = format!("{PROMPT}\n{}", assistant("\"tool_use\""));
+        assert_eq!(turn_of(&input), Some(AgentTurn::InProgress));
+    }
+
+    #[test]
+    fn a_stop_reason_that_is_missing_null_unknown_or_not_a_string_is_no_fact() {
+        let after_a_prompt =
+            |stop_reason: &str| turn_of(&format!("{PROMPT}\n{}", assistant(stop_reason)));
+
+        // The Prompt is the last fact: the assistant line adds none.
+        assert_eq!(after_a_prompt("null"), Some(AgentTurn::InProgress));
+        assert_eq!(
+            after_a_prompt("\"pause_turn\""),
+            Some(AgentTurn::InProgress)
+        );
+        assert_eq!(after_a_prompt("42"), Some(AgentTurn::InProgress));
+        assert_eq!(
+            turn_of(r#"{"type":"assistant","message":{"id":"m1"}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_turn_duration_system_line_ends_the_turn_and_another_system_line_does_not() {
+        let system = |subtype: &str| format!(r#"{{"type":"system","subtype":"{subtype}"}}"#);
+
+        assert_eq!(
+            turn_of(&format!("{PROMPT}\n{}", system("turn_duration"))),
+            Some(AgentTurn::Ended)
+        );
+        assert_eq!(
+            turn_of(&format!("{PROMPT}\n{}", system("compact_boundary"))),
+            Some(AgentTurn::InProgress)
+        );
+        assert_eq!(
+            turn_of(&format!("{PROMPT}\n{}", r#"{"type":"system","subtype":7}"#)),
+            Some(AgentTurn::InProgress)
+        );
+    }
+
+    #[test]
+    fn an_interruption_ends_the_turn_even_in_the_line_of_a_tool_result() {
+        let call = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}],"stop_reason":"tool_use"}}"#;
+        let interrupted_text = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#;
+        let interrupted_tool = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"stopped"},{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#;
+
+        assert_eq!(
+            turn_of(&format!("{PROMPT}\n{call}\n{interrupted_text}")),
+            Some(AgentTurn::Ended)
+        );
+        assert_eq!(
+            turn_of(&format!("{PROMPT}\n{call}\n{interrupted_tool}")),
+            Some(AgentTurn::Ended)
+        );
+    }
+
+    #[test]
+    fn a_tool_result_puts_the_turn_back_in_progress() {
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
+
+        assert_eq!(
+            turn_of(&format!(
+                "{PROMPT}\n{}\n{result}",
+                assistant("\"end_turn\"")
+            )),
+            Some(AgentTurn::InProgress)
+        );
+    }
+
+    #[test]
+    fn plumbing_lines_leave_the_turn_as_it_is_and_a_local_command_output_hands_back() {
+        let ended = format!("{PROMPT}\n{}", assistant("\"end_turn\""));
+        let meta = r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat</local-command-caveat>"}}"#;
+        let summary = r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary of the session"}}"#;
+        let stdout = r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Total cost: $1</local-command-stdout>"}}"#;
+        let command = r#"{"type":"user","message":{"role":"user","content":"<command-name>/cost</command-name>"}}"#;
+
+        assert_eq!(turn_of(&format!("{ended}\n{meta}")), Some(AgentTurn::Ended));
+        assert_eq!(
+            turn_of(&format!("{ended}\n{summary}")),
+            Some(AgentTurn::Ended)
+        );
+        assert_eq!(
+            turn_of(&format!("{ended}\n{command}\n{stdout}")),
+            Some(AgentTurn::Ended)
+        );
     }
 
     #[test]

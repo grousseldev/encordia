@@ -627,7 +627,17 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   at that call's date (ADR 0018), resolved at each read and never stored (no
   Archive change); the key is absent when the agent has no Context size, when
   the Price history is empty or when it does not know the model. Each agent
-  carries its `context`
+  carries its `turn` (`"in_progress" | "ended" | null`; milestone 6o, spec #424,
+  ADR 0048): whether its Agent turn is in progress or ended by the last fact its
+  Source wrote, `null` when unknown. Claude Code gives it from `stop_reason`
+  (`end_turn`, `max_tokens`, `stop_sequence` end it, `tool_use` keeps it going),
+  a user interruption line (`[Request interrupted…`), a `system` line of subtype
+  `turn_duration` and the output of a local command (`<local-command-stdout>`);
+  a Prompt or a Tool result keep it in progress, an `isMeta` line or a
+  compaction summary is no fact. oh-my-pi and OpenCode give `null` until their
+  adapters read it. Nothing displays it and the Archive does not store it
+  (read from the session file, like `context`), `session-change` is unchanged.
+  Each agent also carries its `context`
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
   + cache write` of its last LLM call whose size is not zero, in session file
   order (never summed; `null` without such a call). The web UI shows the

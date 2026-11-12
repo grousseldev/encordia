@@ -192,6 +192,37 @@ pub struct ContextSize {
     pub provider: Option<String>,
 }
 
+/// Whether an agent's Agent turn is going on or over, as its Source
+/// recorded it (ADR 0048). "Unknown" is `None` in [`Agent::turn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AgentTurn {
+    InProgress,
+    Ended,
+}
+
+/// One fact a Source wrote about an agent's Agent turn: the input of
+/// [`agent_turn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnFact {
+    /// A reply that calls no tool, an interruption or an error.
+    Ended,
+    /// A Prompt, a Tool result, or a reply that calls a tool.
+    InProgress,
+}
+
+/// The Agent turn of an agent from its facts in session order: the last
+/// fact decides, no fact is unknown (ADR 0048). A Subagent launched by a
+/// tool leaves the turn in progress, its Tool call has no result yet; a
+/// background task lets it end, its Tool call returned at once.
+pub fn agent_turn(facts: &[TurnFact]) -> Option<AgentTurn> {
+    facts.last().map(|fact| match fact {
+        TurnFact::Ended => AgentTurn::Ended,
+        TurnFact::InProgress => AgentTurn::InProgress,
+    })
+}
+
 /// An agent or subagent: one node of the graph.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -221,6 +252,10 @@ pub struct Agent {
     /// Context size of this agent's last LLM call whose size is not zero,
     /// in file order (ADR 0016). `None` when it has no such call.
     pub context: Option<ContextSize>,
+    /// Whether this agent's Agent turn is in progress or ended, from the
+    /// last fact its Source wrote (ADR 0048). `None` when the Source wrote
+    /// no fact vibetrace recognises: unknown, treated as ended.
+    pub turn: Option<AgentTurn>,
     /// Every LLM call of this agent, in session file order (ADR 0017).
     pub calls: Vec<LlmCallUsage>,
     pub tool_calls: Vec<ToolCall>,
@@ -374,10 +409,46 @@ mod tests {
             usage: Usage::default(),
             recorded_cost: None,
             context: None,
+            turn: None,
             calls: Vec::new(),
             tool_calls: Vec::new(),
             timeline: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_last_fact_decides_the_agent_turn() {
+        use TurnFact::{Ended, InProgress};
+
+        // A Prompt, a tool call, its result, then the reply that ends.
+        assert_eq!(
+            agent_turn(&[InProgress, InProgress, InProgress, Ended]),
+            Some(AgentTurn::Ended)
+        );
+        // A tool call with no result yet.
+        assert_eq!(
+            agent_turn(&[InProgress, InProgress]),
+            Some(AgentTurn::InProgress)
+        );
+        // The user typed a Prompt after the agent handed back.
+        assert_eq!(
+            agent_turn(&[InProgress, Ended, InProgress]),
+            Some(AgentTurn::InProgress)
+        );
+        // A Subagent launched by a tool: the Main agent's last fact is the
+        // `tool_use` that launched it, its result not written yet.
+        assert_eq!(
+            agent_turn(&[InProgress, InProgress]),
+            Some(AgentTurn::InProgress)
+        );
+        // A background task: its tool call returned at once, then the agent
+        // handed back.
+        assert_eq!(
+            agent_turn(&[InProgress, InProgress, InProgress, Ended]),
+            Some(AgentTurn::Ended)
+        );
+        // No fact the adapter recognised.
+        assert_eq!(agent_turn(&[]), None);
     }
 
     #[test]
