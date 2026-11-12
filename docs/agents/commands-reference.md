@@ -528,7 +528,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (resumes the session the step follows with the step's flags and no
   prompt in a new Terminal: `201 {terminal_id}`, an exited Terminal the
   step left behind being closed; `200 {terminal_id}` with the Terminal that
-  still runs the session, nothing started; `409` when the step is not
+  still runs the session, nothing started, whether the unit is `running` or
+  `waiting`; a new Terminal leaves it `waiting` for the user until the Agent
+  turn says otherwise; `409` when the step is not
   in its Step terminal ("the step is not in its Step terminal") or has no
   session yet; `422` for a program not on
   `PATH` or a directory that is gone; `404` as for approve),
@@ -536,7 +538,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   session or waits for its gate: resumes its session, never a fork, in a
   new step Terminal with the step's flags and no prompt: `201
   {terminal_id}`; the step is then `waiting_for: "user"` with
-  `taken_over_at` set and its failure reason kept, and a failed Workflow
+  `taken_over_at` set and its failure reason kept (no prompt is sent, so it
+  follows the Agent turn from there: `gate` then `user` then `running`,
+  never `gate` then `running`, hence no gate refusal), and a failed Workflow
   is `waiting` again with no end date, all in one write once the Terminal
   is open; approve and refuse then answer `409`, "Step done" approves it
   and accepts the last Marked reply, even one written before the Takeover; a Workflow the
@@ -942,8 +946,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   stop killed (or a stop recorded before schema v6, which has no
   `stopped_from`) runs again in a new session from its prompt, the killed
   session becoming an earlier session (`replaced_by: "resume"`); a step
-  that waited for the user (interactive, or taken over) gets its Terminal
-  reopened on its session, or opened on its prompt when it had none; an
+  that was in its Step terminal (interactive, or taken over; stopped
+  `running` or `waiting`, `resume_action` gives the Terminal priority over
+  `stopped_from`) gets its Terminal reopened on its session, `waiting` for
+  the user, or opened on its prompt when it had none, `running` when its
+  Source reports the Agent turn (`waiting` otherwise); an
   item stopped during its Conflict resolution is merged again
   (`ResumeAction::MergeAgain`, see the parallel items below). Then
   the `pending` steps whose needs are done start (a repeated step between
