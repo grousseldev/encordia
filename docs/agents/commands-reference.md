@@ -638,8 +638,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   a user interruption line (`[Request interrupted…`), a `system` line of subtype
   `turn_duration` and the output of a local command (`<local-command-stdout>`);
   a Prompt or a Tool result keep it in progress, an `isMeta` line or a
-  compaction summary is no fact. oh-my-pi and OpenCode give `null` until their
-  adapters read it. Nothing displays it and the Archive does not store it
+  compaction summary is no fact. OpenCode gives it from its rows in session
+  order: an `idle` row (`outcome` `succeeded` or `failed`) or an assistant
+  message with `finish` of `stop` or `error` end it, an assistant message
+  with `finish` of `tool-calls` or with no `time.completed` and a `user`
+  message keep it in progress (another `finish`, an unknown `outcome` and the
+  `synthetic`, `system`, `skill`, `shell` and `compaction` messages are no
+  fact). oh-my-pi gives `null` until its adapter reads it. Nothing displays it and the Archive does not store it
   (read from the session file, like `context`), `session-change` is unchanged.
   Each agent also carries its `context`
   (`{tokens, model, provider} | null`): the Context size, `input + cache read
@@ -721,7 +726,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
   done. A unit in its Step terminal on a Source whose adapter reads the
-  Agent turn (Claude Code so far; milestone 6o, spec #424, ADR 0048) is
+  Agent turn (Claude Code and OpenCode so far; milestone 6o, spec #424, ADR 0048) is
   `running` while the Agent turn of its Main agent is in progress and
   `waiting` for the user (`waiting_for: "user"`) once it has ended, and it
   alternates as the user and the agent talk: opened with the prompt it

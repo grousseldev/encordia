@@ -72,6 +72,16 @@ pub struct RawAssistant {
     /// USD, total only: OpenCode writes no split by token kind.
     pub cost: Option<f64>,
     pub tokens: Option<RawTokens>,
+    /// How the call stopped: `stop`, `error`, `tool-calls`... (absent while
+    /// it streams).
+    pub finish: Option<String>,
+}
+
+/// The `data` of an `idle` message: the session went idle, its turn over.
+#[derive(Debug, Deserialize)]
+pub struct RawIdle {
+    /// `succeeded` or `failed`.
+    pub outcome: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

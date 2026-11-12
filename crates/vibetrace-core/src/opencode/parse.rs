@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use super::raw::{
-    RawAssistant, RawBlock, RawCompaction, RawMessage, RawModel, RawPrompt, RawRecord, RawShell,
-    RawTokens, RawToolState,
+    RawAssistant, RawBlock, RawCompaction, RawIdle, RawMessage, RawModel, RawPrompt, RawRecord,
+    RawShell, RawTokens, RawToolState,
 };
 use crate::model::{
-    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, Usage,
+    Agent, LlmCallUsage, ParseIssue, RecordedCost, TimelineEntry, ToolCall, ToolResult, TurnFact,
+    Usage, agent_turn,
 };
 
 /// Every record of a Session file with its line number (1-based). A line
@@ -105,6 +106,8 @@ pub fn build_agent(
     };
     let mut calls = Vec::new();
     let mut spawns = HashMap::new();
+    // What the rows said about the Agent turn, in session order.
+    let mut turn_facts: Vec<TurnFact> = Vec::new();
 
     let created = records.iter().find_map(|(_, record)| match record {
         RawRecord::Session(session) => Some(session.time_created),
@@ -122,17 +125,30 @@ pub fn build_agent(
         match message.kind.as_str() {
             "user" | "synthetic" | "system" | "skill" => {
                 if let Some(prompt) = decode::<RawPrompt>(message, file, *line, issues) {
+                    // Only what the user typed starts a turn: the others are
+                    // context OpenCode adds around it.
+                    if message.kind == "user" {
+                        turn_facts.push(TurnFact::InProgress);
+                    }
                     push_prompt(&mut agent, message, prompt);
                 }
             }
             "assistant" => {
                 if let Some(assistant) = decode::<RawAssistant>(message, file, *line, issues) {
+                    turn_facts.extend(assistant_fact(&assistant));
                     push_assistant(&mut agent, &mut calls, &mut spawns, message, assistant);
                 }
             }
             "shell" => {
                 if let Some(shell) = decode::<RawShell>(message, file, *line, issues) {
                     push_shell(&mut agent, message, shell);
+                }
+            }
+            "idle" => {
+                if let Some(idle) = decode::<RawIdle>(message, file, *line, issues)
+                    && matches!(idle.outcome.as_deref(), Some("succeeded" | "failed"))
+                {
+                    turn_facts.push(TurnFact::Ended);
                 }
             }
             "compaction" => {
@@ -145,7 +161,23 @@ pub fn build_agent(
     }
 
     agent.set_calls(calls);
+    agent.turn = agent_turn(&turn_facts);
     BuiltAgent { agent, spawns }
+}
+
+/// The Agent turn fact of an assistant row: a call that has not completed, or
+/// that stopped on its tool calls, leaves the turn in progress; one that
+/// stopped (`stop`) or failed (`error`) ends it. Any other `finish` is no
+/// fact.
+fn assistant_fact(assistant: &RawAssistant) -> Option<TurnFact> {
+    if assistant.time.completed.is_none() {
+        return Some(TurnFact::InProgress);
+    }
+    match assistant.finish.as_deref() {
+        Some("stop" | "error") => Some(TurnFact::Ended),
+        Some("tool-calls") => Some(TurnFact::InProgress),
+        _ => None,
+    }
 }
 
 /// A descendant session's agent, before it is linked to its parent.
