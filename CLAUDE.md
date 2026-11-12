@@ -31,6 +31,8 @@ enable or activate for Arming.
   (French design notes), `docs/roadmap.md` (milestones and status).
 - Workflow Template: use the `vibetrace-template` skill
   (`.agents/skills/vibetrace-template/`, format in `REFERENCE.md`).
+- Trigger: use the `vibetrace-trigger` skill (`.agents/skills/vibetrace-trigger/`,
+  format in `REFERENCE.md`). It also adapts the templates a Trigger launches.
 
 ## Conventions
 - Talk to the maintainer in French. Code, comments, commit messages and README stay in English.
