@@ -15,6 +15,8 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::model::TurnFact;
+
 /// One line of a transcript. The `type` field picks the variant.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
@@ -119,13 +121,28 @@ pub struct RawAssistantMessage {
     #[serde(default, deserialize_with = "lenient_blocks")]
     pub content: Vec<RawBlock>,
     pub usage: Option<RawUsage>,
-    pub stop_reason: Option<String>,
+    /// Why the call stopped (`stop`, `toolUse`, ...), raw so a reshaped
+    /// value never fails the line.
+    pub stop_reason: Option<Value>,
     /// When the call started, in epoch milliseconds.
     pub timestamp: Option<f64>,
     /// When the call completed, in epoch milliseconds.
     pub completed_at: Option<f64>,
     /// How long the call took, in milliseconds.
     pub duration: Option<f64>,
+}
+
+impl RawAssistantMessage {
+    /// The Agent turn fact of an assistant message: an end for `stop`,
+    /// `aborted` and `error`, in progress for `toolUse`, none for anything
+    /// else.
+    pub fn stop_fact(&self) -> Option<TurnFact> {
+        match self.stop_reason.as_ref()?.as_str()? {
+            "stop" | "aborted" | "error" => Some(TurnFact::Ended),
+            "toolUse" => Some(TurnFact::InProgress),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

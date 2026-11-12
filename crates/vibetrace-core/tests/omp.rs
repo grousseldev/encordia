@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use vibetrace_core::SourceAdapter;
 use vibetrace_core::claude_code::ClaudeCodeAdapter;
-use vibetrace_core::model::{Session, TimelineEntry, ToolResult};
+use vibetrace_core::model::{AgentTurn, Session, TimelineEntry, ToolResult};
 use vibetrace_core::omp::OmpAdapter;
 use vibetrace_core::source::{SessionFile, SourceError};
 
@@ -815,4 +815,102 @@ fn a_tool_call_with_no_result_has_no_end() {
         .map(|t| t.ended_at)
         .collect();
     assert_eq!(ends, [at("2026-01-01T00:00:03Z"), None]);
+}
+
+fn turns_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/turns/omp/sessions/-Users-demo-code-turns-app")
+}
+
+fn load_turn_session(id: &str) -> Session {
+    load(
+        &OmpAdapter,
+        &turns_root().join(format!("2026-10-05T09-00-00-000Z_{id}.jsonl")),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_main_agent_turn_follows_the_last_fact_of_its_session() {
+    let cases = [
+        // A tool call, its result, then a `stop` message.
+        (
+            "7e010100-0000-7000-8000-000000000001",
+            Some(AgentTurn::Ended),
+        ),
+        // A tool call with no result.
+        (
+            "7e010200-0000-7000-8000-000000000002",
+            Some(AgentTurn::InProgress),
+        ),
+        // Text in the middle of a turn: `stopReason` is `toolUse`.
+        (
+            "7e010300-0000-7000-8000-000000000003",
+            Some(AgentTurn::InProgress),
+        ),
+        // An aborted call after its tool result.
+        (
+            "7e010400-0000-7000-8000-000000000004",
+            Some(AgentTurn::Ended),
+        ),
+        // A message that stopped on an `error`.
+        (
+            "7e010500-0000-7000-8000-000000000005",
+            Some(AgentTurn::Ended),
+        ),
+        // A Prompt after a `stop`.
+        (
+            "7e010600-0000-7000-8000-000000000006",
+            Some(AgentTurn::InProgress),
+        ),
+    ];
+
+    for (id, expected) in cases {
+        let session = load_turn_session(id);
+
+        assert_eq!(session.issues, Vec::new(), "{id}");
+        assert_eq!(session.main_agent().unwrap().turn, expected, "{id}");
+    }
+}
+
+#[test]
+fn loads_a_session_whose_turn_ended() {
+    let session = load_turn_session("7e010100-0000-7000-8000-000000000001");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_is_in_progress_on_a_tool_with_no_result() {
+    let session = load_turn_session("7e010200-0000-7000-8000-000000000002");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_with_text_in_the_middle_of_a_turn() {
+    let session = load_turn_session("7e010300-0000-7000-8000-000000000003");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_was_interrupted() {
+    let session = load_turn_session("7e010400-0000-7000-8000-000000000004");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_whose_turn_ended_on_an_error() {
+    let session = load_turn_session("7e010500-0000-7000-8000-000000000005");
+
+    insta::assert_yaml_snapshot!(session);
+}
+
+#[test]
+fn loads_a_session_with_a_prompt_after_an_end_of_turn() {
+    let session = load_turn_session("7e010600-0000-7000-8000-000000000006");
+
+    insta::assert_yaml_snapshot!(session);
 }

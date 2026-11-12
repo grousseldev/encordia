@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"7e010600-0000-7000-8000-000000000006","timestamp":"2026-10-05T09:00:00.000Z","cwd":"/Users/demo/code/turns-app"}
+{"type":"message","id":"u1","parentId":null,"timestamp":"2026-10-05T09:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Read the main file"}]}}
+{"type":"message","id":"a2","parentId":"u1","timestamp":"2026-10-05T09:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"It prints hello."}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-4-5","usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":30,"cost":{"input":0.0001,"output":0.0003,"cacheRead":0,"cacheWrite":0,"total":0.0004}},"stopReason":"stop"}}
+{"type":"message","id":"u3","parentId":"a2","timestamp":"2026-10-05T09:00:03.000Z","message":{"role":"user","content":[{"type":"text","text":"Now run the tests"}]}}

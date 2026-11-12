@@ -14,7 +14,9 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   ended (`end_turn`, then a `turn_duration` line), a tool call with no result,
   text then `tool_use`, an interruption, an API error and a Prompt after an end
   of turn. They sit apart from `claude-code/` so the tests that index it keep
-  their counts.
+  their counts. `turns/omp/sessions/…` holds the same six for oh-my-pi
+  (`stop`, `toolUse` with no result, text then `toolUse`, `aborted`, `error`,
+  a Prompt after a `stop`).
   `turns/opencode/turns.sql` holds five synthetic OpenCode sessions of the
   same facts (`finish` of `stop` then an `idle` row, a message with no
   `completed`, text then `tool-calls`, `finish` of `error`, a Prompt after an
@@ -58,7 +60,8 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   `fake-omp-tui.sh` stand in for the Sources' interactive interface in a
   step Terminal (a real PTY): they check their arguments, write a session
   and the Source's runtime state file, record their pid in `$FAKE_PIDS`,
-  then read what is typed (`exit <code>`, `reply <text>`, `session`, `args`
+  then read what is typed (`exit <code>`, `reply <text>`, `work` for an
+  in-progress Agent turn (Claude Code and oh-my-pi), `session`, `args`
   for a Reply that echoes the flags they started with) until
   killed; markers `FAKE_NO_REPLY`, `FAKE_NO_FILE` (Claude Code) and
   `FAKE_NO_STATE` (oh-my-pi) leave out the Reply, the session file or the

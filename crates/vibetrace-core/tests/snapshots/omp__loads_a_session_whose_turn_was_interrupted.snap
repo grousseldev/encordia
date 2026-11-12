@@ -1,0 +1,82 @@
+---
+source: crates/vibetrace-core/tests/omp.rs
+expression: session
+---
+id: 7e010400-0000-7000-8000-000000000004
+source: oh-my-pi
+cwd: /Users/demo/code/turns-app
+agents:
+  - id: 7e010400-0000-7000-8000-000000000004
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: claude-sonnet-4-5
+    provider: anthropic
+    started_at: "2026-10-05T09:00:01Z"
+    ended_at: "2026-10-05T09:00:04Z"
+    llm_calls: 2
+    usage:
+      input: 20
+      output: 40
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: 0.0008
+    context:
+      tokens: 10
+      model: claude-sonnet-4-5
+      provider: anthropic
+    turn: ended
+    calls:
+      - started_at: "2026-10-05T09:00:02Z"
+        ended_at: "2026-10-05T09:00:02Z"
+        model: claude-sonnet-4-5
+        provider: anthropic
+        usage:
+          input: 10
+          output: 20
+          cache_read: 0
+          cache_write: 0
+        recorded_cost:
+          total: 0.0004
+          by_kind:
+            input: 0.0001
+            output: 0.0003
+            cache_read: 0
+            cache_write: 0
+      - started_at: "2026-10-05T09:00:04Z"
+        ended_at: "2026-10-05T09:00:04Z"
+        model: claude-sonnet-4-5
+        provider: anthropic
+        usage:
+          input: 10
+          output: 20
+          cache_read: 0
+          cache_write: 0
+        recorded_cost:
+          total: 0.0004
+          by_kind:
+            input: 0.0001
+            output: 0.0003
+            cache_read: 0
+            cache_write: 0
+    tool_calls:
+      - id: toolu_r4
+        name: read
+        is_error: true
+        started_at: "2026-10-05T09:00:02Z"
+        ended_at: "2026-10-05T09:00:03Z"
+    timeline:
+      - kind: prompt
+        timestamp: "2026-10-05T09:00:01Z"
+        text: Read the main file
+      - kind: tool_call
+        timestamp: "2026-10-05T09:00:02Z"
+        id: toolu_r4
+        name: read
+        arguments:
+          path: src/main.rs
+        result:
+          content: Aborted by user
+          is_error: true
+issues: []
