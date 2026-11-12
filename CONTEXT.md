@@ -309,7 +309,7 @@ From the start to the end of a step, an item or a workflow, or to now while it h
 _Avoid_: total time, wall clock, span
 
 **Waiting time**:
-Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped, other. For a workflow launched before its Status history existed, the whole of it is "not recorded". Since milestone 6o the "user" cause no longer counts the agent's work in a Step terminal; Workflows from before keep their single "user" interval.
+Elapsed time minus Active time, broken down by cause: gate, user, queue, stopped, other. For a workflow launched before its Status history existed, the whole of it is "not recorded". In a Step terminal, the "user" cause counts only the time the Agent turn had ended, not the agent's work; a Workflow whose Status history did not follow the Agent turn keeps its single "user" interval.
 _Avoid_: idle time, pause
 
 **Status history**:
