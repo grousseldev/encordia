@@ -282,7 +282,7 @@ pub enum TakeoverRefusal {
     Cancelled,
     /// Its Workflow has a stop reason: resuming it is milestone 6c.
     Stopped,
-    /// The step is interactive: it already waits for the user.
+    /// The step is interactive: it is in its Step terminal.
     Interactive,
     /// The step was taken over already.
     AlreadyTakenOver,

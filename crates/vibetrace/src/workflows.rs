@@ -4610,7 +4610,7 @@ fn refusal_message(refusal: TakeoverRefusal) -> String {
             "the workflow is stopped: a step of a stopped workflow cannot be taken over".to_string()
         }
         TakeoverRefusal::Interactive => {
-            "the step is interactive: it already waits for you in its Terminal".to_string()
+            "the step is interactive: it is in its Step terminal".to_string()
         }
         TakeoverRefusal::AlreadyTakenOver => "the step was already taken over".to_string(),
         TakeoverRefusal::Status(status) => format!(
