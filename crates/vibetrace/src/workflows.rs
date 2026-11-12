@@ -2251,8 +2251,7 @@ impl Manager {
     /// Opens a Terminal running the Source's own interface on `prompt` for
     /// an interactive step or item, in the directory it runs in (the Item
     /// worktree of an item of a parallel step, else the Workflow's), then
-    /// sets it `running` (its agent works on the prompt, see
-    /// [`opening_status`]), recording the `worktree` it was given. Its
+    /// sets it `running` (its agent works on the prompt), recording the `worktree` it was given. Its
     /// session comes with the Terminal's [`StepEvent`]s: at once for Claude
     /// Code, with the Source's state file for oh-my-pi. A Terminal that
     /// cannot start (program not found, directory gone, PTY) `failed` it,
@@ -2270,7 +2269,7 @@ impl Manager {
             ..Change::default()
         };
         match self.launch_terminal(workflow_id, unit, step, prompt) {
-            Ok(()) => self.set_status(workflow_id, unit, opening_status(step.source), change),
+            Ok(()) => self.set_status(workflow_id, unit, StepStatus::Running, change),
             Err(reason) => {
                 self.freeze_diff(workflow_id, unit);
                 self.fail_with(workflow_id, unit, &reason, change);
@@ -2401,9 +2400,8 @@ impl Manager {
     /// 0048). Every unit in its Step terminal whose session it is switches
     /// to match: `running` while the turn is in progress and its Terminal
     /// runs the Source, else `waiting` for the user (an unknown turn counts
-    /// as ended). A unit that is not in its Step terminal, or whose Source
-    /// does not report the turn yet ([`reports_agent_turn`]), is left as it
-    /// is. A switch takes no place of the parallel queue and frees none.
+    /// as ended). A unit that is not in its Step terminal is left as it is.
+    /// A switch takes no place of the parallel queue and frees none.
     fn agent_turn_changed(&mut self, change: archive::SessionChange) {
         self.last_turns.insert(
             (change.source.clone(), change.session_id.clone()),
@@ -2424,7 +2422,7 @@ impl Manager {
                 let Some(step) = active.step(unit) else {
                     continue;
                 };
-                if !reports_agent_turn(step.source) || source_name(step.source) != source {
+                if source_name(step.source) != source {
                     continue;
                 }
                 let Some(status) = active.status_of(unit) else {
@@ -3531,7 +3529,7 @@ impl Manager {
     /// nothing to wait for its gate again (the deliverable is kept); a new
     /// process in a new session to run it again; a Terminal resuming its
     /// session to wait for the user, or opened on its prompt when it has no
-    /// session, which starts the unit as [`opening_status`] says; for an
+    /// session, which starts the unit `running`; for an
     /// item stopped during its Conflict resolution, nothing yet: it is
     /// `running` and `merge_again` gets it, for the caller to merge it once
     /// the Resume is recorded. What could not start `failed`
@@ -3603,7 +3601,7 @@ impl Manager {
             ResumeAction::OpenTerminal => match self.unit_prompt(workflow_id, &unit) {
                 Some((step, _, prompt)) => self
                     .launch_terminal(workflow_id, &unit, &step, prompt)
-                    .map(|()| resumed.status = opening_status(step.source)),
+                    .map(|()| resumed.status = StepStatus::Running),
                 None => Err("the step is gone".to_string()),
             },
             ResumeAction::MergeAgain => {
@@ -4866,28 +4864,6 @@ pub(crate) fn source_of(source: StepSource) -> Source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,
         StepSource::OpenCode => Source::OpenCode,
-    }
-}
-
-/// Whether the adapter of `source` reads the Agent turn of the Main agent
-/// (ADR 0048). A unit of another Source (oh-my-pi so far) stays `waiting`
-/// for the user while its Terminal is open, as before: nothing would ever
-/// tell it its agent handed back.
-fn reports_agent_turn(source: StepSource) -> bool {
-    matches!(
-        source,
-        StepSource::ClaudeCode | StepSource::OpenCode | StepSource::Omp
-    )
-}
-
-/// The status of a unit whose Step terminal opens with the step's prompt: its
-/// agent works on it, `running`, when its Source reports the Agent turn
-/// ([`reports_agent_turn`]), else `waiting` for the user.
-fn opening_status(source: StepSource) -> StepStatus {
-    if reports_agent_turn(source) {
-        StepStatus::Running
-    } else {
-        StepStatus::Waiting
     }
 }
 

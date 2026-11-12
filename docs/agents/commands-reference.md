@@ -740,9 +740,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`terminal.state: "exited"`; a turn its session still shows in progress
   then does not make it `running` again). A switch is a `set_status` of the
   engine, `workflow-change` is sent as usual, and the delay is that of
-  Watching (about 2 s). Another Source's unit is `waiting` for the user
-  as soon as its Terminal opens, as before, until its adapter reads the
-  turn. A Terminal that cannot start (program, directory) fails the step
+  Watching (about 2 s). A Terminal that cannot start (program, directory) fails the step
   with the reason, and `workflow-change` is also sent when the Terminal
   opens, exits or is closed. After a `/clear` the Terminal runs a new session: the step
   follows it (`workflow-change` is sent, "Step done" reads that one and
@@ -949,8 +947,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   that was in its Step terminal (interactive, or taken over; stopped
   `running` or `waiting`, `resume_action` gives the Terminal priority over
   `stopped_from`) gets its Terminal reopened on its session, `waiting` for
-  the user, or opened on its prompt when it had none, `running` when its
-  Source reports the Agent turn (`waiting` otherwise); an
+  the user, or opened on its prompt when it had none, `running`; an
   item stopped during its Conflict resolution is merged again
   (`ResumeAction::MergeAgain`, see the parallel items below). Then
   the `pending` steps whose needs are done start (a repeated step between
