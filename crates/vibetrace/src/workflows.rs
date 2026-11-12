@@ -286,7 +286,7 @@ pub enum DoneOutcome {
     /// The step is not in its Step terminal (not interactive nor taken
     /// over, not running or waiting, or its Workflow is over): nothing
     /// changed.
-    NotWaiting,
+    NotInStepTerminal,
     /// The end of that step is already being read: nothing changed.
     InProgress,
     /// The step has no deliverable to hand on yet and goes on waiting: why
@@ -316,7 +316,7 @@ pub enum ReopenOutcome {
     /// nothing was started.
     AlreadyRunning(String),
     /// The step is not in its Step terminal: nothing changed.
-    NotWaiting,
+    NotInStepTerminal,
     /// The step has no session to resume yet (its Source has not named
     /// it): nothing changed.
     NoSession,
@@ -1323,7 +1323,7 @@ impl Manager {
                     let outcome = if self.is_epoch(workflow_id, epoch) {
                         self.done_read(workflow_id, &unit, result)
                     } else {
-                        DoneOutcome::NotWaiting
+                        DoneOutcome::NotInStepTerminal
                     };
                     let _ = reply.send(outcome);
                 }
@@ -2969,11 +2969,11 @@ impl Manager {
         reply: oneshot::Sender<DoneOutcome>,
     ) {
         let Some(unit) = self.addressed_unit(workflow_id, &step_id, item_id.as_deref()) else {
-            let _ = reply.send(DoneOutcome::NotWaiting);
+            let _ = reply.send(DoneOutcome::NotInStepTerminal);
             return;
         };
         if !self.is_in_step_terminal(workflow_id, &unit) {
-            let _ = reply.send(DoneOutcome::NotWaiting);
+            let _ = reply.send(DoneOutcome::NotInStepTerminal);
             return;
         }
         let active = self
@@ -3028,7 +3028,7 @@ impl Manager {
             active.ending.remove(unit);
         }
         if !self.is_in_step_terminal(workflow_id, unit) {
-            return DoneOutcome::NotWaiting;
+            return DoneOutcome::NotInStepTerminal;
         }
         let Deliverable {
             text,
@@ -3100,10 +3100,10 @@ impl Manager {
     /// starts. It stays `waiting`; the new Terminal is announced.
     fn reopen(&mut self, workflow_id: i64, step_id: &str, item_id: Option<&str>) -> ReopenOutcome {
         let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
-            return ReopenOutcome::NotWaiting;
+            return ReopenOutcome::NotInStepTerminal;
         };
         if !self.is_in_step_terminal(workflow_id, &unit) {
-            return ReopenOutcome::NotWaiting;
+            return ReopenOutcome::NotInStepTerminal;
         }
         let active = &self.active[&workflow_id];
         let Some(session_id) = active.sessions.get(&unit).cloned() else {

@@ -4555,7 +4555,7 @@ async fn end_unit(
     };
     match state.workflows.step_done(id, step_id, item_id).await {
         Ok(workflows::DoneOutcome::Done) => StatusCode::NO_CONTENT.into_response(),
-        Ok(workflows::DoneOutcome::NotWaiting) => {
+        Ok(workflows::DoneOutcome::NotInStepTerminal) => {
             (StatusCode::CONFLICT, "the step is not in its Step terminal").into_response()
         }
         Ok(workflows::DoneOutcome::InProgress) => (
@@ -4627,7 +4627,7 @@ async fn reopen_unit(
         Ok(workflows::ReopenOutcome::AlreadyRunning(terminal_id)) => {
             opened(StatusCode::OK, terminal_id)
         }
-        Ok(workflows::ReopenOutcome::NotWaiting) => {
+        Ok(workflows::ReopenOutcome::NotInStepTerminal) => {
             (StatusCode::CONFLICT, "the step is not in its Step terminal").into_response()
         }
         Ok(workflows::ReopenOutcome::NoSession) => (
