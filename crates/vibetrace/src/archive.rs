@@ -6229,7 +6229,7 @@ mod tests {
                 source: "opencode".to_string(),
                 session_id: "ses_root_unpriced".to_string(),
                 kind: SessionChangeKind::Updated,
-                main_agent_turn: None,
+                main_agent_turn: Some(AgentTurn::Ended),
             }]
         );
         let text = archived_text(&conn, "ses_root_unpriced", "ses_root_unpriced");

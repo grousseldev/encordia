@@ -60,6 +60,22 @@ opencode_reply_sql() {
   opencode_message_sql "$1" assistant "$2" "$3" "$4" "$oc_data"
 }
 
+# opencode_work_sql <session id> <seq> <at>: the SQL of a message of the main
+# agent that has not completed: a tool call still running, no `completed`
+# date and no `finish` (its Agent turn is in progress).
+opencode_work_sql() {
+  oc_data="{\"time\":{\"created\":$3},\"agent\":\"build\",\"model\":{\"id\":\"fake-model\",\"providerID\":\"fake\",\"variant\":\"default\"},\"content\":[{\"type\":\"tool\",\"id\":\"toolu_work$2\",\"name\":\"bash\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"make build\"},\"metadata\":{}},\"time\":{\"created\":$3}}]}"
+  opencode_message_sql "$1" assistant "$2" "$3" "$3" "$oc_data"
+}
+
+# opencode_idle_sql <session id> <seq> <at>: the SQL of the `idle` row
+# OpenCode writes when the session's turn is over, an end fact of its Agent
+# turn.
+opencode_idle_sql() {
+  oc_data="{\"time\":{\"created\":$3},\"outcome\":\"succeeded\"}"
+  opencode_message_sql "$1" idle "$2" "$3" "$3" "$oc_data"
+}
+
 # opencode_write_db: applies the SQL statements read on stdin to the
 # database, after its schema. The fakes of steps that run at once write the
 # same database: one at a time (SQLite cannot create it, or switch it to

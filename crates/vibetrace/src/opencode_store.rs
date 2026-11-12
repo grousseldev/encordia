@@ -23,6 +23,16 @@ pub const FIXTURE_SESSION_IDS: [&str; 6] = [
     "ses_fork",
 ];
 
+/// The roots of `turns/opencode/turns.sql`, one per end or continuation fact
+/// of the Agent turn (ADR 0048).
+pub const TURN_FIXTURE_SESSION_IDS: [&str; 5] = [
+    "ses_turn_ended",
+    "ses_turn_in_progress",
+    "ses_turn_mid_text",
+    "ses_turn_error",
+    "ses_turn_prompt",
+];
+
 /// The one root session of `real-session.sql`, which has one subagent.
 pub const REAL_FIXTURE_SESSION_ID: &str = "ses_eca9d340dffeYAQbLGdj5EybWf";
 
@@ -63,6 +73,15 @@ impl OpenCodeStore {
     pub fn real_fixture() -> Self {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/opencode/real-session.sql");
+        Self::from_sql(&std::fs::read_to_string(path).unwrap())
+    }
+
+    /// The synthetic sessions of the Agent turn, kept apart from the other
+    /// synthetic store so the tests that count its sessions keep their
+    /// counts.
+    pub fn turns_fixture() -> Self {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/turns/opencode/turns.sql");
         Self::from_sql(&std::fs::read_to_string(path).unwrap())
     }
 

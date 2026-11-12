@@ -1,0 +1,283 @@
+---
+source: crates/vibetrace-core/tests/opencode.rs
+expression: sessions
+---
+- id: ses_turn_ended
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_ended
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:13:21Z"
+      ended_at: "2026-09-21T14:13:24Z"
+      llm_calls: 1
+      usage:
+        input: 10
+        output: 2
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-sonnet-5-5
+        provider: anthropic
+      turn: ended
+      calls:
+        - started_at: "2026-09-21T14:13:22Z"
+          ended_at: "2026-09-21T14:13:24Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 2
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:13:21Z"
+          text: Say hello.
+        - kind: reply
+          timestamp: "2026-09-21T14:13:22Z"
+          text: Hello.
+  issues: []
+- id: ses_turn_in_progress
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_in_progress
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:15:01Z"
+      ended_at: "2026-09-21T14:15:04.100Z"
+      llm_calls: 2
+      usage:
+        input: 10
+        output: 2
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-sonnet-5-5
+        provider: anthropic
+      turn: in_progress
+      calls:
+        - started_at: "2026-09-21T14:15:02Z"
+          ended_at: "2026-09-21T14:15:03Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 2
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+        - started_at: "2026-09-21T14:15:04Z"
+          ended_at: ~
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 0
+            output: 0
+            cache_read: 0
+            cache_write: 0
+          recorded_cost: ~
+      tool_calls:
+        - id: toolu_ls1
+          name: bash
+          is_error: false
+          started_at: "2026-09-21T14:15:02.100Z"
+          ended_at: "2026-09-21T14:15:02.900Z"
+        - id: toolu_build1
+          name: bash
+          is_error: false
+          started_at: "2026-09-21T14:15:04.100Z"
+          ended_at: ~
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:15:01Z"
+          text: Run the build.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:15:02.100Z"
+          id: toolu_ls1
+          name: bash
+          arguments:
+            command: ls
+          result:
+            content: Cargo.toml
+            is_error: false
+        - kind: tool_call
+          timestamp: "2026-09-21T14:15:04.100Z"
+          id: toolu_build1
+          name: bash
+          arguments:
+            command: make build
+          result: ~
+  issues: []
+- id: ses_turn_mid_text
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_mid_text
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:16:41Z"
+      ended_at: "2026-09-21T14:16:43Z"
+      llm_calls: 1
+      usage:
+        input: 10
+        output: 4
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-sonnet-5-5
+        provider: anthropic
+      turn: in_progress
+      calls:
+        - started_at: "2026-09-21T14:16:42Z"
+          ended_at: "2026-09-21T14:16:43Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 4
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls:
+        - id: toolu_test1
+          name: bash
+          is_error: false
+          started_at: "2026-09-21T14:16:42.100Z"
+          ended_at: "2026-09-21T14:16:42.900Z"
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:16:41Z"
+          text: Check the tests.
+        - kind: reply
+          timestamp: "2026-09-21T14:16:42Z"
+          text: Let me run them.
+        - kind: tool_call
+          timestamp: "2026-09-21T14:16:42.100Z"
+          id: toolu_test1
+          name: bash
+          arguments:
+            command: make test
+          result:
+            content: ok
+            is_error: false
+  issues: []
+- id: ses_turn_error
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_error
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:18:21Z"
+      ended_at: "2026-09-21T14:18:23Z"
+      llm_calls: 1
+      usage:
+        input: 0
+        output: 0
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0
+      context: ~
+      turn: ended
+      calls:
+        - started_at: "2026-09-21T14:18:22Z"
+          ended_at: "2026-09-21T14:18:23Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 0
+            output: 0
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:18:21Z"
+          text: Say hello.
+  issues: []
+- id: ses_turn_prompt
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_prompt
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:20:01Z"
+      ended_at: "2026-09-21T14:20:06Z"
+      llm_calls: 1
+      usage:
+        input: 10
+        output: 2
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-sonnet-5-5
+        provider: anthropic
+      turn: in_progress
+      calls:
+        - started_at: "2026-09-21T14:20:02Z"
+          ended_at: "2026-09-21T14:20:04Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 2
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:20:01Z"
+          text: Say hello.
+        - kind: reply
+          timestamp: "2026-09-21T14:20:02Z"
+          text: Hello.
+        - kind: prompt
+          timestamp: "2026-09-21T14:20:06Z"
+          text: Now say goodbye.
+  issues: []

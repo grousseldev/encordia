@@ -11,7 +11,7 @@ A unit in its Step terminal (an interactive step, an interactive item, a Takeove
   |---|---|---|
   | Claude Code | `message.stop_reason` is `end_turn`, `max_tokens` or `stop_sequence`, a user line `[Request interrupted…`, or a `system` line of subtype `turn_duration` | a Prompt, a `tool_result`, or a `stop_reason` of `tool_use` (including on a `text` block) |
   | oh-my-pi | `stopReason` is `stop`, `aborted` or `error` | `toolUse`, or a Prompt |
-  | OpenCode | a `session_message` row of type `idle`, or `finish` of `stop` or `error` | `finish` of `tool-calls`, a message without `time.completed`, or a Prompt |
+  | OpenCode | a `session_message` row of type `idle` (`outcome` `succeeded` or `failed`), or `finish` of `stop` or `error` | `finish` of `tool-calls`, a message without `time.completed`, or a Prompt |
 
 - **A Subagent launched by a tool leaves the turn in progress** (its Tool call has no result yet); **a background Bash task lets the turn end**.
 - **"Unknown" is treated as ended**: a Source that writes no recognised fact gives `waiting`, the 6b behaviour, so a unit is never stuck `running`.

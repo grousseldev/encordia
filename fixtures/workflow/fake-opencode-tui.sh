@@ -16,9 +16,12 @@
 # (see reply_text); a resume needs that session to exist. Then it reads what
 # is typed until it is killed or the terminal closes (read_commands in
 # common.sh: `exit <code>`, `reply <text>`, `reply_marked <text>`,
-# `reply_file <path>`, `session`, `args`, `cwd`; `session` is a `/new`: a
-# session of its own, which the step never follows). Markers in the first
-# line of the prompt: FAKE_NO_REPLY (the session holds the user turn only),
+# `reply_file <path>`, `work`, `session`, `args`, `cwd`; `session` is a
+# `/new`: a session of its own, which the step never follows). Every Reply is
+# followed by an `idle` row, end facts of the Agent turn; `work` is a message
+# with no `completed` date, an in-progress one, like a user turn. Markers in
+# the first line of the prompt: FAKE_NO_REPLY (the session holds the user
+# turn only, the agent works),
 # FAKE_UNMARKED (its first Reply is not a Marked reply), FAKE_IGNORE_HUP
 # (see read_commands), FAKE_COMMIT=<file>:<content> and
 # FAKE_DIRTY=<file>:<content> (commit_if_asked and dirty_if_asked in
@@ -62,19 +65,25 @@ created=1790000000000
 db="$FAKE_ROOT/opencode.db"
 switches=0
 
-# add_message <user|assistant> <text>: appends a message to the current
-# session (its row created with the first one), later than the one before.
+# add_message <user|assistant|work> <text>: appends a message to the current
+# session (its row created with the first one), later than the one before. A
+# Reply (`assistant`) is followed by the `idle` row OpenCode writes when the
+# turn is over: both are end facts of the Agent turn. `work` is a message
+# that has not completed (a tool call running): an in-progress fact.
 add_message() {
   seq=$(($(opencode_last_seq "$session_id") + 1))
   at=$((created + seq * 1000))
   {
     echo 'BEGIN;'
     opencode_session_sql "$session_id" "$created" "$at"
-    if [ "$1" = user ]; then
-      opencode_user_sql "$session_id" "$seq" "$at" "$2"
-    else
-      opencode_reply_sql "$session_id" "$seq" "$at" $((at + 500)) "$2" 0
-    fi
+    case "$1" in
+      user) opencode_user_sql "$session_id" "$seq" "$at" "$2" ;;
+      work) opencode_work_sql "$session_id" "$seq" "$at" ;;
+      *)
+        opencode_reply_sql "$session_id" "$seq" "$at" $((at + 500)) "$2" 0
+        opencode_idle_sql "$session_id" $((seq + 1)) $((at + 600))
+        ;;
+    esac
     echo 'COMMIT;'
   } | opencode_write_db
 }
@@ -83,9 +92,16 @@ add_user() {
   add_message user "$1"
 }
 
-# add_reply <text>: appends a Reply of the main agent.
+# add_reply <text>: appends a Reply of the main agent, an end fact of its
+# Agent turn.
 add_reply() {
   add_message assistant "$1"
+}
+
+# add_work: appends a message of the main agent that has not completed, an
+# in-progress fact of its Agent turn: the agent works until a Reply ends it.
+add_work() {
+  add_message work ""
 }
 
 # switch_session: a new session (what /new does), with its own rows.

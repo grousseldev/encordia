@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use tempfile::TempDir;
 use vibetrace_core::SourceAdapter;
-use vibetrace_core::model::{RecordedCost, Session, SourceKind, TimelineEntry, ToolResult, Usage};
+use vibetrace_core::model::{
+    AgentTurn, RecordedCost, Session, SourceKind, TimelineEntry, ToolResult, Usage,
+};
 use vibetrace_core::opencode::OpenCodeAdapter;
 use vibetrace_core::source::{DiscoveredSession, FileKind, Fingerprint, SessionFile, SourceError};
 
@@ -1044,6 +1046,76 @@ fn a_row_created_at_the_session_creation_is_not_a_copy() {
         })
         .collect();
     assert_eq!(texts, ["own"]);
+}
+
+// --- The Agent turn (ADR 0048): the synthetic sessions of
+// `fixtures/turns/opencode/turns.sql`, one per end or continuation fact ---
+
+fn turns_store() -> Store {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/turns/opencode/turns.sql");
+    Store::from_sql(&fs::read_to_string(path).unwrap())
+}
+
+#[test]
+fn the_main_agent_turn_follows_the_last_fact_of_its_session() {
+    let store = turns_store();
+    let cases = [
+        // `finish` of `stop`, then an `idle` row.
+        ("ses_turn_ended", Some(AgentTurn::Ended)),
+        // A message with no `completed`, after a `tool-calls` one.
+        ("ses_turn_in_progress", Some(AgentTurn::InProgress)),
+        // Text in the middle of a turn: `finish` of `tool-calls`.
+        ("ses_turn_mid_text", Some(AgentTurn::InProgress)),
+        // `finish` of `error`.
+        ("ses_turn_error", Some(AgentTurn::Ended)),
+        // A Prompt after an end of turn.
+        ("ses_turn_prompt", Some(AgentTurn::InProgress)),
+    ];
+
+    for (reference, expected) in cases {
+        let session = load(&store, reference);
+
+        assert_eq!(session.issues, Vec::new(), "{reference}");
+        assert_eq!(session.main_agent().unwrap().turn, expected, "{reference}");
+    }
+}
+
+#[test]
+fn an_idle_row_ends_the_turn_and_one_with_an_unknown_outcome_does_not() {
+    let session_row = r#"{"table":"session_v2","id":"ses_x","parent_id":null,"directory":"/Users/demo/x","time_created":1,"time_updated":1}"#;
+    let user = r#"{"table":"session_message","id":"m1","session_id":"ses_x","type":"user","seq":1,"time_created":2,"time_updated":2,"data":"{\"time\":{\"created\":2},\"text\":\"hi\"}"}"#;
+    let idle = |outcome: &str| {
+        format!(
+            r#"{{"table":"session_message","id":"m2","session_id":"ses_x","type":"idle","seq":2,"time_created":3,"time_updated":3,"data":"{{\"time\":{{\"created\":3}},\"outcome\":\"{outcome}\"}}"}}"#
+        )
+    };
+    let turn_after = |outcome: &str| {
+        let file = SessionFile {
+            relative_path: "ses_x".to_string(),
+            content: format!("{session_row}\n{user}\n{}\n", idle(outcome)).into_bytes(),
+            ..SessionFile::default()
+        };
+        OpenCodeAdapter.parse_session(&[file]).unwrap().agents[0].turn
+    };
+
+    assert_eq!(turn_after("succeeded"), Some(AgentTurn::Ended));
+    assert_eq!(turn_after("failed"), Some(AgentTurn::Ended));
+    // A value this adapter does not know is no fact: the Prompt stands.
+    assert_eq!(turn_after("a-future-outcome"), Some(AgentTurn::InProgress));
+}
+
+#[test]
+fn loads_the_sessions_of_the_agent_turn() {
+    let store = turns_store();
+
+    let sessions: Vec<Session> = store
+        .discover()
+        .iter()
+        .map(|found| load(&store, &found.reference))
+        .collect();
+
+    insta::assert_yaml_snapshot!(sessions);
 }
 
 // --- The real fixture (anonymised from a session of the maintainer's own

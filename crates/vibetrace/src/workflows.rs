@@ -4838,11 +4838,11 @@ pub(crate) fn source_of(source: StepSource) -> Source {
 }
 
 /// Whether the adapter of `source` reads the Agent turn of the Main agent
-/// (ADR 0048). A unit of another Source stays `waiting` for the user while
-/// its Terminal is open, as before: nothing would ever tell it its agent
-/// handed back.
+/// (ADR 0048). A unit of another Source (oh-my-pi so far) stays `waiting`
+/// for the user while its Terminal is open, as before: nothing would ever
+/// tell it its agent handed back.
 fn reports_agent_turn(source: StepSource) -> bool {
-    matches!(source, StepSource::ClaudeCode)
+    matches!(source, StepSource::ClaudeCode | StepSource::OpenCode)
 }
 
 /// The status of a unit whose Step terminal opens with the step's prompt: its

@@ -15,6 +15,10 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   text then `tool_use`, an interruption, an API error and a Prompt after an end
   of turn. They sit apart from `claude-code/` so the tests that index it keep
   their counts.
+  `turns/opencode/turns.sql` holds five synthetic OpenCode sessions of the
+  same facts (`finish` of `stop` then an `idle` row, a message with no
+  `completed`, text then `tool-calls`, `finish` of `error`, a Prompt after an
+  end of turn), loaded like the other OpenCode fixtures.
 - `opencode/` holds OpenCode's fixtures as **SQL text**, never a binary
   `.db`: OpenCode keeps its sessions in a database, so a fixture is a file
   that creates `session_v2` and `session_message` as OpenCode v2 does and

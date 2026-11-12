@@ -5642,11 +5642,13 @@ mod tests {
     /// session: the 4 file sessions the Archive's own `list_sessions` test
     /// uses, then the Claude Code sessions of the Agent turn, then the
     /// OpenCode fixture's roots, read from the store at `opencode_root`,
-    /// then the real OpenCode fixture's root, read from the store at
-    /// `real_opencode_root`.
+    /// then the OpenCode sessions of the Agent turn, read from the store at
+    /// `turns_opencode_root`, then the real OpenCode fixture's root, read
+    /// from the store at `real_opencode_root`.
     fn fixture_cases(
         opencode_root: &Path,
         real_opencode_root: &Path,
+        turns_opencode_root: &Path,
     ) -> Vec<(&'static (dyn SourceAdapter + Sync), PathBuf, String)> {
         let file_case = |adapter: &'static (dyn SourceAdapter + Sync), main: PathBuf| {
             (
@@ -5694,6 +5696,13 @@ mod tests {
                 session_id.to_string(),
             ));
         }
+        for session_id in crate::opencode_store::TURN_FIXTURE_SESSION_IDS {
+            cases.push((
+                &vibetrace_core::opencode::OpenCodeAdapter,
+                turns_opencode_root.to_path_buf(),
+                session_id.to_string(),
+            ));
+        }
         cases.push((
             &vibetrace_core::opencode::OpenCodeAdapter,
             real_opencode_root.to_path_buf(),
@@ -5715,12 +5724,15 @@ mod tests {
         .unwrap();
     }
 
-    /// [`index_fixtures_with_opencode_at`], then the Agent turn sessions and the
-    /// real OpenCode fixture's store at `real_opencode_root`.
-    fn index_fixtures_with_both_opencode_stores_at(
+    /// [`index_fixtures_with_opencode_at`], then the Agent turn sessions
+    /// (Claude Code's, and OpenCode's from the store at
+    /// `turns_opencode_root`) and the real OpenCode fixture's store at
+    /// `real_opencode_root`.
+    fn index_fixtures_with_every_opencode_store_at(
         path: &Path,
         opencode_root: &Path,
         real_opencode_root: &Path,
+        turns_opencode_root: &Path,
     ) {
         index_fixtures_with_opencode_at(path, opencode_root);
         let mut conn = Connection::open(path).unwrap();
@@ -5728,6 +5740,12 @@ mod tests {
             &mut conn,
             &ClaudeCodeAdapter,
             &fixture_root("turns/claude-code/projects"),
+        )
+        .unwrap();
+        index_source(
+            &mut conn,
+            &vibetrace_core::opencode::OpenCodeAdapter,
+            turns_opencode_root,
         )
         .unwrap();
         index_source(
@@ -5743,10 +5761,18 @@ mod tests {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
         let real_store = crate::opencode_store::OpenCodeStore::real_fixture();
-        index_fixtures_with_both_opencode_stores_at(&path, store.root(), real_store.root());
+        let turns_store = crate::opencode_store::OpenCodeStore::turns_fixture();
+        index_fixtures_with_every_opencode_store_at(
+            &path,
+            store.root(),
+            real_store.root(),
+            turns_store.root(),
+        );
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, root, reference) in fixture_cases(store.root(), real_store.root()) {
+        for (adapter, root, reference) in
+            fixture_cases(store.root(), real_store.root(), turns_store.root())
+        {
             let expected = load(adapter, &root, &reference).unwrap();
             let uri = format!("/api/sessions/{}/{}", adapter.name(), expected.id);
 
@@ -6435,10 +6461,18 @@ mod tests {
         let (_temp, path) = temp_archive();
         let store = crate::opencode_store::OpenCodeStore::fixture();
         let real_store = crate::opencode_store::OpenCodeStore::real_fixture();
-        index_fixtures_with_both_opencode_stores_at(&path, store.root(), real_store.root());
+        let turns_store = crate::opencode_store::OpenCodeStore::turns_fixture();
+        index_fixtures_with_every_opencode_store_at(
+            &path,
+            store.root(),
+            real_store.root(),
+            turns_store.root(),
+        );
         let router = router(state_at(&path, Some(test_prices())));
 
-        for (adapter, root, reference) in fixture_cases(store.root(), real_store.root()) {
+        for (adapter, root, reference) in
+            fixture_cases(store.root(), real_store.root(), turns_store.root())
+        {
             let expected = load(adapter, &root, &reference).unwrap();
 
             for agent in &expected.agents {
