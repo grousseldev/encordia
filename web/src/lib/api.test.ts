@@ -678,11 +678,11 @@ describe.each([
   })
 
   it.each(refused)("returns the server's message on a %i", async (status) => {
-    stubFetch(new Response('the step is not waiting for the user', { status }))
+    stubFetch(new Response('the step is not in its Step terminal', { status }))
 
     expect(await call({ workflowId: 7, stepId: 'spec', itemId: null })).toEqual({
       ok: false,
-      message: 'the step is not waiting for the user',
+      message: 'the step is not in its Step terminal',
     })
   })
 

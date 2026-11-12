@@ -198,7 +198,8 @@ describe('WorkflowStepPanel', () => {
   describe('actions', () => {
     const running = { id: 't1', state: 'running' } as const
     const exited = { id: 't1', state: 'exited' } as const
-    const waitingUser = { status: 'waiting', waiting_for: 'user' } as const
+    const waitingUser = { status: 'waiting', waiting_for: 'user', in_step_terminal: true } as const
+    const runningInTerminal = { status: 'running', in_step_terminal: true } as const
 
     const cases: [string, Parameters<typeof workflowStepRow>[0], string[]][] = [
       [
@@ -214,6 +215,21 @@ describe('WorkflowStepPanel', () => {
       [
         'a step waiting for the user, its Terminal closed',
         { ...waitingUser, terminal: null },
+        ['Reopen terminal', 'Step done'],
+      ],
+      [
+        'an interactive step whose agent works, its Terminal running',
+        { ...runningInTerminal, terminal: running },
+        ['Open terminal', 'Step done'],
+      ],
+      [
+        'a step whose agent works, its Terminal exited',
+        { ...runningInTerminal, terminal: exited },
+        ['Reopen terminal', 'Step done'],
+      ],
+      [
+        'a taken-over step whose agent works, its Terminal closed',
+        { ...runningInTerminal, taken_over_at: '2026-01-01T10:00:00Z', terminal: null },
         ['Reopen terminal', 'Step done'],
       ],
       [
@@ -328,6 +344,7 @@ describe('WorkflowStepPanel', () => {
         workflowStepRow({
           status: 'waiting',
           waiting_for: 'user',
+          in_step_terminal: true,
           failure: 'exit code 1',
           taken_over_at: '2026-01-01T10:00:00Z',
         }),
@@ -638,8 +655,8 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
       const row = repeated({
         items: [
           workflowItemRow({ id: 't1', status: 'failed', can_retry: true, can_take_over: true }),
-          workflowItemRow({ id: 't2', status: 'waiting', waiting_for: 'user', terminal: running }),
-          workflowItemRow({ id: 't3', status: 'waiting', waiting_for: 'user', terminal: { id: 't8', state: 'exited' } }),
+          workflowItemRow({ id: 't2', status: 'waiting', waiting_for: 'user', in_step_terminal: true, terminal: running }),
+          workflowItemRow({ id: 't3', status: 'waiting', waiting_for: 'user', in_step_terminal: true, terminal: { id: 't8', state: 'exited' } }),
           workflowItemRow({ id: 't4', status: 'done' }),
         ],
       })
@@ -695,7 +712,7 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
 
     it("shows the server's message and disables the buttons while a request is on its way", () => {
       const row = repeated({
-        items: [workflowItemRow({ id: 't1', status: 'waiting', waiting_for: 'user', can_take_over: true })],
+        items: [workflowItemRow({ id: 't1', status: 'waiting', waiting_for: 'user', in_step_terminal: true, can_take_over: true })],
       })
 
       const refused = renderItem(row, 't1', { error: 'a Terminal already runs this session' })
@@ -1362,6 +1379,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
             id: 't2',
             status: 'waiting',
             waiting_for: 'user',
+            in_step_terminal: true,
             terminal: { id: 'term', state },
             session: { source: 'omp', session_id: 'sess-2' },
           }),

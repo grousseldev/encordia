@@ -79,11 +79,11 @@ export function WorkflowGraphView({
   // The step or item whose gate and actions the panel carries: the item's
   // own row, whichever item it is; a repeated step has none of its own.
   const acting = selectedRow === null ? null : ownUnit(selectedRow, selectedItem?.id ?? null)
-  // The preview of what "Step done" would take, for a step or item waiting
-  // for the user only. Its queries are refreshed by `live.ts`.
+  // The preview of what "Step done" would take, for a step or item in its
+  // Step terminal only. Its queries are refreshed by `live.ts`.
   const preview = useDeliverablePreview(
     acting?.session?.source ?? '',
-    acting?.waiting_for === 'user' ? (acting.session?.session_id ?? null) : null,
+    acting?.in_step_terminal ? (acting.session?.session_id ?? null) : null,
   )
   // The Session tab's thread: the main-agent Timeline of the shown step's
   // or item's current session, loaded only while the tab is open. The

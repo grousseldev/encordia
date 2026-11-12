@@ -1,7 +1,7 @@
 // "Step done" on a step's Terminal page: ends the step, then takes the user
 // to the Workflow page, the step (and its item, for a repeated step)
 // selected, where the deliverable shows. A
-// refusal (409: the step is not waiting for the user, the session has no
+// refusal (409: the step is not in its Step terminal, the session has no
 // marked deliverable yet…) keeps the user on the Terminal page with the server's message.
 
 import { markStepDone, type StepDoneResult, type StepRef } from './api'

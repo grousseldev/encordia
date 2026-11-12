@@ -2318,7 +2318,7 @@ async fn discard_session_worktree(
 
 /// Why the session `(source, session_id)` must not be resumed from the
 /// Terminal routes: it is the current session of a step (or item) that is
-/// `running` or waiting for the user, whose process or Terminal writes it.
+/// `running` or in its Step terminal, whose process or Terminal writes it.
 /// The message names the step and its Workflow and says where to go
 /// instead; `None` for a session no step ran, an earlier session of a step
 /// (replaced by a Retry or a Resume), or a step in any other state
@@ -2364,10 +2364,10 @@ fn step_writing_session(
     if current != Some(session_id) {
         return Ok(None);
     }
-    let advice = if status == StepStatus::Running {
+    let advice = if execution::in_step_terminal(step, status, taken_over) {
+        "which is in its Step terminal: open it from the Workflow (\"Reopen terminal\")"
+    } else if status == StepStatus::Running {
         "which is running: follow it from the Workflow"
-    } else if execution::waiting_for(step, status, taken_over) == Some(WaitingFor::User) {
-        "which is waiting for you: open its Terminal from the Workflow (\"Reopen terminal\")"
     } else {
         return Ok(None);
     };
@@ -2387,7 +2387,7 @@ fn step_writing_session(
 /// `400` for an invalid model or name; `404` for an unknown Source or a
 /// session not archived under it; `409` with a message pointing to the
 /// Workflow when the session is that of a step that is `running` or
-/// waiting for the user (no second process writes a session a step is
+/// in its Step terminal (no second process writes a session a step is
 /// writing: its Terminal is reopened from the Workflow); `422` for a
 /// session with no recorded working directory or no project, a directory
 /// that is gone, or a program not on `serve`'s `PATH`; `500` when the PTY
@@ -2692,7 +2692,10 @@ fn workflow_input_rows(
 /// One step of a [`WorkflowDetail`]: the template API's `Step`, read from
 /// the frozen text, what the run recorded for it and what it offers, so
 /// the front holds no rule. `waiting_for` is `null` unless the step is
-/// `waiting`; `can_take_over` is the pure rule of
+/// `waiting`; `in_step_terminal` is the pure rule of
+/// [`execution::in_step_terminal`] (the step is interactive or taken over,
+/// and `running` or waiting for the user: "Step done" and "Reopen
+/// terminal" apply to it); `can_take_over` is the pure rule of
 /// [`execution::can_take_over`]; `taken_over_at` is the date of the
 /// step's Takeover; `terminal` is the step's Terminal, `null` until the
 /// engine opens one; `can_retry` is the pure rule of
@@ -2701,8 +2704,8 @@ fn workflow_input_rows(
 /// A step that repeats over another (spec #123) has no session, Terminal or
 /// action of its own, only its items do (`items` is `null` until they are
 /// frozen, then every item in run order): its `waiting_for`, `session`,
-/// `taken_over_at` and `terminal` are `null`, `can_take_over` and `can_retry`
-/// `false` and `earlier_sessions` empty (the items carry theirs; its own
+/// `taken_over_at` and `terminal` are `null`, `in_step_terminal`,
+/// `can_take_over` and `can_retry` `false` and `earlier_sessions` empty (the items carry theirs; its own
 /// `failure` is only set when its items could not be frozen). Its `status`
 /// is derived from its items
 /// ([`execution::repeated_step_status`]) and its `deliverable` is their
@@ -2721,6 +2724,7 @@ struct WorkflowStepRow {
     status: StepStatus,
     input: Option<String>,
     waiting_for: Option<WaitingFor>,
+    in_step_terminal: bool,
     can_take_over: bool,
     can_retry: bool,
     session: Option<WorkflowSession>,
@@ -2742,7 +2746,8 @@ struct WorkflowStepRow {
 /// One item of a repeated step, in a [`WorkflowStepRow`]. It carries what
 /// its own actions need (ticket #163), computed with the pure rules of
 /// [`execution`] applied to the item: `waiting_for` is `null` unless the
-/// item is `waiting`, `can_take_over` and `can_retry` are
+/// item is `waiting`, `in_step_terminal` is [`execution::in_step_terminal`],
+/// `can_take_over` and `can_retry` are
 /// [`execution::can_take_over`] and [`execution::can_retry`], and
 /// `terminal` is the item's Terminal, `null` until the engine opens one.
 /// `worktree` (absolute path) and `branch` say where an item of a parallel
@@ -2758,6 +2763,7 @@ struct WorkflowItemRow {
     prompt: String,
     status: StepStatus,
     waiting_for: Option<WaitingFor>,
+    in_step_terminal: bool,
     can_take_over: bool,
     can_retry: bool,
     session: Option<WorkflowSession>,
@@ -3418,6 +3424,7 @@ fn items_json(
                 prompt: item.prompt.clone(),
                 status: item.status,
                 waiting_for: execution::waiting_for(step, item.status, taken_over),
+                in_step_terminal: execution::in_step_terminal(step, item.status, taken_over),
                 can_take_over: alone
                     && execution::can_take_over(
                         step,
@@ -3452,7 +3459,7 @@ fn items_json(
                 merge: item.merge.as_ref().map(WorkflowItemMerge::from),
                 conflict_resolution: item.conflict.as_ref().map(|conflict| {
                     WorkflowItemConflictResolution {
-                        state: execution::conflict_resolution_state(item.status, taken_over),
+                        state: execution::conflict_resolution_state(step, item.status, taken_over),
                         commit: conflict.commit.clone(),
                         files: conflict.files.clone(),
                     }
@@ -3503,6 +3510,8 @@ fn workflow_detail_json(
                 WorkflowStepRow {
                     waiting_for: execution::waiting_for(&step, row.status, taken_over)
                         .filter(|_| own),
+                    in_step_terminal: own
+                        && execution::in_step_terminal(&step, row.status, taken_over),
                     can_take_over: own
                         && execution::can_take_over(
                             &step,
@@ -4435,22 +4444,23 @@ enum StepTarget {
     /// A route on the step itself, whereas the step repeats: only its items
     /// take actions.
     Repeats,
-    /// The step or item exists; what it waits for (`None` unless `waiting`).
-    Unit(Option<WaitingFor>),
+    /// The step or item exists; whether it is in its Step terminal.
+    Unit(bool),
 }
 
 /// What every route on one step or item starts with: `404` for a
 /// Workflow, step or item the Archive does not know (an item of a step
 /// that does not repeat, or whose items are not frozen yet, is unknown),
 /// `409` for a step route on a step that repeats (`step "<id>" repeats: act
-/// on one of its items`). `Ok` is the Workflow's id and what the step or
-/// item waits for, `Err` the response to send (boxed, as clippy asks).
+/// on one of its items`). `Ok` is the Workflow's id and whether the step or
+/// item is in its Step terminal, `Err` the response to send (boxed, as
+/// clippy asks).
 async fn find_unit(
     state: &AppState,
     workflow_segment: &str,
     step_id: &str,
     item_id: Option<&str>,
-) -> Result<(i64, Option<WaitingFor>), Box<Response>> {
+) -> Result<(i64, bool), Box<Response>> {
     let unknown =
         |message: &'static str| Box::new((StatusCode::NOT_FOUND, message).into_response());
     let Some(id) = parse_workflow_id(workflow_segment) else {
@@ -4470,14 +4480,14 @@ async fn find_unit(
         };
         Ok(match wanted_item {
             None if step.for_each.is_some() => StepTarget::Repeats,
-            None => StepTarget::Unit(execution::waiting_for(
+            None => StepTarget::Unit(execution::in_step_terminal(
                 step,
                 row.status,
                 row.taken_over_at.is_some(),
             )),
             Some(item_id) => match row.items.iter().find(|item| item.item_id == item_id) {
                 None => StepTarget::UnknownItem,
-                Some(item) => StepTarget::Unit(execution::waiting_for(
+                Some(item) => StepTarget::Unit(execution::in_step_terminal(
                     step,
                     item.status,
                     item.taken_over_at.is_some(),
@@ -4487,7 +4497,7 @@ async fn find_unit(
     })
     .await;
     match target {
-        Ok(StepTarget::Unit(waiting_for)) => Ok((id, waiting_for)),
+        Ok(StepTarget::Unit(in_step_terminal)) => Ok((id, in_step_terminal)),
         Ok(StepTarget::UnknownStep) => Err(unknown("unknown step")),
         Ok(StepTarget::UnknownItem) => Err(unknown("unknown item")),
         Ok(StepTarget::UnknownWorkflow) => Err(unknown("unknown workflow")),
@@ -4503,10 +4513,10 @@ async fn find_unit(
 }
 
 /// `POST /api/workflows/{workflow_id}/steps/{step_id}/done`: the user ends
-/// a step waiting for them ("Step done"): the last Marked reply of its session,
+/// a step in its Step terminal ("Step done"): the last Marked reply of its session,
 /// read now, is its deliverable; the step is `done`, the steps that need it
 /// start, then its Terminal is closed. `204` once it is done; `409` with a
-/// message when the step is not waiting for the user, when another "Step
+/// message when the step is not in its Step terminal, when another "Step
 /// done" of it is in progress, or when it has no deliverable yet (no
 /// session, a session the Archive lacks, no Marked reply, or, for a step
 /// another repeats over, an invalid items block: the step stays `waiting`
@@ -4546,7 +4556,7 @@ async fn end_unit(
     match state.workflows.step_done(id, step_id, item_id).await {
         Ok(workflows::DoneOutcome::Done) => StatusCode::NO_CONTENT.into_response(),
         Ok(workflows::DoneOutcome::NotWaiting) => {
-            (StatusCode::CONFLICT, "the step is not waiting for the user").into_response()
+            (StatusCode::CONFLICT, "the step is not in its Step terminal").into_response()
         }
         Ok(workflows::DoneOutcome::InProgress) => (
             StatusCode::CONFLICT,
@@ -4564,12 +4574,12 @@ async fn end_unit(
 }
 
 /// `POST /api/workflows/{workflow_id}/steps/{step_id}/reopen`: the user
-/// reopens the Terminal of a step waiting for them (its Terminal was
+/// reopens the Terminal of a step in its Step terminal (its Terminal was
 /// closed, or its Source exited): the session the step follows is resumed
 /// with the step's flags and no prompt. `201 {terminal_id}` for the new
 /// Terminal (an exited one the step left behind is closed); `200
 /// {terminal_id}` with the Terminal that still runs the session, nothing
-/// started; `409` with a message when the step is not waiting for the user
+/// started; `409` with a message when the step is not in its Step terminal
 /// or has no session yet; `422` when the program is not on `serve`'s
 /// `PATH` or the directory is gone; `500` when the PTY or the process
 /// cannot be created; `404` for an unknown Workflow or step.
@@ -4618,7 +4628,7 @@ async fn reopen_unit(
             opened(StatusCode::OK, terminal_id)
         }
         Ok(workflows::ReopenOutcome::NotWaiting) => {
-            (StatusCode::CONFLICT, "the step is not waiting for the user").into_response()
+            (StatusCode::CONFLICT, "the step is not in its Step terminal").into_response()
         }
         Ok(workflows::ReopenOutcome::NoSession) => (
             StatusCode::CONFLICT,
@@ -4752,7 +4762,7 @@ async fn retry_unit(
 /// What the gate routes of a step and of an item share: `404` for a
 /// Workflow, step or item the Archive does not know, `400` for a blank
 /// refusal comment (`refusal` is `Some(comment)`), `409` for a step or
-/// item that waits for the user (Approve and Refuse apply to a gate only),
+/// item in its Step terminal (Approve and Refuse apply to a gate only),
 /// then the engine decides: `204`, `409` when it is not `waiting`, or `422`
 /// naming the worktree of an item whose Refuse would resume its session
 /// there while the directory is gone.
@@ -4763,17 +4773,17 @@ async fn decide_gate(
     item_id: Option<&str>,
     refusal: Option<&str>,
 ) -> Response {
-    let (id, waiting_for) = match find_unit(state, workflow_segment, step_id, item_id).await {
+    let (id, in_step_terminal) = match find_unit(state, workflow_segment, step_id, item_id).await {
         Ok(found) => found,
         Err(response) => return *response,
     };
     if refusal == Some("") {
         return (StatusCode::BAD_REQUEST, "the comment must not be empty").into_response();
     }
-    if waiting_for == Some(WaitingFor::User) {
+    if in_step_terminal {
         return (
             StatusCode::CONFLICT,
-            "the step is waiting for the user, not for a decision",
+            "the step is in its Step terminal, not waiting for a decision",
         )
             .into_response();
     }

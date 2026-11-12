@@ -15,7 +15,7 @@ import type { DeliverablePreview } from '../lib/useDeliverablePreview'
 import { DeliverableText } from './StepTerminalPanel'
 
 export interface StepActionsProps {
-  /** The session's deliverable; read only for a step waiting for the user. */
+  /** The session's deliverable; read only for a step in its Step terminal. */
   preview: DeliverablePreview
   /** A request is on its way. */
   pending: boolean
@@ -40,16 +40,16 @@ export function StepActions({
   onTakeOver,
   onRetry,
 }: StepActionsProps & { unit: OwnUnit }) {
-  const waitingForUser = unit.waiting_for === 'user'
+  const inStepTerminal = unit.in_step_terminal
   // An exited Terminal shows a dead screen: "Reopen terminal" replaces it.
   const running = unit.terminal?.state === 'running' ? unit.terminal : null
-  const reopenable = waitingForUser && running === null
-  if (running === null && !unit.can_take_over && !unit.can_retry && !waitingForUser) return null
+  const reopenable = inStepTerminal && running === null
+  if (running === null && !unit.can_take_over && !unit.can_retry && !inStepTerminal) return null
 
   return (
     <section className="mt-4 border-t border-neutral-200 pt-3">
       <h3 className="font-medium">Terminal</h3>
-      {waitingForUser && (
+      {inStepTerminal && (
         <details className="mt-2">
           <summary className="cursor-pointer text-neutral-600">Deliverable</summary>
           <DeliverableText preview={preview} />
@@ -76,7 +76,7 @@ export function StepActions({
             Take over
           </button>
         )}
-        {waitingForUser && (
+        {inStepTerminal && (
           <button type="button" disabled={pending} onClick={onDone} className={BUTTON}>
             Step done
           </button>

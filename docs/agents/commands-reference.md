@@ -290,7 +290,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `resize`/`exit`; it also needs an `Origin` header, `403` without). A resume
   (`POST /api/terminals` with `resume`) answers `409` with a message
   naming the Workflow when the session is the current one of a step (or of
-  an item) that is `running` or waiting for the user: it is reopened from
+  an item) that is `running` or in its Step terminal (the message says
+  "which is in its Step terminal"): it is reopened from
   its Workflow only (a step or item `pending`, `done`, `failed`, `stopped`
   or waiting for its
   gate resumes as a Launched session). A launch in a new Session worktree
@@ -489,22 +490,30 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   gone), `GET /api/projects/{id}/workflows` (`[{id, name, template_name,
   status, started_at, ended_at, start}]`, newest first), `GET /api/workflows/{id}`
   (`{id, name, project_id, template_name, cwd, start, status, stop_reason,
-  started_at, ended_at, steps: [{step, status, waiting_for, can_take_over,
-  session, deliverable, failure, started_at, ended_at, taken_over_at,
+  started_at, ended_at, steps: [{step, status, waiting_for, in_step_terminal,
+  can_take_over, session, deliverable, failure, started_at, ended_at, taken_over_at,
   terminal}]}`, steps in the frozen template's order; `waiting_for` is
   `"gate" | "user" | null` (`null` unless the step is `waiting`),
+  `in_step_terminal` (`bool`, milestone 6o, spec #424) the pure rule
+  `execution::in_step_terminal(step, status, taken_over)`: the step is
+  interactive or taken over, and `running` or `waiting` (for the user); the
+  engine, the API and the web decide what the user may do in a Step terminal
+  with it, never with `waiting_for == "user"` (the only change to the shape
+  of the row, no new route),
   `can_take_over` the pure rule of `vibetrace_core::execution`,
   `taken_over_at` the date of a Takeover (`null` for a step not taken over)
   and `terminal` `{id, state: "running" |
   "exited"} | null` (the step's open Terminal, `null` otherwise)),
   `POST /api/workflows/{id}/steps/{step_id}/approve` (`204`; `409`
-  when the step is not `waiting` or waits for the user
-  (`waiting_for: "user"`); `404` for an unknown Workflow or step),
+  when the step is not `waiting` or is in its Step terminal
+  (`in_step_terminal`: "the step is in its Step terminal, not waiting for a
+  decision"); `404` for an unknown Workflow or step),
   `POST .../refuse` (`{comment}`: `204`; `400` for an empty comment; `409`
   and `404` as for approve), `POST .../done` (`204`: the content of the
   step's last Marked reply, read after `IndexNow`, is its deliverable, the
   step is `done`, its dependants start, then its Terminal is closed; `409`
-  with a message when the step is not waiting for the user, another done of
+  with a message when the step is not in its Step terminal ("the step is
+  not in its Step terminal"), another done of
   it is in progress, or it has no session, no session in the Archive or no
   Marked reply (the message tells the user to ask the agent for its
   deliverable between a line `<deliverable>` and a line `</deliverable>`),
@@ -516,7 +525,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   prompt in a new Terminal: `201 {terminal_id}`, an exited Terminal the
   step left behind being closed; `200 {terminal_id}` with the Terminal that
   still runs the session, nothing started; `409` when the step is not
-  waiting for the user or has no session yet; `422` for a program not on
+  in its Step terminal ("the step is not in its Step terminal") or has no
+  session yet; `422` for a program not on
   `PATH` or a directory that is gone; `404` as for approve),
   `POST .../takeover` (takes over an autonomous step that `failed` with a
   session or waits for its gate: resumes its session, never a fork, in a
@@ -791,7 +801,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   "Step done" reads the Marked reply of the step's session and answers its
   usual `409` (no Marked reply) when the Deliverable was given in the other
   one. A resume of the step's session through `POST /api/terminals` answers
-  `409` naming the Workflow while its step runs or waits for the user, and the
+  `409` naming the Workflow while its step runs or is in its Step terminal, and the
   session carries its Workflow badge, as for the other Sources. The error
   `OpenCode cannot run a workflow step yet` no longer exists.
   A step with `for_each: <step>` (ADR 0010; it needs that step without
@@ -850,15 +860,17 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   earlier_sessions}`); there is no `current_item`. For a repeated step
   `status` is the derived one above and `deliverable` the concatenation
   once the step is `done`, else `null`; `waiting_for`, `session`,
-  `taken_over_at` and `terminal` are `null`, `can_take_over` and
-  `can_retry` `false` and `earlier_sessions` `[]` (they live on the items;
+  `taken_over_at` and `terminal` are `null`, `in_step_terminal`,
+  `can_take_over` and `can_retry` `false` and `earlier_sessions` `[]` (they live on the items;
   `failure` is only set when the items could not be frozen).
   Actions can name an item (ticket #163, spec #138): `POST
   /api/workflows/{id}/steps/{step_id}/items/{item_id}/{approve|refuse|done|
   reopen|takeover|retry}` answer the same codes and bodies as the step
   routes, decided by that item's own status, takeover and session; `404`
   for an unknown Workflow, step or item, or a step whose items are not
-  frozen yet. Each item row carries `waiting_for`, `can_take_over`
+  frozen yet. Each item row carries `waiting_for`, `in_step_terminal`
+  (`execution::in_step_terminal`, `false` on a repeated step's own row),
+  `can_take_over`
   (`execution::can_take_over`), `can_retry` (`execution::can_retry`) and
   `terminal` (`{id, state} | null`), computed for the item, next to its
   `session`, `failure`, `taken_over_at` and `earlier_sessions`, and its
@@ -1063,10 +1075,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`WorkflowItemConflictResolution`: `{state: "running" | "resolved" |
   "failed" | "stopped", commit, files}`, `null` when the item has no
   recorded conflict) on every item row (`WorkflowItemRow.conflict_resolution`).
-  The state is the pure rule `execution::conflict_resolution_state(status,
-  taken_over)` (`ConflictResolutionState`): `failed` when the item is
-  `failed` or was taken over, else `resolved` for a `done` item, `stopped`
-  for a `stopped` one and `running` for any other status.
+  The state is the pure rule `execution::conflict_resolution_state(step,
+  status, taken_over)` (`ConflictResolutionState`): `failed` when the item is
+  `failed`, was taken over or is in its Step terminal
+  (`execution::in_step_terminal`: a unit in its Step terminal is never in
+  resolution, whatever its status, in the engine's in-resolution checks
+  too), else `resolved` for a `done` item, `stopped` for a `stopped` one and
+  `running` for any other status.
   The web shows it (milestone 6h, tickets #288, #289 and #296): the item
   panel has a "Conflict resolution" field (state, the commit shortened to 7
   characters with the full sha as its `title`, the files; kept once the item

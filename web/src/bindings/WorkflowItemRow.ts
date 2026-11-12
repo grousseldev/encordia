@@ -12,7 +12,8 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * One item of a repeated step, in a [`WorkflowStepRow`]. It carries what
  * its own actions need (ticket #163), computed with the pure rules of
  * [`execution`] applied to the item: `waiting_for` is `null` unless the
- * item is `waiting`, `can_take_over` and `can_retry` are
+ * item is `waiting`, `in_step_terminal` is [`execution::in_step_terminal`],
+ * `can_take_over` and `can_retry` are
  * [`execution::can_take_over`] and [`execution::can_retry`], and
  * `terminal` is the item's Terminal, `null` until the engine opens one.
  * `worktree` (absolute path) and `branch` say where an item of a parallel
@@ -21,7 +22,7 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * its worktree removed. `merge` says how a done item of a parallel step
  * was merged, `null` for any other item.
  */
-export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, merge: WorkflowItemMerge | null, 
+export type WorkflowItemRow = { id: string, needs: Array<string>, prompt: string, status: StepStatus, waiting_for: WaitingFor | null, in_step_terminal: boolean, can_take_over: boolean, can_retry: boolean, session: WorkflowSession | null, deliverable: string | null, failure: string | null, started_at: string | null, ended_at: string | null, taken_over_at: string | null, warning: string | null, terminal: WorkflowStepTerminal | null, worktree: string | null, branch: string | null, merge: WorkflowItemMerge | null, 
 /**
  * The Conflict resolution the item recorded (ADR 0028), `null` for an
  * item with no conflict; kept once the item is done.

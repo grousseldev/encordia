@@ -282,8 +282,9 @@ enum StopRecord {
 pub enum DoneOutcome {
     /// The step is `done`, its dependants started, its Terminal closed.
     Done,
-    /// The step is not `waiting` for the user (not interactive, not
-    /// waiting, or its Workflow is over): nothing changed.
+    /// The step is not in its Step terminal (not interactive nor taken
+    /// over, not running or waiting, or its Workflow is over): nothing
+    /// changed.
     NotWaiting,
     /// The end of that step is already being read: nothing changed.
     InProgress,
@@ -313,7 +314,7 @@ pub enum ReopenOutcome {
     /// The Source still runs the step's session in a Terminal: its id,
     /// nothing was started.
     AlreadyRunning(String),
-    /// The step is not `waiting` for the user: nothing changed.
+    /// The step is not in its Step terminal: nothing changed.
     NotWaiting,
     /// The step has no session to resume yet (its Source has not named
     /// it): nothing changed.
@@ -995,7 +996,7 @@ impl ActiveWorkflow {
     }
 
     /// How many items of its parallel steps are active: an item `running`
-    /// or waiting for the user takes a place, one waiting for its gate,
+    /// or in its Step terminal takes a place, one waiting for its gate,
     /// done, failed, stopped or `pending` holds none.
     fn places_taken(&self) -> usize {
         let mut taken = 0;
@@ -1007,12 +1008,7 @@ impl ActiveWorkflow {
                 continue;
             }
             for (item, status) in repeated.items.iter().zip(&repeated.statuses) {
-                let user = execution::waiting_for(
-                    step,
-                    *status,
-                    self.taken_over.contains(&Unit::item(step_id, &item.id)),
-                ) == Some(WaitingFor::User);
-                if *status == StepStatus::Running || user {
+                if self.is_working(step, *status, &Unit::item(step_id, &item.id)) {
                     taken += 1;
                 }
             }
@@ -1021,7 +1017,7 @@ impl ActiveWorkflow {
     }
 
     /// The units whose Step diff is live: every step that does not repeat
-    /// and every item that is `running` or waiting for the user (an
+    /// and every item that is `running` or in its Step terminal (an
     /// interactive or taken-over one). A step waiting for its gate is not:
     /// its diff was frozen when its process exited. Nor is an item in
     /// Conflict resolution (ADR 0028): its diff was frozen before the
@@ -1052,17 +1048,27 @@ impl ActiveWorkflow {
     /// opens a resolution, and a Retry forgets it; a Takeover leaves the
     /// item `waiting`). So the process a running item tracks is its
     /// resolution's exactly when this holds, and an item left so by a
-    /// previous `serve` is in resolution too.
+    /// previous `serve` is in resolution too. A unit in its Step terminal
+    /// never is, whatever its status: the user holds it.
     fn in_resolution(&self, status: StepStatus, unit: &Unit) -> bool {
-        status == StepStatus::Running && self.conflicts.contains_key(unit)
+        status == StepStatus::Running
+            && self.conflicts.contains_key(unit)
+            && !self.in_its_step_terminal(status, unit)
     }
 
-    /// Whether a unit of `step` in `status` works: it is `running` or
-    /// waits for the user.
+    /// Whether a unit of `status` is in its Step terminal
+    /// ([`execution::in_step_terminal`]).
+    fn in_its_step_terminal(&self, status: StepStatus, unit: &Unit) -> bool {
+        self.step(unit).is_some_and(|step| {
+            execution::in_step_terminal(step, status, self.taken_over.contains(unit))
+        })
+    }
+
+    /// Whether a unit of `step` in `status` works: it is `running` or in
+    /// its Step terminal.
     fn is_working(&self, step: &Step, status: StepStatus, unit: &Unit) -> bool {
         status == StepStatus::Running
-            || execution::waiting_for(step, status, self.taken_over.contains(unit))
-                == Some(WaitingFor::User)
+            || execution::in_step_terminal(step, status, self.taken_over.contains(unit))
     }
 
     /// The status of a unit: its step's, or its item's.
@@ -2296,7 +2302,7 @@ impl Manager {
         match kind {
             StepEventKind::SessionChanged { session_id } => {
                 let known = active.sessions.get(&unit) == Some(&session_id);
-                if !known && self.is_waiting(link.workflow_id, &unit) {
+                if !known && self.is_in_step_terminal(link.workflow_id, &unit) {
                     self.set_status(
                         link.workflow_id,
                         &unit,
@@ -2730,12 +2736,6 @@ impl Manager {
         self.start_ready_steps(workflow_id);
     }
 
-    fn is_waiting(&self, workflow_id: i64, unit: &Unit) -> bool {
-        self.active
-            .get(&workflow_id)
-            .is_some_and(|active| active.status_of(unit) == Some(StepStatus::Waiting))
-    }
-
     /// Whether the step or item is `waiting` for the user's Approve or
     /// Refuse: an interactive one waits for the user's own words, not for a
     /// gate.
@@ -2816,13 +2816,18 @@ impl Manager {
         GateOutcome::Decided
     }
 
-    /// Whether the step or item is `waiting` for the user's own words in
-    /// its Terminal: "Step done" applies to it.
-    fn is_waiting_for_user(&self, workflow_id: i64, unit: &Unit) -> bool {
-        self.waits_for(workflow_id, unit) == Some(WaitingFor::User)
+    /// Whether the step or item is in its Step terminal
+    /// ([`execution::in_step_terminal`]): "Step done" and "Reopen terminal"
+    /// apply to it.
+    fn is_in_step_terminal(&self, workflow_id: i64, unit: &Unit) -> bool {
+        self.active.get(&workflow_id).is_some_and(|active| {
+            active
+                .status_of(unit)
+                .is_some_and(|status| active.in_its_step_terminal(status, unit))
+        })
     }
 
-    /// The user ends a step waiting for them (for a repeated step, its
+    /// The user ends a step in its Step terminal (for a repeated step, its
     /// item): its session is read on a helper thread (as one that
     /// exited is), which answers with [`Request::DoneRead`]. One whose end
     /// is already being read, or that has no session yet, is not touched.
@@ -2837,14 +2842,14 @@ impl Manager {
             let _ = reply.send(DoneOutcome::NotWaiting);
             return;
         };
-        if !self.is_waiting_for_user(workflow_id, &unit) {
+        if !self.is_in_step_terminal(workflow_id, &unit) {
             let _ = reply.send(DoneOutcome::NotWaiting);
             return;
         }
         let active = self
             .active
             .get_mut(&workflow_id)
-            .expect("a step waiting for the user has its Workflow");
+            .expect("a step in its Step terminal has its Workflow");
         if active.ending.contains(&unit) {
             let _ = reply.send(DoneOutcome::InProgress);
             return;
@@ -2892,7 +2897,7 @@ impl Manager {
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.ending.remove(unit);
         }
-        if !self.is_waiting_for_user(workflow_id, unit) {
+        if !self.is_in_step_terminal(workflow_id, unit) {
             return DoneOutcome::NotWaiting;
         }
         let Deliverable {
@@ -2911,7 +2916,7 @@ impl Manager {
         let active = self
             .active
             .get_mut(&workflow_id)
-            .expect("a step waiting for the user has its Workflow");
+            .expect("a step in its Step terminal has its Workflow");
         // A step another repeats over cannot end on a list that cannot run:
         // it stays `waiting`, so the user asks its agent to fix the block.
         if unit.item_id.is_none()
@@ -2931,7 +2936,7 @@ impl Manager {
         let active = self
             .active
             .get_mut(&workflow_id)
-            .expect("a step waiting for the user has its Workflow");
+            .expect("a step in its Step terminal has its Workflow");
         let project_id = active.project_id;
         // Forgotten here, so the Terminal's own `Closed` event is stale and
         // the announce below is the only one.
@@ -2967,7 +2972,7 @@ impl Manager {
         let Some(unit) = self.addressed_unit(workflow_id, step_id, item_id) else {
             return ReopenOutcome::NotWaiting;
         };
-        if !self.is_waiting_for_user(workflow_id, &unit) {
+        if !self.is_in_step_terminal(workflow_id, &unit) {
             return ReopenOutcome::NotWaiting;
         }
         let active = &self.active[&workflow_id];

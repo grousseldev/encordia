@@ -160,6 +160,15 @@ pub fn waiting_for(step: &Step, status: StepStatus, taken_over: bool) -> Option<
     }
 }
 
+/// Whether a unit is in its Step terminal: it is interactive or was taken
+/// over, and it is `running` or `waiting` (for the user). Derived, never
+/// stored. "Step done", "Reopen terminal" and following a `/clear` apply to
+/// such a unit whatever of the two statuses it is in; Approve and Refuse
+/// never do, since a Step terminal has no gate.
+pub fn in_step_terminal(step: &Step, status: StepStatus, taken_over: bool) -> bool {
+    (step.interactive || taken_over) && matches!(status, StepStatus::Running | StepStatus::Waiting)
+}
+
 /// What a step or item spent a dated interval doing (the Status history,
 /// ADR 0019, spec #214): the causes of its Waiting time, told apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,13 +251,20 @@ pub enum ConflictResolutionState {
 }
 
 /// The state of an item's recorded Conflict resolution: `failed` when the
-/// item is `failed` or was taken over (a Takeover only follows a failed
-/// resolution, since a running item cannot be taken over), else `resolved`
-/// for a `done` item, `stopped` for a `stopped` one and `running` for any
-/// other status.
-pub fn conflict_resolution_state(status: StepStatus, taken_over: bool) -> ConflictResolutionState {
+/// item is `failed`, was taken over (a Takeover only follows a failed
+/// resolution, since a running item cannot be taken over) or is in its
+/// Step terminal ([`in_step_terminal`]: the user holds the item, whatever
+/// its status, so no resolution runs), else `resolved` for a `done` item,
+/// `stopped` for a `stopped` one and `running` for any other status.
+pub fn conflict_resolution_state(
+    step: &Step,
+    status: StepStatus,
+    taken_over: bool,
+) -> ConflictResolutionState {
     match status {
-        _ if taken_over => ConflictResolutionState::Failed,
+        _ if taken_over || in_step_terminal(step, status, taken_over) => {
+            ConflictResolutionState::Failed
+        }
         StepStatus::Failed => ConflictResolutionState::Failed,
         StepStatus::Done => ConflictResolutionState::Resolved,
         StepStatus::Stopped => ConflictResolutionState::Stopped,
