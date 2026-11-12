@@ -1090,6 +1090,13 @@ impl ActiveWorkflow {
         })
     }
 
+    /// The status of a unit in its Step terminal ([`ActiveWorkflow::status_of`]),
+    /// or `None` when it is not in its Step terminal.
+    fn step_terminal_status(&self, unit: &Unit) -> Option<StepStatus> {
+        self.status_of(unit)
+            .filter(|status| self.in_its_step_terminal(*status, unit))
+    }
+
     /// Whether the Terminal of `unit` runs its Source: it has one, and the
     /// Source did not exit.
     fn has_live_terminal(&self, unit: &Unit) -> bool {
@@ -2343,9 +2350,7 @@ impl Manager {
         match kind {
             StepEventKind::SessionChanged { session_id } => {
                 let known = active.sessions.get(&unit) == Some(&session_id);
-                let status = active
-                    .status_of(&unit)
-                    .filter(|status| active.in_its_step_terminal(*status, &unit));
+                let status = active.step_terminal_status(&unit);
                 if let (false, Some(status)) = (known, status) {
                     let source = active
                         .step(&unit)
@@ -2385,10 +2390,10 @@ impl Manager {
     /// other unit is only announced, so a client reads the Terminal's new
     /// state.
     fn hand_back(&mut self, workflow_id: i64, unit: &Unit, project_id: i64) {
-        let running = self.active.get(&workflow_id).is_some_and(|active| {
-            active.status_of(unit) == Some(StepStatus::Running)
-                && active.in_its_step_terminal(StepStatus::Running, unit)
-        });
+        let running = self
+            .active
+            .get(&workflow_id)
+            .is_some_and(|active| active.step_terminal_status(unit) == Some(StepStatus::Running));
         if running {
             self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default());
         } else {
@@ -2425,12 +2430,9 @@ impl Manager {
                 if source_name(step.source) != source {
                     continue;
                 }
-                let Some(status) = active.status_of(unit) else {
+                let Some(status) = active.step_terminal_status(unit) else {
                     continue;
                 };
-                if !active.in_its_step_terminal(status, unit) {
-                    continue;
-                }
                 let working = turn == Some(AgentTurn::InProgress) && active.has_live_terminal(unit);
                 let wanted = if working {
                     StepStatus::Running
@@ -2948,11 +2950,9 @@ impl Manager {
     /// ([`execution::in_step_terminal`]): "Step done" and "Reopen terminal"
     /// apply to it.
     fn is_in_step_terminal(&self, workflow_id: i64, unit: &Unit) -> bool {
-        self.active.get(&workflow_id).is_some_and(|active| {
-            active
-                .status_of(unit)
-                .is_some_and(|status| active.in_its_step_terminal(status, unit))
-        })
+        self.active
+            .get(&workflow_id)
+            .is_some_and(|active| active.step_terminal_status(unit).is_some())
     }
 
     /// The user ends a step in its Step terminal (for a repeated step, its
