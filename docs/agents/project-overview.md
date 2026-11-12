@@ -40,7 +40,11 @@ reported by a Template warning. A Workflow can also run in its own **Workflow
 worktree** (milestone 6j, ADR 0032, spec #328): a detached git worktree that
 vibetrace creates at launch, on request, at a **Start point** (the Default
 branch or a **Clean branch**, read on demand, never fetched) and that it never
-merges or removes. OpenCode is a third Source (milestone 9a,
+merges or removes. A unit in its Step terminal (an interactive step or item,
+a Takeover, a reopened Terminal) is `running` while the **Agent turn** of its
+Main agent is in progress and `waiting` for the user once it has ended
+(milestone 6o, ADR 0048, spec #424, which corrects 6b): each adapter reads the
+end of turn its Source writes in its own session. OpenCode is a third Source (milestone 9a,
 ADRs 0022 to 0024, spec #248): its sessions are observed (indexed, watched,
 shown with their subagents, Timeline, costs and Stats like the others), and
 (milestone 9b, ADR 0025, spec #263) launched in a Terminal as
