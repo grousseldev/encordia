@@ -420,12 +420,16 @@ mod tests {
     fn the_last_fact_decides_the_agent_turn() {
         use TurnFact::{Ended, InProgress};
 
-        // A Prompt, a tool call, its result, then the reply that ends.
+        // A Prompt, a tool call, its result, then the reply that ends. A
+        // background task looks the same: its tool call returned at once,
+        // then the agent handed back.
         assert_eq!(
             agent_turn(&[InProgress, InProgress, InProgress, Ended]),
             Some(AgentTurn::Ended)
         );
-        // A tool call with no result yet.
+        // A tool call with no result yet. A Subagent launched by a tool looks
+        // the same: the Main agent's last fact is the `tool_use` that
+        // launched it, its result not written yet.
         assert_eq!(
             agent_turn(&[InProgress, InProgress]),
             Some(AgentTurn::InProgress)
@@ -434,18 +438,6 @@ mod tests {
         assert_eq!(
             agent_turn(&[InProgress, Ended, InProgress]),
             Some(AgentTurn::InProgress)
-        );
-        // A Subagent launched by a tool: the Main agent's last fact is the
-        // `tool_use` that launched it, its result not written yet.
-        assert_eq!(
-            agent_turn(&[InProgress, InProgress]),
-            Some(AgentTurn::InProgress)
-        );
-        // A background task: its tool call returned at once, then the agent
-        // handed back.
-        assert_eq!(
-            agent_turn(&[InProgress, InProgress, InProgress, Ended]),
-            Some(AgentTurn::Ended)
         );
         // No fact the adapter recognised.
         assert_eq!(agent_turn(&[]), None);
