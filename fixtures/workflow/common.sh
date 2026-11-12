@@ -378,6 +378,12 @@ split_tui_args() {
   set_lines
 }
 
+# add_work: an interactive fake that can show its agent at work defines its
+# own (see fake-claude-tui.sh); the others fail on `work`.
+add_work() {
+  fail "this fake has no work command"
+}
+
 # read_commands: what the interactive fakes do with the lines typed into
 # their terminal, until it closes or they are killed:
 #   exit <code>   exit with that code
@@ -386,6 +392,8 @@ split_tui_args() {
 #   reply_file <path>  add a Reply saying what the file <path> holds, which
 #                 may span lines (an items block, say), as is
 #   session       switch to a new session (switch_session)
+#   work          add a Tool call with no result (add_work): the agent works,
+#                 its Agent turn is in progress until the next Reply
 #   args          add a Reply saying the flags this Source was started with
 #                 (a resume shows there which ones it got)
 #   cwd           add a Reply saying the working directory it runs in
@@ -402,6 +410,7 @@ read_commands() {
       "reply_file "*) add_reply "$(cat "${line#reply_file }")" ;;
       "reply_marked "*) add_reply "$(wrap "${line#reply_marked }")" ;;
       session) switch_session ;;
+      work) add_work ;;
       args) add_reply "args:$flags" ;;
       cwd) add_reply "cwd:$PWD" ;;
     esac

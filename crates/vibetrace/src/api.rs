@@ -6626,6 +6626,7 @@ mod tests {
             source: "omp".to_string(),
             session_id: session_id.to_string(),
             kind: archive::SessionChangeKind::New,
+            main_agent_turn: Some(vibetrace_core::model::AgentTurn::Ended),
         }
     }
 
@@ -6663,6 +6664,12 @@ mod tests {
             text.contains(r#""source":"omp""#)
                 && text.contains(r#""session_id":"abc""#)
                 && text.contains(r#""kind":"new""#),
+            "{text}"
+        );
+        // The Agent turn the change carries is for the Workflow engine: the
+        // payload is the same three fields as before.
+        assert!(
+            text.contains(r#"data: {"source":"omp","session_id":"abc","kind":"new"}"#),
             "{text}"
         );
     }
@@ -16243,6 +16250,70 @@ mod tests {
             item["elapsed_ms"].as_i64().unwrap()
         );
         assert_eq!(build["stats"]["waiting"], item["waiting"]);
+    }
+
+    #[tokio::test]
+    async fn the_user_cause_of_the_waiting_time_counts_only_the_stretches_its_agent_waited_for_the_user()
+     {
+        use vibetrace_core::execution::UnitState;
+        let (temp, router, id) = calls_workflow_with_history();
+        let mut conn = Connection::open(temp.path().join("archive.db")).unwrap();
+        let at = |text: &str| -> DateTime<Utc> { text.parse().unwrap() };
+        // The item `t1` runs from 11:00 in its Step terminal: its agent
+        // works until 11:10, waits for the user until 11:40, works until
+        // 11:50, waits until 12:20 and works until the user ends it at 12:30.
+        for (status, state, when) in [
+            (StepStatus::Waiting, Some(UnitState::User), "11:10"),
+            (StepStatus::Running, Some(UnitState::Running), "11:40"),
+            (StepStatus::Waiting, Some(UnitState::User), "11:50"),
+            (StepStatus::Running, Some(UnitState::Running), "12:20"),
+            (StepStatus::Done, None, "12:30"),
+        ] {
+            let update = archive::StepUpdate {
+                workflow_id: id,
+                step_id: "build".to_string(),
+                status: StepStatus::Running,
+                session_id: None,
+                deliverable: None,
+                failure: None,
+                workflow_ends: false,
+                taken_over: false,
+                retried: false,
+                item: Some(archive::ItemUpdate {
+                    item_id: "t1".to_string(),
+                    status,
+                    session_id: None,
+                    deliverable: None,
+                    failure: None,
+                    taken_over: false,
+                    retried: false,
+                    worktree: None,
+                    merge: None,
+                    conflict: None,
+                    diff: archive::DiffUpdate::default(),
+                }),
+                diff: archive::DiffUpdate::default(),
+                freeze: Vec::new(),
+                state,
+                clears_warning: false,
+            };
+            archive::update_workflow_step(
+                &mut conn,
+                &update,
+                at(&format!("2026-10-01T{when}:00Z")),
+            )
+            .unwrap();
+        }
+
+        let (status, detail) = request(&router, &format!("/api/workflows/{id}")).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let stats = &detail["steps"][1]["items"][0]["stats"];
+        // 11:00 to 12:30 in all; the user held the hand 30 + 30 minutes.
+        assert_eq!(stats["elapsed_ms"], 5_400_000);
+        assert_eq!(stats["waiting"]["user_ms"], 3_600_000);
+        assert_eq!(stats["waiting"]["gate_ms"], 0);
+        assert_eq!(stats["waiting"]["not_recorded_ms"], 0);
     }
 
     /// The rework figures of a unit's `stats`.

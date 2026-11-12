@@ -12,7 +12,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use vibetrace_core::execution::{StepStatus, StopReason, StoppedFrom, UnitState};
-use vibetrace_core::model::{LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage};
+use vibetrace_core::model::{
+    AgentTurn, LlmCallUsage, RecordedCost, Session, TokenKindCosts, Usage,
+};
 use vibetrace_core::pricing::{CostSum, ModelPrice, PriceHistory, PriceTable, calls_cost};
 use vibetrace_core::source::{
     DiscoveredSession, FileFingerprint, FileKind, Fingerprint, SessionFile, SourceAdapter,
@@ -808,11 +810,16 @@ impl fmt::Display for SessionChangeKind {
 /// this is what the writer thread (`crate::writer`) sends as it writes,
 /// what `index --watch` prints, and what `serve` publishes as a
 /// `session-change` SSE event. Displayed as `<source> <session id>: <kind>`.
+///
+/// It also carries the [`AgentTurn`] of the session's Main agent as the
+/// Source just wrote it (ADR 0048), for the Workflow engine only: in memory,
+/// never archived and never part of the SSE payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionChange {
     pub source: String,
     pub session_id: String,
     pub kind: SessionChangeKind,
+    pub main_agent_turn: Option<AgentTurn>,
 }
 
 impl fmt::Display for SessionChange {
@@ -1009,6 +1016,7 @@ fn index_one_session(
         Err(err) => return skip(counts, reference, &err),
     };
     let session_id = session.id.clone();
+    let main_agent_turn = session.main_agent().and_then(|agent| agent.turn);
     // New under this reference, but maybe already archived under another
     // one (the session's folder moved): that counts as updated.
     let is_new = change == Change::New && !session_exists(conn, source, &session_id)?;
@@ -1049,6 +1057,7 @@ fn index_one_session(
         source: source.to_string(),
         session_id,
         kind,
+        main_agent_turn,
     });
     Ok(())
 }
@@ -6220,6 +6229,7 @@ mod tests {
                 source: "opencode".to_string(),
                 session_id: "ses_root_unpriced".to_string(),
                 kind: SessionChangeKind::Updated,
+                main_agent_turn: None,
             }]
         );
         let text = archived_text(&conn, "ses_root_unpriced", "ses_root_unpriced");
@@ -6325,6 +6335,49 @@ mod tests {
     }
 
     #[test]
+    fn a_session_change_carries_the_agent_turn_its_main_agent_ended_or_is_in_progress() {
+        let mut conn = in_memory_archive();
+
+        let (_, changes) = index_source(
+            &mut conn,
+            &ClaudeCodeAdapter,
+            &fixture_root("turns/claude-code/projects"),
+        )
+        .unwrap();
+
+        // The six synthetic sessions of the turns fixtures: an `end_turn`, a
+        // tool call with no result, text in the middle of a turn, an
+        // interruption, an error and a Prompt after an `end_turn`.
+        let mut turns: Vec<(String, Option<AgentTurn>)> = changes
+            .into_iter()
+            .map(|change| (change.session_id, change.main_agent_turn))
+            .collect();
+        turns.sort_by(|a, b| a.0.cmp(&b.0));
+        let ended = Some(AgentTurn::Ended);
+        let in_progress = Some(AgentTurn::InProgress);
+        assert_eq!(
+            turns,
+            [
+                ("7e000100-0000-4000-8000-000000000001".to_string(), ended),
+                (
+                    "7e000200-0000-4000-8000-000000000002".to_string(),
+                    in_progress
+                ),
+                (
+                    "7e000300-0000-4000-8000-000000000003".to_string(),
+                    in_progress
+                ),
+                ("7e000400-0000-4000-8000-000000000004".to_string(), ended),
+                ("7e000500-0000-4000-8000-000000000005".to_string(), ended),
+                (
+                    "7e000600-0000-4000-8000-000000000006".to_string(),
+                    in_progress
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn reindexing_a_temp_dir_reflects_a_modified_file_and_keeps_a_deleted_ones_content() {
         const SOURCE: &str = "claude-code";
         const SESSION_ID: &str = "0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f";
@@ -6358,6 +6411,7 @@ mod tests {
                 source: SOURCE.to_string(),
                 session_id: SESSION_ID.to_string(),
                 kind: SessionChangeKind::New,
+                main_agent_turn: Some(AgentTurn::InProgress),
             }]
         );
 
@@ -6427,6 +6481,7 @@ mod tests {
                 source: SOURCE.to_string(),
                 session_id: SESSION_ID.to_string(),
                 kind: SessionChangeKind::Updated,
+                main_agent_turn: Some(AgentTurn::InProgress),
             }]
         );
 
