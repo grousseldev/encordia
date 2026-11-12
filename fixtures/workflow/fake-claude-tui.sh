@@ -15,10 +15,14 @@
 # ($FAKE_STATE/<pid>.json, naming the session), then reads what is typed
 # until it is killed or the terminal closes (read_commands in common.sh:
 # `exit <code>`, `reply <text>`, `reply_marked <text>`, `reply_file <path>`,
-# `session`, `args`, `cwd`). Markers in the first line of the prompt: FAKE_NO_FILE
-# (a new session writes no session file), FAKE_NO_REPLY (its file holds the
-# user turn only), FAKE_UNMARKED (its first Reply is not a Marked reply),
-# FAKE_IGNORE_HUP (see read_commands), FAKE_COMMIT=<file>:<content> and
+# `work`, `session`, `args`, `cwd`). Every Reply is an end fact of the Agent
+# turn (`stop_reason: end_turn`), `work` an in-progress one (a Tool call with
+# no result), like a user turn. Markers in the first line of the
+# prompt: FAKE_NO_FILE (a new session writes no session file), FAKE_NO_REPLY
+# (its file holds the user turn only, the agent works), FAKE_UNKNOWN_TURN
+# (its file holds one Reply that says nothing of how it stopped: no fact
+# tells whether the Agent turn ended), FAKE_UNMARKED (its first Reply is
+# not a Marked reply), FAKE_IGNORE_HUP (see read_commands), FAKE_COMMIT=<file>:<content> and
 # FAKE_DIRTY=<file>:<content> (a new session commits, or leaves
 # uncommitted, a file in its working directory: commit_if_asked and
 # dirty_if_asked in common.sh).
@@ -78,11 +82,28 @@ add_user() {
     "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$(json_escape "$1")" >>"$file"
 }
 
-# add_reply <text>: appends a Reply of the main agent.
-add_reply() {
+# add_reply_with <text> <stop>: appends a Reply of the main agent whose
+# message carries <stop>, the JSON the Source writes about how it stopped
+# (empty: nothing, as when it says nothing the Agent turn can be told from).
+add_reply_with() {
   n=$((n + 1))
-  printf '{"type":"assistant","uuid":"a%s","parentUuid":"p%s","sessionId":"%s","timestamp":"%s","cwd":"%s","isSidechain":false,"requestId":"req_%s","message":{"id":"msg_%s","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
-    "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$n" "$n" "$(json_escape "$1")" >>"$file"
+  printf '{"type":"assistant","uuid":"a%s","parentUuid":"p%s","sessionId":"%s","timestamp":"%s","cwd":"%s","isSidechain":false,"requestId":"req_%s","message":{"id":"msg_%s","role":"assistant","model":"fake-model","content":[{"type":"text","text":"%s"}],%s"usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+    "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$n" "$n" "$(json_escape "$1")" "$2" >>"$file"
+}
+
+# add_reply <text>: appends a Reply of the main agent, an end fact of its
+# Agent turn (`stop_reason: end_turn`).
+add_reply() {
+  add_reply_with "$1" '"stop_reason":"end_turn",'
+}
+
+# add_work: appends a Tool call of the main agent with no result yet, an
+# in-progress fact of its Agent turn (`stop_reason: tool_use`): the agent
+# works until a Reply ends the turn.
+add_work() {
+  n=$((n + 1))
+  printf '{"type":"assistant","uuid":"a%s","parentUuid":"p%s","sessionId":"%s","timestamp":"%s","cwd":"%s","isSidechain":false,"requestId":"req_%s","message":{"id":"msg_%s","role":"assistant","model":"fake-model","content":[{"type":"tool_use","id":"toolu_%s","name":"Bash","input":{"command":"make build"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}}\n' \
+    "$n" "$((n - 1))" "$session_id" "$(stamp)" "$cwd" "$n" "$n" "$n" >>"$file"
 }
 
 # write_state: the state file, naming the current session.
@@ -108,7 +129,11 @@ else
   commit_if_asked
   dirty_if_asked
   # FAKE_NO_FILE: no session file at all; FAKE_NO_REPLY: only the user turn.
-  if ! has_marker FAKE_NO_FILE; then
+  if has_marker FAKE_UNKNOWN_TURN; then
+    # A session file with no fact the Agent turn can be told from: a Reply
+    # that says nothing of how it stopped, no user turn.
+    add_reply_with "$(reply_text)" ""
+  elif ! has_marker FAKE_NO_FILE; then
     add_user "$prompt"
     has_marker FAKE_NO_REPLY || add_reply "$(reply_text)"
   fi

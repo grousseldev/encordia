@@ -815,6 +815,7 @@ mod tests {
                 source: "omp".to_string(),
                 session_id: "01a0d900-1a2b-7000-8000-0a0b0c0d0e0f".to_string(),
                 kind: SessionChangeKind::Updated,
+                main_agent_turn: None,
             })
         );
 

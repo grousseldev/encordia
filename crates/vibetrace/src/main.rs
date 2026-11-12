@@ -552,6 +552,9 @@ async fn run_serve(
     // error is printed (the default `main`'s `Result<()>` error print)
     // and exits non-zero, exactly like `index`.
     let (writer_result_tx, mut writer_result_rx) = oneshot::channel::<Result<()>>();
+    // The Session changes go to the Workflow engine too, with the Agent turn
+    // of their Main agent (ADR 0048): in memory, the SSE event is unchanged.
+    let (turns_tx, turns_rx) = mpsc::channel();
     {
         let changes_tx = changes_tx.clone();
         let shutdown_tx = shutdown_tx.clone();
@@ -563,6 +566,7 @@ async fn run_serve(
                     }
                     writer::WriterEvent::FullIndexDone => eprintln!("{watching}"),
                     writer::WriterEvent::SessionChange(change) => {
+                        let _ = turns_tx.send(change.clone());
                         let _ = changes_tx.send(change);
                     }
                 }
@@ -603,24 +607,26 @@ async fn run_serve(
         &sources,
         subscription_changes.clone(),
     );
+    let workflows = workflows::Workflows::start(
+        workflows::WorkflowConfig {
+            max_parallel_items: max_parallel_items as usize,
+            ..workflows::WorkflowConfig::new(worktree_root)
+        },
+        db_path.clone(),
+        request_tx.clone(),
+        terminals.clone(),
+        step_events_rx,
+    );
+    workflows.follow_agent_turns(turns_rx);
     let state = api::AppState {
-        db_path: Arc::new(db_path.clone()),
+        db_path: Arc::new(db_path),
         prices: Arc::new(price_history),
         changes: changes_tx,
         shutdown: shutdown_rx,
-        writer: request_tx.clone(),
+        writer: request_tx,
         token: Arc::new(token),
         port: addr.port(),
-        workflows: workflows::Workflows::start(
-            workflows::WorkflowConfig {
-                max_parallel_items: max_parallel_items as usize,
-                ..workflows::WorkflowConfig::new(worktree_root)
-            },
-            db_path,
-            request_tx,
-            terminals.clone(),
-            step_events_rx,
-        ),
+        workflows,
         terminals,
         sources: Arc::new(sources),
         session_worktree_root: Arc::new(session_worktree_root),

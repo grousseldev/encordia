@@ -26,6 +26,26 @@ describe('workflowActivity', () => {
     expect(workflowActivity(row)).toBe('Waiting for you in the Terminal of step talk')
   })
 
+  it('says a Workflow runs the step whose agent works in its Step terminal', () => {
+    const row = inProgressWorkflowRow({
+      status: 'running',
+      running: [{ step_id: 'talk', item_id: null }],
+      waiting: [],
+    })
+
+    expect(workflowActivity(row)).toBe('Running step talk')
+  })
+
+  it('says a Workflow waits for you as soon as one agent in a Step terminal handed back', () => {
+    const row = inProgressWorkflowRow({
+      status: 'waiting',
+      running: [{ step_id: 'build', item_id: 't1' }],
+      waiting: [{ step_id: 'build', item_id: 't2', waiting_for: 'user' }],
+    })
+
+    expect(workflowActivity(row)).toBe('Waiting for you in the Terminal of step build, item t2')
+  })
+
   it('lists the running steps, with their Item', () => {
     const row = inProgressWorkflowRow({
       status: 'running',

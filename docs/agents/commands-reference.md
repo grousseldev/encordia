@@ -39,7 +39,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `GET /api/sessions`, `GET /api/sessions/{source}/{session_id}`,
   `GET /api/sessions/{source}/{session_id}/agents/{agent_id}`,
   `GET /api/events` SSE (`session-change`, `terminal-change`,
-  `workflow-change`, `subscription-change`, `resync`),
+  `workflow-change`, `subscription-change`, `resync`; the payload of
+  `session-change` is `{source, session_id, kind}` and stays so: the writer
+  thread also attaches the Agent turn of the session's Main agent to the
+  Session change it hands to the Workflow engine, in memory only, never
+  archived and never serialized, milestone 6o),
   the Subscription routes (milestone 4c, ADRs 0036 to 0038, spec #353, same
   token, `Origin` and `Host` guard as every `/api` route, both in the guard
   tests' `API_ROUTES`): `GET /api/subscriptions[?refresh=1]`
@@ -716,11 +720,22 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Session row (spec #283). An interactive step is not a
   process: the engine opens a step Terminal (Source's own interface, the
   built prompt after `--`, in the Workflow's directory) once its needs are
-  done and the step is `waiting` for the user (`waiting_for: "user"`); the
-  Source exiting leaves it `waiting` (`terminal.state: "exited"`), a
-  Terminal that cannot start (program, directory) fails it with the reason,
-  and `workflow-change` is also sent when the Terminal opens, exits or is
-  closed. After a `/clear` the Terminal runs a new session: the step
+  done. A unit in its Step terminal on a Source whose adapter reads the
+  Agent turn (Claude Code so far; milestone 6o, spec #424, ADR 0048) is
+  `running` while the Agent turn of its Main agent is in progress and
+  `waiting` for the user (`waiting_for: "user"`) once it has ended, and it
+  alternates as the user and the agent talk: opened with the prompt it
+  starts `running`, the Source's session then switches it (an unknown turn
+  counts as ended, so a unit is never stuck in `running`), and the Source
+  exiting or the Terminal closing leaves it `waiting`
+  (`terminal.state: "exited"`; a turn its session still shows in progress
+  then does not make it `running` again). A switch is a `set_status` of the
+  engine, `workflow-change` is sent as usual, and the delay is that of
+  Watching (about 2 s). Another Source's unit is `waiting` for the user
+  as soon as its Terminal opens, as before, until its adapter reads the
+  turn. A Terminal that cannot start (program, directory) fails the step
+  with the reason, and `workflow-change` is also sent when the Terminal
+  opens, exits or is closed. After a `/clear` the Terminal runs a new session: the step
   follows it (`workflow-change` is sent, "Step done" reads that one and
   reopen resumes it). The engine runs each autonomous
   step as its own process: `claude -p --output-format stream-json
@@ -1253,7 +1268,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `vibetrace_core::execution` has the enum `UnitState` and the pure rule
   `unit_state(status, waiting_for)`: `running`, `waiting` (gate or user) and
   `stopped` open that state, `pending`, `done` and `failed` only close the
-  open interval. Each interval is written in the same transaction as the
+  open interval. Since milestone 6o (ADR 0048) a unit in its Step terminal
+  has one row per switch between `running` (its agent works) and `user` (its
+  Agent turn ended), written with the status change of the switch, so the
+  `user` cause of the Waiting time no longer counts the agent's work; a
+  Workflow from before keeps its single `user` interval, neither
+  recomputed nor marked. Each interval is written in the same transaction as the
   status change it records (`StepUpdate::state`, `ResumedUnit::state`,
   `stop_in`): it ends the unit's open interval at the change's time and
   starts the next, and a unit already in the state keeps its interval, so
@@ -2308,7 +2328,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   per active item, as many at once as items are ready: each runs the
   Source's own interface on the item's prompt (the worktree instruction
   included) with the item's worktree as working directory, and the item
-  is `waiting_for: "user"` with its own `terminal`. "Step done" of one item
+  is in its Step terminal (`running` or `waiting_for: "user"`, as above)
+  with its own `terminal`: a switch neither takes nor frees a place of the
+  parallel queue. "Step done" of one item
   merges it (with the refusals above) and leaves the others untouched;
   Reopen terminal and a `/clear` follow the item's session, resumed in the
   item's worktree; a Terminal that cannot start fails the item with the

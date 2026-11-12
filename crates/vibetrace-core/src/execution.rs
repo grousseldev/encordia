@@ -807,8 +807,8 @@ pub enum ResumeAction {
     RunAgain,
     /// Wait for the user, a Terminal reopened on the step's session.
     ReopenTerminal,
-    /// Wait for the user, a new Terminal with the step's prompt (the step
-    /// had no session yet).
+    /// A new Terminal with the step's prompt (the step had no session yet):
+    /// its agent works on it.
     OpenTerminal,
     /// Merge the item again in its kept worktree: it was stopped while its
     /// session resolved a merge conflict (ADR 0028), and what the session

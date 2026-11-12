@@ -510,7 +510,7 @@ impl Setup {
         seed(&mut conn, project_id);
 
         let (request_tx, request_rx) = std::sync::mpsc::channel();
-        let (events_tx, _events_rx) = std::sync::mpsc::channel();
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
         let adapters: Vec<_> = indexed.iter().map(|source| source.adapter()).collect();
         let (watcher, watched) = Watch::start(real_watch, &adapters, &home, &request_tx);
         writer::spawn(conn, Vec::new(), watched, request_rx, events_tx);
@@ -524,6 +524,17 @@ impl Setup {
             terminals.clone(),
             step_events_rx,
         );
+        // What `serve` does with the writer's events: the engine follows the
+        // Agent turn the Session changes carry.
+        let (turns_tx, turns_rx) = std::sync::mpsc::channel();
+        workflows.follow_agent_turns(turns_rx);
+        std::thread::spawn(move || {
+            for event in events_rx {
+                if let writer::WriterEvent::SessionChange(change) = event {
+                    let _ = turns_tx.send(change);
+                }
+            }
+        });
         let subscription_changes = broadcast::channel(16).0;
         let state = AppState {
             db_path: std::sync::Arc::new(db_path.clone()),
@@ -4207,6 +4218,14 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         let detail = setup.waiting_with_terminal(id, "talk").await;
 
         assert_eq!(detail["status"], "waiting", "{source}: {detail:#}");
+        // Opened with its prompt, Claude Code's step ran until its agent's
+        // Reply ended the Agent turn; the other Sources are not read yet.
+        let states: &[&str] = if source == "claude-code" {
+            &["running", "user"]
+        } else {
+            &["user"]
+        };
+        assert_eq!(setup.states(id, "talk"), states, "{source}");
         assert_eq!(row(&detail, "first")["status"], "done");
         let talk = row(&detail, "talk");
         assert_eq!(talk["waiting_for"], "user", "{source}");
@@ -4453,9 +4472,10 @@ async fn a_step_terminal_that_opens_exits_and_closes_sends_a_workflow_change_eve
     let detail = setup.waiting_with_terminal(id, "talk").await;
     let terminal_id = terminal_id(&detail, "talk");
 
-    // Created, waiting with its Terminal, then its session.
+    // Created, running with its Terminal, then its session, then waiting for
+    // the user once its agent's Reply ended the Agent turn.
     let change = json!({ "workflow_id": id, "project_id": setup.project_id });
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(next_workflow_change(&mut events).await, change);
     }
     let more = tokio::time::timeout(
@@ -4619,7 +4639,7 @@ async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiti
         let id = setup
             .run(&[tui_step("talk", source, "FAKE_NO_REPLY talk", "")])
             .await;
-        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let detail = setup.in_step_terminal(id, "talk").await;
         let terminal_id = terminal_id(&detail, "talk");
         // Claude Code's session is known when its Terminal opens, before it
         // wrote the session file: wait for the file (the user turn alone),
@@ -4632,7 +4652,13 @@ async fn step_done_without_a_marked_reply_answers_409_and_the_step_goes_on_waiti
         assert!(body.contains(ASK_FOR_DELIVERABLE), "{source}: {body}");
         let still = setup.detail(id).await;
         let talk = row(&still, "talk");
-        assert_eq!(talk["status"], "waiting", "{source}");
+        // Claude Code's agent never handed back: its step is `running`.
+        let status = if source == "claude-code" {
+            "running"
+        } else {
+            "waiting"
+        };
+        assert_eq!(talk["status"], status, "{source}");
         assert_eq!(talk["terminal"]["id"], terminal_id.as_str(), "{source}");
         assert_eq!(talk["terminal"]["state"], "running", "{source}");
 
@@ -4776,7 +4802,8 @@ async fn step_done_on_a_session_the_archive_lacks_answers_409_and_a_second_one_m
     let id = setup
         .run(&[tui_step("talk", "claude-code", "FAKE_NO_FILE talk", "")])
         .await;
-    setup.waiting_with_terminal(id, "talk").await;
+    // Its agent never handed back: the step is `running`.
+    setup.in_terminal_as(id, "talk", "running").await;
 
     // The first waits for the Archive up to the delay (500 ms here).
     let (first, second) = tokio::join!(setup.done(id, "talk"), async {
@@ -4788,12 +4815,12 @@ async fn step_done_on_a_session_the_archive_lacks_answers_409_and_a_second_one_m
     assert!(first.1.contains("Archive"), "{}", first.1);
     assert_eq!(second.0, StatusCode::CONFLICT, "{}", second.1);
     assert!(second.1.contains("in progress"), "{}", second.1);
-    // Nothing is in progress any more, the step still waits.
+    // Nothing is in progress any more, the step is still in its Step terminal.
     let (status, body) = setup.done(id, "talk").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("Archive"), "{body}");
     let detail = setup.detail(id).await;
-    assert_eq!(row(&detail, "talk")["status"], "waiting");
+    assert_eq!(row(&detail, "talk")["status"], "running");
     assert!(row(&detail, "talk")["terminal"].is_object());
 }
 
@@ -4803,7 +4830,8 @@ async fn a_stop_while_step_done_reads_the_session_wins_and_the_step_done_answers
     let id = setup
         .run(&[tui_step("talk", "claude-code", "FAKE_NO_FILE talk", "")])
         .await;
-    setup.waiting_with_terminal(id, "talk").await;
+    // Its agent never handed back: the step is `running`.
+    setup.in_terminal_as(id, "talk", "running").await;
 
     // Step done waits for the Archive up to the delay (500 ms here); the
     // Stop comes once a second Step done, sent after it, says the first is
@@ -4972,9 +5000,10 @@ async fn step_done_sends_a_workflow_change_event_for_the_step_and_one_for_the_cl
     setup
         .replies("claude-code", &session_id(&detail, "talk"), 1)
         .await;
-    // Created, waiting with its Terminal, then its session.
+    // Created, running with its Terminal, then its session, then waiting for
+    // the user once its agent's Reply ended the Agent turn.
     let change = json!({ "workflow_id": id, "project_id": setup.project_id });
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(next_workflow_change(&mut events).await, change);
     }
 
@@ -14484,10 +14513,12 @@ async fn an_interactive_steps_diff_is_live_while_its_terminal_is_open_and_frozen
         std::fs::write(setup.repo.join("before.txt"), "mine\n").unwrap();
         let prompt = "FAKE_NO_REPLY FAKE_COMMIT=a.txt:one talk";
         let id = setup.run(&[tui_step("talk", source, prompt, "")]).await;
-        let detail = setup.waiting_with_terminal(id, "talk").await;
+        let detail = setup.in_step_terminal(id, "talk").await;
         let terminal = terminal_id(&detail, "talk");
         setup.session_file_holds(prompt).await;
 
+        // Live whether its agent works (Claude Code's, which never hands
+        // back here) or waits.
         let live = setup.diff_of(id, "talk").await;
         assert_eq!(live["state"], "live", "{source}: {live:#}");
         assert_eq!(diff_paths(&live), ["a.txt"], "{source}: {live:#}");
@@ -15892,34 +15923,302 @@ async fn a_refused_gate_records_running_again_and_a_second_gate() {
 
 #[tokio::test]
 async fn an_interactive_step_records_one_user_interval_that_reopen_and_step_done_do_not_split() {
+    for source in ["omp", "claude-code"] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step(
+                "talk",
+                source,
+                "Talk it over.",
+                "permissions: edits",
+            )])
+            .await;
+        setup.exit_source(id, "talk", source).await;
+        // Claude Code's agent worked on the prompt before it handed back.
+        let before: &[&str] = if source == "claude-code" {
+            &["running", "user"]
+        } else {
+            &["user"]
+        };
+        setup.history_is(id, "talk", before).await;
+
+        // Reopen terminal changes no state.
+        let (status, body) = setup.reopen(id, "talk").await;
+        assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+        let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
+        setup.running_in(id, "talk", &reopened).await;
+        let talk = setup.history(id, "talk");
+        assert_eq!(setup.states(id, "talk"), before, "{source}");
+        assert_eq!(talk.last().unwrap().ended_at, None, "{source}");
+
+        setup
+            .say_and_end_step(id, "talk", &reopened, "the finished talk")
+            .await;
+        assert_eq!(setup.finished(id).await["status"], "done");
+        let talk = setup.history(id, "talk");
+        assert_eq!(setup.states(id, "talk"), before, "{source}");
+        assert!(
+            talk.last().unwrap().ended_at.is_some(),
+            "{source}: {talk:?}"
+        );
+    }
+}
+
+impl Setup {
+    /// The Workflow once step `step` is in its Step terminal, `running` or
+    /// `waiting`, with a Terminal and a session: which of the two depends on
+    /// what its agent did (see [`Setup::in_terminal_as`]).
+    async fn in_step_terminal(&self, id: i64, step: &str) -> Value {
+        self.wait_for(id, "the step to be in its Step terminal", |detail| {
+            let step = row(detail, step);
+            step["in_step_terminal"] == true
+                && step["terminal"].is_object()
+                && step["session"].is_object()
+        })
+        .await
+    }
+
+    /// The Workflow once step `step` is in `status` with a Terminal and a
+    /// session.
+    async fn in_terminal_as(&self, id: i64, step: &str, status: &str) -> Value {
+        self.wait_for(
+            id,
+            &format!("the step to be {status} in its Terminal"),
+            |detail| {
+                let step = row(detail, step);
+                step["status"] == status
+                    && step["terminal"].is_object()
+                    && step["session"].is_object()
+            },
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn an_interactive_step_is_running_while_its_agent_works_and_waiting_once_it_handed_back() {
     let setup = Setup::faked().await;
     let id = setup
         .run(&[tui_step(
             "talk",
-            "omp",
-            "Talk it over.",
-            "permissions: edits",
+            "claude-code",
+            "FAKE_NO_REPLY Talk it over.",
+            "",
         )])
         .await;
-    setup.exit_source(id, "talk", "omp").await;
-    assert_eq!(setup.states(id, "talk"), ["user"]);
 
-    // Reopen terminal changes no state.
-    let (status, body) = setup.reopen(id, "talk").await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let reopened = json_of(&body)["terminal_id"].as_str().unwrap().to_string();
-    setup.running_in(id, "talk", &reopened).await;
+    // Opened with its prompt: the agent works on it.
+    let detail = setup.in_terminal_as(id, "talk", "running").await;
+    let talk = row(&detail, "talk");
+    assert_eq!(talk["waiting_for"], Value::Null, "{detail:#}");
+    assert_eq!(talk["in_step_terminal"], true, "{detail:#}");
+    assert_eq!(detail["status"], "running", "{detail:#}");
+    let terminal_id = terminal_id(&detail, "talk");
+    // The Home lists it among the running units, and counts it in progress.
+    let (_, home) = setup.get("/api/workflows").await;
+    assert_eq!(home[0]["status"], "running", "{home:#}");
+    assert_eq!(
+        home[0]["running"],
+        json!([{ "step_id": "talk", "item_id": null }]),
+        "{home:#}"
+    );
+    assert_eq!(home[0]["waiting"], json!([]), "{home:#}");
+
+    // Its Reply ends the Agent turn: the user holds the hand.
+    setup.type_line(&terminal_id, "reply the first answer");
+    let detail = setup.in_terminal_as(id, "talk", "waiting").await;
+    assert_eq!(row(&detail, "talk")["waiting_for"], "user", "{detail:#}");
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    let (_, home) = setup.get("/api/workflows").await;
+    assert_eq!(home[0]["status"], "waiting", "{home:#}");
+    assert_eq!(
+        home[0]["waiting"],
+        json!([{ "step_id": "talk", "item_id": null, "waiting_for": "user" }]),
+        "{home:#}"
+    );
+    assert_eq!(home[0]["running"], json!([]), "{home:#}");
+
+    // The user types a Prompt: the agent works again.
+    setup.type_line(&terminal_id, "work");
+    let detail = setup.in_terminal_as(id, "talk", "running").await;
+    assert_eq!(detail["status"], "running", "{detail:#}");
+
+    setup.type_line(&terminal_id, "reply the second answer");
+    setup.in_terminal_as(id, "talk", "waiting").await;
+
+    // One interval per switch, each written with the status change.
     let talk = setup.history(id, "talk");
-    assert_eq!(setup.states(id, "talk"), ["user"]);
-    assert_eq!(talk[0].ended_at, None);
+    assert_eq!(
+        setup.states(id, "talk"),
+        ["running", "user", "running", "user"]
+    );
+    assert!(talk[0].is_followed_by(&talk[1]), "{talk:?}");
+    assert!(talk[1].is_followed_by(&talk[2]), "{talk:?}");
+    assert!(talk[2].is_followed_by(&talk[3]), "{talk:?}");
+    assert_eq!(talk[3].ended_at, None);
+}
 
+impl Setup {
+    /// Appends `line` to the session file of Claude Code's session
+    /// `session`, as its Source would.
+    fn append_to_claude_session(&self, session: &str, line: &str) {
+        let path = self
+            .db_path
+            .parent()
+            .unwrap()
+            .join("home/.claude/projects/-fake-project")
+            .join(format!("{session}.jsonl"));
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+    }
+}
+
+/// A line of Claude Code's session `session` that leaves its Agent turn in
+/// progress: a Tool call with no result.
+fn claude_tool_call_line(session: &str) -> String {
+    json!({
+        "type": "assistant",
+        "uuid": "late",
+        "parentUuid": "p1",
+        "sessionId": session,
+        "timestamp": "2026-09-20T11:00:00.000Z",
+        "cwd": "/tmp",
+        "isSidechain": false,
+        "requestId": "req_late",
+        "message": {
+            "id": "msg_late",
+            "role": "assistant",
+            "model": "fake-model",
+            "content": [{ "type": "tool_use", "id": "toolu_late", "name": "Bash", "input": {} }],
+            "stop_reason": "tool_use",
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        }
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn when_the_source_exits_or_the_terminal_closes_a_running_step_waits_for_the_user_and_stays_so()
+ {
+    for closing in [false, true] {
+        let setup = Setup::faked().await;
+        let id = setup
+            .run(&[tui_step(
+                "talk",
+                "claude-code",
+                "FAKE_NO_REPLY Talk it over.",
+                "",
+            )])
+            .await;
+        let detail = setup.in_terminal_as(id, "talk", "running").await;
+        let terminal_id = terminal_id(&detail, "talk");
+        let session = session_id(&detail, "talk");
+        setup.session_file_holds("FAKE_NO_REPLY").await;
+
+        if closing {
+            setup.close_terminal(&terminal_id).await;
+        } else {
+            setup.type_line(&terminal_id, "exit 0");
+        }
+
+        let detail = setup
+            .wait_for(id, "the unit to wait for the user", |detail| {
+                row(detail, "talk")["status"] == "waiting"
+            })
+            .await;
+        assert_eq!(row(&detail, "talk")["waiting_for"], "user", "{closing}");
+        assert_eq!(detail["status"], "waiting", "{closing}: {detail:#}");
+        assert_eq!(setup.states(id, "talk"), ["running", "user"], "{closing}");
+
+        // A turn its session still shows in progress is no agent at work:
+        // nothing runs behind the Terminal.
+        setup.append_to_claude_session(&session, &claude_tool_call_line(&session));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let detail = setup.detail(id).await;
+        assert_eq!(row(&detail, "talk")["status"], "waiting", "{closing}");
+        assert_eq!(setup.states(id, "talk"), ["running", "user"], "{closing}");
+    }
+}
+
+#[tokio::test]
+async fn a_step_whose_session_says_nothing_of_how_its_agent_stopped_is_waiting_for_the_user() {
+    let setup = Setup::faked().await;
+    let id = setup
+        .run(&[tui_step(
+            "talk",
+            "claude-code",
+            "FAKE_UNKNOWN_TURN Talk it over.",
+            "",
+        )])
+        .await;
+
+    // The unknown turn counts as ended, as before the turn was read.
+    let detail = setup.in_terminal_as(id, "talk", "waiting").await;
+
+    assert_eq!(row(&detail, "talk")["waiting_for"], "user", "{detail:#}");
+    assert_eq!(detail["status"], "waiting", "{detail:#}");
+    assert_eq!(setup.states(id, "talk"), ["running", "user"]);
+}
+
+#[tokio::test]
+async fn an_interactive_item_switches_between_running_and_waiting_without_moving_the_queue() {
+    let setup = Setup::faked_limited(1).await;
+    setup.git_init();
+    let block = items_block(&[("t1", &[], "do t1 FAKE_NO_REPLY"), ("t2", &[], "do t2")]);
+    let id = setup
+        .run_interactive_parallel_items("claude-code", &block)
+        .await;
+
+    // t1 has the only place and its agent works on its prompt; t2 queues.
+    let detail = setup
+        .wait_for(id, "t1 to run in its Terminal", |detail| {
+            let t1 = maybe_item(detail, "implement", "t1");
+            t1["status"] == "running" && t1["terminal"].is_object() && t1["session"].is_object()
+        })
+        .await;
+    let terminal = item_terminal_id(&detail, "implement", "t1");
+    assert_eq!(
+        maybe_item(&detail, "implement", "t1")["in_step_terminal"],
+        true
+    );
+    setup.history_is(id, "implement/t2", &["queue"]).await;
+
+    // t1's agent hands back, then works again: t2 stays in the queue.
+    setup.type_line(&terminal, "reply handing back");
+    setup.item_is(id, "t1", "waiting").await;
+    settle().await;
+    assert_eq!(
+        item_statuses(&setup.detail(id).await, "implement"),
+        ["waiting", "pending"]
+    );
+    setup.type_line(&terminal, "work");
+    setup.item_is(id, "t1", "running").await;
+    settle().await;
+    assert_eq!(
+        item_statuses(&setup.detail(id).await, "implement"),
+        ["running", "pending"]
+    );
+    assert_eq!(setup.states(id, "implement/t2"), ["queue"]);
+
+    // Ending t1 is what frees its place.
     setup
-        .say_and_end_step(id, "talk", &reopened, "the finished talk")
+        .say_and_end(id, "t1", &terminal, "the work of t1")
+        .await;
+    let detail = setup
+        .wait_for(id, "t2 to be in its Terminal", |detail| {
+            maybe_item(detail, "implement", "t2")["terminal"].is_object()
+        })
+        .await;
+    let terminal = item_terminal_id(&detail, "implement", "t2");
+    setup.item_is(id, "t2", "waiting").await;
+    assert_eq!(
+        setup.states(id, "implement/t1"),
+        ["running", "user", "running", "user"]
+    );
+    setup
+        .say_and_end(id, "t2", &terminal, "the work of t2")
         .await;
     assert_eq!(setup.finished(id).await["status"], "done");
-    let talk = setup.history(id, "talk");
-    assert_eq!(setup.states(id, "talk"), ["user"]);
-    assert!(talk[0].ended_at.is_some(), "{talk:?}");
 }
 
 #[tokio::test]

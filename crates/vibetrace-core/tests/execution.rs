@@ -957,6 +957,29 @@ fn a_stopped_step_resumes_as_the_stop_found_it() {
             false,
             ResumeAction::OpenTerminal,
         ),
+        // Stopped while its agent worked (`running`): the user's Terminal
+        // still comes first, whatever `stopped_from` says.
+        (
+            &interactive,
+            Some(StoppedFrom::Running),
+            false,
+            false,
+            ResumeAction::OpenTerminal,
+        ),
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            true,
+            true,
+            ResumeAction::ReopenTerminal,
+        ),
+        (
+            &autonomous,
+            Some(StoppedFrom::Running),
+            true,
+            false,
+            ResumeAction::OpenTerminal,
+        ),
     ];
     for (step, stopped_from, taken_over, has_session, expected) in cases {
         assert_eq!(

@@ -95,6 +95,7 @@ use vibetrace_core::execution::{
     self, ItemDeliverable, PreviousDeliverable, PromptContext, ResumeAction, RetryRefusal,
     StepStatus, StopReason, StoppedFrom, TakeoverRefusal, UnitState, WaitingFor, WorkflowStatus,
 };
+use vibetrace_core::model::AgentTurn;
 use vibetrace_core::source::SourceAdapter;
 use vibetrace_core::workflow::{self, Item, Step, StepSource, TemplateError, WorkflowInput};
 
@@ -458,6 +459,9 @@ enum Request {
     Quit,
     /// From a step Terminal (through [`Terminals`]): what happened to it.
     StepEvent(StepEvent),
+    /// From the writer thread (through [`Workflows::follow_agent_turns`]): a
+    /// session was indexed, with the Agent turn of its Main agent.
+    SessionChange(archive::SessionChange),
     /// From the API: the user ends a step waiting for them.
     StepDone {
         workflow_id: i64,
@@ -590,6 +594,23 @@ impl Workflows {
             git,
             worktree_root,
         }
+    }
+
+    /// Follows the Agent turn of the Main agent of the sessions of the units
+    /// in their Step terminal (ADR 0048): `changes` are the Session changes
+    /// the writer thread sends after indexing, the Agent turn attached in
+    /// memory. A unit is `running` while that turn is in progress and
+    /// `waiting` for the user once it has ended. Runs on a thread of its own
+    /// until `changes` closes.
+    pub fn follow_agent_turns(&self, changes: Receiver<archive::SessionChange>) {
+        let requests = self.requests.clone();
+        thread::spawn(move || {
+            for change in changes {
+                if requests.send(Request::SessionChange(change)).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     /// What the engine runs: the program of each Source, how long it waits
@@ -923,6 +944,10 @@ struct ActiveWorkflow {
     /// The id of the open Terminal of each interactive step or item. Kept
     /// in memory only: a Terminal does not survive a restart either.
     terminals: HashMap<Unit, String>,
+    /// The steps and items whose Terminal's Source exited: the Terminal is
+    /// still theirs, to close or to reopen, but nothing runs in it, so its
+    /// unit cannot be `running`.
+    exited_terminals: HashSet<Unit>,
     /// The steps and items the user is ending, whose session is being read:
     /// a second "Step done" waits for the first.
     ending: HashSet<Unit>,
@@ -1062,6 +1087,12 @@ impl ActiveWorkflow {
         self.step(unit).is_some_and(|step| {
             execution::in_step_terminal(step, status, self.taken_over.contains(unit))
         })
+    }
+
+    /// Whether the Terminal of `unit` runs its Source: it has one, and the
+    /// Source did not exit.
+    fn has_live_terminal(&self, unit: &Unit) -> bool {
+        self.terminals.contains_key(unit) && !self.exited_terminals.contains(unit)
     }
 
     /// Whether a unit of `step` in `status` works: it is `running` or in
@@ -1269,6 +1300,7 @@ impl Manager {
                 }
                 Request::Quit => break,
                 Request::StepEvent(event) => self.step_event(event),
+                Request::SessionChange(change) => self.agent_turn_changed(change),
                 Request::StepDone {
                     workflow_id,
                     step_id,
@@ -1553,6 +1585,7 @@ impl Manager {
                 conflicts: HashMap::new(),
                 processes: HashMap::new(),
                 terminals: HashMap::new(),
+                exited_terminals: HashSet::new(),
                 ending: HashSet::new(),
                 taken_over: HashSet::new(),
                 retrying: HashSet::new(),
@@ -2212,11 +2245,12 @@ impl Manager {
     /// Opens a Terminal running the Source's own interface on `prompt` for
     /// an interactive step or item, in the directory it runs in (the Item
     /// worktree of an item of a parallel step, else the Workflow's), then
-    /// sets it `waiting` for the user, recording the `worktree` it was
-    /// given. Its session comes with the Terminal's [`StepEvent`]s: at once
-    /// for Claude Code, with the Source's state file for oh-my-pi. A Terminal
-    /// that cannot start (program not found, directory gone, PTY) `failed`
-    /// it, the worktree kept.
+    /// sets it `running` (its agent works on the prompt, see
+    /// [`opening_status`]), recording the `worktree` it was given. Its
+    /// session comes with the Terminal's [`StepEvent`]s: at once for Claude
+    /// Code, with the Source's state file for oh-my-pi. A Terminal that
+    /// cannot start (program not found, directory gone, PTY) `failed` it,
+    /// the worktree kept.
     fn open_terminal(
         &mut self,
         workflow_id: i64,
@@ -2230,7 +2264,7 @@ impl Manager {
             ..Change::default()
         };
         match self.launch_terminal(workflow_id, unit, step, prompt) {
-            Ok(()) => self.set_status(workflow_id, unit, StepStatus::Waiting, change),
+            Ok(()) => self.set_status(workflow_id, unit, opening_status(step.source), change),
             Err(reason) => {
                 self.freeze_diff(workflow_id, unit);
                 self.fail_with(workflow_id, unit, &reason, change);
@@ -2271,16 +2305,18 @@ impl Manager {
             .map_err(launch_failure)?;
         if let Some(active) = self.active.get_mut(&workflow_id) {
             active.terminals.insert(unit.clone(), terminal_id);
+            active.exited_terminals.remove(unit);
         }
         Ok(())
     }
 
     /// What a step Terminal reported. Only the Terminal a step or item
     /// currently has counts (a stale one, or one of a Workflow that is
-    /// over, is ignored). The step follows the Terminal's current session; a
-    /// Source that exited, or a Terminal that was closed, leaves the step
-    /// `waiting`: it is announced, so a client reads the Terminal's new
-    /// state.
+    /// over, is ignored). The step follows the Terminal's current session,
+    /// keeping its status (the Agent turn decides it, see
+    /// [`Manager::agent_turn_changed`]); a Source that exited, or a Terminal
+    /// that was closed, leaves the step `waiting` for the user: it is
+    /// announced, so a client reads the Terminal's new state.
     fn step_event(&mut self, event: StepEvent) {
         let StepEvent {
             terminal_id,
@@ -2302,20 +2338,82 @@ impl Manager {
         match kind {
             StepEventKind::SessionChanged { session_id } => {
                 let known = active.sessions.get(&unit) == Some(&session_id);
-                if !known && self.is_in_step_terminal(link.workflow_id, &unit) {
-                    self.set_status(
-                        link.workflow_id,
-                        &unit,
-                        StepStatus::Waiting,
-                        Change::session(session_id),
-                    );
+                let status = active
+                    .status_of(&unit)
+                    .filter(|status| active.in_its_step_terminal(*status, &unit));
+                if let (false, Some(status)) = (known, status) {
+                    self.set_status(link.workflow_id, &unit, status, Change::session(session_id));
                 }
             }
-            StepEventKind::SourceExited { .. } => self.announce(link.workflow_id, project_id),
+            StepEventKind::SourceExited { .. } => {
+                active.exited_terminals.insert(unit.clone());
+                self.hand_back(link.workflow_id, &unit, project_id);
+            }
             StepEventKind::Closed => {
                 active.terminals.remove(&unit);
-                self.announce(link.workflow_id, project_id);
+                active.exited_terminals.remove(&unit);
+                self.hand_back(link.workflow_id, &unit, project_id);
             }
+        }
+    }
+
+    /// The Terminal of a unit has no agent behind it any more (its Source
+    /// exited or it was closed): a `running` unit in its Step terminal is
+    /// `waiting` for the user, which is announced as any change is. Any
+    /// other unit is only announced, so a client reads the Terminal's new
+    /// state.
+    fn hand_back(&mut self, workflow_id: i64, unit: &Unit, project_id: i64) {
+        let running = self.active.get(&workflow_id).is_some_and(|active| {
+            active.status_of(unit) == Some(StepStatus::Running)
+                && active.in_its_step_terminal(StepStatus::Running, unit)
+        });
+        if running {
+            self.set_status(workflow_id, unit, StepStatus::Waiting, Change::default());
+        } else {
+            self.announce(workflow_id, project_id);
+        }
+    }
+
+    /// A session was indexed, with the Agent turn of its Main agent (ADR
+    /// 0048). Every unit in its Step terminal whose session it is switches
+    /// to match: `running` while the turn is in progress and its Terminal
+    /// runs the Source, else `waiting` for the user (an unknown turn counts
+    /// as ended). A unit that is not in its Step terminal, or whose Source
+    /// does not report the turn yet ([`reports_agent_turn`]), is left as it
+    /// is. A switch takes no place of the parallel queue and frees none.
+    fn agent_turn_changed(&mut self, change: archive::SessionChange) {
+        let mut switches: Vec<(i64, Unit, StepStatus)> = Vec::new();
+        for (workflow_id, active) in &self.active {
+            for (unit, session_id) in &active.sessions {
+                if *session_id != change.session_id {
+                    continue;
+                }
+                let Some(step) = active.step(unit) else {
+                    continue;
+                };
+                if !reports_agent_turn(step.source) || source_name(step.source) != change.source {
+                    continue;
+                }
+                let Some(status) = active.status_of(unit) else {
+                    continue;
+                };
+                if !active.in_its_step_terminal(status, unit) {
+                    continue;
+                }
+                let working = change.main_agent_turn == Some(AgentTurn::InProgress)
+                    && active.has_live_terminal(unit);
+                let wanted = if working {
+                    StepStatus::Running
+                } else {
+                    StepStatus::Waiting
+                };
+                if wanted != status {
+                    switches.push((*workflow_id, unit.clone(), wanted));
+                }
+            }
+        }
+        for (workflow_id, unit, status) in switches {
+            self.set_status(workflow_id, &unit, status, Change::default());
         }
     }
 
@@ -3034,6 +3132,7 @@ impl Manager {
             active
                 .terminals
                 .insert(unit.clone(), resumed.terminal_id.clone());
+            active.exited_terminals.remove(unit);
         }
         Ok(resumed)
     }
@@ -3399,10 +3498,11 @@ impl Manager {
     /// ([`execution::resume_action`]), in memory, and starts what it needs:
     /// nothing to wait for its gate again (the deliverable is kept); a new
     /// process in a new session to run it again; a Terminal resuming its
-    /// session, or opened on its prompt when it has none, to wait for the
-    /// user; for an item stopped during its Conflict resolution, nothing
-    /// yet: it is `running` and `merge_again` gets it, for the caller to
-    /// merge it once the Resume is recorded. What could not start `failed`
+    /// session to wait for the user, or opened on its prompt when it has no
+    /// session, which starts the unit as [`opening_status`] says; for an
+    /// item stopped during its Conflict resolution, nothing yet: it is
+    /// `running` and `merge_again` gets it, for the caller to merge it once
+    /// the Resume is recorded. What could not start `failed`
     /// it, with the reason as at launch. Returns what the Archive records
     /// for it.
     fn put_unit_back(
@@ -3469,7 +3569,9 @@ impl Manager {
                 .map(|_| ())
                 .map_err(launch_failure),
             ResumeAction::OpenTerminal => match self.unit_prompt(workflow_id, &unit) {
-                Some((step, _, prompt)) => self.launch_terminal(workflow_id, &unit, &step, prompt),
+                Some((step, _, prompt)) => self
+                    .launch_terminal(workflow_id, &unit, &step, prompt)
+                    .map(|()| resumed.status = opening_status(step.source)),
                 None => Err("the step is gone".to_string()),
             },
             ResumeAction::MergeAgain => {
@@ -3633,6 +3735,7 @@ impl Manager {
             conflicts: HashMap::new(),
             processes: HashMap::new(),
             terminals: HashMap::new(),
+            exited_terminals: HashSet::new(),
             taken_over: HashSet::new(),
             ending: HashSet::new(),
             retrying: HashSet::new(),
@@ -4731,6 +4834,25 @@ pub(crate) fn source_of(source: StepSource) -> Source {
         StepSource::ClaudeCode => Source::ClaudeCode,
         StepSource::Omp => Source::Omp,
         StepSource::OpenCode => Source::OpenCode,
+    }
+}
+
+/// Whether the adapter of `source` reads the Agent turn of the Main agent
+/// (ADR 0048). A unit of another Source stays `waiting` for the user while
+/// its Terminal is open, as before: nothing would ever tell it its agent
+/// handed back.
+fn reports_agent_turn(source: StepSource) -> bool {
+    matches!(source, StepSource::ClaudeCode)
+}
+
+/// The status of a unit whose Step terminal opens with the step's prompt: its
+/// agent works on it, `running`, when its Source reports the Agent turn
+/// ([`reports_agent_turn`]), else `waiting` for the user.
+fn opening_status(source: StepSource) -> StepStatus {
+    if reports_agent_turn(source) {
+        StepStatus::Running
+    } else {
+        StepStatus::Waiting
     }
 }
 
