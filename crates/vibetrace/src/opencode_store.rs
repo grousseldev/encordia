@@ -25,11 +25,12 @@ pub const FIXTURE_SESSION_IDS: [&str; 6] = [
 
 /// The roots of `turns/opencode/turns.sql`, one per end or continuation fact
 /// of the Agent turn (ADR 0048).
-pub const TURN_FIXTURE_SESSION_IDS: [&str; 5] = [
+pub const TURN_FIXTURE_SESSION_IDS: [&str; 6] = [
     "ses_turn_ended",
     "ses_turn_in_progress",
     "ses_turn_mid_text",
     "ses_turn_error",
+    "ses_turn_interrupted",
     "ses_turn_prompt",
 ];
 

@@ -1069,6 +1069,8 @@ fn the_main_agent_turn_follows_the_last_fact_of_its_session() {
         ("ses_turn_mid_text", Some(AgentTurn::InProgress)),
         // `finish` of `error`.
         ("ses_turn_error", Some(AgentTurn::Ended)),
+        // An interruption: `finish` of `error`, an `aborted` error.
+        ("ses_turn_interrupted", Some(AgentTurn::Ended)),
         // A Prompt after an end of turn.
         ("ses_turn_prompt", Some(AgentTurn::InProgress)),
     ];

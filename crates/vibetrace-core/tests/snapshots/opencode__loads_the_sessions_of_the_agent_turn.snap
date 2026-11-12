@@ -281,3 +281,50 @@ expression: sessions
           timestamp: "2026-09-21T14:20:06Z"
           text: Now say goodbye.
   issues: []
+- id: ses_turn_interrupted
+  source: opencode
+  cwd: /Users/demo/code/turns-app
+  agents:
+    - id: ses_turn_interrupted
+      parent_id: ~
+      spawned_by_tool_call: ~
+      agent_type: ~
+      description: ~
+      model: claude-sonnet-5-5
+      provider: anthropic
+      started_at: "2026-09-21T14:21:41Z"
+      ended_at: "2026-09-21T14:21:43Z"
+      llm_calls: 1
+      usage:
+        input: 10
+        output: 3
+        cache_read: 0
+        cache_write: 0
+      recorded_cost: 0.001
+      context:
+        tokens: 10
+        model: claude-sonnet-5-5
+        provider: anthropic
+      turn: ended
+      calls:
+        - started_at: "2026-09-21T14:21:42Z"
+          ended_at: "2026-09-21T14:21:43Z"
+          model: claude-sonnet-5-5
+          provider: anthropic
+          usage:
+            input: 10
+            output: 3
+            cache_read: 0
+            cache_write: 0
+          recorded_cost:
+            total: 0.001
+            by_kind: ~
+      tool_calls: []
+      timeline:
+        - kind: prompt
+          timestamp: "2026-09-21T14:21:41Z"
+          text: Refactor the module.
+        - kind: reply
+          timestamp: "2026-09-21T14:21:42Z"
+          text: Let me look at
+  issues: []
