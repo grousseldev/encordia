@@ -5629,7 +5629,7 @@ mod tests {
 
     /// The Claude Code sessions of the Agent turn: ended, in progress,
     /// text then `tool_use`, interrupted, error, Prompt after an end of turn.
-    const TURN_FIXTURE_SESSION_IDS: [&str; 6] = [
+    const CLAUDE_CODE_TURN_FIXTURE_SESSION_IDS: [&str; 6] = [
         "7e000100-0000-4000-8000-000000000001",
         "7e000200-0000-4000-8000-000000000002",
         "7e000300-0000-4000-8000-000000000003",
@@ -5693,7 +5693,7 @@ mod tests {
                     .join("-Users-demo-code-real-session/91dd56c7-56fb-47d4-a6d2-90c6871099f8.jsonl"),
             ),
         ];
-        for session_id in TURN_FIXTURE_SESSION_IDS {
+        for session_id in CLAUDE_CODE_TURN_FIXTURE_SESSION_IDS {
             cases.push(file_case(
                 &ClaudeCodeAdapter,
                 fixture_root("turns/claude-code/projects")
