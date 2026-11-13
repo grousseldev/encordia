@@ -113,7 +113,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   so `live.ts` keeps it fresh unchanged; the pure rules of
   `web/src/lib/upcomingTriggers.ts` keep the armed Triggers whose `next_due` is
   not `null` and order them `at_once`, `after_current_check`, then `{at}` by
-  ascending time, ties in project then name order; each read-only row of
+  ascending time, ties keep the order of `GET /api/projects`, then the
+  Triggers' name order; each read-only row of
   `HomeUpcomingTriggers` has the name (link to the Trigger page), the project,
   the kind, the template and `nextDueLine` ("Next 15:32", "Next at once", "Next
   after the current check") with `formatRelative` as `title`; no limit, no
