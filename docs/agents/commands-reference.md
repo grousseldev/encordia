@@ -105,7 +105,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   event does; there is no timer in the browser. Indication only: no launch
   path (Terminal, step, Workflow, Retry, Resume) reads the Subscription, and
   no alert is sent),
-  the Home's blocks, in order (web only): "Workflows in progress", "Upcoming
+  the Home's blocks, in order (web only): "Workflows in progress", "Triggers
+  needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
+  in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
+  the non-hidden projects, by project name then Trigger name; each read-only row
+  of `HomeReviewTriggers` has the name and the project, both links to the project
+  page where the Re-arm is, the kind and the template, no Next due time and no
+  button; the block uses the amber of the "needs review" badge, is not rendered
+  when the list is empty nor during the first load, and stays shown during the
+  Trigger pause), "Upcoming
   triggers" (spec #433, no route, no event and no Rust change: `HomePage` reads
   `GET /api/projects`, skips the hidden projects and `none`, then
   `fetchTriggers(id)` for each other project under `triggerKeys.list(id)`, the
