@@ -77,16 +77,52 @@ describe('ProjectTriggers', () => {
     expect(markup).not.toContain('<button')
   })
 
-  it('shows the latest check failure when there is one', () => {
+  it('shows the latest check failure while the last check failed', () => {
     const markup = render([
       triggerRow({
         state: 'armed',
         latest_failure: { at: '2026-01-01T10:00:00Z', reason: 'gh: not logged in' },
+        last_check: check({ outcome: 'failed', found: null }),
       }),
     ])
 
     expect(markup).toContain('gh: not logged in')
     expect(markup).toContain(new Date('2026-01-01T10:00:00Z').toLocaleString())
+  })
+
+  it('hides the latest check failure once a later check succeeded', () => {
+    const failure = { at: '2026-01-01T10:00:00Z', reason: 'gh: not logged in' }
+    const found = render([
+      triggerRow({ state: 'armed', latest_failure: failure, last_check: check({ found: 3 }) }),
+    ])
+    const nothing = render([
+      triggerRow({ state: 'armed', latest_failure: failure, last_check: check({ found: 0 }) }),
+    ])
+    const baseline = render([
+      triggerRow({
+        state: 'armed',
+        latest_failure: failure,
+        last_check: check({ found: 0, baseline: true }),
+      }),
+    ])
+
+    for (const markup of [found, nothing, baseline]) {
+      expect(markup).not.toContain('gh: not logged in')
+      expect(markup).not.toContain('Check failed')
+    }
+  })
+
+  it('hides the latest check failure when there is no last check', () => {
+    const markup = render([
+      triggerRow({
+        state: 'armed',
+        latest_failure: { at: '2026-01-01T10:00:00Z', reason: 'gh: not logged in' },
+        last_check: null,
+      }),
+    ])
+
+    expect(markup).not.toContain('gh: not logged in')
+    expect(markup).not.toContain('Check failed')
   })
 
   it('says it is loading, and says where trigger files go when there are none', () => {
