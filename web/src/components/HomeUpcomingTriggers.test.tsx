@@ -10,12 +10,14 @@ function render(
   rows: UpcomingTrigger[],
   pause: TriggerPause | null = triggerPause(),
   failedProjects = 0,
+  pauseFailed = false,
 ) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <HomeUpcomingTriggers
         rows={rows}
         pause={pause}
+        pauseFailed={pauseFailed}
         failedProjects={failedProjects}
         now={new Date(TRIGGER_NOW)}
       />
@@ -126,6 +128,13 @@ describe('HomeUpcomingTriggers', () => {
 
   it('shows the empty line while the pause is not read yet', () => {
     expect(render([], null)).toContain('No upcoming trigger.')
+  })
+
+  it('tells in red that the pause could not be read, instead of the empty line', () => {
+    const markup = render([], null, 0, true)
+
+    expect(markup).toMatch(/class="[^"]*text-red-600[^"]*"[^>]*>Could not read the Trigger pause\.</)
+    expect(markup).not.toContain('No upcoming trigger.')
   })
 
   it('tells in red how many projects could not be read, besides the Triggers read', () => {

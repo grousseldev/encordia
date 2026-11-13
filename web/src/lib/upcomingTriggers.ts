@@ -36,16 +36,17 @@ export function triggerProjects(projects: ProjectRow[]): TriggerProject[] {
   return shown
 }
 
-/** Where one project's read stands, as its query tells it. */
+/** Where one read of the block (a project's Triggers or the Trigger pause)
+ * stands, as its query tells it. */
 export interface TriggerRead {
-  data: TriggerRow[] | undefined
+  data: unknown
   failureCount: number
   errorUpdateCount: number
 }
 
-/** A read that has no Triggers to show and has failed at least once, now
+/** A read that has nothing to show and has failed at least once, now
  * (while it retries) or before (a later attempt resets `failureCount`). */
-function readFailed(read: TriggerRead): boolean {
+export function readFailed(read: TriggerRead): boolean {
   return read.data === undefined && (read.failureCount > 0 || read.errorUpdateCount > 0)
 }
 

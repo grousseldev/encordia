@@ -124,7 +124,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   upcoming trigger."; when N projects fail to read, the Triggers that were
   read are listed and a red line says "Could not read the triggers of N
   project(s)." (a project whose earlier Triggers are still in the cache is
-  listed, not counted)), "Activity", "Top
+  listed, not counted); when the Trigger pause cannot be read, a red line
+  says "Could not read the Trigger pause." and an empty list is not called
+  empty), "Activity", "Top
   projects by cost", "Subscriptions",
   the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`
