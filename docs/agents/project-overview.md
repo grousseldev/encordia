@@ -52,7 +52,8 @@ shown with their subagents, Timeline, costs and Stats like the others), and
 run as the Source of a workflow step, autonomous as `opencode run --standalone`
 or interactive as `opencode mini --standalone`. The web UI opens on the
 **Home** (milestone 4a, ADRs 0034 and 0035, spec #344), `/`, which covers every
-project: its Workflows in progress, the **Activity** of a **Period** of 7 or
+project: its Workflows in progress, its "Upcoming triggers" (the armed
+Triggers that have a Next due time, spec #433), the **Activity** of a **Period** of 7 or
 30 days (Cost, Sessions, Workflows and Rework cost cards, then the top 5
 projects by cost); the project list is at `/projects` (`?hidden=1` shows the
 hidden ones), and the menu reads Home · Projects · Sessions. Each Source also

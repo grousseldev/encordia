@@ -5,16 +5,31 @@
 // the server the Period's bounds in its time zone and the server does every
 // sum. Its "Top projects by cost" (ticket #350) come in the same answer. Its
 // "Subscriptions" block (milestone 4c, ticket #359) comes after them, so
-// nothing of 4a moves.
+// nothing of 4a moves. Its "Upcoming triggers" block (spec #433)
+// comes right after the Workflows in progress: it reads the Triggers of every
+// project that is not hidden under the project page's own keys, so `live.ts`
+// keeps it fresh without a change.
 
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { HomeActivity } from '../components/HomeActivity'
 import { HomeSubscriptions } from '../components/HomeSubscriptions'
 import { HomeTopProjects } from '../components/HomeTopProjects'
+import { HomeUpcomingTriggers } from '../components/HomeUpcomingTriggers'
 import { HomeWorkflows } from '../components/HomeWorkflows'
 import { activityPeriod, periodBounds, type ActivityPeriod } from '../lib/activityPeriod'
-import { activityQuery, fetchSubscriptions, homeWorkflowsQuery, subscriptionKeys } from '../lib/api'
+import {
+  activityQuery,
+  fetchProjects,
+  fetchSubscriptions,
+  fetchTriggerPause,
+  fetchTriggers,
+  homeWorkflowsQuery,
+  projectKeys,
+  subscriptionKeys,
+  triggerKeys,
+} from '../lib/api'
+import { triggerProjects, upcomingTriggers } from '../lib/upcomingTriggers'
 
 export function HomePage() {
   const workflows = useQuery(homeWorkflowsQuery())
@@ -30,6 +45,25 @@ export function HomePage() {
     queryKey: subscriptionKeys.list(),
     queryFn: () => fetchSubscriptions(),
   })
+
+  // The Triggers of every project that is not hidden, one query each, under
+  // the keys of the project page; and the global Trigger pause.
+  const projects = useQuery({ queryKey: projectKeys.list(), queryFn: fetchProjects })
+  const triggerList = triggerProjects(projects.data ?? [])
+  const triggerReads = useQueries({
+    queries: triggerList.map((project) => ({
+      queryKey: triggerKeys.list(project.id),
+      queryFn: () => fetchTriggers(project.id),
+    })),
+  })
+  const triggerPause = useQuery({ queryKey: triggerKeys.pause(), queryFn: fetchTriggerPause })
+  const upcoming = upcomingTriggers(
+    triggerList.flatMap((project, index) => {
+      const triggers = triggerReads[index].data
+      return triggers === undefined ? [] : [{ project, triggers }]
+    }),
+  )
+  const failedProjects = triggerReads.filter((read) => read.isError).length
 
   function setPeriod(next: ActivityPeriod) {
     setSearchParams(
@@ -54,6 +88,23 @@ export function HomePage() {
         )}
         {workflows.data && <HomeWorkflows workflows={workflows.data} />}
       </div>
+
+      {projects.data === undefined ? (
+        <p className={`mt-6 ${projects.isError ? 'text-red-600' : 'text-neutral-500'}`}>
+          {projects.isError
+            ? 'Could not load the projects, so the upcoming triggers. Retrying…'
+            : 'Loading upcoming triggers…'}
+        </p>
+      ) : triggerReads.some((read) => read.isPending) ? (
+        <p className="mt-6 text-neutral-500">Loading upcoming triggers…</p>
+      ) : (
+        <HomeUpcomingTriggers
+          rows={upcoming}
+          pause={triggerPause.data ?? null}
+          failedProjects={failedProjects}
+          now={new Date()}
+        />
+      )}
 
       <HomeActivity
         period={period}

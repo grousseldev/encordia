@@ -373,7 +373,7 @@ _Avoid_: disable, stop (Stop belongs to a Workflow), mute
 ### Home
 
 **Home**:
-The home page of vibetrace (`/`), which shows the Workflows in progress and the Activity of every project.
+The home page of vibetrace (`/`), which shows the Workflows in progress, the upcoming Triggers (the armed ones that have a Next due time) and the Activity of every project.
 _Avoid_: dashboard, landing page, overview (that is a project page's tab)
 
 **Period**:
