@@ -92,7 +92,7 @@ export function HomePage() {
       {projects.data === undefined ? (
         <p className={`mt-6 ${projects.isError ? 'text-red-600' : 'text-neutral-500'}`}>
           {projects.isError
-            ? 'Could not load the projects, so the upcoming triggers. Retrying…'
+            ? 'Could not load the projects, nor their upcoming triggers. Retrying…'
             : 'Loading upcoming triggers…'}
         </p>
       ) : triggerReads.some((read) => read.isPending) ? (
