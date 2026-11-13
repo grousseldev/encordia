@@ -1521,7 +1521,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   added file; the Refresh, focus and event refetches of the diff leave an open
   modal as it is, even one that drops the file or moves it between the tracked
   files and the Untracked section.
-  The Terminal control screen (`/terminals/{id}`) shows the same Directory
+  The header of the Terminal control screen (`/terminals/{id}`,
+  `TerminalHeader`) carries a `CopyCommand`
+  (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`) right
+  after the directory path and before the state, whatever the state
+  (`running` or `exited`, the directory gone or not), on a Step terminal and
+  on a launched session's Terminal; for an item of a parallel step
+  `terminal.cwd` is its Item worktree (spec #437). It is `shrink-0`, so the
+  truncated path does not squash it.
+  The Terminal control screen shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and
   its default: the link back to the step, the deliverable and "Step done",
@@ -2237,6 +2245,8 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `navigator.clipboard.writeText` ("Copied" for 2 s, a failure message, no
   `execCommand` fallback), closes on Escape, an outside click or a second
   click on the button, and stays open after a copy (ADR 0040, spec #371).
+  The Terminal screen's header (`TerminalHeader`) carries the same
+  `CopyCommand` for `terminal.cwd` (spec #437), its second place.
   Never a shell, never an application opened.
   `for_each: <step>` implies the dependency on that step (ADR 0010): the
   validated step's `needs` holds it, appended after the listed ones, once
