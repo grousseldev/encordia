@@ -29,6 +29,11 @@ every check passes. Full logs are in `$TMPDIR/vibetrace-checks/<check>.log`.
   lighter command: the script is the definition of "checks green".
 - Never commit while `RESULT` is not `all checks pass`. Fix, then re-run the
   whole script.
+- A test that fails in the full run may be flaky (timing under load). Re-run
+  it alone once (`LC_ALL=C cargo test <test name>`). If it passes alone and
+  your change cannot affect it, report it as `flaky: <test name>` next to the
+  check line and go on; never skip, ignore or edit it to get green. If it
+  fails again, it is a real failure.
 - `NOTE insta`: new snapshots are pending. Read each `.snap.new` and check it
   against the expected behaviour (never accept one blindly), then
   `cargo insta accept` (or `cargo insta reject` and fix the code), and re-run.

@@ -93,7 +93,9 @@ steps:
       Open the PR of the branch following the open-pr skill. It closes every
       ticket of the tickets deliverable and refers to the spec issue
       (Refs #<spec>). The test plan is the review's manual checklist.
-    deliverable: The PR, its CI status and whether it is mergeable.
+    deliverable: |
+      The PR, the local checks, the CI status (or that it did not run) and
+      whether it is mergeable.
 
   - id: wrap-up
     needs: [pr]
