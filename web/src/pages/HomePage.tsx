@@ -32,6 +32,7 @@ import {
 import {
   awaitingFirstReads,
   failedReads,
+  readFailed,
   triggerProjects,
   upcomingTriggers,
 } from '../lib/upcomingTriggers'
@@ -106,6 +107,7 @@ export function HomePage() {
         <HomeUpcomingTriggers
           rows={upcoming}
           pause={triggerPause.data ?? null}
+          pauseFailed={readFailed(triggerPause)}
           failedProjects={failedProjects}
           now={new Date()}
         />

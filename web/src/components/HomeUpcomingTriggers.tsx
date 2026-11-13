@@ -6,7 +6,8 @@
 // line, whose `title` is the relative time. The block is always there: during
 // the Trigger pause it says since when, otherwise an empty list says there is
 // no upcoming Trigger. A project whose Triggers could not be read is counted
-// in a discreet line, and the others are listed all the same.
+// in a discreet line, and the others are listed all the same; a pause that
+// could not be read is said too, and then an empty list is not called empty.
 
 import { Link } from 'react-router'
 import type { TriggerPause } from '../bindings/TriggerPause'
@@ -19,6 +20,9 @@ export interface HomeUpcomingTriggersProps {
   rows: UpcomingTrigger[]
   /** The Trigger pause as read, `null` until it is. */
   pause: TriggerPause | null
+  /** The Trigger pause could not be read: whether the Triggers are paused is
+   * unknown, so an empty list is not called empty. */
+  pauseFailed: boolean
   /** How many projects' Triggers could not be read. */
   failedProjects: number
   /** The instant the times are written against. */
@@ -28,6 +32,7 @@ export interface HomeUpcomingTriggersProps {
 export function HomeUpcomingTriggers({
   rows,
   pause,
+  pauseFailed,
   failedProjects,
   now,
 }: HomeUpcomingTriggersProps) {
@@ -42,7 +47,10 @@ export function HomeUpcomingTriggers({
             : `Triggers paused since ${formatTimestamp(pause.since)}`}
         </p>
       )}
-      {rows.length === 0 && !paused && (
+      {pauseFailed && (
+        <p className="mt-2 text-sm text-red-600">Could not read the Trigger pause.</p>
+      )}
+      {rows.length === 0 && !paused && !pauseFailed && (
         <p className="mt-2 text-neutral-500">No upcoming trigger.</p>
       )}
       {rows.length > 0 && (

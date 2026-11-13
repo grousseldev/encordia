@@ -3,6 +3,7 @@ import { localInstant, projectRow, triggerRow } from '../test-data'
 import {
   awaitingFirstReads,
   failedReads,
+  readFailed,
   triggerProjects,
   upcomingTriggers,
 } from './upcomingTriggers'
@@ -139,5 +140,13 @@ describe('failedReads', () => {
 
   it('does not count a project whose earlier Triggers are still there', () => {
     expect(failedReads([{ data: [], failureCount: 2, errorUpdateCount: 1 }])).toBe(0)
+  })
+})
+
+describe('readFailed', () => {
+  it('tells a read with nothing to show that failed from one still on its first attempt', () => {
+    expect(readFailed({ data: undefined, failureCount: 1, errorUpdateCount: 0 })).toBe(true)
+    expect(readFailed({ data: undefined, failureCount: 0, errorUpdateCount: 0 })).toBe(false)
+    expect(readFailed({ data: { paused: false }, failureCount: 1, errorUpdateCount: 1 })).toBe(false)
   })
 })
