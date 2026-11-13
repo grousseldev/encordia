@@ -1,4 +1,4 @@
-// The rules of the Home's "Upcoming triggers" block (spec #433):
+// The logic of the Home's "Upcoming triggers" block (spec #433):
 // which projects it reads, which Triggers it lists and in which order, when
 // it waits and which reads it counts as failed. Pure:
 // the page runs the requests, the component draws the rows.

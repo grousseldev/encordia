@@ -1,6 +1,7 @@
 // What the project page's "Triggers" section says of a trigger's state
 // (milestone 10, spec #387, ticket #393): its badge, and which of Arm,
-// Re-arm and Disarm its row offers.
+// Re-arm and Disarm its row offers. Also how a kind is written, which the
+// Home's "Upcoming triggers" block (spec #433) shares.
 
 import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerState } from '../bindings/TriggerState'

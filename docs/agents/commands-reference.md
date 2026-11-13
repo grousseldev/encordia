@@ -110,7 +110,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `GET /api/projects`, skips the hidden projects and `none`, then
   `fetchTriggers(id)` for each other project under `triggerKeys.list(id)`, the
   project page's cache, and `fetchTriggerPause()` under `triggerKeys.pause()`,
-  so `live.ts` keeps it fresh unchanged; the pure rules of
+  so `live.ts` keeps it fresh unchanged; the pure logic of
   `web/src/lib/upcomingTriggers.ts` keep the armed Triggers whose `next_due` is
   not `null` and order them `at_once`, `after_current_check`, then `{at}` by
   ascending time, ties keep the order of `GET /api/projects`, then the
