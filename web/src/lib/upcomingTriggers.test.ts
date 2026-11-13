@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { localInstant, projectRow, triggerRow } from '../test-data'
-import { triggerProjects, upcomingTriggers } from './upcomingTriggers'
+import {
+  awaitingFirstReads,
+  failedReads,
+  triggerProjects,
+  upcomingTriggers,
+} from './upcomingTriggers'
 
 describe('triggerProjects', () => {
   it('keeps the projects that are shown, with their name', () => {
@@ -97,5 +102,42 @@ describe('upcomingTriggers', () => {
 
   it('is empty when there is no trigger', () => {
     expect(upcomingTriggers([])).toEqual([])
+  })
+})
+
+describe('awaitingFirstReads', () => {
+  const read = { data: undefined, failureCount: 0, errorUpdateCount: 0 }
+
+  it('waits while a project is on its first attempt', () => {
+    expect(awaitingFirstReads([{ ...read, data: [] }, read])).toBe(true)
+  })
+
+  it('stops waiting once every project was read or has failed once', () => {
+    expect(
+      awaitingFirstReads([
+        { ...read, data: [] },
+        { ...read, failureCount: 1 },
+        { ...read, errorUpdateCount: 1 },
+      ]),
+    ).toBe(false)
+    expect(awaitingFirstReads([])).toBe(false)
+  })
+})
+
+describe('failedReads', () => {
+  const read = { data: undefined, failureCount: 0, errorUpdateCount: 0 }
+
+  it('counts the projects without Triggers whose read failed, even while it retries', () => {
+    expect(
+      failedReads([
+        { ...read, failureCount: 1 },
+        { ...read, errorUpdateCount: 1 },
+        read,
+      ]),
+    ).toBe(2)
+  })
+
+  it('does not count a project whose earlier Triggers are still there', () => {
+    expect(failedReads([{ data: [], failureCount: 2, errorUpdateCount: 1 }])).toBe(0)
   })
 })

@@ -118,10 +118,13 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the kind, the template and `nextDueLine` ("Next 15:32", "Next at once", "Next
   after the current check") with `formatRelative` as `title`; no limit, no
   pagination, no Arm, Re-arm, Disarm or pause switch; the block is always
-  shown once the projects are read: during the Trigger pause it says "Triggers
-  paused since …", otherwise an empty list says "No upcoming trigger."; when N
-  projects fail to read, the Triggers that were read are listed and a red line
-  says "Could not read the triggers of N project(s)."), "Activity", "Top
+  shown once the projects are read and each project's first attempt is over
+  (it does not wait for the retries of a failing one): during the Trigger
+  pause it says "Triggers paused since …", otherwise an empty list says "No
+  upcoming trigger."; when N projects fail to read, the Triggers that were
+  read are listed and a red line says "Could not read the triggers of N
+  project(s)." (a project whose earlier Triggers are still in the cache is
+  listed, not counted)), "Activity", "Top
   projects by cost", "Subscriptions",
   the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`

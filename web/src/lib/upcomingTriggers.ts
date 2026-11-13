@@ -1,5 +1,6 @@
 // The rules of the Home's "Upcoming triggers" block (spec #433):
-// which projects it reads, which Triggers it lists and in which order. Pure:
+// which projects it reads, which Triggers it lists and in which order, when
+// it waits and which reads it counts as failed. Pure:
 // the page runs the requests, the component draws the rows.
 
 import type { ProjectRow } from '../bindings/ProjectRow'
@@ -33,6 +34,31 @@ export function triggerProjects(projects: ProjectRow[]): TriggerProject[] {
     shown.push({ id: project.id, name: formatProject(project.root) })
   }
   return shown
+}
+
+/** Where one project's read stands, as its query tells it. */
+export interface TriggerRead {
+  data: TriggerRow[] | undefined
+  failureCount: number
+  errorUpdateCount: number
+}
+
+/** A read that has no Triggers to show and has failed at least once, now
+ * (while it retries) or before (a later attempt resets `failureCount`). */
+function readFailed(read: TriggerRead): boolean {
+  return read.data === undefined && (read.failureCount > 0 || read.errorUpdateCount > 0)
+}
+
+/** True while some project is still on its first attempt: the block waits
+ * for those only, not for the retries of a failing one. */
+export function awaitingFirstReads(reads: TriggerRead[]): boolean {
+  return reads.some((read) => read.data === undefined && !readFailed(read))
+}
+
+/** How many projects have no Triggers to show because their read failed. A
+ * project whose earlier Triggers are still there is not counted. */
+export function failedReads(reads: TriggerRead[]): number {
+  return reads.filter(readFailed).length
 }
 
 function rank(trigger: TriggerRow): number {
