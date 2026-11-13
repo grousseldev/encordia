@@ -67,9 +67,7 @@ export function TerminalPage() {
     <div className="flex h-full flex-col">
       <TerminalHeader
         terminal={terminal}
-        closing={close.isPending}
-        closeError={close.isError}
-        onClose={() => close.mutate()}
+        close={{ pending: close.isPending, error: close.isError, onClose: () => close.mutate() }}
       />
 
       <div className="flex min-h-0 flex-1">
