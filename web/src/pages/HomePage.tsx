@@ -8,7 +8,8 @@
 // nothing of 4a moves. Its "Upcoming triggers" block (spec #433)
 // comes right after the Workflows in progress: it reads the Triggers of every
 // project that is not hidden under the project page's own keys, so `live.ts`
-// keeps it fresh without a change.
+// keeps it fresh without a change. Its "Triggers needing review" block
+// (issue #443) comes right before it, from the same Trigger reads.
 
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
