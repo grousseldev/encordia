@@ -6,8 +6,8 @@ inputs:
 steps:
   - id: preflight
     source: opencode
-    model: anthropic/claude-sonnet-5-5
-    effort: high
+    model: anthropic/claude-haiku-5-5
+    effort: low
     skills: [workflow-step, preflight]
     interactive: false
     permissions: all
@@ -20,7 +20,7 @@ steps:
     needs: [preflight]
     source: opencode
     model: anthropic/claude-opus-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, grilling, scope-verdict]
     interactive: true
     prompt: |
@@ -42,7 +42,7 @@ steps:
     needs: [grill]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step]
     interactive: false
     permissions: all
@@ -64,8 +64,8 @@ steps:
   - id: branch
     needs: [spec]
     source: opencode
-    model: anthropic/claude-sonnet-5-5
-    effort: high
+    model: anthropic/claude-haiku-5-5
+    effort: low
     skills: [workflow-step, start-branch]
     interactive: false
     permissions: all
@@ -79,7 +79,7 @@ steps:
     needs: [branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, implement-ticket, tdd, project-checks]
     interactive: false
     permissions: all
@@ -96,7 +96,7 @@ steps:
     deliverables_from: [implement, branch]
     source: opencode
     model: anthropic/claude-opus-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, branch-review, code-review, project-checks]
     interactive: true
     prompt: |
@@ -110,7 +110,7 @@ steps:
     deliverables_from: [review, branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, open-pr, project-checks]
     interactive: true
     prompt: |
@@ -123,8 +123,8 @@ steps:
     needs: [pr]
     deliverables_from: [pr, branch]
     source: opencode
-    model: anthropic/claude-sonnet-5-5
-    effort: high
+    model: anthropic/claude-haiku-5-5
+    effort: low
     skills: [workflow-step, cleanup-after-merge]
     interactive: true
     prompt: |

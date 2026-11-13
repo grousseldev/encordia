@@ -6,8 +6,8 @@ inputs:
 steps:
   - id: preflight
     source: opencode
-    model: anthropic/claude-sonnet-5-5
-    effort: high
+    model: anthropic/claude-haiku-5-5
+    effort: low
     skills: [workflow-step, preflight]
     interactive: false
     permissions: all
@@ -42,7 +42,7 @@ steps:
     needs: [diagnose]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step]
     interactive: false
     permissions: all
@@ -67,7 +67,7 @@ steps:
     needs: [issue]
     source: opencode
     model: anthropic/claude-haiku-5-5
-    effort: medium
+    effort: low
     skills: [workflow-step, start-branch]
     interactive: false
     permissions: all
@@ -80,7 +80,7 @@ steps:
     needs: [branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, implement-ticket, tdd, project-checks]
     interactive: false
     permissions: all
@@ -115,7 +115,7 @@ steps:
     deliverables_from: [review, branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
-    effort: high
+    effort: medium
     skills: [workflow-step, open-pr, project-checks]
     interactive: true
     prompt: |
@@ -128,8 +128,8 @@ steps:
     needs: [pr]
     deliverables_from: [pr, branch]
     source: opencode
-    model: anthropic/claude-sonnet-5-5
-    effort: high
+    model: anthropic/claude-haiku-5-5
+    effort: low
     skills: [workflow-step, cleanup-after-merge]
     interactive: true
     prompt: |
