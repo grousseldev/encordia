@@ -1,7 +1,7 @@
 // The project page's "Triggers" section (milestone 10, spec #387, ticket
 // #393): one row per trigger file of the project's repository, with its
 // kind, target template, state badge and, when known, its latest check
-// failure; an invalid trigger lists its errors. Arm, Re-arm and Disarm are
+// failure while the Last check failed; an invalid trigger lists its errors. Arm, Re-arm and Disarm are
 // the row's actions (`triggerActions`): an invalid or removed trigger offers
 // none. The list and the requests belong to the page around it
 // (`ProjectPage`); `null` is a list not loaded yet. The section also holds
@@ -164,7 +164,7 @@ function TriggerList({
                 <p className="mt-1 text-neutral-600">{trigger.description}</p>
               )}
               <TriggerCheckLines trigger={trigger} className="mt-1 flex flex-wrap gap-x-6 text-neutral-600" />
-              {trigger.latest_failure !== null && (
+              {trigger.last_check?.outcome === 'failed' && trigger.latest_failure !== null && (
                 <p className="mt-1 text-red-700">
                   {`Check failed ${formatTimestamp(trigger.latest_failure.at)}: ${trigger.latest_failure.reason}`}
                 </p>
