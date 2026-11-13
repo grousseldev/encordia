@@ -12,7 +12,7 @@ const CWD = '/Users/demo/Library/Application Support/vibetrace/workflow-worktree
 function renderHeader(terminal: TerminalRow) {
   return render(
     <MemoryRouter>
-      <TerminalHeader terminal={terminal} closing={false} closeError={false} onClose={() => {}} />
+      <TerminalHeader terminal={terminal} close={{ pending: false, error: false, onClose: () => {} }} />
     </MemoryRouter>,
   )
 }
