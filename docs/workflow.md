@@ -1,6 +1,54 @@
 # Workflow de développement
 
-Une nouvelle feature se développe avec la skill `/feature` (`.agents/skills/feature/SKILL.md`).
+Une nouvelle feature se développe avec les templates vibetrace, lancés depuis
+`serve` :
+
+```
+feature-spec  (idée → issue de spec)                 modèle / effort
+  preflight   preflight.sh                            Haiku / low
+  grill       grilling, interactif                    Opus / medium
+  spec        to-spec → issue GitHub                  Opus / medium   ⏸ gate
+        └─ le trigger spec-to-impl lance feature-impl avec le numéro de la spec
+feature-impl  (issue de spec → PR)
+  preflight   preflight.sh --tests                    Haiku / low
+  tickets     to-tickets, interactif                  Sonnet / medium
+  branch      start-branch                            Haiku / low
+  implement   implement-ticket, un item par ticket,   Sonnet / medium
+              en parallèle
+  review      branch-review, interactif               Opus / medium
+  pr          open-pr, interactif                     Sonnet / medium
+  wrap-up     cleanup-after-merge, interactif         Haiku / low
+```
+
+Les petites améliorations et les bugs ont leurs propres templates
+(`improvement`, `bugfix`, voir « Hors feature »).
+
+## Règles communes aux templates
+
+- Chaque étape charge d'abord la skill `workflow-step` : échanges et
+  livrables en français, tout ce qui va sur GitHub ou git en anglais ; un
+  livrable commence par `Statut : OK | BLOQUÉ | TROP GROS — …` puis des
+  sections `##` fixes ; une étape autonome ne pose jamais de question et
+  liste ses choix dans `## Décisions prises seul`, relus au gate.
+- Le travail répété d'une étape à l'autre vit dans une skill d'étape, avec
+  la forme de son livrable : `preflight`, `project-checks`, `start-branch`,
+  `implement-ticket`, `branch-review`, `open-pr`, `cleanup-after-merge`,
+  `scope-verdict`. Le prompt d'une étape ne dit que ce qui lui est propre.
+- Ce qui est déterministe est un script de la skill : `preflight.sh`,
+  `check.sh` (les checks de la CI, toujours les mêmes) et `cleanup.sh`.
+- Modèle par nature d'étape : mécanique (preflight, branch, cleanup) en
+  Haiku / low, exécution (tickets, implement, issue, pr) en Sonnet / medium,
+  jugement (grill, spec, diagnose, review) en Opus / medium.
+- Mesurer la stabilité des livrables : voir
+  `docs/agents/workflow-deliverables.md`.
+
+## /feature (legacy)
+
+La skill `/feature` (`.agents/skills/feature/SKILL.md`) fait la même boucle
+hors de vibetrace, dans Claude Code ou omp. Elle est gardée mais n'est plus
+mise à jour : elle diffère déjà des templates (par exemple `Refs #ticket`
+au lieu de `Closes`). Ce qui suit la décrit.
+
 Elle enchaîne les skills existantes et s'arrête à chaque étape pour validation.
 Chaque tâche (une étape, ou un ticket à l'étape 5) tourne dans un nouveau sous-agent,
 sauf l'étape 1 (Grill) qui reste dans la conversation principale.
@@ -71,7 +119,7 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 
 | Skill | Source | Rôle |
 |---|---|---|
-| `feature` | ce repo (`.agents/skills/`) | orchestrateur |
+| `feature` | ce repo (`.agents/skills/`) | orchestrateur hors vibetrace (legacy) |
 | `anonymise-trace` | ce repo (`.agents/skills/`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
 | `roadmap-idea` | ce repo (`.agents/skills/`) | affine une idée floue en besoin (via `grill-me`), la reformule et propose sa place dans `docs/roadmap.md` |
 | `vibetrace-template` | ce repo (`.agents/skills/`) | écrit ou relit un template de workflow vibetrace |
@@ -127,4 +175,4 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
   deux sur OpenCode : `opencode` doit être dans le `PATH` de `serve`, et
   `serve` doit indexer OpenCode (c'est le cas par défaut ; avec
   `--source omp` ou `--source claude-code`, le lancement répond `422`).
-- Petite correction évidente : pas besoin de `/feature`, une branche + PR suffit.
+- Petite correction évidente : pas besoin de workflow, une branche + PR suffit.
