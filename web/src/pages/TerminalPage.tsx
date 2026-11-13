@@ -1,6 +1,7 @@
 // The `/terminals/{terminalId}` control screen (spec #72): a header
-// (`TerminalHeader`: project link, Source, working directory, state, Close), the Source's own
-// interface in xterm on the left and a side panel on the right: the link to
+// (`TerminalHeader`: project link, Source, working directory, "Copy cd
+// command", state, Close), the Source's own interface in xterm on the left
+// and a side panel on the right: the link to
 // the current session's page (where its Agent graph lives) and the previous
 // sessions, then tabs (`?tab=`): on a Terminal that runs a Workflow step
 // (spec #109), "Step" first and by default (the link back to the step, the
