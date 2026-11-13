@@ -1,5 +1,5 @@
 // The `/terminals/{terminalId}` control screen (spec #72): a header
-// (project link, Source, working directory, state, Close), the Source's own
+// (`TerminalHeader`: project link, Source, working directory, state, Close), the Source's own
 // interface in xterm on the left and a side panel on the right: the link to
 // the current session's page (where its Agent graph lives) and the previous
 // sessions, then tabs (`?tab=`): on a Terminal that runs a Workflow step
@@ -18,6 +18,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { ResizablePanel } from '../components/ResizablePanel'
+import { TerminalHeader } from '../components/TerminalHeader'
 import { TerminalSessionPanel } from '../components/TerminalSessionPanel'
 import { StepTerminalPanel } from '../components/StepTerminalPanel'
 import { TerminalSessions } from '../components/TerminalSessions'
@@ -25,7 +26,6 @@ import { TerminalView } from '../components/TerminalView'
 import { closeTerminal, fetchTerminal, terminalKeys } from '../lib/api'
 import { projectPath } from '../lib/format'
 import { completeStep } from '../lib/stepDone'
-import { sourceLabel, terminalStateLabel } from '../lib/terminal'
 import { terminalPanelTab } from '../lib/terminalPanelTab'
 import { useDeliverablePreview } from '../lib/useDeliverablePreview'
 import { useTabParam } from '../lib/useTabParam'
@@ -65,25 +65,12 @@ export function TerminalPage() {
   const { terminal } = data
   return (
     <div className="flex h-full flex-col">
-      <header className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
-        <Link to={projectPath(terminal.project_id)} className="text-sm underline">
-          ← Project
-        </Link>
-        <span className="text-sm">{sourceLabel(terminal.source)}</span>
-        <span className="min-w-0 truncate text-sm text-neutral-500" title={terminal.cwd}>
-          {terminal.cwd}
-        </span>
-        <span className="text-sm font-medium">{terminalStateLabel(terminal)}</span>
-        {close.isError && <span className="text-sm text-red-600">Could not close. Try again.</span>}
-        <button
-          type="button"
-          disabled={close.isPending}
-          onClick={() => close.mutate()}
-          className="ml-auto shrink-0 rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
-        >
-          Close
-        </button>
-      </header>
+      <TerminalHeader
+        terminal={terminal}
+        closing={close.isPending}
+        closeError={close.isError}
+        onClose={() => close.mutate()}
+      />
 
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 bg-black p-2">
