@@ -2,12 +2,15 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { SessionWorkflow } from '../bindings/SessionWorkflow'
 import type { TerminalRow } from '../bindings/TerminalRow'
 import { cdCommand } from '../lib/cdCommand'
 import { terminalRow } from '../test-data'
 import { TerminalHeader } from './TerminalHeader'
 
 const CWD = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
+const ITEM_CWD = '/Users/demo/Library/Application Support/vibetrace/worktrees/7/t42'
+const ITEM_LINK: SessionWorkflow = { id: 7, name: 'Release run', step_id: 'implement', item_id: 't42' }
 
 function renderHeader(terminal: TerminalRow) {
   return render(
@@ -25,9 +28,14 @@ afterEach(cleanup)
 
 describe('TerminalHeader, the Directory command button', () => {
   it.each([
-    ['running', terminalRow({ state: 'running', cwd: CWD })],
-    ['exited', terminalRow({ state: 'exited', exit_code: 0, cwd: CWD })],
-  ])('is offered on a %s Terminal', (_state, terminal) => {
+    ['a running launched session', terminalRow({ state: 'running', cwd: CWD })],
+    ['an exited launched session', terminalRow({ state: 'exited', exit_code: 0, cwd: CWD })],
+    ['a running Step', terminalRow({ state: 'running', cwd: ITEM_CWD, workflow: ITEM_LINK })],
+    [
+      'an exited Step',
+      terminalRow({ state: 'exited', exit_code: 0, cwd: ITEM_CWD, workflow: ITEM_LINK }),
+    ],
+  ])('is offered on %s Terminal', (_kind, terminal) => {
     renderHeader(terminal)
 
     expect(trigger()).toBeTruthy()
@@ -55,5 +63,14 @@ describe('TerminalHeader, the Directory command button', () => {
       "cd '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'",
     )
     expect(popover.contains(line)).toBe(true)
+  })
+
+  it("targets the Item worktree on the Step terminal of a parallel step's item", () => {
+    renderHeader(terminalRow({ cwd: ITEM_CWD, workflow: ITEM_LINK }))
+
+    fireEvent.click(trigger())
+
+    const popover = screen.getByRole('dialog', { name: 'Copy cd command' })
+    expect(popover.contains(screen.getByTitle(cdCommand(ITEM_CWD)))).toBe(true)
   })
 })
