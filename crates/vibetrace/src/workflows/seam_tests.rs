@@ -6800,7 +6800,19 @@ async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step(
     let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../.vibetrace/workflows/feature-impl.yaml");
     setup.write_template("feature-impl", &std::fs::read_to_string(template).unwrap());
-    for skill in ["to-tickets", "implement", "tdd", "code-review"] {
+    for skill in [
+        "workflow-step",
+        "preflight",
+        "to-tickets",
+        "start-branch",
+        "implement-ticket",
+        "tdd",
+        "project-checks",
+        "branch-review",
+        "code-review",
+        "open-pr",
+        "cleanup-after-merge",
+    ] {
         setup.write_skill(skill);
     }
     // `implement` is parallel: launching needs a real git repository.

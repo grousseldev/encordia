@@ -75,6 +75,9 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 | `anonymise-trace` | ce repo (`.agents/skills/`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
 | `roadmap-idea` | ce repo (`.agents/skills/`) | affine une idée floue en besoin (via `grill-me`), la reformule et propose sa place dans `docs/roadmap.md` |
 | `vibetrace-template` | ce repo (`.agents/skills/`) | écrit ou relit un template de workflow vibetrace |
+| `workflow-step` | ce repo (`.agents/skills/`) | règles communes à toutes les étapes des templates : langue (livrables en français, GitHub en anglais), forme des livrables (`Statut :` puis sections fixes), étapes autonomes (jamais de question, `## Décisions prises seul`), étapes en lecture seule |
+| `preflight`, `project-checks`, `cleanup-after-merge` | ce repo (`.agents/skills/`) | étapes déterministes des templates, chacune avec son script (`preflight.sh`, `check.sh`, `cleanup.sh`) et la forme de son livrable |
+| `start-branch`, `implement-ticket`, `branch-review`, `open-pr`, `scope-verdict` | ce repo (`.agents/skills/`) | étapes partagées des templates (branche, implémentation, review, PR, verdict « trop gros »), avec la forme de leur livrable ; `implement-ticket` remplace `implement` dans les templates |
 | `grill-with-docs`, `to-spec`, `to-tickets`, `implement`, `triage` | mattpocock/skills (`.agents/skills/`) | étapes |
 | `grill-me`, `grilling`, `domain-modeling`, `tdd`, `codebase-design` | mattpocock/skills | appelées par les étapes |
 | `mpck-code-review` | globale (`~/.claude/skills/`) | review lancée à la main dans Claude Code ; même contenu que `.agents/skills/code-review`, renommée pour ne pas masquer le `/code-review` intégré. `/feature` lit directement `.agents/skills/code-review` |

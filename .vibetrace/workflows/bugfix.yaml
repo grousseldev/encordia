@@ -8,115 +8,92 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, preflight]
     interactive: false
     permissions: all
     prompt: |
-      Run the preflight of the bugfix workflow and report it in one short
-      list. Check that docs/agents/issue-tracker.md exists; that
-      .agents/skills/ holds grilling, implement, tdd and code-review; that gh
-      is authenticated (gh auth status); that the working tree is clean, on
-      main and up to date with origin/main; and that cargo test passes on
-      main, so later failures are ours. If a check fails, stop and say what
-      is missing and how to fix it. Change nothing.
-    deliverable: |
-      The preflight report: one line per check with its result, and the
-      failing checks with their fix, if any.
+      Run the preflight with the tests, so that later failures are ours:
+      .agents/skills/preflight/preflight.sh --tests
+    deliverable: The preflight report.
 
   - id: diagnose
     needs: [preflight]
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: medium
-    skills: [grilling]
+    skills: [workflow-step, grilling, scope-verdict]
     interactive: true
     prompt: |
       Diagnose this bug with the maintainer: {{bug}}
 
-      If the bug is an issue number, read that issue first with gh issue
-      view <number> --comments (see docs/agents/issue-tracker.md). Read
-      docs/roadmap.md, CONTEXT.md and the code involved. Reproduce the bug
-      with the maintainer, then find its root cause. Ask at most one short
-      round of questions, recommended answers included, only on what the
-      code and the report cannot tell you.
-
-      Then give your verdict: bugfix or too big. It is too big when the fix
-      needs a new domain term or an ADR, changes the Archive schema, an API
-      route or a session parser, or would not fit in one small commit
-      series. For a too big bug, tell the maintainer to stop this workflow
-      and launch feature-spec with the bug instead. This workflow changes
-      nothing in the repository until its branch step: do not create, edit,
-      commit or push any file or branch.
+      If it is an issue number, read that issue first. Read CONTEXT.md,
+      docs/roadmap.md and the code involved. Reproduce the bug with the
+      maintainer, then find its root cause. Ask at most one short round of
+      questions, only on what the code and the report cannot tell you. Then
+      give the scope verdict. This step is read-only.
     deliverable: |
-      The verdict (bugfix or too big) and why. For a bugfix: the existing
-      issue number when the input was one, the reproduction steps, the root
-      cause, the files involved, the expected behaviour, and the regression
-      test to write (at which existing seam), or why no test can pin it.
+      Sections: Issue (the existing issue number, or "à créer"),
+      Reproduction (numbered, copy-pastable steps), Cause racine (with the
+      file and function), Fichiers, Comportement attendu, Test de régression
+      (the existing seam and what the test asserts, or why no test can pin
+      it and the manual check instead).
 
   - id: issue
     needs: [diagnose]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step]
     interactive: false
     permissions: all
     gate: true
     prompt: |
-      If the diagnosis deliverable's verdict is too big, create nothing and
-      answer only that this bug goes through the feature-spec workflow: the
-      maintainer stops this workflow at the gate.
+      When the diagnosis status is TROP GROS, create nothing and answer
+      with that status and its reason: the maintainer stops this workflow at
+      the gate.
 
-      Otherwise, if the diagnosis deliverable names an existing issue
-      number, add the diagnosis as a comment on that issue (gh issue comment)
-      and add the labels bug and ready-for-agent if it lacks them (gh issue
-      edit --add-label); never rewrite its body. If it names none,
-      create a GitHub issue (see docs/agents/issue-tracker.md) from the
-      diagnosis alone: no interview. Its body holds the reproduction steps,
-      the root cause, the expected behaviour and the regression test to
-      write. Label it bug and ready-for-agent. This step changes nothing in
-      the repository: do not create, edit, commit or push any file or
-      branch.
-    deliverable: The issue number, its title and its link.
+      Otherwise, publish the diagnosis, alone, without an interview. When it
+      names an existing issue, add the diagnosis to it as a comment and add
+      the labels bug and ready-for-agent if it lacks them. When it names
+      none, create an issue whose body holds the reproduction steps, the root
+      cause, the expected behaviour and the regression test to write, with
+      the labels bug and ready-for-agent. This step is read-only, apart from
+      the issue.
+    deliverable: |
+      Section Issue: one line, "#<number> <title> <url>", and whether it was
+      created or commented.
 
   - id: branch
     needs: [issue]
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: medium
+    skills: [workflow-step, start-branch]
     interactive: false
     permissions: all
     prompt: |
-      Create the bugfix branch from the current HEAD:
-      git switch -c fix/<issue-number>-<slug>, the issue number being the one
-      the issue deliverable gives and the slug a few lowercase words
-      describing the bug, joined by hyphens.
-    deliverable: The branch name and the issue number.
+      Create the bugfix branch, type fix, for the issue the issue
+      deliverable gives.
+    deliverable: The branch name and the issue.
 
   - id: fix
     needs: [branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
-    skills: [implement, tdd]
+    skills: [workflow-step, implement-ticket, tdd, project-checks]
     interactive: false
     permissions: all
     gate: true
     prompt: |
-      Read the issue (its number is in the branch deliverable) with gh
-      issue view <number> --comments: the diagnosis may be in a comment.
-      Fix its bug on the branch, following the implement skill; the review
-      is the next step, so skip the skill's own review. A regression test
-      is mandatory, following the tdd skill: write it at an existing seam,
-      run it and show that it fails because of the bug, then write the
-      minimal fix that makes it pass. The only exception is a bug a test
-      cannot pin (a style, a rendering): say why and give a manual check
-      instead. Respect the CLAUDE.md Rust rules and update the docs the fix
-      makes stale. Then run cargo fmt, cargo clippy --all-targets -- -D warnings
-      and cargo test (and npm run lint, npm run test and npm run build in
-      web/ if web code changed). Commit on the branch, Conventional Commits,
-      with a Closes #<issue> footer. Do not push.
-    deliverable: |
-      A recap of what changed (files, key functions), the commits, and the
-      new snapshots to accept, if any.
+      Fix the bug of the branch deliverable's issue, following the
+      implement-ticket skill. The diagnosis is in the issue body or in a
+      comment, and its regression test seam is the one to use. The
+      regression test is mandatory: its red run must fail because of the
+      bug. The only exception is a bug a test cannot pin (a style, a
+      rendering): say why and give the manual check. The last commit closes
+      the issue (Closes #<issue>).
+    deliverable: The implementation recap.
 
   - id: review
     needs: [fix]
@@ -124,20 +101,14 @@ steps:
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: medium
-    skills: [code-review]
+    skills: [workflow-step, branch-review, code-review, project-checks]
     interactive: true
     prompt: |
-      Review the work of the whole branch against main, following the
-      code-review skill, with the issue as the spec source: its number is in
-      the branch deliverable; read it with gh issue view <number> --comments,
-      as the diagnosis may be in a comment. Present both axes. For each
-      finding, propose a fix and ask; apply only the accepted ones, each as
-      its own commit, checks re-run. Then give the maintainer a short manual
-      test checklist (2 to 4 steps, each a copy-pastable action and its
-      expected result), which includes the reproduction steps of the issue:
-      the bug must no longer reproduce.
-    deliverable: |
-      The accepted fixes and their commits, and the manual test checklist.
+      Review the whole branch following the branch-review skill, with the
+      branch deliverable's issue as the spec source. The manual checklist
+      has 2 to 4 steps and includes the issue's reproduction steps: the bug
+      must no longer reproduce.
+    deliverable: The review recap and the manual checklist.
 
   - id: pr
     needs: [review]
@@ -145,14 +116,13 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, open-pr, project-checks]
     interactive: true
     prompt: |
-      Ask the maintainer before pushing. Then git push -u origin HEAD and
-      open the PR with gh pr create: a Conventional Commits style title; a
-      body with the summary, Closes #<issue> and the test plan (the manual
-      checklist as a task list). Report the CI status. The maintainer
-      merges; never enable auto-merge.
-    deliverable: The PR number, its link and its CI status.
+      Open the PR of the branch following the open-pr skill. It closes the
+      branch deliverable's issue. The test plan is the review's manual
+      checklist.
+    deliverable: The PR, its CI status and whether it is mergeable.
 
   - id: cleanup
     needs: [pr]
@@ -160,32 +130,10 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, cleanup-after-merge]
     interactive: true
     prompt: |
-      Bring the repository back to its nominal state once the PR is merged.
-      Check the merge with gh pr view first; if the PR is not merged yet,
-      tell the maintainer and wait. Then bring the repository back, by where
-      you are: run git rev-parse --git-dir and git rev-parse
-      --git-common-dir. If they are the same (the repository's own
-      directory), git switch main, git pull --ff-only and git fetch
-      --prune, then delete the local branch with git branch -d.
-      If they differ, the fix was developed in a dedicated linked worktree
-      (main is checked out elsewhere, so never git switch main here). Note
-      the worktree's path (git rev-parse --show-toplevel) and the main
-      repository's directory (the parent of git rev-parse
-      --path-format=absolute --git-common-dir, or the first entry of git
-      worktree list). Ask the maintainer before removing the worktree, then
-      leave it and run from the main repository's directory: git worktree
-      remove <worktree path> (if it refuses because of leftover files,
-      show them and ask before --force), git switch main, git pull
-      --ff-only and git fetch --prune, then git branch -d on the fix branch
-      (it cannot be deleted while the worktree holds it, hence this
-      order). Run git worktree prune at the end. In both cases, if
-      git branch -d refuses because the PR was squashed or rebased, ask
-      before git branch -D. Delete the remote branch only if GitHub kept
-      it, and only after asking. Check that the issue is closed; close it
-      only after asking. End with git status in the main repository's
-      directory: clean, and on main and up to date with origin/main.
-    deliverable: |
-      What was cleaned (worktree if any, local and remote branch, issue) and
-      the final git status.
+      Once the PR is merged, clean up following the cleanup-after-merge
+      skill. Then check that the issue is closed; close it only after
+      asking.
+    deliverable: The cleanup recap.

@@ -8,52 +8,47 @@ steps:
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: medium
+    skills: [workflow-step, preflight]
     interactive: false
     permissions: all
     prompt: |
-      Run the preflight of the /feature workflow, from the tickets on, and
-      report it in one short list. Check that docs/agents/issue-tracker.md
-      exists; that .agents/skills/ holds to-tickets, implement, tdd and
-      code-review; that gh is authenticated (gh auth status); that the
-      working tree is clean, on main and up to date with origin/main; and
-      that cargo test passes on main, so later failures are ours. If a check
-      fails, stop and say what is missing and how to fix it. Change nothing.
-    deliverable: |
-      The preflight report: one line per check with its result, and the
-      failing checks with their fix, if any.
+      Run the preflight with the tests, so that later failures are ours:
+      .agents/skills/preflight/preflight.sh --tests
+    deliverable: The preflight report.
 
   - id: tickets
     needs: [preflight]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
-    skills: [to-tickets]
+    skills: [workflow-step, to-tickets]
     interactive: true
     prompt: |
-      Split a spec issue into tickets, following the to-tickets skill. The
-      spec was written by the feature-spec workflow; its issue number is
-      {{spec-issue}}: read that issue first. Each ticket must keep cargo fmt,
-      clippy and the tests green on its own. Create the tickets as GitHub
-      sub-issues of the spec when possible. Run the skill's quiz with the
-      maintainer on the proposed breakdown.
+      Split the spec issue {{spec-issue}} into tickets, following the
+      to-tickets skill: read the issue first, then run the skill's quiz with
+      the maintainer on the proposed breakdown. Each ticket must keep the
+      project-checks green on its own. Create the tickets as GitHub
+      sub-issues of the spec when possible.
     deliverable: |
-      The spec issue number and its link, then the items to implement: one
-      per ticket, in dependency order. Each item's id is t<number> (the
-      ticket's issue number), its needs are the items of the tickets it is
-      blocked by, and its prompt gives the ticket's number, title and link.
+      Sections: Spec (its number and link), Tickets (one line per ticket in
+      dependency order: number, title, the tickets blocking it). Then the
+      items to implement: one per ticket, in dependency order. Each item's id
+      is t<number> (the ticket's issue number), its needs are the items of
+      the tickets it is blocked by, and its prompt gives the ticket's number,
+      title and link.
 
   - id: branch
     needs: [tickets]
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: medium
+    skills: [workflow-step, start-branch]
     interactive: false
     permissions: all
     prompt: |
-      Create the feature branch from the current HEAD:
-      git switch -c feat/<spec-number>-<slug>, the spec number being the one
-      the tickets deliverable gives.
-    deliverable: The branch name and the spec issue number.
+      Create the feature branch, type feat, for the spec issue the tickets
+      deliverable gives.
+    deliverable: The branch name and the spec issue.
 
   - id: implement
     needs: [branch]
@@ -62,22 +57,15 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
-    skills: [implement, tdd]
+    skills: [workflow-step, implement-ticket, tdd, project-checks]
     interactive: false
     permissions: all
     prompt: |
-      Implement the ticket of the Item section, following the implement
-      skill and the tdd skill. Red first: write the failing test at the seam
-      chosen in the spec, run it and show the failure. Green: the minimal
-      code that passes, respecting the CLAUDE.md Rust rules. Then run cargo
-      fmt, cargo clippy --all-targets -- -D warnings and cargo test (and
-      npm run lint and npm run build in web/ if it changed). Commit on the
-      branch, Conventional Commits, with a Closes #<ticket> footer (not
-      Refs): the ticket then closes when the commit reaches main, whatever
-      the merge method.
-    deliverable: |
-      A recap of what changed (files, key functions), the commit, and the
-      new snapshots to accept, if any.
+      Implement the ticket of the Item section, following the
+      implement-ticket skill. Its seams come from the spec issue's Testing
+      Decisions (the spec is the ticket's parent). The last commit closes
+      the ticket (Closes #<ticket>).
+    deliverable: The implementation recap of the ticket.
 
   - id: review
     needs: [implement]
@@ -85,45 +73,27 @@ steps:
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: medium
-    skills: [code-review]
+    skills: [workflow-step, branch-review, code-review, project-checks]
     interactive: true
     prompt: |
-      Review the work of the whole branch against main, with the spec issue
-      (its number is in the branch deliverable) as the spec source,
-      following the code-review skill. Present both
-      axes. For each finding, propose a fix and ask; apply only the accepted
-      ones, each as its own commit, checks re-run. Then give the maintainer a
-      short manual test checklist (3 to 6 steps, each a copy-pastable action
-      and its expected result).
-    deliverable: |
-      The accepted fixes and their commits, and the manual test checklist.
+      Review the whole branch following the branch-review skill. The spec
+      source is the spec issue of the branch deliverable, with its tickets.
+      The manual checklist has 3 to 6 steps.
+    deliverable: The review recap and the manual checklist.
 
   - id: pr
     needs: [review]
-    deliverables_from: [review, branch]
+    deliverables_from: [review, branch, tickets]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: medium
+    skills: [workflow-step, open-pr, project-checks]
     interactive: true
     prompt: |
-      Ask the maintainer before pushing. Before the push, linearize the
-      branch: the parallel items were merged with --no-ff, and GitHub's
-      rebase merge drops those merge commits and replays the commits one by
-      one, so items that touched the same lines conflict there. Note
-      `git rev-parse HEAD`, run `git fetch origin` then
-      `git rebase origin/main`, and resolve every conflict by keeping both
-      sides' intent. Then compare with `git diff <noted sha> HEAD`: empty
-      when main did not move; otherwise re-run the project's checks (cargo
-      fmt --check, cargo clippy --all-targets -- -D warnings, cargo test,
-      and in web/ npm run lint, npm test, npm run build). Then
-      git push -u origin HEAD (when the branch is already on origin, a
-      --force-with-lease push, only with the maintainer's explicit go) and
-      open the PR with gh pr create: a Conventional Commits style title; a
-      body with the summary, Closes #<ticket> for each ticket, Refs #<spec>
-      and the test plan (the manual checklist as a task list). Report the CI
-      status and whether the PR is mergeable. The maintainer merges; never
-      enable auto-merge.
-    deliverable: The PR link and its CI status.
+      Open the PR of the branch following the open-pr skill. It closes every
+      ticket of the tickets deliverable and refers to the spec issue
+      (Refs #<spec>). The test plan is the review's manual checklist.
+    deliverable: The PR, its CI status and whether it is mergeable.
 
   - id: wrap-up
     needs: [pr]
@@ -131,36 +101,14 @@ steps:
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: medium
+    skills: [workflow-step, cleanup-after-merge]
     interactive: true
     prompt: |
-      After the merge (check it with gh pr view first; if the PR is not
-      merged yet, tell the maintainer and wait): if the feature completes a
-      milestone item, propose the checkbox update in docs/roadmap.md. Close
-      the spec issue only when all its tickets are closed, and only after
-      asking.
-
-      Then clean up, by where you are: run git rev-parse --git-dir and git
-      rev-parse --git-common-dir. If they are the same (the repository's own
-      directory), git switch main, git pull --ff-only and git fetch
-      --prune, then delete the feature branch with git branch -d.
-      If they differ, the feature was developed in a dedicated linked
-      worktree (main is checked out elsewhere, so never git switch main
-      here). Note the worktree's path (git rev-parse --show-toplevel) and
-      the main repository's directory (the parent of git rev-parse
-      --path-format=absolute --git-common-dir, or the first entry of git
-      worktree list). Ask the maintainer before removing the worktree, then
-      leave it and run from the main repository's directory: git worktree
-      remove <worktree path> (if it refuses because of leftover files,
-      show them and ask before --force), git switch main, git pull
-      --ff-only and git fetch --prune, then git branch -d on the feature
-      branch (it cannot be deleted while the worktree holds it, hence this
-      order). Run git worktree prune at the end. In both cases, if
-      git branch -d refuses because the PR was squashed or rebased, ask
-      before git branch -D. Delete the remote branch only if GitHub kept
-      it, and only after asking. End with git status in the main
-      repository's directory: clean, and on main and up to date with
-      origin/main.
+      Once the PR is merged, clean up following the cleanup-after-merge
+      skill. Then close the spec issue only when all its tickets are closed,
+      and only after asking. If the feature completes a milestone item,
+      propose the exact checkbox change in docs/roadmap.md, without editing
+      the file: the maintainer applies it.
     deliverable: |
-      What was updated (roadmap, spec issue), what was cleaned (worktree if
-      any, local and remote branch), or that nothing was, and the final git
-      status.
+      The cleanup recap, with the spec issue and its tickets under Issues,
+      and a last section Roadmap: the proposed change, or why none.

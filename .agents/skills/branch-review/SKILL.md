@@ -1,0 +1,59 @@
+---
+name: branch-review
+description: "Review a vibetrace workflow branch with the maintainer: run the code-review skill against origin/main, put each finding to the maintainer with a proposed fix, apply the accepted ones as separate commits, then give a short manual test checklist. Used by the review step of this repository's workflows."
+disable-model-invocation: true
+---
+
+# branch-review
+
+An interactive review of the whole branch. The step's prompt gives the spec
+source (an issue) and the size of the manual checklist.
+
+## Procedure
+
+1. **Review.** Follow the `code-review` skill with the fixed point
+   `origin/main` and the issue as the spec source (read it with
+   `gh issue view <n> --comments`; for a feature, its tickets too).
+2. **Findings.** Number them per axis: `S1, S2…` for Standards, `P1, P2…` for
+   Spec. Show them to the maintainer in one message, as one table per axis:
+   the finding in one line, the quoted rule or spec line, the fix you propose,
+   and your recommendation (`appliquer`, `ignorer` or `issue de suivi`).
+   Then wait for the answer.
+3. **Fixes.** Apply only the accepted findings, one commit each
+   (Conventional Commits, in English, the finding id in the body). Then run
+   the `project-checks` script once with `--fix`; fix and re-run until it
+   passes. A follow-up issue is created only when the maintainer asks for it,
+   in English, labelled `needs-triage`.
+4. **Manual checklist.** Give the number of steps the prompt says, a few
+   minutes in total: the nominal path first, then at most two cheap edge
+   cases. Each step is one copy-pastable action and its expected result:
+   `cargo run -- …` on a file in `fixtures/` or on the maintainer's own
+   sessions, or `cd web && npm run dev` (with `VIBETRACE_TOKEN`), the page to
+   open and what to click. When the step runs in a worktree, start with the
+   `cd` to it. Leave out what is costly by hand (races, long `--watch` runs)
+   and say in one line that the tests cover it. With no visible surface, give
+   the one command that shows the behaviour is unchanged.
+5. **Failed manual check.** If the maintainer reports one, treat it as a new
+   finding: propose the fix, commit it once accepted, re-run the checks,
+   update the checklist.
+
+## Deliverable
+
+At most 40 lines, given once the maintainer has the checklist and says the
+review is finished. Sections, in this order:
+
+```
+Statut : OK — 4 corrections appliquées, 2 refusées
+## Constats
+| # | Constat | Décision | Commit |
+|---|---|---|---|
+| S1 | fixture nommée `WATCHER`, terme interdit par `CLAUDE.md` | appliqué | `ff986fd` |
+| S2 | `next_due` prend 7 paramètres | refusé | |
+| P1 | la spec veut un seed « through the writer » | appliqué | `a17c2e0` |
+| P2 | drapeau « in progress » resté après un arrêt de `serve` | issue de suivi #431 | |
+## Checks
+Checks : PASS (fmt, clippy, test, web)
+## Tests manuels
+1. `cargo run -- serve` puis ouvrir http://127.0.0.1:4317/triggers — Attendu : la ligne du trigger montre « Last check ».
+2. …
+```
