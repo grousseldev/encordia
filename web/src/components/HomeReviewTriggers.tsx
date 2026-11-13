@@ -1,5 +1,5 @@
 // The Home's "Triggers needing review" block (issue #443): the Triggers whose
-// template changed since they were armed, in the order `triggersNeedingReview`
+// texts changed since they were armed, in the order `triggersNeedingReview`
 // gives, with no pagination and no action: the Re-arm is on the project page,
 // which the name and the project link to. The block is not there when the
 // list is empty.
