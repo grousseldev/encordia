@@ -105,6 +105,24 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   event does; there is no timer in the browser. Indication only: no launch
   path (Terminal, step, Workflow, Retry, Resume) reads the Subscription, and
   no alert is sent),
+  the Home's blocks, in order (web only): "Workflows in progress", "Upcoming
+  triggers" (spec #433, no route, no event and no Rust change: `HomePage` reads
+  `GET /api/projects`, skips the hidden projects and `none`, then
+  `fetchTriggers(id)` for each other project under `triggerKeys.list(id)`, the
+  project page's cache, and `fetchTriggerPause()` under `triggerKeys.pause()`,
+  so `live.ts` keeps it fresh unchanged; the pure rules of
+  `web/src/lib/upcomingTriggers.ts` keep the armed Triggers whose `next_due` is
+  not `null` and order them `at_once`, `after_current_check`, then `{at}` by
+  ascending time, ties in project then name order; each read-only row of
+  `HomeUpcomingTriggers` has the name (link to the Trigger page), the project,
+  the kind, the template and `nextDueLine` ("Next 15:32", "Next at once", "Next
+  after the current check") with `formatRelative` as `title`; no limit, no
+  pagination, no Arm, Re-arm, Disarm or pause switch; the block is always
+  shown once the projects are read: during the Trigger pause it says "Triggers
+  paused since …", otherwise an empty list says "No upcoming trigger."; when N
+  projects fail to read, the Triggers that were read are listed and a red line
+  says "Could not read the triggers of N project(s)."), "Activity", "Top
+  projects by cost", "Subscriptions",
   the Home's routes (milestone 4a, ADRs 0034 and 0035, spec #344, read only,
   no table, no event, same token, `Origin` and `Host` guard as every `/api`
   route): `GET /api/workflows[?status=<list>]` (`InProgressWorkflowRow[]`:

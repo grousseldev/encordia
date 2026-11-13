@@ -10,11 +10,10 @@
 // links to the trigger's page (ticket #398).
 
 import { Link } from 'react-router'
-import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { formatTimestamp, triggerPath } from '../lib/format'
-import { triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
+import { TRIGGER_KINDS, triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
 import { TriggerCheckLines } from './TriggerCheckLines'
 
 /** The Trigger pause and its switch, owned by the page. */
@@ -44,13 +43,6 @@ export interface ProjectTriggersProps {
   /** Opens the arming dialog (Arm and Re-arm). */
   onArm: (name: string) => void
   onDisarm: (name: string) => void
-}
-
-const KINDS: Record<TriggerKind, string> = {
-  cron: 'cron',
-  workflow_end: 'workflow end',
-  command: 'command',
-  agent: 'agent',
 }
 
 const LABELS: Record<TriggerAction, string> = {
@@ -138,7 +130,7 @@ function TriggerList({
                   {trigger.name}
                 </Link>
                 <span className="text-neutral-500">
-                  {trigger.kind === null ? '' : KINDS[trigger.kind]}
+                  {trigger.kind === null ? '' : TRIGGER_KINDS[trigger.kind]}
                 </span>
                 {trigger.template !== null && (
                   <span className="text-neutral-600">{trigger.template}</span>

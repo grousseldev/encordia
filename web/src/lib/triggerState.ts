@@ -2,7 +2,16 @@
 // (milestone 10, spec #387, ticket #393): its badge, and which of Arm,
 // Re-arm and Disarm its row offers.
 
+import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerState } from '../bindings/TriggerState'
+
+/** How a kind is written in a row. */
+export const TRIGGER_KINDS: Record<TriggerKind, string> = {
+  cron: 'cron',
+  workflow_end: 'workflow end',
+  command: 'command',
+  agent: 'agent',
+}
 
 export interface TriggerBadge {
   label: string
