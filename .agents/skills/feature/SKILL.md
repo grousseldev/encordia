@@ -1,10 +1,19 @@
 ---
 name: feature
-description: "Drive a new vibetrace feature end to end: grill the idea, write a spec issue, split it into tickets, implement ticket by ticket (TDD), review, open a PR. Use when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
+description: "Legacy: drive a new vibetrace feature end to end outside vibetrace (grill, spec issue, tickets, TDD implementation, review, PR). Superseded by the feature-spec and feature-impl workflow templates. Use only when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
 disable-model-invocation: true
 ---
 
 # /feature
+
+> **Legacy.** The reference loop is now the vibetrace templates
+> `.vibetrace/workflows/feature-spec.yaml` then `feature-impl.yaml` (see
+> `docs/workflow.md`), whose steps share the skills `workflow-step`,
+> `preflight`, `implement-ticket`, `branch-review`, `open-pr` and
+> `cleanup-after-merge`. This skill is kept as is and no longer updated: it
+> differs from the templates (for instance `Refs #<ticket>` here, `Closes`
+> there). When the maintainer runs it, say so in one line first, then follow
+> it.
 
 Orchestrates the whole development loop for one feature. Each phase reuses an
 existing skill and ends on a **gate**: stop, summarise, wait for the

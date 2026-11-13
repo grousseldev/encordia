@@ -1,6 +1,6 @@
 ---
 name: feature-opus
-description: "Runs one task of the vibetrace /feature workflow on Opus 5.5: Grill, Spec or Review. Spawned only by the /feature orchestrator, never for other work."
+description: "Legacy. Runs one task of the vibetrace /feature workflow on Opus 5.5: Grill, Spec or Review. Spawned only by the /feature orchestrator, never for other work."
 model: claude-opus-5-5
 # Effort: `effort` is read by Claude Code, `thinking-level` by omp.
 effort: high

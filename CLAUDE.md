@@ -68,10 +68,12 @@ enable or activate for Arming.
 - Costs are `Cost` values computed by the `vibetrace_core::pricing` rule.
 
 ## Workflow
-New features go through `/feature` (see `docs/workflow.md`): grill, spec issue,
-tickets, implementation ticket by ticket, review, PR. Stop at every
-gate and wait for the maintainer. Never push (any branch) without the
-maintainer's explicit go.
+New features go through the `feature-spec` then `feature-impl` templates
+(small changes: `improvement`, bugs: `bugfix`; see `docs/workflow.md`): grill,
+spec issue, tickets, implementation ticket by ticket, review, PR. Their steps
+share the `workflow-step` skill and one skill per shared step. `/feature` is
+legacy. Stop at every gate and wait for the maintainer. Never push (any
+branch) without the maintainer's explicit go.
 
 ## Agent skills
 
