@@ -1521,15 +1521,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   added file; the Refresh, focus and event refetches of the diff leave an open
   modal as it is, even one that drops the file or moves it between the tracked
   files and the Untracked section.
-  The header of the Terminal control screen (`/terminals/{id}`,
-  `TerminalHeader`) carries a `CopyCommand`
+  On the Terminal control screen (`/terminals/{id}`), apart from the diff, the
+  header (`TerminalHeader`) carries a `CopyCommand`
   (`command={cdCommand(terminal.cwd)}`, `label="Copy cd command"`) right
   after the directory path and before the state, whatever the state
   (`running` or `exited`, the directory gone or not), on a Step terminal and
   on a launched session's Terminal; for an item of a parallel step
   `terminal.cwd` is its Item worktree (spec #437). It is `shrink-0`, so the
   truncated path does not squash it.
-  The Terminal control screen shows the same Directory
+  The Terminal control screen (`/terminals/{id}`) shows the same Directory
   diff beside the terminal: under the session links, its panel has the tabs
   "Step" (only on a Terminal that runs a Workflow step or item, first and
   its default: the link back to the step, the deliverable and "Step done",
