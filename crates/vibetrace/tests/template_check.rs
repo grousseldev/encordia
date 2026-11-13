@@ -439,7 +439,8 @@ fn this_repository_s_templates_are_valid_against_its_own_skills() {
 /// Spec #328, ticket #335: the repository's templates run in a Workflow
 /// worktree (a detached `HEAD` at the Start point) as well as at the root.
 /// The `branch` step branches from the current `HEAD`, never from `main`,
-/// and the cleanup step tells a linked worktree from the root.
+/// and the cleanup step tells a linked worktree from the root. Both rules
+/// live in the skills the steps load (`start-branch`, `cleanup-after-merge`).
 #[test]
 fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_worktree() {
     let repo = fixtures_dir().join("..");
@@ -447,7 +448,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    let step_prompt = |template: &str, step: &str| -> String {
+    let step_skills = |template: &str, step: &str| -> Vec<String> {
         let path = repo
             .join(".vibetrace/workflows")
             .join(format!("{template}.yaml"));
@@ -458,27 +459,51 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
             .iter()
             .find(|candidate| candidate.id == step)
             .unwrap()
-            .prompt
+            .skills
             .clone()
     };
+    let skill_file =
+        |path: &str| fs::read_to_string(repo.join(".agents/skills").join(path)).unwrap();
 
     for template in ["feature-impl", "improvement", "bugfix"] {
-        let prompt = step_prompt(template, "branch");
-        assert!(prompt.contains("current HEAD"), "{template}: {prompt}");
-        assert!(!prompt.contains("main"), "{template}: {prompt}");
+        let skills = step_skills(template, "branch");
+        assert!(
+            skills.contains(&"start-branch".to_string()),
+            "{template}: {skills:?}"
+        );
     }
-    for template in ["improvement", "bugfix"] {
-        let prompt = step_prompt(template, "cleanup");
-        for needle in [
-            "git switch main",
-            "git pull --ff-only",
-            "git rev-parse --git-dir",
-            "--git-common-dir",
-            "git worktree prune",
-            "git fetch --prune",
-            "git branch -d",
-        ] {
-            assert!(prompt.contains(needle), "{template}: {needle}: {prompt}");
-        }
+    let start_branch = skill_file("start-branch/SKILL.md");
+    assert!(
+        start_branch.contains("from the current HEAD"),
+        "{start_branch}"
+    );
+    assert!(
+        start_branch.contains("do not switch to `main` first"),
+        "{start_branch}"
+    );
+
+    for (template, step) in [
+        ("improvement", "cleanup"),
+        ("bugfix", "cleanup"),
+        ("feature-impl", "wrap-up"),
+    ] {
+        let skills = step_skills(template, step);
+        assert!(
+            skills.contains(&"cleanup-after-merge".to_string()),
+            "{template}: {skills:?}"
+        );
+    }
+    let cleanup = skill_file("cleanup-after-merge/cleanup.sh");
+    for needle in [
+        "--git-dir",
+        "--git-common-dir",
+        "git worktree remove",
+        "git switch --quiet main",
+        "git pull --quiet --ff-only",
+        "git fetch --quiet --prune",
+        "git branch -d",
+        "git worktree prune",
+    ] {
+        assert!(cleanup.contains(needle), "cleanup.sh: {needle}");
     }
 }

@@ -8,52 +8,47 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, preflight]
     interactive: false
     permissions: all
     prompt: |
-      Run the preflight of the /feature workflow, up to the spec, and report
-      it in one short list. Check that docs/agents/issue-tracker.md exists;
-      that .agents/skills/ holds grilling, domain-modeling and to-spec; that
-      gh is authenticated (gh auth status); and that the working tree is
-      clean, on main and up to date with origin/main. If a check fails, stop
-      and say what is missing and how to fix it. Change nothing.
-    deliverable: |
-      The preflight report: one line per check with its result, and the
-      failing checks with their fix, if any.
+      Run the preflight without the tests (this workflow changes no code):
+      .agents/skills/preflight/preflight.sh
+    deliverable: The preflight report.
 
   - id: grill
     needs: [preflight]
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: high
-    skills: [grilling]
+    skills: [workflow-step, grilling]
     interactive: true
     prompt: |
       Grill the maintainer on this feature idea: {{idea}}
 
-      Read docs/besoin-fonctionnel.md,
-      docs/architecture.md, docs/roadmap.md and CONTEXT.md first: the feature
-      must fit a milestone or explicitly say it changes the plan. Settle which
-      milestone it belongs to and what is out of scope, which SourceAdapter
-      and model types it touches, the test seams (prefer the existing ones:
-      the model's insta YAML snapshot of parse_session and the API seam's
-      fixture_cases on fixtures/), and whether a
-      new crate is needed. This workflow changes nothing in the repository:
-      do not create, edit, commit or push any file or branch, CONTEXT.md and
-      docs/adr/ included. Keep the new terms and the decisions worth an ADR
-      in your answers, to be written in the spec.
+      Read CONTEXT.md and docs/roadmap.md first, docs/besoin-fonctionnel.md
+      for the need, and grep docs/architecture.md for the parts the idea
+      touches. The feature must fit a milestone or explicitly say it changes
+      the plan. Settle the milestone and what is out of scope, the
+      SourceAdapter and model types it touches, the test seams (prefer the
+      existing ones: the model's insta YAML snapshot of parse_session and the
+      API seam's fixture_cases on fixtures/), whether a new crate is needed,
+      the new terms and the decisions worth an ADR. This step is read-only:
+      the new terms and the ADRs are written by the implementation, from the
+      spec.
     deliverable: |
-      Every decision taken: the milestone, the scope and what is out of it,
-      the touched types, the test seams, whether a new crate is needed, the
-      new terms (name, definition, terms to avoid) and the decisions worth
-      an ADR (decision, considered options, consequences).
+      Every decision taken, complete but without narrative (aim under 80
+      lines). Sections: Jalon, Périmètre, Hors périmètre, Types touchés,
+      Seams de test, Nouvelle crate, Nouveaux termes (name, definition, terms
+      to avoid), ADR (decision, considered options, consequences), Points
+      ouverts.
 
   - id: spec
     needs: [grill]
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: high
-    skills: [to-spec]
+    skills: [workflow-step, to-spec]
     interactive: false
     permissions: all
     gate: true
@@ -61,14 +56,15 @@ steps:
       Write the spec of the feature as a GitHub issue, following the to-spec
       skill. There is no conversation to synthesise: work from the grill
       deliverable, CONTEXT.md and docs/adr/. Label the issue enhancement and
-      ready-for-agent. This workflow changes nothing in the repository: do
-      not create, edit, commit or push any file or branch. Everything the
-      grill decided that the implementation must write down goes in the
-      issue, under a "Documentation changes" heading in Further Notes: the
-      new terms (name, definition, terms to avoid) for CONTEXT.md, the ADRs
-      (title, decision, considered options, consequences) for docs/adr/, and
-      any change to the other docs.
+      ready-for-agent. This step is read-only, apart from the issue.
+
+      Under Further Notes, add two headings. "Documentation changes": what
+      the implementation must write down, that is the new terms (name,
+      definition, terms to avoid) for CONTEXT.md, the ADRs (title, decision,
+      considered options, consequences) for docs/adr/, and any change to the
+      other docs. "Decisions taken without the maintainer": every choice the
+      grill left open that you settled, the test seams included; the
+      maintainer reviews them on GitHub at the gate.
     deliverable: |
-      Only the spec issue number and its GitHub URL, on one line, as
-      "#<number> <url>". No summary, no title, no other text: this
-      deliverable is passed as is to the feature-impl workflow.
+      Read by a machine (the spec-to-impl trigger): only the line
+      "#<number> <url>" of the spec issue, nothing else.

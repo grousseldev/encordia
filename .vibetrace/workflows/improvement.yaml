@@ -8,113 +8,88 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, preflight]
     interactive: false
     permissions: all
     prompt: |
-      Run the preflight of the improvement workflow and report it in one
-      short list. Check that docs/agents/issue-tracker.md exists; that
-      .agents/skills/ holds grilling, implement, tdd and code-review; that gh
-      is authenticated (gh auth status); that the working tree is clean, on
-      main and up to date with origin/main; and that cargo test passes on
-      main, so later failures are ours. If a check fails, stop and say what
-      is missing and how to fix it. Change nothing.
-    deliverable: |
-      The preflight report: one line per check with its result, and the
-      failing checks with their fix, if any.
+      Run the preflight with the tests, so that later failures are ours:
+      .agents/skills/preflight/preflight.sh --tests
+    deliverable: The preflight report.
 
   - id: grill
     needs: [preflight]
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: high
-    skills: [grilling]
+    skills: [workflow-step, grilling, scope-verdict]
     interactive: true
     prompt: |
       Grill the maintainer quickly on this improvement: {{improvement}}
 
       This workflow is for small improvements (a new template, a visual
-      tweak, a wording change): keep the grill short, two rounds of at most
-      four questions each, recommended answers included. Read
-      docs/roadmap.md, CONTEXT.md and the code the improvement touches
+      tweak, a wording change): two rounds of at most four questions each.
+      Read CONTEXT.md, docs/roadmap.md and the code the improvement touches
       first. Settle the expected result, what is out of scope, the files or
-      components it touches and how to check it (a test at an existing
-      seam, or a manual check when there is no behaviour to pin, as for a
-      style).
-
-      Then give your verdict: improvement or feature. It is a feature when
-      it needs a new domain term or an ADR, changes the Archive schema, an
-      API route or a session parser, or would not fit in one small commit
-      series. For a feature, tell the maintainer to stop this workflow and
-      launch feature-spec with the idea instead. This workflow changes
-      nothing in the repository until its branch step: do not create, edit,
-      commit or push any file or branch.
+      components it touches and how to check it (a test at an existing seam,
+      or a manual check when there is no behaviour to pin, as for a style).
+      Then give the scope verdict. This step is read-only.
     deliverable: |
-      The verdict (improvement or feature) and why. For an improvement,
-      every decision taken: the expected result, the scope and what is out
-      of it, the touched files or components, and how to check it.
+      Sections: Résultat attendu, Périmètre, Hors périmètre, Fichiers
+      touchés, Vérification (the existing seam and what the test asserts, or
+      the manual check).
 
   - id: spec
     needs: [grill]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step]
     interactive: false
     permissions: all
     gate: true
     prompt: |
-      If the grill deliverable's verdict is feature, create nothing and
-      answer only that this idea goes through the feature-spec workflow: the
-      maintainer stops this workflow at the gate.
+      When the grill status is TROP GROS, create nothing and answer with
+      that status and its reason: the maintainer stops this workflow at the
+      gate.
 
-      Otherwise write a short spec of the improvement as a GitHub issue
-      (see docs/agents/issue-tracker.md), from the grill deliverable alone:
-      no interview. The body holds four headings, a few lines each: Problem,
-      Solution, Acceptance criteria (a short checklist, each item
-      observable) and Out of scope; add a Documentation changes heading only
-      when a doc must change. Label the issue enhancement and
-      ready-for-agent. This step changes nothing in the repository: do not
-      create, edit, commit or push any file or branch.
-    deliverable: The spec issue number, its title and its link.
+      Otherwise write a short spec of the improvement as a GitHub issue, from
+      the grill deliverable alone, without an interview. The body holds four
+      headings, a few lines each: Problem, Solution, Acceptance criteria (a
+      short checklist, each item observable) and Out of scope; add a
+      Documentation changes heading only when a doc must change. Label it
+      enhancement and ready-for-agent. This step is read-only, apart from
+      the issue.
+    deliverable: 'Section Issue: one line, "#<number> <title> <url>".'
 
   - id: branch
     needs: [spec]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, start-branch]
     interactive: false
     permissions: all
     prompt: |
-      Create the improvement branch from the current HEAD:
-      git switch -c <type>/<spec-number>-<slug>, the type being the
-      Conventional Commits type of the change (feat, fix, chore or docs) and
-      the spec number the one the spec deliverable gives.
-    deliverable: The branch name and the spec issue number.
+      Create the improvement branch for the issue the spec deliverable
+      gives. Its type is the Conventional Commits type of the change: feat,
+      fix, chore or docs.
+    deliverable: The branch name and the issue.
 
   - id: implement
     needs: [branch]
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
-    skills: [implement, tdd]
+    skills: [workflow-step, implement-ticket, tdd, project-checks]
     interactive: false
     permissions: all
     gate: true
     prompt: |
-      Implement the whole spec issue (its number is in the branch
-      deliverable) in one go on the branch, following the implement skill;
-      the review is the next step, so skip the skill's own review. When the
-      change has behaviour a test can pin, follow the tdd skill: write the
-      failing test at an existing seam, run it and show the failure, then
-      the minimal code that passes. A change with nothing to pin (a
-      template, a style, a wording) needs no new test: say so. Respect the
-      CLAUDE.md Rust rules and update the docs the change makes stale. Then
-      run cargo fmt, cargo clippy --all-targets -- -D warnings and cargo
-      test (and npm run lint, npm run test and npm run build in web/ if it
-      changed). Commit on the branch, Conventional Commits, with a
-      Closes #<spec> footer. Do not push.
-    deliverable: |
-      A recap of what changed (files, key functions), the commits, and the
-      new snapshots to accept, if any.
+      Implement the whole issue of the branch deliverable in one go,
+      following the implement-ticket skill, at the seam the issue names. A
+      change with nothing to pin (a template, a style, a wording) needs no
+      new test. The last commit closes the issue (Closes #<issue>).
+    deliverable: The implementation recap.
 
   - id: review
     needs: [implement]
@@ -122,18 +97,13 @@ steps:
     source: opencode
     model: anthropic/claude-opus-5-5
     effort: high
-    skills: [code-review]
+    skills: [workflow-step, branch-review, code-review, project-checks]
     interactive: true
     prompt: |
-      Review the work of the whole branch against main, with the spec issue
-      (its number is in the branch deliverable) as the spec source,
-      following the code-review skill. Present both axes. For each finding,
-      propose a fix and ask; apply only the accepted ones, each as its own
-      commit, checks re-run. Then give the maintainer a short manual test
-      checklist (2 to 4 steps, each a copy-pastable action and its expected
-      result).
-    deliverable: |
-      The accepted fixes and their commits, and the manual test checklist.
+      Review the whole branch following the branch-review skill, with the
+      branch deliverable's issue as the spec source. The manual checklist
+      has 2 to 4 steps.
+    deliverable: The review recap and the manual checklist.
 
   - id: pr
     needs: [review]
@@ -141,14 +111,13 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, open-pr, project-checks]
     interactive: true
     prompt: |
-      Ask the maintainer before pushing. Then git push -u origin HEAD and
-      open the PR with gh pr create: a Conventional Commits style title; a
-      body with the summary, Closes #<spec> and the test plan (the manual
-      checklist as a task list). Report the CI status. The maintainer
-      merges; never enable auto-merge.
-    deliverable: The PR number, its link and its CI status.
+      Open the PR of the branch following the open-pr skill. It closes the
+      branch deliverable's issue. The test plan is the review's manual
+      checklist.
+    deliverable: The PR, its CI status and whether it is mergeable.
 
   - id: cleanup
     needs: [pr]
@@ -156,32 +125,10 @@ steps:
     source: opencode
     model: anthropic/claude-sonnet-5-5
     effort: high
+    skills: [workflow-step, cleanup-after-merge]
     interactive: true
     prompt: |
-      Bring the repository back to its nominal state once the PR is merged.
-      Check the merge with gh pr view first; if the PR is not merged yet,
-      tell the maintainer and wait. Then bring the repository back, by where
-      you are: run git rev-parse --git-dir and git rev-parse
-      --git-common-dir. If they are the same (the repository's own
-      directory), git switch main, git pull --ff-only and git fetch
-      --prune, then delete the local branch with git branch -d.
-      If they differ, the improvement was developed in a dedicated linked
-      worktree (main is checked out elsewhere, so never git switch main
-      here). Note the worktree's path (git rev-parse --show-toplevel) and
-      the main repository's directory (the parent of git rev-parse
-      --path-format=absolute --git-common-dir, or the first entry of git
-      worktree list). Ask the maintainer before removing the worktree, then
-      leave it and run from the main repository's directory: git worktree
-      remove <worktree path> (if it refuses because of leftover files,
-      show them and ask before --force), git switch main, git pull
-      --ff-only and git fetch --prune, then git branch -d on the
-      improvement branch (it cannot be deleted while the worktree holds it,
-      hence this order). Run git worktree prune at the end. In both cases,
-      if git branch -d refuses because the PR was squashed or rebased, ask
-      before git branch -D. Delete the remote branch only if GitHub kept
-      it, and only after asking. Check that the spec issue is closed; close
-      it only after asking. End with git status in the main repository's
-      directory: clean, and on main and up to date with origin/main.
-    deliverable: |
-      What was cleaned (worktree if any, local and remote branch, spec
-      issue) and the final git status.
+      Once the PR is merged, clean up following the cleanup-after-merge
+      skill. Then check that the issue is closed; close it only after
+      asking.
+    deliverable: The cleanup recap.
