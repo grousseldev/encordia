@@ -35,7 +35,14 @@ Les petites améliorations et les bugs ont leurs propres templates
   `implement-ticket`, `branch-review`, `open-pr`, `cleanup-after-merge`,
   `scope-verdict`. Le prompt d'une étape ne dit que ce qui lui est propre.
 - Ce qui est déterministe est un script de la skill : `preflight.sh`,
-  `check.sh` (les checks de la CI, toujours les mêmes) et `cleanup.sh`.
+  `check.sh` (les checks de la CI, toujours les mêmes), `ci-status.sh` et
+  `cleanup.sh`.
+- La CI GitHub peut ne pas tourner (quota du free tier épuisé : ses jobs
+  finissent aussitôt sans aucun step). L'étape `pr` lance donc toujours
+  `check.sh` sur le commit poussé, et ces checks locaux font foi.
+  `ci-status.sh` distingue un job qui échoue d'un job jamais démarré ; dans ce
+  dernier cas la PR reçoit un commentaire qui le dit, et l'étape reste `OK`.
+  Rien à changer quand la CI revient : son résultat est de nouveau lu.
 - Modèle par nature d'étape : mécanique (preflight, branch, cleanup) en
   Haiku / low, exécution (tickets, implement, issue, pr) en Sonnet / medium,
   jugement (grill, spec, diagnose, review) en Opus / medium.

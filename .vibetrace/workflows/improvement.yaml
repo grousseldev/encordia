@@ -117,7 +117,9 @@ steps:
       Open the PR of the branch following the open-pr skill. It closes the
       branch deliverable's issue. The test plan is the review's manual
       checklist.
-    deliverable: The PR, its CI status and whether it is mergeable.
+    deliverable: |
+      The PR, the local checks, the CI status (or that it did not run) and
+      whether it is mergeable.
 
   - id: cleanup
     needs: [pr]
