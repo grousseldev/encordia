@@ -13,6 +13,7 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { HomeActivity } from '../components/HomeActivity'
+import { HomeReviewTriggers } from '../components/HomeReviewTriggers'
 import { HomeSubscriptions } from '../components/HomeSubscriptions'
 import { HomeTopProjects } from '../components/HomeTopProjects'
 import { HomeUpcomingTriggers } from '../components/HomeUpcomingTriggers'
@@ -36,6 +37,7 @@ import {
   triggerProjects,
   upcomingTriggers,
 } from '../lib/upcomingTriggers'
+import { triggersNeedingReview } from '../lib/triggersNeedingReview'
 
 export function HomePage() {
   const workflows = useQuery(homeWorkflowsQuery())
@@ -63,12 +65,12 @@ export function HomePage() {
     })),
   })
   const triggerPause = useQuery({ queryKey: triggerKeys.pause(), queryFn: fetchTriggerPause })
-  const upcoming = upcomingTriggers(
-    triggerList.flatMap((project, index) => {
-      const triggers = triggerReads[index].data
-      return triggers === undefined ? [] : [{ project, triggers }]
-    }),
-  )
+  const readLists = triggerList.flatMap((project, index) => {
+    const triggers = triggerReads[index].data
+    return triggers === undefined ? [] : [{ project, triggers }]
+  })
+  const upcoming = upcomingTriggers(readLists)
+  const needingReview = triggersNeedingReview(readLists)
   const failedProjects = failedReads(triggerReads)
 
   function setPeriod(next: ActivityPeriod) {
@@ -104,13 +106,16 @@ export function HomePage() {
       ) : awaitingFirstReads(triggerReads) ? (
         <p className="mt-6 text-neutral-500">Loading upcoming triggers…</p>
       ) : (
-        <HomeUpcomingTriggers
-          rows={upcoming}
-          pause={triggerPause.data ?? null}
-          pauseFailed={readFailed(triggerPause)}
-          failedProjects={failedProjects}
-          now={new Date()}
-        />
+        <>
+          <HomeReviewTriggers rows={needingReview} />
+          <HomeUpcomingTriggers
+            rows={upcoming}
+            pause={triggerPause.data ?? null}
+            pauseFailed={readFailed(triggerPause)}
+            failedProjects={failedProjects}
+            now={new Date()}
+          />
+        </>
       )}
 
       <HomeActivity
