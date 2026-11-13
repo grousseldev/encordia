@@ -6,7 +6,7 @@
 
 import { Link } from 'react-router'
 import { projectPath } from '../lib/format'
-import { TRIGGER_KINDS } from '../lib/triggerState'
+import { TRIGGER_KINDS, triggerBadge } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
 
 export interface HomeReviewTriggersProps {
@@ -18,7 +18,9 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
   return (
     <section className="mt-6">
       <h2 className="text-lg font-semibold">Triggers needing review</h2>
-      <ul className="mt-2 divide-y divide-amber-200 rounded border border-amber-200 bg-amber-100 text-amber-800">
+      <ul
+        className={`mt-2 divide-y divide-amber-200 rounded border border-amber-200 ${triggerBadge('needs_review').style}`}
+      >
         {rows.map(({ project, trigger }) => (
           <li
             key={`${project.id}/${trigger.name}`}
