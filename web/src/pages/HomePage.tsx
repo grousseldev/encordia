@@ -31,6 +31,7 @@ import {
   subscriptionKeys,
   triggerKeys,
 } from '../lib/api'
+import { triggersNeedingReview } from '../lib/triggersNeedingReview'
 import {
   awaitingFirstReads,
   failedReads,
@@ -38,7 +39,6 @@ import {
   triggerProjects,
   upcomingTriggers,
 } from '../lib/upcomingTriggers'
-import { triggersNeedingReview } from '../lib/triggersNeedingReview'
 
 export function HomePage() {
   const workflows = useQuery(homeWorkflowsQuery())
