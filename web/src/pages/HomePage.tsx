@@ -29,7 +29,12 @@ import {
   subscriptionKeys,
   triggerKeys,
 } from '../lib/api'
-import { triggerProjects, upcomingTriggers } from '../lib/upcomingTriggers'
+import {
+  awaitingFirstReads,
+  failedReads,
+  triggerProjects,
+  upcomingTriggers,
+} from '../lib/upcomingTriggers'
 
 export function HomePage() {
   const workflows = useQuery(homeWorkflowsQuery())
@@ -63,7 +68,7 @@ export function HomePage() {
       return triggers === undefined ? [] : [{ project, triggers }]
     }),
   )
-  const failedProjects = triggerReads.filter((read) => read.isError).length
+  const failedProjects = failedReads(triggerReads)
 
   function setPeriod(next: ActivityPeriod) {
     setSearchParams(
@@ -95,7 +100,7 @@ export function HomePage() {
             ? 'Could not load the projects, nor their upcoming triggers. Retrying…'
             : 'Loading upcoming triggers…'}
         </p>
-      ) : triggerReads.some((read) => read.isPending) ? (
+      ) : awaitingFirstReads(triggerReads) ? (
         <p className="mt-6 text-neutral-500">Loading upcoming triggers…</p>
       ) : (
         <HomeUpcomingTriggers
