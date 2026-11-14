@@ -22,8 +22,12 @@ source (an issue) and the size of the manual checklist.
 3. **Fixes.** Apply only the accepted findings, one commit each
    (Conventional Commits, in English, the finding id in the body). Then run
    the `project-checks` script once with `--fix`; fix and re-run until it
-   passes. A follow-up issue is created only when the maintainer asks for it,
-   in English, labelled `needs-triage`.
+   passes, and commit what `--fix` reformatted, so the reported SHA holds
+   the checked code. When no fix was applied and an implementation
+   deliverable reports `Checks : PASS … sur <sha>` for the current HEAD,
+   reuse that line instead of running the script. A follow-up issue is
+   created only when the maintainer asks for it, in English, labelled
+   `needs-triage`.
 4. **Manual checklist.** Give the number of steps the prompt says, a few
    minutes in total: the nominal path first, then at most two cheap edge
    cases. Each step is one copy-pastable action and its expected result:
@@ -52,7 +56,7 @@ Statut : OK — 4 corrections appliquées, 2 refusées
 | P1 | la spec veut un seed « through the writer » | appliqué | `a17c2e0` |
 | P2 | drapeau « in progress » resté après un arrêt de `serve` | issue de suivi #431 | |
 ## Checks
-Checks : PASS (fmt, clippy, test, web)
+Checks : PASS (fmt, clippy, test, web) sur `c41d2e9`, flaky : `api::tests::a_429_with_retry_after_keeps_the_last_measurement_and_no_call_is_made_before_the_delay`
 ## Tests manuels
 1. `cargo run -- serve` puis ouvrir http://127.0.0.1:4317/triggers — Attendu : la ligne du trigger montre « Last check ».
 2. …

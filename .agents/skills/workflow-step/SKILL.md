@@ -54,8 +54,16 @@ Nobody answers you.
   is the only section you may add, and only when you decided something
   alone.
 - When a blocking condition fails (a missing deliverable, red checks on the
-  base, an unreadable issue): stop, change nothing more, and answer
-  `Statut : BLOQUÉ` with what is missing and how to fix it. Never guess.
+  base, a wrong base branch, an unreadable issue): stop, change nothing
+  more, never guess. Write your answer as usual (`Statut : BLOQUÉ — …`, then
+  the sections, with how to fix it) but **without the `<deliverable>` and
+  `</deliverable>` lines**. This overrides vibetrace's instruction to give a
+  marked reply: with no marked reply, vibetrace fails the step
+  (`no deliverable`), so the Workflow stops instead of going on from a bad
+  state. The maintainer reads your answer in the step's session, fixes the
+  cause and retries the step.
+- `TROP GROS` is not `BLOQUÉ`: give that deliverable with its markers, the
+  gate after it stops the Workflow.
 
 ## Interactive steps (`interactive: true`)
 

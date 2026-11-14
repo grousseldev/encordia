@@ -29,7 +29,15 @@ Les petites améliorations et les bugs ont leurs propres templates
   livrables en français, tout ce qui va sur GitHub ou git en anglais ; un
   livrable commence par `Statut : OK | BLOQUÉ | TROP GROS — …` puis des
   sections `##` fixes ; une étape autonome ne pose jamais de question et
-  liste ses choix dans `## Décisions prises seul`, relus au gate.
+  liste ses choix dans `## Décisions prises seul`, relus au gate. Une étape
+  autonome `BLOQUÉ` (preflight en échec, mauvaise base de branche…) répond
+  sans les balises `<deliverable>` : vibetrace la fait échouer
+  (`no deliverable`) et le Workflow s'arrête. Lire la réponse dans la session
+  de l'étape, corriger, puis Retry.
+- `check.sh` relance seul, une fois, chaque test en échec (jusqu'à 5) : un
+  test qui passe seul est signalé `flaky` sans bloquer. Le SHA vérifié figure
+  dans les livrables, et l'étape `pr` réutilise le résultat de la review si
+  HEAD n'a pas bougé.
 - Le travail répété d'une étape à l'autre vit dans une skill d'étape, avec
   la forme de son livrable : `preflight`, `project-checks`, `start-branch`,
   `implement-ticket`, `branch-review`, `open-pr`, `cleanup-after-merge`,
