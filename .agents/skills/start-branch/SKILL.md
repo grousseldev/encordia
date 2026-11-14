@@ -8,20 +8,29 @@ disable-model-invocation: true
 
 The step's prompt gives the type and where the issue number comes from.
 
-1. Read the issue title: `gh issue view <n> --json title --jq .title`.
-2. Build the name `<type>/<n>-<slug>`:
+1. **Check the base.** `git fetch --quiet origin main`, then
+   `git rev-list --oneline origin/main..HEAD` and `git status --porcelain`
+   must both print nothing: HEAD holds no commit that `origin/main` lacks
+   (it may be behind it: `open-pr` rebases), and the tree is clean.
+   Otherwise change nothing and answer `Statut : BLOQUÉ` with the commits or
+   files found (an autonomous step: without the deliverable markers, see
+   `workflow-step`).
+2. Read the issue title: `gh issue view <n> --json title --jq .title`.
+3. Build the name `<type>/<n>-<slug>`:
    - `type`: a Conventional Commits type (`feat`, `fix`, `chore`, `docs`,
      `refactor`).
    - `slug`: 2 to 5 lowercase words taken from the issue title, ASCII only,
      joined by `-`, 40 characters at most, without the milestone or a
      "Spec:" prefix. `Spec: show the Last check of a Trigger` gives
      `trigger-last-check`.
-3. `git switch -c <name>` from the current HEAD. It works on a detached HEAD
+4. `git switch -c <name>` from the current HEAD. It works on a detached HEAD
    (a Workflow worktree): do not switch to `main` first, do not pull.
-4. If the branch already exists, or HEAD is not clean, change nothing and
-   answer `Statut : BLOQUÉ`.
+5. If the branch already exists, change nothing and answer `Statut : BLOQUÉ`.
 
 ## Deliverable
+
+Exactly these five lines, with your values, and nothing else (no bare branch
+name, no comment):
 
 ```
 Statut : OK — branche créée

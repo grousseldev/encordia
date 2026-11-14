@@ -79,7 +79,7 @@ fi
 if [ "$run_tests" = 1 ]; then
   log="${TMPDIR:-/tmp}/vibetrace-preflight-tests.log"
   # LC_ALL=C: some tests compare git's messages, which are translated otherwise.
-  if LC_ALL=C cargo test --quiet >"$log" 2>&1; then
+  if LC_ALL=C cargo test --quiet --no-fail-fast >"$log" 2>&1; then
     passed=$(grep -E '^test result:' "$log" | sed -E 's/.* ([0-9]+) passed.*/\1/' | paste -sd+ - | bc)
     pass "cargo-test" "${passed:-0} passed"
   else

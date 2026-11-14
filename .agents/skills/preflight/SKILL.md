@@ -34,7 +34,9 @@ Sections, in this order:
   `Aucun.` when everything passes.
 
 Status: `OK — toutes les vérifications passent` or
-`BLOQUÉ — <n> vérification(s) en échec`.
+`BLOQUÉ — <n> vérification(s) en échec`. When the script exits `1`, give the
+`BLOQUÉ` answer **without the `<deliverable>` markers** (`workflow-step`):
+the step fails and the Workflow does not start from a bad state.
 
 Example:
 

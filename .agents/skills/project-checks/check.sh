@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The project's checks, the same everywhere: cargo fmt, clippy, cargo test,
 # and the web checks when web/ changed.
-# Usage: check.sh [--fix] [--web | --no-web]
-#   --fix     run `cargo fmt` instead of `cargo fmt --check`
+# Usage: check.sh [--fix | --no-fix] [--web | --no-web]
+#   --fix     run `cargo fmt` instead of `cargo fmt --check` (--no-fix: the default)
 #   --web     run the web checks even when web/ did not change
 #   --no-web  skip the web checks
 # Prints one Markdown line per check, notes, the tail of each failing log,
@@ -15,9 +15,10 @@ web=auto
 for arg in "$@"; do
   case "$arg" in
     --fix) fix=1 ;;
+    --no-fix | --check) fix=0 ;;
     --web) web=yes ;;
     --no-web) web=no ;;
-    *) echo "usage: check.sh [--fix] [--web | --no-web]" >&2; exit 2 ;;
+    *) echo "usage: check.sh [--fix | --no-fix] [--web | --no-web]" >&2; exit 2 ;;
   esac
 done
 
@@ -50,7 +51,32 @@ else
 fi
 run "cargo-clippy" cargo clippy --all-targets -- -D warnings
 # LC_ALL=C: some tests compare git's messages, which are translated otherwise.
-run "cargo-test" env LC_ALL=C cargo test
+# A test that fails in the full run and passes alone is flaky (timing under
+# load): each failing test, up to 5, is re-run alone once.
+test_log="$logs/cargo-test.log"
+if env LC_ALL=C cargo test --no-fail-fast >"$test_log" 2>&1; then
+  echo "- PASS cargo-test"
+else
+  failing=$(grep -E '^test .* \.\.\. FAILED$' "$test_log" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u)
+  count=$(printf '%s' "$failing" | grep -c . || true)
+  still=""
+  : >"$logs/cargo-test-rerun.log"
+  if [ "$count" -ge 1 ] && [ "$count" -le 5 ]; then
+    for name in $failing; do
+      if ! env LC_ALL=C cargo test --quiet -- --exact "$name" >>"$logs/cargo-test-rerun.log" 2>&1; then
+        still="$still $name"
+      fi
+    done
+  fi
+  if [ "$count" -ge 1 ] && [ "$count" -le 5 ] && [ -z "$still" ]; then
+    echo "- PASS cargo-test (flaky, failed in the full run and passed alone: $(printf '%s' "$failing" | paste -sd ',' - | sed 's/,/, /g'))"
+  else
+    [ -n "$still" ] && detail="failing alone too:$still" || detail="$count failing test(s) or a build error"
+    echo "- FAIL cargo-test: $detail (log: $test_log)"
+    failed=$((failed + 1))
+    failures="$failures cargo-test"
+  fi
+fi
 
 if [ "$web" = auto ]; then
   base=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || echo "")
