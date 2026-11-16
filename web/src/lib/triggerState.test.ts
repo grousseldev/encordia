@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TriggerState } from '../bindings/TriggerState'
-import { triggerActions, triggerBadge } from './triggerState'
+import { byHandMark, triggerActions, triggerBadge } from './triggerState'
 
 describe('triggerBadge', () => {
   it.each<[TriggerState, string]>([
@@ -31,5 +31,15 @@ describe('triggerActions', () => {
     ['removed', []],
   ])('offers %s the actions %j', (state, actions) => {
     expect(triggerActions(state)).toEqual(actions)
+  })
+})
+
+describe('byHandMark', () => {
+  it('marks a check or a Firing made by a Manual check', () => {
+    expect(byHandMark(true)).toBe(' · by hand')
+  })
+
+  it('says nothing for a scheduled one', () => {
+    expect(byHandMark(false)).toBe('')
   })
 })

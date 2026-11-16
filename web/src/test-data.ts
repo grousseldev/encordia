@@ -573,6 +573,7 @@ export function firing(overrides: Partial<Firing> = {}): Firing {
     reason: null,
     workflow_id: 7,
     lapsed: false,
+    manual: false,
     ...overrides,
   }
 }

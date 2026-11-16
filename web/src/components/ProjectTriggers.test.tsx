@@ -163,6 +163,7 @@ function check(overrides: Partial<LastCheck> = {}): LastCheck {
     outcome: 'found',
     found: 3,
     baseline: false,
+    manual: false,
     workflow_id: null,
     ...overrides,
   }
@@ -211,6 +212,15 @@ describe('ProjectTriggers, Last check and Next due time', () => {
     expect(failed).toContain(`Last check ${time(2, 9, 0)} · failed<`)
     expect(baseline).toContain(`Last check ${time(2, 9, 0)} · 3 occurrences · baseline`)
     expect(both).toContain(`Last check ${time(2, 9, 0)} · failed · baseline`)
+  })
+
+  it('says a Last check was made by hand', () => {
+    const manual = line({ last_check: check({ manual: true }) })
+    const both = line({ last_check: check({ baseline: true, manual: true }) })
+
+    expect(manual).toContain(`Last check ${time(2, 9, 0)} · 3 occurrences · by hand`)
+    expect(both).toContain(`Last check ${time(2, 9, 0)} · 3 occurrences · baseline · by hand`)
+    expect(line({ last_check: check() })).not.toContain('by hand')
   })
 
   it('says since when a check is running', () => {

@@ -32,6 +32,12 @@ export function triggerBadge(state: TriggerState): TriggerBadge {
   return BADGES[state]
 }
 
+/** The mark a Last check or a Firing carries when a Manual check made it
+ * (spec #449): " · by hand", or nothing. */
+export function byHandMark(manual: boolean): string {
+  return manual ? ' · by hand' : ''
+}
+
 export type TriggerAction = 'arm' | 'rearm' | 'disarm'
 
 /** The actions a row offers. An invalid trigger cannot be armed, and a
