@@ -16,7 +16,7 @@ export interface CheckLine {
   title?: string
 }
 
-type CheckFields = Pick<TriggerRow, 'last_check' | 'checking_since' | 'next_due'>
+type CheckFields = Pick<TriggerRow, 'last_check' | 'checking_since' | 'next_due' | 'manual_only'>
 
 const TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
 const DATE: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
@@ -76,9 +76,11 @@ export function checkingSinceLine(trigger: CheckFields, now: Date): CheckLine | 
   }
 }
 
-/** "Next 15:32", "Next at once" or "Next after the current check"; none when
- * the trigger has no Next due time. */
+/** "Next 15:32", "Next at once" or "Next after the current check"; "Manual
+ * only" for a trigger checked only by hand (spec #449); none when the trigger
+ * has no Next due time. */
 export function nextDueLine(trigger: CheckFields, now: Date): CheckLine | null {
+  if (trigger.manual_only) return { text: 'Manual only' }
   const due = trigger.next_due
   if (due === null) return null
   if (due === 'at_once') return { text: 'Next at once' }

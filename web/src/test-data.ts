@@ -517,6 +517,7 @@ export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
     state: 'unarmed',
     errors: [],
     baseline_check: false,
+    manual_only: false,
     latest_failure: null,
     last_check: null,
     checking_since: null,

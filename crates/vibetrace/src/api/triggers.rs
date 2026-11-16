@@ -82,6 +82,9 @@ struct TriggerRow {
     /// skip ("include current occurrences"): a structured command. `false`
     /// for an invalid or gone file.
     baseline_check: bool,
+    /// A valid `command` or `agent` trigger with no `every`: checked only by
+    /// a Manual check, so it has no Next due time and no Baseline check.
+    manual_only: bool,
     latest_failure: Option<TriggerFailure>,
     /// The latest finished Trigger check of the current Arming (spec #407);
     /// `None` when it has none, and for an unarmed, invalid or removed
@@ -365,6 +368,7 @@ impl Entry {
             baseline_check: file
                 .and_then(|file| file.trigger.as_ref())
                 .is_some_and(|trigger| trigger.has_baseline_check()),
+            manual_only: when.is_some_and(|when| when.is_manual_only()),
             latest_failure: self.failures.first().map(failure_of),
             last_check: arming
                 .and_then(|arming| arming.last_check.as_ref())

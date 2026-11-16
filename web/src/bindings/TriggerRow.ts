@@ -21,7 +21,12 @@ errors: Array<TemplateError>,
  * skip ("include current occurrences"): a structured command. `false`
  * for an invalid or gone file.
  */
-baseline_check: boolean, latest_failure: TriggerFailure | null, 
+baseline_check: boolean, 
+/**
+ * A valid `command` or `agent` trigger with no `every`: checked only by
+ * a Manual check, so it has no Next due time and no Baseline check.
+ */
+manual_only: boolean, latest_failure: TriggerFailure | null, 
 /**
  * The latest finished Trigger check of the current Arming (spec #407);
  * `None` when it has none, and for an unarmed, invalid or removed

@@ -156,6 +156,13 @@ describe('ArmTriggerDialog', () => {
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
+  it('has no such box for a manual-only trigger', () => {
+    open(ready({ kind: 'command', baseline_check: false, manual_only: true }))
+
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByText(/include current/i)).toBeNull()
+  })
+
   it('can arm a valid file', () => {
     open(ready())
 

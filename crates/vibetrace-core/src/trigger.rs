@@ -220,13 +220,21 @@ impl Trigger {
     /// none (its previous result is unknown), nor do `cron` and
     /// `workflow_end`, whose Baseline is the Arming's date.
     pub fn has_baseline_check(&self) -> bool {
-        matches!(
-            self.when,
-            When::Command {
-                mode: CommandMode::Structured { .. },
-                ..
-            } | When::Agent { .. }
-        )
+        !self.is_manual_only()
+            && matches!(
+                self.when,
+                When::Command {
+                    mode: CommandMode::Structured { .. },
+                    ..
+                } | When::Agent { .. }
+            )
+    }
+
+    /// Whether the trigger is a `command` or an `agent` without `every`: it
+    /// is checked only by a Manual check, has no Next due time and no
+    /// Baseline check.
+    pub fn is_manual_only(&self) -> bool {
+        self.when.is_manual_only()
     }
 }
 
@@ -237,7 +245,8 @@ pub enum When {
         /// The program and its arguments, one per value: never a shell.
         run: Vec<String>,
         /// How often the command runs, since the last check started.
-        every: Duration,
+        /// `None`: manual only, checked only by a Manual check.
+        every: Option<Duration>,
         /// How long a check may last before its process group is killed.
         timeout: Duration,
         mode: CommandMode,
@@ -255,7 +264,8 @@ pub enum When {
     /// A short autonomous session, with the arguments and rules of a step.
     Agent {
         /// How often the agent runs, since the last check started.
-        every: Duration,
+        /// `None`: manual only, checked only by a Manual check.
+        every: Option<Duration>,
         source: StepSource,
         model: String,
         effort: Effort,
@@ -270,6 +280,14 @@ pub enum When {
 }
 
 impl When {
+    /// A `command` or `agent` with no `every`.
+    pub fn is_manual_only(&self) -> bool {
+        matches!(
+            self,
+            When::Command { every: None, .. } | When::Agent { every: None, .. }
+        )
+    }
+
     /// The kind this `when` names.
     pub fn kind(&self) -> TriggerKind {
         match self {
@@ -317,10 +335,11 @@ pub fn next_due<Tz: TimeZone>(
             .next_after(&now.with_timezone(zone))
             .map(|due| NextDue::At(due.with_timezone(&Utc))),
         When::Command { every, .. } | When::Agent { every, .. } => {
+            let every = (*every)?;
             let Some(started) = last_check_started else {
                 return Some(NextDue::AtOnce);
             };
-            let due = started.checked_add_signed(chrono::Duration::from_std(*every).ok()?)?;
+            let due = started.checked_add_signed(chrono::Duration::from_std(every).ok()?)?;
             if due > now {
                 Some(NextDue::At(due))
             } else if checking {
@@ -1309,7 +1328,7 @@ impl Checker {
             }
         }
         let run = self.command_run(body, line);
-        let every = self.every_of("command", body, line);
+        let every = self.every_of("command", body);
         let timeout = self.command_timeout(body);
         let mode = self.command_mode(body, line);
         if let Some(CommandMode::Structured { values }) = &mode
@@ -1380,11 +1399,12 @@ impl Checker {
         valid.then_some(run)
     }
 
-    /// The `every` duration of the kind `kind`, one minute at least.
-    fn every_of(&mut self, kind: &str, body: &[Entry], line: Option<u32>) -> Option<Duration> {
+    /// The optional `every` duration of the kind `kind`, one minute at least:
+    /// `Some(None)` when it is left out (manual only), `None` when it is
+    /// present and refused.
+    fn every_of(&mut self, kind: &str, body: &[Entry]) -> Option<Option<Duration>> {
         let Some(field) = find(body, "every") else {
-            self.error(line, format!("{kind}: missing required key \"every\""));
-            return None;
+            return Some(None);
         };
         let field_line = line_of(&field.value.referenced);
         let Some(text) = text_of(&field.value.value) else {
@@ -1405,7 +1425,7 @@ impl Checker {
                 );
                 None
             }
-            Ok(every) => Some(every),
+            Ok(every) => Some(Some(every)),
             Err(message) => {
                 self.error(field_line, format!("{kind}: every: {message}"));
                 None
@@ -1581,7 +1601,7 @@ impl Checker {
                 valid = false;
             }
         }
-        let every = self.every_of("agent", body, line);
+        let every = self.every_of("agent", body);
         let source = self.agent_choice(body, "source", &SOURCES, None, line);
         let model = self.agent_text(body, "model", line);
         let model = match (source, model) {
