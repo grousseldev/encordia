@@ -24,8 +24,16 @@ runs `npm run lint`,
 force that choice.
 
 It prints one line per check (`- PASS`, `- FAIL`, `- SKIP`), then notes, the
-last 40 lines of each failing log, and `RESULT: …`. It exits `0` only when
-every check passes. Full logs are in `$TMPDIR/vibetrace-checks/<check>.log`.
+last 40 lines of each failing log, and `RESULT: … on <sha> (clean)` (or
+`+ uncommitted changes`). It exits `0` only when every check passes. Full
+logs are in `$TMPDIR/vibetrace-checks/<check>.log`.
+
+A passing run records the exact code it checked (the git tree of the working
+tree, uncommitted changes included). Run again on the same code, in any
+worktree, the script answers at once with the recorded lines and
+`RESULT: … reused: this exact code already passed`. Committing the checked
+changes keeps the same code, so the result carries over to the commit.
+`--force` runs the checks anyway.
 
 ## Rules
 
@@ -43,11 +51,10 @@ every check passes. Full logs are in `$TMPDIR/vibetrace-checks/<check>.log`.
   List the accepted snapshots in your deliverable.
 - `NOTE bindings`: the ts-rs bindings changed; commit them with the change
   that caused them (CI fails on stale bindings).
-- Run the script once per state of the code: run it again only after a
-  change (a fix, a commit, a rebase), never to confirm a result.
-- In a deliverable, report the checks as one line, with the commit that
-  holds exactly the checked code (`git rev-parse --short HEAD` once
-  committed, nothing changed since the run):
-  ``Checks : PASS (fmt, clippy, test[, web]) sur `abc1234`[, flaky : <names>]``,
-  or the failing ones. A later step reuses that result when HEAD is still
-  that commit.
+- Whenever a step needs the checks, run the script: never reason about
+  whether an earlier result still holds, the script knows and answers at
+  once when nothing changed. Never use `--force` unless asked.
+- In a deliverable, report the checks as one line, with the commit of the
+  `RESULT` line, run after your last commit (so it says `clean`):
+  ``Checks : PASS (fmt, clippy, test[, web]) sur `abc1234`[, flaky : <names>][, repris]``,
+  or the failing ones. `repris` when the script reused a result.

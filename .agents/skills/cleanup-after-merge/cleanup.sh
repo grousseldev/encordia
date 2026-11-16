@@ -62,6 +62,9 @@ fi
 main_branch=$(git -C "$main_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "(detached)")
 main_dirty=$(git -C "$main_dir" status --porcelain)
 echo "- INFO main-repository: on $main_branch, $([ -n "$main_dirty" ] && echo "with local changes" || echo "clean")"
+if [ "$location" = worktree ] && [ "$main_branch" != "main" ]; then
+  echo "- INFO main-update: $main_dir stays on $main_branch, main is updated without checkout"
+fi
 
 if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
   remote_exists=1
@@ -96,15 +99,29 @@ if [ "$location" = worktree ]; then
   fi
 fi
 
-if [ "$main_branch" != "main" ]; then
-  if [ -n "$main_dirty" ]; then
-    step_fail "switch: $main_dir has local changes on $main_branch, not switching to main"
-    echo "RESULT: $failed step(s) failed"
-    exit 1
+if [ "$location" = repo ]; then
+  # The work was done here, on the branch to delete: come back to main.
+  if [ "$main_branch" != "main" ]; then
+    if [ -n "$main_dirty" ]; then
+      step_fail "switch: $main_dir has local changes on $main_branch, not switching to main"
+      echo "RESULT: $failed step(s) failed"
+      exit 1
+    fi
+    git switch --quiet main && echo "- DONE switch: main" || step_fail "switch: git switch main failed"
   fi
-  git switch --quiet main && echo "- DONE switch: main" || step_fail "switch: git switch main failed"
+  git pull --quiet --ff-only && echo "- DONE pull: main fast-forwarded to $(git rev-parse --short HEAD)" || step_fail "pull: git pull --ff-only failed"
+elif [ "$main_branch" = "main" ]; then
+  # The main repository is on main: update it in place.
+  git pull --quiet --ff-only && echo "- DONE pull: main fast-forwarded to $(git rev-parse --short HEAD)" || step_fail "pull: git pull --ff-only failed in $main_dir (local changes in the way, or main diverged)"
+else
+  # The main repository is the maintainer's own checkout, on another branch:
+  # never switch it, update main without checking it out.
+  if git fetch --quiet origin main:main; then
+    echo "- DONE main: updated to $(git rev-parse --short main) without checkout, $main_dir left on $main_branch"
+  else
+    step_fail "main: git fetch origin main:main refused (main diverged from origin, or checked out in another worktree)"
+  fi
 fi
-git pull --quiet --ff-only && echo "- DONE pull: main fast-forwarded to $(git rev-parse --short HEAD)" || step_fail "pull: git pull --ff-only failed"
 git fetch --quiet --prune && echo "- DONE fetch: pruned" || step_fail "fetch: git fetch --prune failed"
 
 if ! git show-ref --verify --quiet "refs/heads/$branch"; then
@@ -128,7 +145,7 @@ fi
 git worktree prune
 status=$(git status --short --branch | head -1)
 changes=$(git status --porcelain)
-echo "- INFO final-status: $status, $([ -z "$changes" ] && echo "clean" || echo "with local changes")"
+echo "- INFO final-status: $status, $([ -z "$changes" ] && echo "clean" || echo "with local changes"), main at $(git rev-parse --short main)"
 
 if [ "$failed" = 0 ]; then
   echo "RESULT: done"

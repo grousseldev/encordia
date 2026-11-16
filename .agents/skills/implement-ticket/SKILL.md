@@ -36,7 +36,9 @@ the seams with the user": nobody answers you.
 8. **Commit** on the current branch: Conventional Commits, in English, one
    commit per coherent change (tests with the code they pin), and the footer
    `Closes #<n>` on the last one. Never push, never switch branches, never
-   run a code review: the workflow has its own review step.
+   run a code review: the workflow has its own review step. After the last
+   commit, run the script once more: it answers at once (`reused`), and its
+   `RESULT` line, now `clean`, gives the checks line of your deliverable.
 
 If the issue cannot be implemented as written (a contradiction, a missing
 decision that changes the behaviour, a red base), stop before committing and

@@ -27,14 +27,12 @@ the exact commit that is pushed.
      `git merge-base --is-ancestor origin/main HEAD` succeeds, skip to step 3.
    - Otherwise `git rebase origin/main`, and resolve every conflict by keeping
      the intent of both sides.
-3. **Local checks on the final HEAD.** When the review deliverable's
-   `Checks : PASS … sur <sha>` names the current HEAD
-   (`git rev-parse --short HEAD`), reuse that result: run nothing. Otherwise
-   (a rebase, a commit since, no SHA in the review) run the `project-checks`
-   script without `--fix`, once: the items of a parallel step were each
-   checked alone, never together. On a failure, stop before pushing and
-   answer `Statut : BLOQUÉ` with the failing check. Note the checked SHA and
-   whether it was reused.
+3. **Local checks on the final HEAD.** Run the `project-checks` script
+   without `--fix`, once. When the review already checked this exact code,
+   it answers at once (`reused`); after a rebase it runs, as it must: the
+   items of a parallel step were each checked alone, never together. On a
+   failure, stop before pushing and answer `Statut : BLOQUÉ` with the
+   failing check.
 4. **Push.** `git push -u origin HEAD`. When the branch is already on origin
    and the push is refused, use `git push --force-with-lease` only after the
    maintainer's explicit go for it.
@@ -88,8 +86,8 @@ Non exécutée (quota GitHub Actions) : rust (ubuntu-latest), rust (macos-latest
 oui
 ```
 
-When the review's result was reused, `## Checks locaux` says so:
-``Checks : PASS (fmt, clippy, test, web) sur `3c4d5e6` (repris de la review)``.
+When the script reused a result, `## Checks locaux` says so:
+``Checks : PASS (fmt, clippy, test, web) sur `3c4d5e6`, repris``.
 When CI ran, `## CI` holds the script's lines (`- PASS rust (ubuntu-latest)`…).
 When a check or a CI job fails, the status is `BLOQUÉ` and the section names
 the failing check or job with its first error line.

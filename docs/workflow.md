@@ -35,9 +35,14 @@ Les petites améliorations et les bugs ont leurs propres templates
   (`no deliverable`) et le Workflow s'arrête. Lire la réponse dans la session
   de l'étape, corriger, puis Retry.
 - `check.sh` relance seul, une fois, chaque test en échec (jusqu'à 5) : un
-  test qui passe seul est signalé `flaky` sans bloquer. Le SHA vérifié figure
-  dans les livrables, et l'étape `pr` réutilise le résultat de la review si
-  HEAD n'a pas bougé.
+  test qui passe seul est signalé `flaky` sans bloquer. Un run qui passe
+  enregistre le code exact vérifié (l'arbre git, modifications non commitées
+  comprises) : relancé sur le même code, dans n'importe quel worktree, le
+  script répond aussitôt (`reused`). Les étapes le relancent donc sans se
+  poser de question, et les livrables donnent le SHA vérifié.
+- `cleanup.sh`, dans un Workflow worktree, ne change jamais la branche de ton
+  dépôt principal : s'il est sur une autre branche que `main`, il y reste et
+  `main` est mis à jour sans checkout.
 - Le travail répété d'une étape à l'autre vit dans une skill d'étape, avec
   la forme de son livrable : `preflight`, `project-checks`, `start-branch`,
   `implement-ticket`, `branch-review`, `open-pr`, `cleanup-after-merge`,

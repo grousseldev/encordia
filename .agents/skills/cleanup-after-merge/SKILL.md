@@ -8,7 +8,9 @@ disable-model-invocation: true
 
 The PR number and the branch are in the previous deliverables. The script
 handles both cases: the work was done in the main repository, or in a linked
-worktree (a Workflow worktree), where `main` is checked out elsewhere.
+worktree (a Workflow worktree). In a linked worktree, the main repository is
+the maintainer's own checkout: when it is on another branch, the script
+leaves it there and updates `main` without checking it out.
 
 ## Procedure
 
@@ -40,8 +42,11 @@ Statut : OK — dépôt revenu sur main
 ## Issues
 - #431 : fermée par la PR
 ## État final
-`## main...origin/main`, propre
+`## main...origin/main`, propre, `main` à `4323bde`
 ```
+
+When the main repository was left on the maintainer's branch, `## État final`
+says so: ``dépôt principal laissé sur `chore/x`, propre, `main` à `4323bde` ``.
 
 `## Nettoyé` keeps its three lines (write `aucun` or `conservé` when nothing
 was done). The step's prompt may add sections after `## Issues`.
