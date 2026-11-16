@@ -14638,7 +14638,7 @@ mod tests {
         }
         let calls = usage_calls(&anthropic);
         // One check runs at a time: every earlier `200` is recorded before
-        // the call that got the `429`, so this is the last measurement.
+        // the call just seen starts, so this is the last measurement.
         let measured = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let during = row_when(&router, "opencode", |_| true).await;
