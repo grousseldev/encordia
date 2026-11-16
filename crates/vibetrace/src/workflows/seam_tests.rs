@@ -21648,6 +21648,7 @@ fn found_check(
         ended_at: at,
         result: vibetrace_core::trigger::CheckResult::Found { occurrences },
         baseline: false,
+        manual: false,
         workflow_id: None,
     }
 }
@@ -21739,6 +21740,7 @@ async fn a_failed_check_is_failed_and_its_reason_stays_in_the_check_failure_only
         ended_at: at,
         result: vibetrace_core::trigger::CheckResult::Failed,
         baseline,
+        manual: false,
         workflow_id: None,
     };
     let first = clock_at(&seconds);

@@ -116,6 +116,8 @@ struct LastCheck {
     /// `None` for a failed check.
     found: Option<u32>,
     baseline: bool,
+    /// The check was a Manual check.
+    manual: bool,
     /// The Workflow whose end a `workflow_end` check looked at.
     workflow_id: Option<i64>,
 }
@@ -132,6 +134,7 @@ impl From<&trigger_store::LastCheck> for LastCheck {
             outcome,
             found,
             baseline: stored.baseline,
+            manual: stored.manual,
             workflow_id: stored.workflow_id,
         }
     }
@@ -198,6 +201,8 @@ struct Firing {
     reason: Option<String>,
     workflow_id: Option<i64>,
     lapsed: bool,
+    /// The check that made this Firing was a Manual check.
+    manual: bool,
 }
 
 impl From<&StoredFiring> for Firing {
@@ -212,6 +217,7 @@ impl From<&StoredFiring> for Firing {
             reason: stored.reason.clone(),
             workflow_id: stored.workflow_id,
             lapsed: stored.lapsed,
+            manual: stored.manual,
         }
     }
 }

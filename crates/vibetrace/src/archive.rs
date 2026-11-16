@@ -76,7 +76,7 @@ pub fn join_lines(lines: &[Vec<u8>], offset: usize) -> Vec<u8> {
 /// The migrations, in order: entry `i` takes an Archive from version `i`
 /// to `i + 1` (so a brand new file, at version 0, runs them all). The
 /// first entry is the whole v1 schema; later ones only add to it.
-const MIGRATIONS: [&str; 20] = [
+const MIGRATIONS: [&str; 21] = [
     SCHEMA_V1_SQL,
     MIGRATION_V2_SQL,
     MIGRATION_V3_SQL,
@@ -97,6 +97,7 @@ const MIGRATIONS: [&str; 20] = [
     MIGRATION_V18_SQL,
     MIGRATION_V19_SQL,
     MIGRATION_V20_SQL,
+    MIGRATION_V21_SQL,
 ];
 
 /// The schema version that last added derived data (`llm_calls` in v11,
@@ -771,6 +772,16 @@ ALTER TABLE trigger_armings ADD COLUMN last_check_outcome TEXT;
 ALTER TABLE trigger_armings ADD COLUMN last_check_found INTEGER;
 ALTER TABLE trigger_armings ADD COLUMN last_check_baseline INTEGER;
 ALTER TABLE trigger_armings ADD COLUMN last_check_workflow_id INTEGER;
+";
+
+/// The v20 -> v21 step (spec #449, ticket #450, ADR 0049): the Last check and
+/// each Firing say whether they came from a Manual check. Both columns are
+/// nullable: every migrated row keeps NULL, read as false, and an Arming
+/// resets `last_check_manual` with the other Last check columns. User data:
+/// `rebuild_derived` never rebuilds them.
+const MIGRATION_V21_SQL: &str = "
+ALTER TABLE trigger_armings ADD COLUMN last_check_manual INTEGER;
+ALTER TABLE trigger_firings ADD COLUMN manual INTEGER;
 ";
 
 /// Outcome of indexing every session [`SourceAdapter::discover`] finds
@@ -10608,7 +10619,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, SCHEMA_VERSION);
         let columns = columns_of(&conn, "trigger_armings");
         for column in LAST_CHECK_COLUMNS {
             assert!(columns.contains(&column.to_string()), "{column}");
@@ -10646,7 +10657,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 20);
+        assert_eq!(version, SCHEMA_VERSION);
         let columns = columns_of(&conn, "trigger_armings");
         for column in LAST_CHECK_COLUMNS {
             assert!(columns.contains(&column.to_string()), "{column}");
@@ -10674,6 +10685,51 @@ mod tests {
             "the Arming is untouched"
         );
         assert_eq!((started, ended), (None, None), "no check is known yet");
+    }
+
+    // --- Schema v21 (spec #449, ticket #450): the Last check and each Firing
+    // say whether they came from a Manual check.
+
+    #[test]
+    fn opening_a_v20_archive_adds_the_manual_columns_and_keeps_every_row() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("archive.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..20] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects (root, declared, hidden) VALUES ('/work/app', 1, 0);
+                 INSERT INTO trigger_armings
+                    (project_id, name, kind, armed_at, place_cwd, baseline_pending,
+                     last_check_started_at, last_check_ended_at, last_check_outcome,
+                     last_check_found, last_check_baseline)
+                 VALUES (1, 'chain', 'command', '2026-11-02T10:00:00.000Z', '/work/app', 0,
+                     '2026-11-02T10:01:00.000Z', '2026-11-02T10:01:01.000Z', 'found', 1, 0);
+                 INSERT INTO trigger_firings
+                    (project_id, name, fired_at, key, found_values, outcome, lapsed, consumed_keys)
+                 VALUES (1, 'chain', '2026-11-02T10:01:00.000Z', 'k1', '{}', 'launched', 0, '[\"k1\"]');",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 20).unwrap();
+        }
+
+        let conn = open(&path).unwrap();
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 21);
+        assert!(columns_of(&conn, "trigger_armings").contains(&"last_check_manual".to_string()));
+        assert!(columns_of(&conn, "trigger_firings").contains(&"manual".to_string()));
+        let armings = crate::trigger_store::read_armings(&conn, 1).unwrap();
+        assert_eq!(armings.len(), 1);
+        let last_check = armings[0].last_check.as_ref().unwrap();
+        assert!(!last_check.manual, "a migrated Last check is not manual");
+        let firings = crate::trigger_store::read_firings(&conn, 1, "chain").unwrap();
+        assert_eq!(firings.len(), 1);
+        assert!(!firings[0].manual, "a migrated Firing is not manual");
     }
 
     #[test]
@@ -10733,6 +10789,7 @@ mod tests {
                     ended_at: at,
                     result: vibetrace_core::trigger::CheckResult::Found { occurrences: 2 },
                     baseline: false,
+                    manual: false,
                     workflow_id: Some(3),
                 }),
             },
@@ -10748,6 +10805,7 @@ mod tests {
                 reason: Some("running".to_string()),
                 workflow_id: None,
                 lapsed: false,
+                manual: false,
                 consumed_keys: vec!["old".to_string()],
                 pending_add: vec![occurrence],
                 pending_drop: Vec::new(),

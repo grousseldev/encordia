@@ -7,4 +7,8 @@ import type { FiringOutcome } from "./FiringOutcome";
  * launched. `lapsed` is a cron due time that lapsed or a refused one that is
  * lost.
  */
-export type Firing = { id: number, at: string, key: string, subject: string | null, values: { [key in string]: string }, outcome: FiringOutcome, reason: string | null, workflow_id: number | null, lapsed: boolean, };
+export type Firing = { id: number, at: string, key: string, subject: string | null, values: { [key in string]: string }, outcome: FiringOutcome, reason: string | null, workflow_id: number | null, lapsed: boolean, 
+/**
+ * The check that made this Firing was a Manual check.
+ */
+manual: boolean, };
