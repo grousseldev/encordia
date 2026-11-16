@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { TriggerState } from '../bindings/TriggerState'
-import { byHandMark, triggerActions, triggerBadge } from './triggerState'
+import type { ManualCheckBlock } from '../bindings/ManualCheckBlock'
+import { byHandMark, manualCheckButton, triggerActions, triggerBadge } from './triggerState'
 
 describe('triggerBadge', () => {
   it.each<[TriggerState, string]>([
@@ -41,5 +42,42 @@ describe('byHandMark', () => {
 
   it('says nothing for a scheduled one', () => {
     expect(byHandMark(false)).toBe('')
+  })
+})
+
+describe('manualCheckButton', () => {
+  const available = { available: true, reason: null }
+
+  it('offers no button on a trigger with nothing to check by hand (workflow_end)', () => {
+    expect(manualCheckButton('workflow_end', null)).toBeNull()
+  })
+
+  it('is available on an armed trigger, and says an agent trigger starts a paid session', () => {
+    const cron = manualCheckButton('cron', available)
+    const command = manualCheckButton('command', available)
+    const agent = manualCheckButton('agent', available)
+
+    expect(cron).toEqual({ label: 'Check now', available: true, reason: null, title: 'Check now' })
+    expect(command?.available).toBe(true)
+    expect(agent?.available).toBe(true)
+    expect(agent?.title).toBe('Check now: starts a paid agent session')
+  })
+
+  it.each<[ManualCheckBlock, string]>([
+    ['not_armed', 'not armed'],
+    ['needs_review', 'needs review'],
+    ['invalid', 'invalid'],
+    ['removed', 'removed'],
+    ['paused', 'Trigger pause'],
+    ['checking', 'checking'],
+  ])('is greyed with the reason "%s" worded "%s"', (reason, text) => {
+    const button = manualCheckButton('command', { available: false, reason })
+
+    expect(button).toEqual({
+      label: 'Check now',
+      available: false,
+      reason: text,
+      title: `Check now: ${text}`,
+    })
   })
 })

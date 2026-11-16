@@ -223,3 +223,56 @@ mod state {
         );
     }
 }
+
+// --- Manual check: what holds a click back (spec #449).
+
+mod manual_check {
+    use vibetrace_core::arming::{ManualCheckBlock, TriggerState, manual_check_block};
+
+    #[test]
+    fn an_armed_trigger_that_is_neither_paused_nor_checking_can_be_checked_by_hand() {
+        assert_eq!(manual_check_block(TriggerState::Armed, false, false), None);
+    }
+
+    #[test]
+    fn each_state_that_does_not_run_gives_its_own_reason() {
+        let block = |state| manual_check_block(state, false, false);
+
+        assert_eq!(
+            block(TriggerState::Unarmed),
+            Some(ManualCheckBlock::NotArmed)
+        );
+        assert_eq!(
+            block(TriggerState::NeedsReview),
+            Some(ManualCheckBlock::NeedsReview)
+        );
+        assert_eq!(
+            block(TriggerState::Invalid),
+            Some(ManualCheckBlock::Invalid)
+        );
+        assert_eq!(
+            block(TriggerState::Removed),
+            Some(ManualCheckBlock::Removed)
+        );
+    }
+
+    #[test]
+    fn the_pause_and_a_check_in_progress_hold_an_armed_trigger_back_the_pause_first() {
+        assert_eq!(
+            manual_check_block(TriggerState::Armed, true, true),
+            Some(ManualCheckBlock::Paused)
+        );
+        assert_eq!(
+            manual_check_block(TriggerState::Armed, false, true),
+            Some(ManualCheckBlock::Checking)
+        );
+    }
+
+    #[test]
+    fn a_trigger_that_needs_review_says_so_even_while_paused() {
+        assert_eq!(
+            manual_check_block(TriggerState::NeedsReview, true, false),
+            Some(ManualCheckBlock::NeedsReview)
+        );
+    }
+}

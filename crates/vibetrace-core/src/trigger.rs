@@ -697,6 +697,19 @@ where
     }
 }
 
+/// The Occurrence of a Manual check of a `cron` trigger, made at `clicked`:
+/// its key is `manual:` followed by [`cron::due_key`] (so it never collides
+/// with a due time), it has no Subject and its one value is `scheduled-at`,
+/// the click time on its wall clock.
+pub fn cron_manual_occurrence<Tz: chrono::TimeZone>(clicked: &DateTime<Tz>) -> Occurrence
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let mut occurrence = cron_occurrence(clicked);
+    occurrence.key = format!("manual:{}", occurrence.key);
+    occurrence
+}
+
 /// The Occurrence an edge-mode `command` finds in one result: it fires when
 /// the result is the one `on` names and the previous result was not (or there
 /// was none yet since the Arming: `previous_succeeded` is `None`). Its key is

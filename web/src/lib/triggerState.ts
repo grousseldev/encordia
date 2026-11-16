@@ -3,6 +3,8 @@
 // Re-arm and Disarm its row offers. Also how a kind is written, which the
 // Home's "Upcoming triggers" block (spec #433) shares.
 
+import type { ManualCheck } from '../bindings/ManualCheck'
+import type { ManualCheckBlock } from '../bindings/ManualCheckBlock'
 import type { TriggerKind } from '../bindings/TriggerKind'
 import type { TriggerState } from '../bindings/TriggerState'
 
@@ -53,4 +55,40 @@ export function triggerActions(state: TriggerState): TriggerAction[] {
     case 'removed':
       return []
   }
+}
+
+const MANUAL_CHECK_BLOCKS: Record<ManualCheckBlock, string> = {
+  not_armed: 'not armed',
+  needs_review: 'needs review',
+  invalid: 'invalid',
+  removed: 'removed',
+  paused: 'Trigger pause',
+  checking: 'checking',
+}
+
+export interface ManualCheckButton {
+  label: string
+  available: boolean
+  /** Why the button is greyed; `null` while it is available. */
+  reason: string | null
+  /** The tooltip and the accessible label. */
+  title: string
+}
+
+/** The "Check now" button of a trigger (spec #449): `null` when it has none
+ * (`workflow_end`, which `manual_check` says with `null`). Greyed with its
+ * reason when the check cannot start; an `agent` trigger says it starts a
+ * paid session. */
+export function manualCheckButton(
+  kind: TriggerKind | null,
+  manualCheck: ManualCheck | null,
+): ManualCheckButton | null {
+  if (manualCheck === null) return null
+  const label = 'Check now'
+  if (manualCheck.reason !== null) {
+    const reason = MANUAL_CHECK_BLOCKS[manualCheck.reason]
+    return { label, available: false, reason, title: `${label}: ${reason}` }
+  }
+  const title = kind === 'agent' ? `${label}: starts a paid agent session` : label
+  return { label, available: true, reason: null, title }
 }

@@ -14,7 +14,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
-use vibetrace_core::arming::{ArmedTexts, ArmingText, TriggerState, fingerprint, trigger_state};
+use vibetrace_core::arming::{
+    ArmedTexts, ArmingText, ManualCheckBlock, TriggerState, fingerprint, manual_check_block,
+    trigger_state,
+};
 use vibetrace_core::diff::{FileDiff, line_diff};
 use vibetrace_core::pricing::CostSum;
 use vibetrace_core::stats::CallsStats;
@@ -30,6 +33,7 @@ use crate::trigger_store::{
     self, ArmedPlace, FiringOutcome, MissedCause, NewArming, StoredArming, StoredCheckFailure,
     StoredFiring, StoredMissed, StoredPause, StoredPending, TriggerChange,
 };
+use crate::triggers::ManualReply;
 use crate::writer::WriterRequest;
 use crate::{archive, project, workflow_worktree, worktree};
 
@@ -96,6 +100,18 @@ struct TriggerRow {
     /// When vibetrace next checks the trigger on its own, computed now;
     /// `None` when there is none.
     next_due: Option<NextDue>,
+    /// What "Check now" can do: `None` for a `workflow_end` trigger, which has
+    /// nothing to check by hand.
+    manual_check: Option<ManualCheck>,
+}
+
+/// Whether a Manual check can start now, and if not why. `reason` is `None`
+/// exactly when `available` is true.
+#[derive(Debug, Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ManualCheck {
+    available: bool,
+    reason: Option<ManualCheckBlock>,
 }
 
 /// How a finished Trigger check ended.
@@ -355,13 +371,7 @@ impl Entry {
         TriggerRow {
             name: self.name.clone(),
             description: file.and_then(|file| file.description.clone()),
-            kind: match file {
-                Some(file) => file.kind,
-                None => self
-                    .arming
-                    .as_ref()
-                    .and_then(|arming| TriggerKind::parse(&arming.kind)),
-            },
+            kind: self.kind(),
             template: file.and_then(|file| file.template.clone()),
             state,
             errors: file.map(|file| file.errors.clone()).unwrap_or_default(),
@@ -389,6 +399,39 @@ impl Entry {
                     )
                 })
                 .map(NextDue::from),
+            manual_check: self.manual_check(state),
+        }
+    }
+
+    /// The Manual check block of the trigger now, `None` when it can start:
+    /// the rule the route answers by.
+    fn manual_check_block(&self, state: TriggerState) -> Option<ManualCheckBlock> {
+        let checking = self
+            .live_arming()
+            .is_some_and(|arming| arming.check_in_progress);
+        manual_check_block(state, self.paused, checking)
+    }
+
+    fn manual_check(&self, state: TriggerState) -> Option<ManualCheck> {
+        if self.kind() == Some(TriggerKind::WorkflowEnd) {
+            return None;
+        }
+        let reason = self.manual_check_block(state);
+        Some(ManualCheck {
+            available: reason.is_none(),
+            reason,
+        })
+    }
+
+    /// The kind of the trigger: its file's, even when invalid, else its
+    /// Arming's.
+    fn kind(&self) -> Option<TriggerKind> {
+        match &self.file {
+            Some(file) => file.kind,
+            None => self
+                .arming
+                .as_ref()
+                .and_then(|arming| TriggerKind::parse(&arming.kind)),
         }
     }
 
@@ -904,6 +947,60 @@ async fn disarm(
         publish(state, project_id, name);
     }
     Ok(Box::new(StatusCode::NO_CONTENT.into_response()))
+}
+
+/// `POST /api/projects/{project_id}/triggers/{name}/check`, no body: asks the
+/// trigger manager for a Manual check ("Check now"). In this order: `404` for
+/// an unknown project or a name that is neither a file nor an Arming; `422`
+/// for a `workflow_end` trigger and an invalid file; `409` for a trigger that
+/// is not armed, needs review or was removed, while the Trigger pause is on
+/// or while a check of it runs, and when the manager refuses; else `202` with
+/// an empty body. The result comes through `trigger-change`.
+pub(super) async fn check_trigger(
+    State(state): State<AppState>,
+    Path((project_segment, name)): Path<(String, String)>,
+) -> Response {
+    match check(&state, &project_segment, &name).await {
+        Ok(response) | Err(response) => *response,
+    }
+}
+
+async fn check(
+    state: &AppState,
+    project_segment: &str,
+    name: &str,
+) -> Result<Box<Response>, Box<Response>> {
+    let view = read_view(state, project_segment).await?;
+    let Some(entry) = view.entry(name) else {
+        return Err(not_found("unknown trigger"));
+    };
+    let trigger_state = entry.state();
+    if entry.kind() == Some(TriggerKind::WorkflowEnd) {
+        return Err(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "trigger {name:?} is a workflow_end trigger: there is nothing to check by hand"
+            ),
+        ));
+    }
+    if trigger_state == TriggerState::Invalid {
+        let errors = entry.file.as_ref().map_or(&[][..], |file| &file.errors);
+        return Err(plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            invalid_message(name, errors),
+        ));
+    }
+    if let Some(block) = entry.manual_check_block(trigger_state) {
+        return Err(plain(StatusCode::CONFLICT, block.reason().to_string()));
+    }
+    match state
+        .trigger_manager
+        .manual_check(view.project_id, name)
+        .await
+    {
+        ManualReply::Accepted => Ok(Box::new(StatusCode::ACCEPTED.into_response())),
+        ManualReply::Refused(reason) => Err(plain(StatusCode::CONFLICT, reason)),
+    }
 }
 
 /// `GET /api/trigger-pause`: the global Trigger pause, `{paused, since}`. It

@@ -147,6 +147,7 @@ impl Server {
                 subscription_changes,
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
+            trigger_manager: crate::triggers::TriggerHandle::default(),
         };
         let router = api::router(state.clone());
         let serving = tokio::spawn(api::serve(listener, state));

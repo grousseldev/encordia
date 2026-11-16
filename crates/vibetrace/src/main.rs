@@ -634,12 +634,14 @@ async fn run_serve(
         subscription_changes,
         subscriptions,
         trigger_changes: broadcast::channel(16).0,
+        trigger_manager: triggers::TriggerHandle::default(),
     };
     let _triggers = triggers::Triggers::start(
         state.launch_context(),
         state.trigger_changes.clone(),
         state.writer.clone(),
         triggers::Clock::system(),
+        &state.trigger_manager,
     );
     api::serve(listener, state).await.context("serving HTTP")?;
 

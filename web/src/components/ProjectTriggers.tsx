@@ -7,13 +7,15 @@
 // (`ProjectPage`); `null` is a list not loaded yet. The section also holds
 // the "Pause all triggers" switch (ticket #397): the Trigger pause is global,
 // so the switch is there even when the project has no trigger. Each name
-// links to the trigger's page (ticket #398).
+// links to the trigger's page (ticket #398). An armed trigger with something
+// to check offers "Check now" (`CheckNowButton`, spec #449).
 
 import { Link } from 'react-router'
 import type { TriggerPause } from '../bindings/TriggerPause'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { formatTimestamp, triggerPath } from '../lib/format'
 import { TRIGGER_KINDS, triggerActions, triggerBadge, type TriggerAction } from '../lib/triggerState'
+import { CheckNowButton } from './CheckNowButton'
 import { TriggerCheckLines } from './TriggerCheckLines'
 
 /** The Trigger pause and its switch, owned by the page. */
@@ -138,7 +140,8 @@ function TriggerList({
                 <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.style}`}>
                   {badge.label}
                 </span>
-                <span className="ml-auto flex gap-2">
+                <span className="ml-auto flex flex-wrap gap-2">
+                  <CheckNowButton projectId={projectId} trigger={trigger} />
                   {triggerActions(trigger.state).map((action) => (
                     <button
                       key={action}

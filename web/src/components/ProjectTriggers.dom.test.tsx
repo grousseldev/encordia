@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerPause } from '../bindings/TriggerPause'
+import { checkTrigger } from '../lib/api'
 import { triggerPause, triggerRow } from '../test-data'
 import { ProjectTriggers } from './ProjectTriggers'
+
+vi.mock('../lib/api', () => ({ checkTrigger: vi.fn() }))
 
 afterEach(cleanup)
 
@@ -84,5 +87,65 @@ describe('the Pause switch of the Triggers section', () => {
     open(triggerPause(), { error: 'Could not change the pause. Try again.' })
 
     expect(screen.getByRole('alert').textContent).toBe('Could not change the pause. Try again.')
+  })
+})
+
+describe('the Check now button of a row', () => {
+  function openRow(overrides: Parameters<typeof triggerRow>[0]) {
+    render(
+      <MemoryRouter>
+        <ProjectTriggers
+          projectId={12}
+          triggers={[triggerRow(overrides)]}
+          error={null}
+          actionError={null}
+          busy={false}
+          pause={{ state: triggerPause(), error: null, busy: false, onSet: () => {} }}
+          onArm={() => {}}
+          onDisarm={() => {}}
+        />
+      </MemoryRouter>,
+    )
+  }
+
+  it('asks for a Manual check of the trigger when it is clicked', async () => {
+    vi.mocked(checkTrigger).mockResolvedValue({ ok: true })
+    openRow({ state: 'armed', manual_check: { available: true, reason: null } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+
+    await waitFor(() =>
+      expect(checkTrigger).toHaveBeenCalledExactlyOnceWith({ projectId: 12, name: 'nightly' }),
+    )
+  })
+
+  it('is greyed with its reason as tooltip and accessible label', () => {
+    openRow({ state: 'armed', manual_check: { available: false, reason: 'paused' } })
+
+    const button = screen.getByRole('button', { name: 'Check now: Trigger pause' }) as HTMLButtonElement
+
+    expect(button.disabled).toBe(true)
+    expect(button.title).toBe('Check now: Trigger pause')
+  })
+
+  it('says an agent trigger starts a paid session', () => {
+    openRow({ kind: 'agent', state: 'armed', manual_check: { available: true, reason: null } })
+
+    expect(screen.getByRole('button', { name: 'Check now: starts a paid agent session' })).toBeTruthy()
+  })
+
+  it('is not offered on a trigger with nothing to check by hand', () => {
+    openRow({ kind: 'workflow_end', state: 'armed', manual_check: null })
+
+    expect(screen.queryByRole('button', { name: /Check now/ })).toBeNull()
+  })
+
+  it('shows the refusal inline', async () => {
+    vi.mocked(checkTrigger).mockResolvedValue({ ok: false, message: 'a check of this trigger is already running' })
+    openRow({ state: 'armed', manual_check: { available: true, reason: null } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('a check of this trigger is already running')
   })
 })

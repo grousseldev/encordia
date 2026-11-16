@@ -401,6 +401,28 @@ export async function disarmTrigger(request: { projectId: number; name: string }
   }
 }
 
+/** How a Manual check request ended: `ok` when the manager accepted it
+ * (`202`: the result comes through `trigger-change`), else the server's
+ * reason. */
+export type CheckTriggerResult = { ok: true } | { ok: false; message: string }
+
+/** `POST /api/projects/{project_id}/triggers/{name}/check`: a Manual check
+ * ("Check now"). `404`, `409` and `422` carry their reason as text. */
+export async function checkTrigger(request: {
+  projectId: number
+  name: string
+}): Promise<CheckTriggerResult> {
+  const url = `/api/projects/${request.projectId}/triggers/${encodeURIComponent(request.name)}/check`
+  const response = await apiFetch(url, { method: 'POST' })
+  if ([404, 409, 422].includes(response.status)) {
+    return { ok: false, message: (await response.text()) || `Could not check: ${response.status}` }
+  }
+  if (!response.ok) {
+    throw new Error(`POST ${url} failed: ${response.status}`)
+  }
+  return { ok: true }
+}
+
 /** `GET /api/trigger-pause`: whether every Trigger check is suspended, and
  * since when. */
 export async function fetchTriggerPause(): Promise<TriggerPause> {
