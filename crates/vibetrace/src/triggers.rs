@@ -123,7 +123,9 @@ struct ManualRequest {
     reply: tokio::sync::oneshot::Sender<ManualReply>,
 }
 
-/// The manager's answer to a Manual check request, sent before any work.
+/// The manager's answer to a Manual check request, sent once the check is
+/// decided: before any work for `cron`, once the check started for `command`
+/// and `agent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManualReply {
     /// The check starts; its result comes through `trigger-change`.

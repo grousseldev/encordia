@@ -2018,8 +2018,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   or a name with no file and no Arming; `422` for an invalid file or a
   `workflow_end` trigger; `409` for a trigger not armed, needing review,
   removed, with the Trigger pause on or already checking (also the manager's
-  own refusal, replied before any work); `202` with an empty body once the
-  manager accepted, the result coming through `trigger-change`. `cron`: one
+  own refusal, replied once the check is decided: before any work for
+  `cron`, once the check started for `command` and `agent`); `202` with an
+  empty body once the manager accepted, the result coming through `trigger-change`. `cron`: one
   Occurrence at once, key `manual:<RFC 3339>` (`trigger::cron_manual_occurrence`),
   no Subject, `scheduled-at` of the click, the Firing decision of a due time
   (a deferred one lapses), the Next due time unchanged. `command` and `agent`:
