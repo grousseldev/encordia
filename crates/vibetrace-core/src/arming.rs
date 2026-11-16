@@ -63,6 +63,54 @@ pub enum TriggerState {
     Removed,
 }
 
+/// Why a Manual check ("Check now") is not possible now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ManualCheckBlock {
+    NotArmed,
+    NeedsReview,
+    Invalid,
+    Removed,
+    /// The Trigger pause is on.
+    Paused,
+    /// A check of the trigger is running.
+    Checking,
+}
+
+impl ManualCheckBlock {
+    /// The reason as a sentence, for a refusal.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            ManualCheckBlock::NotArmed => "the trigger is not armed",
+            ManualCheckBlock::NeedsReview => "the trigger needs review: arm it again",
+            ManualCheckBlock::Invalid => "the trigger file is invalid",
+            ManualCheckBlock::Removed => "the trigger file was removed",
+            ManualCheckBlock::Paused => "the Trigger pause is on",
+            ManualCheckBlock::Checking => "a check of this trigger is already running",
+        }
+    }
+}
+
+/// What holds a Manual check back, given the trigger's state, the Trigger
+/// pause and whether a check of the trigger runs; `None` when it can start.
+/// A trigger that does not run says why before the pause is looked at.
+pub fn manual_check_block(
+    state: TriggerState,
+    paused: bool,
+    checking: bool,
+) -> Option<ManualCheckBlock> {
+    match state {
+        TriggerState::Unarmed => Some(ManualCheckBlock::NotArmed),
+        TriggerState::NeedsReview => Some(ManualCheckBlock::NeedsReview),
+        TriggerState::Invalid => Some(ManualCheckBlock::Invalid),
+        TriggerState::Removed => Some(ManualCheckBlock::Removed),
+        TriggerState::Armed if paused => Some(ManualCheckBlock::Paused),
+        TriggerState::Armed if checking => Some(ManualCheckBlock::Checking),
+        TriggerState::Armed => None,
+    }
+}
+
 /// The Arming of a trigger as the state rule reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmedTexts {

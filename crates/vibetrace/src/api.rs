@@ -113,6 +113,9 @@ pub struct AppState {
     /// Every `trigger-change` event `GET /api/events` forwards (milestone 10,
     /// spec #387): a trigger changed state, fired or failed.
     pub trigger_changes: broadcast::Sender<crate::trigger_store::TriggerChange>,
+    /// Asks the trigger manager for a Manual check (milestone 10d, spec
+    /// #449); `Triggers::start` connects it.
+    pub trigger_manager: crate::triggers::TriggerHandle,
 }
 
 impl AppState {
@@ -170,6 +173,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{project_id}/triggers/{name}/disarm",
             post(triggers::disarm_trigger),
+        )
+        .route(
+            "/api/projects/{project_id}/triggers/{name}/check",
+            post(triggers::check_trigger),
         )
         .route(
             "/api/trigger-pause",
@@ -5514,6 +5521,7 @@ mod tests {
                 subscription_changes,
             ),
             trigger_changes: broadcast::channel(16).0,
+            trigger_manager: crate::triggers::TriggerHandle::default(),
         }
     }
 
@@ -6689,6 +6697,7 @@ mod tests {
                 subscription_changes,
             ),
             trigger_changes: broadcast::channel(16).0,
+            trigger_manager: crate::triggers::TriggerHandle::default(),
         }
     }
 
@@ -9190,6 +9199,7 @@ mod tests {
                 "template": "deps", "state": "unarmed", "errors": [], "baseline_check": false, "manual_only": false,
                 "latest_failure": null, "last_check": null, "checking_since": null,
                 "next_due": null,
+                "manual_check": { "available": false, "reason": "not_armed" },
             })
         );
         assert_eq!(rows[0]["name"], "broken");
@@ -15060,7 +15070,7 @@ mod tests {
     /// Every `/api` route the router serves, events stream included: a
     /// route added to `router` without a row here escapes the security
     /// tests below, so add it here too.
-    const API_ROUTES: [(&str, &str); 44] = [
+    const API_ROUTES: [(&str, &str); 45] = [
         ("GET", "/api/subscriptions"),
         // An unknown Source: the request ends at the `404`, it writes nothing.
         ("PUT", "/api/subscriptions/some-source"),
@@ -15110,6 +15120,7 @@ mod tests {
         // the body), it arms nothing.
         ("POST", "/api/projects/1/triggers/some-trigger/arm"),
         ("POST", "/api/projects/1/triggers/some-trigger/disarm"),
+        ("POST", "/api/projects/1/triggers/some-trigger/check"),
         ("GET", "/api/trigger-pause"),
         // An empty body: the request ends at the `4xx`, it changes nothing.
         ("PUT", "/api/trigger-pause"),

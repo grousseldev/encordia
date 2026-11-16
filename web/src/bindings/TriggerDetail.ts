@@ -2,6 +2,7 @@
 import type { Cost } from "./Cost";
 import type { Firing } from "./Firing";
 import type { LastCheck } from "./LastCheck";
+import type { ManualCheck } from "./ManualCheck";
 import type { MissedEnd } from "./MissedEnd";
 import type { NextDue } from "./NextDue";
 import type { PendingOccurrence } from "./PendingOccurrence";
@@ -77,4 +78,9 @@ checking_since: string | null,
  * When vibetrace next checks the trigger on its own, computed now;
  * `None` when there is none.
  */
-next_due: NextDue | null, };
+next_due: NextDue | null, 
+/**
+ * What "Check now" can do: `None` for a `workflow_end` trigger, which has
+ * nothing to check by hand.
+ */
+manual_check: ManualCheck | null, };

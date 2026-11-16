@@ -557,12 +557,14 @@ impl Setup {
                 subscription_changes,
             ),
             trigger_changes: tokio::sync::broadcast::channel(16).0,
+            trigger_manager: crate::triggers::TriggerHandle::default(),
         };
         let triggers = Triggers::start(
             state.launch_context(),
             state.trigger_changes.clone(),
             state.writer.clone(),
             clock,
+            &state.trigger_manager,
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let serving = tokio::spawn(api::serve(listener, state.clone()));
@@ -20075,6 +20077,224 @@ async fn a_cron_due_time_lost_during_the_pause_or_while_the_trigger_needs_review
     assert_eq!(
         setup.arming_of("every-minute").last_check,
         Some(found_check(first_due, 1))
+    );
+}
+
+// --- A Manual check of a cron trigger (milestone 10d, spec #449, ticket #451):
+// "Check now" makes an Occurrence at once and leaves the schedule alone.
+
+impl Setup {
+    /// `POST .../triggers/{name}/check`: the status and the body.
+    async fn check_now(&self, name: &str) -> (StatusCode, String) {
+        self.send(
+            "POST",
+            &format!("/api/projects/{}/triggers/{name}/check", self.project_id),
+            None,
+        )
+        .await
+    }
+
+    async fn manual_check_of(&self, name: &str) -> Value {
+        self.trigger(name).await["manual_check"].clone()
+    }
+}
+
+fn clock_time(seconds: &AtomicI64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds.load(Ordering::SeqCst), 0).unwrap()
+}
+
+#[tokio::test]
+async fn a_manual_check_of_a_cron_trigger_launches_at_once_with_the_click_time_and_leaves_the_schedule_alone()
+ {
+    let (setup, seconds, hold, armed_at) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    let clicked = clock_time(&seconds);
+    let mut changes = setup.state.trigger_changes.subscribe();
+
+    let (status, body) = setup.check_now("every-minute").await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body, "");
+    let launched = setup.workflows_of("nightly", 1).await;
+    let id = launched[0]["id"].as_i64().unwrap();
+    let detail = setup.detail(id).await;
+    let key = format!("manual:{}", local_key(clicked));
+    assert_eq!(
+        detail["inputs"][0]["text"],
+        local_stamp(clicked),
+        "{detail:#}"
+    );
+    assert_eq!(detail["trigger"]["key"], key.as_str(), "{detail:#}");
+    assert_eq!(detail["trigger"]["subject"], Value::Null);
+    let firings = setup.firings("every-minute");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(
+        firings[0].outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert!(firings[0].manual, "{:?}", firings[0]);
+    assert_eq!(firings[0].occurrence.key, key);
+    let keys: Vec<String> = setup
+        .consumed_keys("every-minute")
+        .into_iter()
+        .map(|key| key.key)
+        .collect();
+    assert_eq!(keys, [key]);
+    next_change_of(&mut changes, "every-minute").await;
+    let arming = setup
+        .arming_when(
+            "every-minute",
+            "the manual check to be recorded",
+            |arming| arming.last_check.is_some(),
+        )
+        .await;
+    let mut last_check = found_check(clicked, 1);
+    last_check.manual = true;
+    assert_eq!(arming.last_check, Some(last_check));
+    let detail_after = setup.trigger("every-minute").await;
+    assert_eq!(detail_after["last_check"]["manual"], true);
+    assert_eq!(detail_after["firings"][0]["manual"], true);
+
+    // The schedule did not move: the next due time still launches.
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(id).await;
+    let due = next_minute(armed_at);
+    move_clock(&seconds, due + chrono::Duration::seconds(5));
+    let launched = setup.workflows_of("nightly", 2).await;
+    let detail = setup.detail(launched[1]["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["trigger"]["key"], local_key(due), "{detail:#}");
+}
+
+#[tokio::test]
+async fn a_manual_check_of_a_cron_trigger_follows_the_due_time_rules_and_lapses_while_its_workflow_runs()
+ {
+    let (setup, seconds, hold, _) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    assert_eq!(
+        setup.check_now("every-minute").await.0,
+        StatusCode::ACCEPTED
+    );
+    let running = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    move_clock(
+        &seconds,
+        clock_time(&seconds) + chrono::Duration::seconds(7),
+    );
+    assert_eq!(
+        setup.check_now("every-minute").await.0,
+        StatusCode::ACCEPTED
+    );
+
+    let firings = setup.firings_of("every-minute", 2).await;
+    assert_eq!(
+        firings[1].outcome,
+        crate::trigger_store::FiringOutcome::Deferred
+    );
+    assert!(firings[1].lapsed, "{:?}", firings[1]);
+    assert!(firings[1].manual, "{:?}", firings[1]);
+    assert_eq!(setup.pending_keys("every-minute"), Vec::<String>::new());
+    assert_eq!(setup.workflows_of("nightly", 1).await.len(), 1);
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(running).await;
+}
+
+#[tokio::test]
+async fn a_manual_check_is_refused_while_paused_while_the_trigger_needs_review_or_while_it_is_not_armed()
+ {
+    let (setup, _, _, _) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    assert_eq!(
+        setup.manual_check_of("every-minute").await,
+        json!({ "available": true, "reason": null })
+    );
+
+    setup.pause(true).await;
+    let (status, body) = setup.check_now("every-minute").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("every-minute").await,
+        json!({ "available": false, "reason": "paused" })
+    );
+    setup.pause(false).await;
+
+    setup.write_trigger(
+        "every-minute",
+        &format!("{EVERY_MINUTE}# a change nobody read\n"),
+    );
+    let (status, body) = setup.check_now("every-minute").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("every-minute").await,
+        json!({ "available": false, "reason": "needs_review" })
+    );
+
+    setup.write_trigger("other", EVERY_MINUTE);
+    let (status, body) = setup.check_now("other").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("other").await,
+        json!({ "available": false, "reason": "not_armed" })
+    );
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(setup.firings("every-minute").is_empty());
+}
+
+#[tokio::test]
+async fn a_manual_check_is_refused_while_a_check_of_the_trigger_runs() {
+    let (setup, _, _, _) =
+        Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
+    let armed_at = setup.arming_of("every-minute").armed_at;
+    let (reply, answer) = std::sync::mpsc::channel();
+    setup
+        .state
+        .writer
+        .send(crate::writer::WriterRequest::RecordTriggerCheck {
+            project_id: setup.project_id,
+            name: "every-minute".to_string(),
+            armed_at,
+            phase: crate::trigger_store::CheckPhase::Start {
+                started_at: chrono::Utc::now(),
+            },
+            reply,
+        })
+        .unwrap();
+    assert!(answer.recv().unwrap().unwrap());
+
+    let (status, body) = setup.check_now("every-minute").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("every-minute").await,
+        json!({ "available": false, "reason": "checking" })
+    );
+    assert!(setup.firings("every-minute").is_empty());
+}
+
+#[tokio::test]
+async fn a_manual_check_of_an_unknown_invalid_or_workflow_end_trigger_is_404_or_422() {
+    let setup = Setup::faked().await;
+    setup.write_trigger("ends", SPEC_TO_IMPL);
+    setup.write_trigger("broken", "version: 1\nwhen:\n  cron: \"nope\"\n");
+
+    assert_eq!(setup.check_now("nope").await.0, StatusCode::NOT_FOUND);
+    let (status, _) = setup
+        .send("POST", "/api/projects/9999/triggers/ends/check", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        setup.check_now("ends").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(setup.manual_check_of("ends").await, Value::Null);
+    assert_eq!(
+        setup.check_now("broken").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        setup.manual_check_of("broken").await,
+        json!({ "available": false, "reason": "invalid" })
     );
 }
 

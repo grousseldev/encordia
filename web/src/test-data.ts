@@ -522,6 +522,7 @@ export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
     last_check: null,
     checking_since: null,
     next_due: null,
+    manual_check: null,
     ...overrides,
   }
 }

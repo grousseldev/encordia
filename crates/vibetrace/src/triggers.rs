@@ -32,9 +32,9 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,12 +42,13 @@ use anyhow::Result;
 use chrono::{DateTime, Local, SubsecRound, Utc};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
-use vibetrace_core::arming::{ArmedTexts, TriggerState, trigger_state};
+use vibetrace_core::arming::{ArmedTexts, TriggerState, manual_check_block, trigger_state};
 use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
     self, CheckResult, CommandMode, EndStatus, EndedWorkflow, StructuredOutput, Trigger,
-    TriggerKind, When, edge_occurrence, workflow_end_check, workflow_end_occurrence,
+    TriggerKind, When, cron_manual_occurrence, edge_occurrence, workflow_end_check,
+    workflow_end_occurrence,
 };
 use vibetrace_core::workflow::StepSource;
 
@@ -107,8 +108,56 @@ enum Event {
     TriggerChange(TriggerChange),
     /// A command or agent check ended.
     CheckDone(CheckDone),
+    /// The user asked for a Manual check of a trigger.
+    ManualCheck(ManualRequest),
     /// The last [`Triggers`] handle is gone.
     Quit,
+}
+
+/// A request for a Manual check: the trigger and where the answer goes.
+struct ManualRequest {
+    project_id: i64,
+    name: String,
+    reply: tokio::sync::oneshot::Sender<ManualReply>,
+}
+
+/// The manager's answer to a Manual check request, sent before any work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManualReply {
+    /// The check starts; its result comes through `trigger-change`.
+    Accepted,
+    /// The check does not start, for this reason.
+    Refused(String),
+}
+
+/// A cloneable way to ask the trigger manager for a Manual check. It is made
+/// before the manager (the application state holds it) and connected to it
+/// by [`Triggers::start`]; until then, and once the manager is gone, a
+/// request is refused.
+#[derive(Clone, Default)]
+pub struct TriggerHandle {
+    events: Arc<Mutex<Option<Sender<Event>>>>,
+}
+
+impl TriggerHandle {
+    /// Asks for a Manual check of trigger `name` of the project.
+    pub async fn manual_check(&self, project_id: i64, name: &str) -> ManualReply {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let request = Event::ManualCheck(ManualRequest {
+            project_id,
+            name: name.to_string(),
+            reply,
+        });
+        let sent = match self.events.lock() {
+            Ok(events) => events.as_ref().map(|events| events.send(request)),
+            Err(_) => None,
+        };
+        let unavailable = || ManualReply::Refused("the trigger manager is not running".to_string());
+        match sent {
+            Some(Ok(())) => answer.await.unwrap_or_else(|_| unavailable()),
+            _ => unavailable(),
+        }
+    }
 }
 
 /// The handle on the trigger manager: while it lives the manager runs.
@@ -128,15 +177,20 @@ impl Drop for Quit {
 impl Triggers {
     /// Starts the manager thread and the thread that listens to the Workflow
     /// engine. `launch` is what the shared launch path needs, `changes` is
-    /// where a `trigger-change` is announced. Call it from inside the Tokio
-    /// runtime: the manager runs the launch path on it.
+    /// where a `trigger-change` is announced, `handle` is connected to the
+    /// manager. Call it from inside the Tokio runtime: the manager runs the
+    /// launch path on it.
     pub fn start(
         launch: LaunchContext,
         changes: broadcast::Sender<TriggerChange>,
         writer: Sender<WriterRequest>,
         clock: Clock,
+        handle: &TriggerHandle,
     ) -> Triggers {
         let (events, inbox) = mpsc::channel();
+        if let Ok(mut connected) = handle.events.lock() {
+            *connected = Some(events.clone());
+        }
         let mut workflow_changes = launch.workflows.subscribe();
         let sender = events.clone();
         thread::spawn(move || {
@@ -265,6 +319,15 @@ enum Sensed<'a> {
     Due(DateTime<Utc>),
     /// The Occurrences a command or agent check found.
     Found(&'a [Occurrence]),
+    /// A Manual check of a cron trigger, clicked at this time.
+    ManualDue(DateTime<Utc>),
+}
+
+impl Sensed<'_> {
+    /// The check came from a Manual check.
+    fn is_manual(&self) -> bool {
+        matches!(self, Sensed::ManualDue(_))
+    }
 }
 
 impl Manager {
@@ -292,6 +355,7 @@ impl Manager {
                         );
                     }
                 }
+                Ok(Event::ManualCheck(request)) => self.manual_check(request),
                 Ok(Event::CheckDone(done)) => {
                     let name = done.name.clone();
                     if let Err(err) = self.check_done(done) {
@@ -382,6 +446,7 @@ impl Manager {
                     due.with_timezone(&Utc),
                     CheckResult::Found { occurrences: 1 },
                     None,
+                    false,
                 );
             }
             let checked = self.check(
@@ -396,6 +461,91 @@ impl Manager {
             }
         }
         Ok(())
+    }
+
+    /// A Manual check of a trigger was asked for. The trigger file and the
+    /// Arming are read again; the answer is sent before any work. A `cron`
+    /// trigger makes an Occurrence keyed by the click time at once, through
+    /// the Firing decision of a due time; its cursor does not move, so the
+    /// Next due time stays where it was. The Last check is the click.
+    /// Checking a `command` or an `agent` trigger by hand is not there yet:
+    /// it is refused.
+    fn manual_check(&self, request: ManualRequest) {
+        let ManualRequest {
+            project_id,
+            name,
+            reply,
+        } = request;
+        let planned = self.plan_manual_check(project_id, &name);
+        let (reply_with, plan) = match planned {
+            Ok(plan) => (ManualReply::Accepted, Some(plan)),
+            Err(reason) => (ManualReply::Refused(reason), None),
+        };
+        let _ = reply.send(reply_with);
+        let Some((arming, files, paused)) = plan else {
+            return;
+        };
+        let clicked = self.clock.now();
+        self.write_instant_check(
+            &arming,
+            clicked,
+            CheckResult::Found { occurrences: 1 },
+            None,
+            true,
+        );
+        let checked = archive::open_read_only(&self.launch.db_path).and_then(|conn| {
+            self.check(&conn, &arming, &files, Sensed::ManualDue(clicked), paused)
+        });
+        if let Err(err) = checked {
+            tracing::warn!(trigger = name, "the manual check failed: {err:#}");
+        }
+    }
+
+    /// What a Manual check of trigger `name` runs on, or why it is refused.
+    fn plan_manual_check(
+        &self,
+        project_id: i64,
+        name: &str,
+    ) -> Result<(StoredArming, Vec<TriggerFile>, bool), String> {
+        let read = || -> Result<_> {
+            let conn = archive::open_read_only(&self.launch.db_path)?;
+            let arming = trigger_store::read_arming(&conn, project_id, name)?;
+            let paused = trigger_store::read_pause(&conn)?.paused;
+            let files = match archive::project_root(&conn, project_id)? {
+                Some(root) => template::read_triggers(Path::new(&root))?,
+                None => Vec::new(),
+            };
+            Ok((arming, files, paused))
+        };
+        let (arming, files, paused) = read().map_err(|err| format!("{err:#}"))?;
+        let file = files.iter().find(|file| file.name == name);
+        let armed = arming.as_ref().map(|arming| ArmedTexts {
+            removed: arming.removed,
+            texts: arming.texts.clone(),
+        });
+        let state = match file {
+            Some(file) => trigger_state(true, file.is_valid(), armed.as_ref(), &file.texts),
+            None => trigger_state(false, false, armed.as_ref(), &[]),
+        };
+        let checking = arming
+            .as_ref()
+            .is_some_and(|arming| arming.check_in_progress)
+            || self.running.contains_key(&(project_id, name.to_string()));
+        if let Some(block) = manual_check_block(state, paused, checking) {
+            return Err(block.reason().to_string());
+        }
+        let (Some(arming), Some(file)) = (arming, file) else {
+            return Err("the trigger is not armed".to_string());
+        };
+        match file.trigger.as_ref().map(|trigger| &trigger.when) {
+            Some(When::Cron { .. }) => Ok((arming, files, paused)),
+            Some(When::WorkflowEnd { .. }) => {
+                Err("a workflow_end trigger has nothing to check by hand".to_string())
+            }
+            _ => {
+                Err("a manual check of a command or agent trigger is not available yet".to_string())
+            }
+        }
     }
 
     /// A Workflow changed: each armed trigger of its project is checked,
@@ -478,6 +628,9 @@ impl Manager {
             (When::Cron { .. }, Sensed::Due(due)) => {
                 vec![trigger::cron_occurrence(&due.with_timezone(&Local))]
             }
+            (When::Cron { .. }, Sensed::ManualDue(clicked)) => {
+                vec![cron_manual_occurrence(&clicked.with_timezone(&Local))]
+            }
             (When::Command { .. } | When::Agent { .. }, Sensed::Found(occurrences)) => {
                 occurrences.to_vec()
             }
@@ -507,6 +660,7 @@ impl Manager {
         }
         let blocked = blocked_subjects(conn, arming.project_id, &arming.name)?;
         let kind = trigger.when.kind();
+        let manual = sensed.is_manual();
         let mut last_refusal = arming.last_refusal.clone();
         let mut refused = false;
         for decision in firing::decide(&remaining, &pending, &blocked) {
@@ -522,6 +676,7 @@ impl Manager {
                         occurrence.clone(),
                         consumed_keys,
                         pending_drop.clone(),
+                        manual,
                     );
                     match launched {
                         Ok(()) => last_refusal = None,
@@ -529,7 +684,7 @@ impl Manager {
                             refused = true;
                             self.refuse(
                                 arming,
-                                kind,
+                                (kind, manual),
                                 occurrence,
                                 pending_drop,
                                 reason,
@@ -544,7 +699,7 @@ impl Manager {
                     refreshed,
                 } => {
                     if newly_pending {
-                        self.defer(arming, kind, occurrence);
+                        self.defer(arming, kind, occurrence, manual);
                     } else if refreshed {
                         self.refresh_pending(arming, occurrence)?;
                     }
@@ -576,24 +731,26 @@ impl Manager {
         {
             return;
         }
-        self.write_instant_check(arming, ended_at, result, Some(ended.id));
+        self.write_instant_check(arming, ended_at, result, Some(ended.id), false);
     }
 
     /// Writes the Last check of a check with no duration (a cron due time, a
-    /// Workflow end looked at): it starts and ends at `at`.
+    /// Workflow end looked at, a Manual check of a cron trigger): it starts and
+    /// ends at `at`.
     fn write_instant_check(
         &self,
         arming: &StoredArming,
         at: DateTime<Utc>,
         result: CheckResult,
         workflow_id: Option<i64>,
+        manual: bool,
     ) {
         let last_check = LastCheck {
             started_at: at,
             ended_at: at,
             result,
             baseline: false,
-            manual: false,
+            manual,
             workflow_id,
         };
         let phase = CheckPhase::End {
@@ -1105,6 +1262,7 @@ impl Manager {
         occurrence: Occurrence,
         consumed_keys: Vec<String>,
         pending_drop: Vec<String>,
+        manual: bool,
     ) -> Result<(), String> {
         let texts = trigger::launch_texts(trigger, &occurrence);
         let name = texts.name.unwrap_or_else(|| {
@@ -1129,7 +1287,7 @@ impl Manager {
                 reason: None,
                 workflow_id: None,
                 lapsed: false,
-                manual: false,
+                manual,
                 consumed_keys,
                 pending_add: Vec::new(),
                 pending_drop,
@@ -1155,7 +1313,7 @@ impl Manager {
     fn refuse(
         &self,
         arming: &StoredArming,
-        kind: TriggerKind,
+        (kind, manual): (TriggerKind, bool),
         occurrence: Occurrence,
         pending_drop: Vec<String>,
         reason: String,
@@ -1188,7 +1346,7 @@ impl Manager {
                 reason: Some(reason.clone()),
                 workflow_id: None,
                 lapsed: record.lost,
-                manual: false,
+                manual,
                 consumed_keys: Vec::new(),
                 pending_add: Vec::new(),
                 pending_drop,
@@ -1203,7 +1361,13 @@ impl Manager {
     /// Records the Firing of an Occurrence deferred because a Workflow of its
     /// Subject runs or waits, its key unconsumed. It is kept pending, except
     /// a cron due time, which lapses: it is not kept and the Firing says so.
-    fn defer(&self, arming: &StoredArming, kind: TriggerKind, occurrence: Occurrence) {
+    fn defer(
+        &self,
+        arming: &StoredArming,
+        kind: TriggerKind,
+        occurrence: Occurrence,
+        manual: bool,
+    ) {
         let lapsed = firing::deferral_record(kind).lapsed;
         self.record(
             arming,
@@ -1227,7 +1391,7 @@ impl Manager {
                 ),
                 workflow_id: None,
                 lapsed,
-                manual: false,
+                manual,
                 consumed_keys: Vec::new(),
                 pending_drop: Vec::new(),
             },

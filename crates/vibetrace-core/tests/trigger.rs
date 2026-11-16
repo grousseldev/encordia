@@ -1073,6 +1073,28 @@ fn a_cron_due_time_is_an_occurrence_keyed_by_its_rfc_3339_text_with_no_subject()
     assert_eq!(values, [("scheduled-at", "2026-03-14 03:00")]);
 }
 
+// --- Manual check of a cron trigger (spec #449).
+
+#[test]
+fn a_cron_manual_check_is_an_occurrence_keyed_manual_with_the_click_time_and_no_subject() {
+    let clicked = chrono::FixedOffset::east_opt(2 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(2026, 3, 14, 3, 0, 0)
+        .unwrap();
+
+    let found = vibetrace_core::trigger::cron_manual_occurrence(&clicked);
+
+    assert_eq!(found.key, "manual:2026-03-14T03:00:00+02:00");
+    assert_ne!(found.key, vibetrace_core::cron::due_key(&clicked));
+    assert_eq!(found.subject, None);
+    let values: Vec<(&str, &str)> = found
+        .values
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(values, [("scheduled-at", "2026-03-14 03:00")]);
+}
+
 // --- Command Occurrences in edge mode (ticket #400).
 
 fn checked_at() -> chrono::DateTime<chrono::FixedOffset> {

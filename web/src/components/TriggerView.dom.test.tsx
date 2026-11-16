@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TriggerDetail } from '../bindings/TriggerDetail'
+import { checkTrigger } from '../lib/api'
 import { TRIGGER_NOW, firing, localInstant, pendingOccurrence, triggerDetail } from '../test-data'
 import { TriggerView } from './TriggerView'
+
+vi.mock('../lib/api', () => ({ checkTrigger: vi.fn() }))
 
 afterEach(cleanup)
 
@@ -297,5 +300,32 @@ describe('the trigger page, agent checks', () => {
     open({ kind: 'cron', check_cost: null, check_sessions: [] })
 
     expect(screen.queryByRole('region', { name: 'Agent checks' })).toBeNull()
+  })
+})
+
+describe('the trigger page, Check now', () => {
+  it('is in the header and asks for a Manual check of the trigger', async () => {
+    vi.mocked(checkTrigger).mockResolvedValue({ ok: true })
+    open({ state: 'armed', manual_check: { available: true, reason: null } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+
+    await waitFor(() =>
+      expect(checkTrigger).toHaveBeenCalledExactlyOnceWith({ projectId: 12, name: 'nightly' }),
+    )
+  })
+
+  it('is greyed with the reason while a check of the trigger runs', () => {
+    open({ state: 'armed', manual_check: { available: false, reason: 'checking' } })
+
+    const button = screen.getByRole('button', { name: 'Check now: checking' }) as HTMLButtonElement
+
+    expect(button.disabled).toBe(true)
+  })
+
+  it('is not there on a workflow_end trigger', () => {
+    open({ kind: 'workflow_end', state: 'armed', manual_check: null })
+
+    expect(screen.queryByRole('button', { name: /Check now/ })).toBeNull()
   })
 })

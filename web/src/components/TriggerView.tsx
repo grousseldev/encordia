@@ -22,6 +22,7 @@ import {
 import { firingEndedWorkflow } from '../lib/triggerFirings'
 import { byHandMark } from '../lib/triggerState'
 import { triggerBadge } from '../lib/triggerState'
+import { CheckNowButton } from './CheckNowButton'
 import { CostText } from './CostText'
 import { TriggerCheckLines } from './TriggerCheckLines'
 
@@ -109,6 +110,9 @@ function TriggerHeader({ detail, projectId, projectLabel }: TriggerViewProps) {
             {detail.template}
           </Link>
         )}
+        <span className="ml-auto flex flex-wrap gap-2 text-sm">
+          <CheckNowButton projectId={projectId} trigger={detail} />
+        </span>
       </div>
       {detail.description !== null && <p className="mt-1 text-neutral-600">{detail.description}</p>}
       <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">
