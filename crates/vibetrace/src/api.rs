@@ -14629,14 +14629,17 @@ mod tests {
         let root = opencode_root_with_credential(chrono::Utc::now() + chrono::TimeDelta::hours(1));
         let router = router(opencode_state_at(&path, root.path(), &anthropic, FAST));
         put_tracked(&router, "opencode", true).await;
-        let measured = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
+        row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
 
-        anthropic.answer_rate_limited("/api/oauth/usage", "1");
+        anthropic.answer_rate_limited("/api/oauth/usage", "2");
         let calls_before = usage_calls(&anthropic);
         while usage_calls(&anthropic) == calls_before {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let calls = usage_calls(&anthropic);
+        // One check runs at a time: every earlier `200` is recorded before
+        // the call that got the `429`, so this is the last measurement.
+        let measured = row_when(&router, "opencode", |row| !row["measured_at"].is_null()).await;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let during = row_when(&router, "opencode", |_| true).await;
 
