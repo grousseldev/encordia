@@ -20,8 +20,7 @@ import {
   workflowPath,
 } from '../lib/format'
 import { firingEndedWorkflow } from '../lib/triggerFirings'
-import { byHandMark } from '../lib/triggerState'
-import { triggerBadge } from '../lib/triggerState'
+import { byHandMark, triggerBadge } from '../lib/triggerState'
 import { CheckNowButton } from './CheckNowButton'
 import { CostText } from './CostText'
 import { TriggerCheckLines } from './TriggerCheckLines'
