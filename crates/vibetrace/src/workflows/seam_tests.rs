@@ -22317,3 +22317,326 @@ async fn an_end_missed_during_the_pause_or_while_the_trigger_needs_review_is_not
     assert_eq!(setup.arming_of("spec-to-impl").last_check, None);
     std::fs::write(&hold, "").unwrap();
 }
+
+// --- A Manual check of a command or agent trigger (milestone 10d, spec #449,
+// ticket #452): the usual check, asked for by hand.
+
+impl Setup {
+    /// Clicks "Check now" once the button is available (15 seconds at most)
+    /// and expects `202`.
+    async fn click(&self, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while self.manual_check_of(name).await["available"] != true {
+            assert!(
+                Instant::now() < deadline,
+                "the button of {name} never became available"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (status, body) = self.check_now(name).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+}
+
+/// `PRS_BEHIND` without `every`.
+fn manual_only_prs() -> String {
+    let text = PRS_BEHIND.replace("    every: 1m\n", "");
+    assert_ne!(text, PRS_BEHIND);
+    text
+}
+
+#[tokio::test]
+async fn a_manual_check_of_a_manual_only_structured_command_launches_one_workflow_per_subject_once()
+{
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(
+                &files.output,
+                format!(
+                    "{}{}",
+                    pr_line("1@a", "1", "one"),
+                    pr_line("2@a", "2", "two")
+                ),
+            )
+            .unwrap();
+        })
+        .await;
+    advance_clock(&seconds, 5);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(std::fs::read_to_string(&files.log).is_err());
+
+    // The first click handles everything that exists.
+    setup.click("prs-behind").await;
+    setup.runs(&files, 1).await;
+    let launched = setup.workflows_of("nightly", 2).await;
+    let mut names = Vec::new();
+    for row in &launched {
+        names.push(
+            setup.detail(row["id"].as_i64().unwrap()).await["name"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    names.sort();
+    assert_eq!(names, ["rebase 1", "rebase 2"]);
+    let firings = setup.firings("prs-behind");
+    assert_eq!(firings.len(), 2, "{firings:?}");
+    assert!(firings.iter().all(|firing| firing.manual), "{firings:?}");
+    let last_check = setup
+        .arming_when("prs-behind", "the manual check to end", |arming| {
+            arming.last_check.is_some()
+        })
+        .await
+        .last_check
+        .unwrap();
+    assert!(last_check.manual && !last_check.baseline, "{last_check:?}");
+
+    // The same output again: every key is consumed, nothing launches.
+    setup.click("prs-behind").await;
+    setup.runs(&files, 2).await;
+    setup.click("prs-behind").await;
+    setup.runs(&files, 3).await;
+    assert_eq!(setup.workflows_of("nightly", 2).await.len(), 2);
+    assert_eq!(setup.firings("prs-behind").len(), 2);
+    assert_eq!(setup.consumed_keys("prs-behind").len(), 2);
+}
+
+#[tokio::test]
+async fn a_manual_check_moves_the_base_of_every() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command_with("prs-behind", PRS_BEHIND, true, |setup, files| {
+            setup.write_structured_script(files);
+        })
+        .await;
+    setup.runs(&files, 1).await;
+    let start = clock_time(&seconds);
+
+    // 30 seconds later the click makes the second check.
+    move_clock(&seconds, start + chrono::Duration::seconds(30));
+    setup.click("prs-behind").await;
+    setup.runs(&files, 2).await;
+
+    // `every` after the first check, but not after the click: nothing.
+    move_clock(&seconds, start + chrono::Duration::seconds(70));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(setup.runs(&files, 2).await, 2);
+
+    // `every` after the click: the scheduled check.
+    move_clock(&seconds, start + chrono::Duration::seconds(95));
+    setup.runs(&files, 3).await;
+}
+
+#[tokio::test]
+async fn a_manual_check_while_the_baseline_check_is_pending_is_that_baseline_check() {
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("prs-behind", PRS_BEHIND, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(files.state.as_path(), "1").unwrap();
+        })
+        .await;
+    // The scheduled Baseline check failed: it is still pending.
+    setup.runs(&files, 1).await;
+    setup.failures_of("prs-behind", 1).await;
+    assert!(setup.baseline_pending("prs-behind"));
+
+    std::fs::write(&files.state, "0").unwrap();
+    std::fs::write(
+        &files.output,
+        format!(
+            "{}{}",
+            pr_line("1@a", "1", "one"),
+            pr_line("2@a", "2", "two")
+        ),
+    )
+    .unwrap();
+    move_clock(
+        &seconds,
+        clock_time(&seconds) + chrono::Duration::seconds(10),
+    );
+    setup.click("prs-behind").await;
+    setup.runs(&files, 2).await;
+    let arming = setup
+        .arming_when("prs-behind", "the baseline check to end", |arming| {
+            !arming.baseline_pending && arming.last_check.as_ref().is_some_and(|c| c.baseline)
+        })
+        .await;
+
+    let last_check = arming.last_check.unwrap();
+    assert!(last_check.baseline && last_check.manual, "{last_check:?}");
+    assert_eq!(setup.consumed_count("prs-behind", 2).await, ["1@a", "2@a"]);
+    assert_eq!(setup.workflows().await, json!([]));
+    assert!(setup.firings("prs-behind").is_empty());
+}
+
+#[tokio::test]
+async fn a_manual_check_that_fails_is_a_check_failure_and_shows_checking_since_while_it_runs() {
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\necho 'gh: rate limited' >&2\nexit 4\n",
+                    files.log.display(),
+                    files.release.display()
+                ),
+            );
+        })
+        .await;
+
+    setup.click("prs-behind").await;
+    setup.runs(&files, 1).await;
+    let during = setup.trigger("prs-behind").await;
+    assert_ne!(during["checking_since"], Value::Null, "{during:#}");
+    assert_eq!(
+        during["manual_check"],
+        json!({ "available": false, "reason": "checking" })
+    );
+    let (status, body) = setup.check_now("prs-behind").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    std::fs::write(&files.release, "").unwrap();
+    let failures = setup.failures_of("prs-behind", 1).await;
+    assert_eq!(
+        failures[0]["reason"],
+        "exited with code 4: gh: rate limited"
+    );
+    let after = setup.trigger("prs-behind").await;
+    assert_eq!(after["state"], "armed", "{after:#}");
+    assert_eq!(setup.workflows().await, json!([]));
+}
+
+#[tokio::test]
+async fn a_manual_check_of_a_command_trigger_is_refused_while_paused_or_needing_review() {
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
+            setup.write_structured_script(files);
+        })
+        .await;
+
+    setup.pause(true).await;
+    let (status, body) = setup.check_now("prs-behind").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("prs-behind").await,
+        json!({ "available": false, "reason": "paused" })
+    );
+    setup.pause(false).await;
+
+    setup.write_trigger(
+        "prs-behind",
+        &format!("{}# a change nobody read\n", manual_only_prs()),
+    );
+    let (status, body) = setup.check_now("prs-behind").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        setup.manual_check_of("prs-behind").await,
+        json!({ "available": false, "reason": "needs_review" })
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(std::fs::read_to_string(&files.log).is_err());
+}
+
+#[tokio::test]
+async fn a_manual_only_edge_command_fires_on_the_transition_between_manual_checks() {
+    let text = TESTS_RED.replace("    every: 1m\n", "");
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command("tests-red", &text, |setup, files| {
+            setup.write_state_script(files)
+        })
+        .await;
+
+    // Green: the first result is not the one it fires on.
+    setup.click("tests-red").await;
+    setup.runs(&files, 1).await;
+    setup.click("tests-red").await;
+    setup.runs(&files, 2).await;
+    assert_eq!(setup.workflows().await, json!([]));
+
+    // Red: a transition, found by the next click.
+    std::fs::write(&files.state, "3").unwrap();
+    setup.click("tests-red").await;
+    setup.runs(&files, 3).await;
+    setup.workflows_of("nightly", 1).await;
+    let firings = setup.firings("tests-red");
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert!(firings[0].manual);
+
+    // Still red: no new transition.
+    setup.click("tests-red").await;
+    setup.runs(&files, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.firings("tests-red").len(), 1);
+}
+
+#[tokio::test]
+async fn a_firing_made_later_from_a_pending_occurrence_found_by_a_manual_check_stays_manual() {
+    let (setup, _seconds, hold, files) =
+        Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(&files.output, pr_line("1@a", "1", "one")).unwrap();
+        })
+        .await;
+    setup.click("prs-behind").await;
+    let running = setup.workflows_of("nightly", 1).await[0]["id"]
+        .as_i64()
+        .unwrap();
+
+    // The same Subject has a new Occurrence while its Workflow runs: deferred.
+    std::fs::write(&files.output, pr_line("1@b", "1", "one again")).unwrap();
+    setup.runs(&files, 1).await;
+    setup.click("prs-behind").await;
+    let firings = setup.firings_of("prs-behind", 2).await;
+    assert_eq!(
+        firings[1].outcome,
+        crate::trigger_store::FiringOutcome::Deferred
+    );
+
+    // Its Workflow ends: the pending one launches, still "by hand".
+    std::fs::write(&hold, "").unwrap();
+    setup.finished(running).await;
+    let firings = setup.firings_of("prs-behind", 3).await;
+    assert_eq!(
+        firings[2].outcome,
+        crate::trigger_store::FiringOutcome::Launched
+    );
+    assert!(firings[2].manual, "{firings:?}");
+}
+
+#[tokio::test]
+async fn a_manual_check_of_a_manual_only_agent_starts_one_session_and_launches_per_subject() {
+    let (clock, _seconds) = manual_clock(chrono::Utc::now());
+    let setup = Setup::faked_at(clock).await;
+    setup.git_init_with_origin();
+    let hold = setup.release_path("nightly");
+    setup.write_template("nightly", &nightly_template(&hold));
+    let reply = setup.repo.parent().unwrap().join("agent-reply");
+    std::fs::write(
+        &reply,
+        found(&format!(
+            "{}{}",
+            pr_line("1@a", "1", "one"),
+            pr_line("2@a", "2", "two")
+        )),
+    )
+    .unwrap();
+    let text = agent_trigger("claude-code", "", &reply, "").replace("    every: 1m\n", "");
+    setup.write_trigger("rebase-my-prs", &text);
+    let root = setup.repo.display().to_string();
+    setup.arm("rebase-my-prs", json!({ "cwd": root })).await;
+    assert_eq!(
+        setup.manual_check_of("rebase-my-prs").await,
+        json!({ "available": true, "reason": null })
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.pwd_of_starts("claude").len(), 0);
+
+    setup.click("rebase-my-prs").await;
+    setup.agent_runs(1).await;
+    setup.workflows_of("nightly", 2).await;
+    let firings = setup.firings("rebase-my-prs");
+    assert_eq!(firings.len(), 2, "{firings:?}");
+    assert!(firings.iter().all(|firing| firing.manual), "{firings:?}");
+    assert_eq!(setup.pwd_of_starts("claude").len(), 1);
+}

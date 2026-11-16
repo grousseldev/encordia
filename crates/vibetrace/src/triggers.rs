@@ -295,6 +295,8 @@ struct CheckDone {
     armed_at: DateTime<Utc>,
     /// The clock's time when the check started: the date of its key.
     checked_at: DateTime<Utc>,
+    /// A Manual check asked for the check.
+    manual: bool,
     result: CheckOutput,
 }
 
@@ -302,6 +304,15 @@ struct CheckDone {
 enum CheckOutput {
     Command(Result<CommandOutput, String>),
     Agent(Result<StructuredOutput, String>),
+}
+
+/// What a Manual check that is accepted runs on.
+struct ManualPlan {
+    arming: StoredArming,
+    files: Vec<TriggerFile>,
+    paused: bool,
+    root: String,
+    trigger: Trigger,
 }
 
 /// How far the cron timer has looked for the due times of one Arming.
@@ -318,7 +329,8 @@ enum Sensed<'a> {
     /// A cron due time was reached.
     Due(DateTime<Utc>),
     /// The Occurrences a command or agent check found.
-    Found(&'a [Occurrence]),
+    /// The second field says a Manual check found them.
+    Found(&'a [Occurrence], bool),
     /// A Manual check of a cron trigger, clicked at this time.
     ManualDue(DateTime<Utc>),
 }
@@ -326,7 +338,7 @@ enum Sensed<'a> {
 impl Sensed<'_> {
     /// The check came from a Manual check.
     fn is_manual(&self) -> bool {
-        matches!(self, Sensed::ManualDue(_))
+        matches!(self, Sensed::ManualDue(_) | Sensed::Found(_, true))
     }
 }
 
@@ -464,28 +476,40 @@ impl Manager {
     }
 
     /// A Manual check of a trigger was asked for. The trigger file and the
-    /// Arming are read again; the answer is sent before any work. A `cron`
+    /// Arming are read again; the answer is sent once the check is decided
+    /// (a `command` or `agent` check is already in progress then, so the
+    /// button is greyed as soon as the caller has its `202`). A `cron`
     /// trigger makes an Occurrence keyed by the click time at once, through
     /// the Firing decision of a due time; its cursor does not move, so the
-    /// Next due time stays where it was. The Last check is the click.
-    /// Checking a `command` or an `agent` trigger by hand is not there yet:
-    /// it is refused.
-    fn manual_check(&self, request: ManualRequest) {
+    /// Next due time stays where it was. A `command` or `agent` trigger runs
+    /// its usual check, which becomes the base of `every`.
+    fn manual_check(&mut self, request: ManualRequest) {
         let ManualRequest {
             project_id,
             name,
             reply,
         } = request;
-        let planned = self.plan_manual_check(project_id, &name);
-        let (reply_with, plan) = match planned {
-            Ok(plan) => (ManualReply::Accepted, Some(plan)),
-            Err(reason) => (ManualReply::Refused(reason), None),
-        };
-        let _ = reply.send(reply_with);
-        let Some((arming, files, paused)) = plan else {
-            return;
+        let planned = match self.plan_manual_check(project_id, &name) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                let _ = reply.send(ManualReply::Refused(reason));
+                return;
+            }
         };
         let clicked = self.clock.now();
+        let ManualPlan {
+            arming,
+            files,
+            paused,
+            root,
+            trigger,
+        } = planned;
+        if matches!(trigger.when, When::Command { .. } | When::Agent { .. }) {
+            self.start_check(&arming, &trigger, root, clicked, true);
+            let _ = reply.send(ManualReply::Accepted);
+            return;
+        }
+        let _ = reply.send(ManualReply::Accepted);
         self.write_instant_check(
             &arming,
             clicked,
@@ -502,22 +526,19 @@ impl Manager {
     }
 
     /// What a Manual check of trigger `name` runs on, or why it is refused.
-    fn plan_manual_check(
-        &self,
-        project_id: i64,
-        name: &str,
-    ) -> Result<(StoredArming, Vec<TriggerFile>, bool), String> {
+    fn plan_manual_check(&self, project_id: i64, name: &str) -> Result<ManualPlan, String> {
         let read = || -> Result<_> {
             let conn = archive::open_read_only(&self.launch.db_path)?;
             let arming = trigger_store::read_arming(&conn, project_id, name)?;
             let paused = trigger_store::read_pause(&conn)?.paused;
-            let files = match archive::project_root(&conn, project_id)? {
-                Some(root) => template::read_triggers(Path::new(&root))?,
+            let root = archive::project_root(&conn, project_id)?;
+            let files = match &root {
+                Some(root) => template::read_triggers(Path::new(root))?,
                 None => Vec::new(),
             };
-            Ok((arming, files, paused))
+            Ok((arming, files, paused, root))
         };
-        let (arming, files, paused) = read().map_err(|err| format!("{err:#}"))?;
+        let (arming, files, paused, root) = read().map_err(|err| format!("{err:#}"))?;
         let file = files.iter().find(|file| file.name == name);
         let armed = arming.as_ref().map(|arming| ArmedTexts {
             removed: arming.removed,
@@ -534,18 +555,22 @@ impl Manager {
         if let Some(block) = manual_check_block(state, paused, checking) {
             return Err(block.reason().to_string());
         }
-        let (Some(arming), Some(file)) = (arming, file) else {
+        let (Some(arming), Some(file), Some(root)) = (arming, file, root) else {
             return Err("the trigger is not armed".to_string());
         };
-        match file.trigger.as_ref().map(|trigger| &trigger.when) {
-            Some(When::Cron { .. }) => Ok((arming, files, paused)),
-            Some(When::WorkflowEnd { .. }) => {
-                Err("a workflow_end trigger has nothing to check by hand".to_string())
-            }
-            _ => {
-                Err("a manual check of a command or agent trigger is not available yet".to_string())
-            }
+        let Some(trigger) = file.trigger.clone() else {
+            return Err("the trigger is invalid".to_string());
+        };
+        if matches!(trigger.when, When::WorkflowEnd { .. }) {
+            return Err("a workflow_end trigger has nothing to check by hand".to_string());
         }
+        Ok(ManualPlan {
+            arming,
+            files,
+            paused,
+            root,
+            trigger,
+        })
     }
 
     /// A Workflow changed: each armed trigger of its project is checked,
@@ -631,7 +656,7 @@ impl Manager {
             (When::Cron { .. }, Sensed::ManualDue(clicked)) => {
                 vec![cron_manual_occurrence(&clicked.with_timezone(&Local))]
             }
-            (When::Command { .. } | When::Agent { .. }, Sensed::Found(occurrences)) => {
+            (When::Command { .. } | When::Agent { .. }, Sensed::Found(occurrences, _)) => {
                 occurrences.to_vec()
             }
             _ => Vec::new(),
@@ -670,6 +695,7 @@ impl Manager {
                     consumed_keys,
                     pending_drop,
                 } => {
+                    let manual = manual || deferred_by_hand(conn, arming, &pending_drop)?;
                     let launched = self.launch(
                         arming,
                         trigger,
@@ -917,63 +943,80 @@ impl Manager {
             let Some(root) = archive::project_root(&conn, arming.project_id)? else {
                 continue;
             };
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.running.insert(
-                key.clone(),
-                RunningCheck {
-                    armed_at: arming.armed_at,
-                    cancel: Arc::clone(&cancel),
-                },
-            );
-            self.last_started.insert(
-                key,
-                CheckStart {
-                    armed_at: arming.armed_at,
-                    at: now,
-                },
-            );
-            let phase = CheckPhase::Start { started_at: now };
-            self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
-            let events = self.events.clone();
-            let (project_id, name, armed_at) =
-                (arming.project_id, arming.name.clone(), arming.armed_at);
-            let end = move |result| {
-                let _ = events.send(Event::CheckDone(CheckDone {
-                    project_id,
-                    name,
-                    armed_at,
-                    checked_at: now,
-                    result,
-                }));
-            };
-            match &trigger.when {
-                When::Command { run, timeout, .. } => {
-                    let spec = CommandSpec {
-                        run: run.clone(),
-                        root: PathBuf::from(root),
-                        timeout: *timeout,
-                        path_var: self.path_var.clone(),
-                        kill_grace: command_check::KILL_GRACE,
-                    };
-                    thread::spawn(move || {
-                        end(CheckOutput::Command(command_check::run(&spec, &cancel)));
-                    });
-                }
-                When::Agent { source, .. } => {
-                    let spec = self.agent_spec(
-                        trigger,
-                        *source,
-                        PathBuf::from(root),
-                        (arming.project_id, arming.name.clone()),
-                    );
-                    thread::spawn(move || {
-                        end(CheckOutput::Agent(agent_check::run(&spec, &cancel)));
-                    });
-                }
-                _ => {}
-            }
+            self.start_check(arming, trigger, root, now, false);
         }
         Ok(())
+    }
+
+    /// Starts the check of a `command` or `agent` trigger at `now` on a thread
+    /// of its own, which reports to the manager: the check is in progress, its
+    /// start is the base of `every`, and `manual` says a Manual check asked
+    /// for it.
+    fn start_check(
+        &mut self,
+        arming: &StoredArming,
+        trigger: &Trigger,
+        root: String,
+        now: DateTime<Utc>,
+        manual: bool,
+    ) {
+        let key = (arming.project_id, arming.name.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running.insert(
+            key.clone(),
+            RunningCheck {
+                armed_at: arming.armed_at,
+                cancel: Arc::clone(&cancel),
+            },
+        );
+        self.last_started.insert(
+            key,
+            CheckStart {
+                armed_at: arming.armed_at,
+                at: now,
+            },
+        );
+        let phase = CheckPhase::Start { started_at: now };
+        self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
+        let events = self.events.clone();
+        let (project_id, name, armed_at) =
+            (arming.project_id, arming.name.clone(), arming.armed_at);
+        let end = move |result| {
+            let _ = events.send(Event::CheckDone(CheckDone {
+                project_id,
+                name,
+                armed_at,
+                checked_at: now,
+                manual,
+                result,
+            }));
+        };
+        match &trigger.when {
+            When::Command { run, timeout, .. } => {
+                let spec = CommandSpec {
+                    run: run.clone(),
+                    root: PathBuf::from(root),
+                    timeout: *timeout,
+                    path_var: self.path_var.clone(),
+                    kill_grace: command_check::KILL_GRACE,
+                };
+                thread::spawn(move || {
+                    end(CheckOutput::Command(command_check::run(&spec, &cancel)));
+                });
+            }
+            When::Agent { source, .. } => {
+                let spec = self.agent_spec(
+                    trigger,
+                    *source,
+                    PathBuf::from(root),
+                    (arming.project_id, arming.name.clone()),
+                );
+                thread::spawn(move || {
+                    end(CheckOutput::Agent(agent_check::run(&spec, &cancel)));
+                });
+            }
+            _ => {}
+        }
     }
 
     /// What the session of the agent check of `trigger` runs: the Source's
@@ -1024,7 +1067,7 @@ impl Manager {
             self.running.remove(&key);
         }
         let (project_id, name) = (done.project_id, done.name.clone());
-        let (armed_at, started_at) = (done.armed_at, done.checked_at);
+        let (armed_at, started_at, manual) = (done.armed_at, done.checked_at, done.manual);
         let recorded = self.record_result(done);
         let last_check = match &recorded {
             Ok(Some(finished)) => Some(LastCheck {
@@ -1032,7 +1075,7 @@ impl Manager {
                 ended_at: self.clock.now(),
                 result: finished.result,
                 baseline: finished.baseline,
-                manual: false,
+                manual,
                 workflow_id: None,
             }),
             _ => None,
@@ -1070,10 +1113,14 @@ impl Manager {
         let result = match (&trigger.when, done.result) {
             (When::Command { mode, .. }, CheckOutput::Command(result)) => {
                 let checked_at = done.checked_at;
-                self.command_done(&conn, &arming, &files, paused, (mode, checked_at), result)?
+                let run = (paused, done.manual);
+                self.command_done(&conn, &arming, &files, run, (mode, checked_at), result)?
             }
             (When::Agent { .. }, CheckOutput::Agent(result)) => match result {
-                Ok(parsed) => self.found_done(&conn, &arming, &files, paused, parsed)?,
+                Ok(parsed) => {
+                    let run = (paused, done.manual);
+                    self.found_done(&conn, &arming, &files, run, parsed)?
+                }
                 Err(reason) => {
                     self.record_failure(&arming, reason)?;
                     CheckResult::Failed
@@ -1121,7 +1168,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        paused: bool,
+        run: (bool, bool),
         (mode, checked_at): (&CommandMode, DateTime<Utc>),
         result: Result<CommandOutput, String>,
     ) -> Result<CheckResult> {
@@ -1135,7 +1182,7 @@ impl Manager {
         let on = match mode {
             CommandMode::Edge { on } => *on,
             CommandMode::Structured { values } => {
-                return self.structured_done(conn, arming, files, paused, values, &output);
+                return self.structured_done(conn, arming, files, run, values, &output);
             }
         };
         let previous = arming
@@ -1152,7 +1199,8 @@ impl Manager {
         .into_iter()
         .collect();
         let occurrences = found.len() as u32;
-        let refused = self.check(conn, arming, files, Sensed::Found(&found), paused)?;
+        let (paused, manual) = run;
+        let refused = self.check(conn, arming, files, Sensed::Found(&found, manual), paused)?;
         if !refused {
             let result = if output.exit_code == 0 {
                 EdgeResult::Success
@@ -1191,7 +1239,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        paused: bool,
+        run: (bool, bool),
         values: &[String],
         output: &CommandOutput,
     ) -> Result<CheckResult> {
@@ -1200,7 +1248,7 @@ impl Manager {
             return Ok(CheckResult::Failed);
         }
         let parsed = trigger::parse_structured(&output.stdout, output.stdout_cut, values);
-        self.found_done(conn, arming, files, paused, parsed)
+        self.found_done(conn, arming, files, run, parsed)
     }
 
     /// The Occurrences a structured command or an agent found. While the
@@ -1213,7 +1261,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        paused: bool,
+        (paused, manual): (bool, bool),
         parsed: StructuredOutput,
     ) -> Result<CheckResult> {
         let occurrences = parsed.occurrences.len() as u32;
@@ -1241,7 +1289,7 @@ impl Manager {
                 conn,
                 arming,
                 files,
-                Sensed::Found(&parsed.occurrences),
+                Sensed::Found(&parsed.occurrences, manual),
                 paused,
             )?;
         }
@@ -1476,6 +1524,24 @@ const DEFERRED_REASON: &str =
 /// Why a cron due time was deferred and lapsed.
 const LAPSED_REASON: &str =
     "a Workflow of this trigger is still running or waiting: this due time lapsed";
+
+/// Whether a Manual check deferred one of the pending Occurrences with these
+/// keys: what it found keeps saying "by hand" when it launches later.
+fn deferred_by_hand(
+    conn: &rusqlite::Connection,
+    arming: &StoredArming,
+    keys: &[String],
+) -> Result<bool> {
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    let firings = trigger_store::read_firings(conn, arming.project_id, &arming.name)?;
+    Ok(firings.iter().any(|firing| {
+        firing.manual
+            && firing.outcome == FiringOutcome::Deferred
+            && keys.contains(&firing.occurrence.key)
+    }))
+}
 
 /// The Subjects that block their group: those of the Workflows trigger `name`
 /// launched in the project that are `running` or `waiting` now.
