@@ -67,9 +67,10 @@ subscription" switch; the Home has a "Subscriptions" block for the Tracked
 Sources. Claude Code is read from its own cache (`~/.claude.json`, no token, no
 network); OpenCode, on explicit confirmation, with its own access token read
 from `opencode.db` on each check, never stored, renewed or written. A
-**Trigger** (milestone 10, ADRs 0042 to 0046, spec #387; 10a ships the mechanism
-with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes) and 10c the
-`agent` kind) is a versioned file `.vibetrace/triggers/<name>.yaml` that
+**Trigger** (milestone 10, ADRs 0042 to 0049, specs #387, #407 and #449; 10a ships the mechanism
+with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes), 10c the
+`agent` kind and 10d the **Manual check** ("Check now", ADR 0049, spec #449) and manual-only
+`command` and `agent` triggers, with `every` left out) is a versioned file `.vibetrace/triggers/<name>.yaml` that
 launches a Workflow of a template of the same repository when its condition is
 met, and does nothing on a machine until the user **arms** it there; code, UI
 and docs never say hook, schedule, automation, rule or watcher for a Trigger,

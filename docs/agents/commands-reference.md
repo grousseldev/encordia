@@ -1801,9 +1801,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   line). The module also holds the pure `sanitize_name`, `cap_value` (64 KiB),
   `substitute` (one pass) and `parse_duration`.
   The `command` kind (milestone 10b, ADR 0045, ticket #400, edge mode):
-  `when: {command: {run: [program, arg...], every, timeout?, mode?, on}}`,
-  `run` a non-empty list of strings (argv, never a shell), `every` 1 min at
-  least, `timeout` 1 s to 10 min (60 s by default), `mode: edge` (the default)
+  `when: {command: {run: [program, arg...], every?, timeout?, mode?, on}}`,
+  `run` a non-empty list of strings (argv, never a shell), `every` optional
+  (milestone 10d, ADR 0049: left out, the trigger is manual only; present it
+  is a duration of 1 min at least, and `agent` has the same rule), `timeout` 1 s to 10 min (60 s by default), `mode: edge` (the default)
   with `on: failure | success` required, or `mode: structured` with `values:
   [...]` (ticket #401, below). `serve` (`command_check.rs`, a thread per check, reported to the
   trigger manager, `Manager::command_tick` and `command_done`) runs the command
@@ -2009,6 +2010,38 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   such an Arming has a pending Baseline check (above), for any other trigger
   it is ignored. `TriggerRow` has `baseline_check` (whether arming runs a
   Baseline check; `false` for an invalid or gone file) for the dialog.
+  Manual check (milestone 10d, spec #449, ADR 0049): `POST
+  /api/projects/{id}/triggers/{name}/check`, no body, the same token, `Origin`
+  and `Host` guard as every `/api` route (in the security tests' route list,
+  now 45), asks the trigger manager (`Triggers` handle in `AppState`, request
+  with a reply channel) for a Trigger check now. `404` for an unknown project
+  or a name with no file and no Arming; `422` for an invalid file or a
+  `workflow_end` trigger; `409` for a trigger not armed, needing review,
+  removed, with the Trigger pause on or already checking (also the manager's
+  own refusal, replied before any work); `202` with an empty body once the
+  manager accepted, the result coming through `trigger-change`. `cron`: one
+  Occurrence at once, key `manual:<RFC 3339>` (`trigger::cron_manual_occurrence`),
+  no Subject, `scheduled-at` of the click, the Firing decision of a due time
+  (a deferred one lapses), the Next due time unchanged. `command` and `agent`:
+  the usual runner, Occurrences, Firing decision and consumed keys, the start
+  becoming the base of `every`, and the pending Baseline check made when there
+  is one. `TriggerRow` has `manual_only` (a valid `command` or `agent` with no
+  `every`: no Next due time, no Baseline check, so `baseline_check` is `false`)
+  and `manual_check` (`null` for `workflow_end`, else `{available, reason}`
+  with `reason` `null` exactly when available, else `not_armed`,
+  `needs_review`, `invalid`, `removed`, `paused` or `checking`: the same state
+  as the route). `LastCheck.manual` and `Firing.manual` say a Manual check made
+  them (a Firing made later from pending Occurrences keeps it). Archive schema
+  v21 (one migration from v20 in one transaction, every row kept): nullable
+  `last_check_manual` on `trigger_armings` (cleared by Arming) and `manual` on
+  `trigger_firings`, `NULL` read as `false`, user data `rebuild_derived` never
+  rebuilds. In the web, `CheckNowButton` ("Check now", greyed with the reason
+  as its tooltip and accessible label, "starts a paid agent session" for an
+  `agent`; a `409`/`422` shows inline, a `202` waits for `trigger-change`) is
+  on the row and in the header of the trigger's page, "Manual only" replaces
+  the Next due time line, " · by hand" follows the Last check and each Firing
+  (`lib/triggerState.ts`), and the arming dialog has no "Include current
+  occurrences" box when `baseline_check` is `false`. The Home is unchanged.
   `POST .../triggers/{name}/disarm` answers `204` (also for a trigger that is
   not armed), `404` for an unknown project or a name that is neither a file
   nor an Arming: texts and pending Occurrences dropped, keys and Firings

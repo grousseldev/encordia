@@ -552,7 +552,7 @@ spends tokens only then.
 when:
   command:
     run: [./scripts/check.sh, --quiet]   # argv, never a shell
-    every: 5m                            # 1 minute at least
+    every: 5m                            # optional, 1 minute at least; left out: manual only
     timeout: 2m                          # optional, 1 s to 10 min, 60 s by default
     mode: edge                           # optional: edge (the default) or structured
     on: failure                          # edge mode only: failure or success
@@ -624,7 +624,7 @@ script can tell.
 ```yaml
 when:
   agent:
-    every: 30m                                # 1 minute at least
+    every: 30m                                # optional, 1 minute at least; left out: manual only
     source: opencode                          # claude-code, omp or opencode
     model: anthropic/claude-haiku-5-5
     effort: low
@@ -748,6 +748,31 @@ the pending Occurrences, the Trigger check failures and the missed ends (and,
 for an agent, the cost and the sessions of its checks). A
 triggered Workflow is an ordinary Workflow: it costs and counts in the Stats
 like any other.
+
+### Check now, and manual-only triggers
+
+An armed `cron`, `command` or `agent` trigger has a **Check now** button, on
+its row of the project's Triggers section and in the header of its page. It
+makes a **Manual check**: for `cron`, one Occurrence at once (key
+`manual:<time>`, `scheduled-at` set to the time of the click) while the next
+due time stays where it was; for `command` and `agent`, the same check as a
+scheduled one (same Occurrences, same rules on Subjects and consumed keys), and
+its start becomes the base of `every`. While a Baseline check is pending, the
+click makes that Baseline check. The button is greyed, with the reason, when the
+trigger is not armed, needs review, is invalid or removed, the Trigger pause is
+on or a check of that trigger is running; on an `agent` trigger it says that it
+starts a paid session. The Last check and each Firing say "by hand" when a
+Manual check made them. The API is `POST
+/api/projects/{id}/triggers/{name}/check` (`202`, then `trigger-change`; `404`,
+`409`, `422`).
+
+Leave `every` out of a `command` or `agent` trigger and it is **manual only**:
+it is checked only by Check now, its row says "Manual only", it has no Next due
+time, no Baseline check and no "Include current occurrences" box, and the first
+check handles everything that exists then. A `gh` script in structured mode
+that prints one Occurrence per review comment to handle, with the pull request
+as Subject, then gives one Workflow per pull request when you press the
+button. A present `every` is still validated.
 
 ### Baseline check
 

@@ -254,7 +254,7 @@ version: 1
 description: Rebaser mes PR ouvertes en retard sur leur branche de base
 when:
   agent:
-    every: 30m                # 1 min au moins
+    every: 30m                # 1 min au moins ; optionnel (10d, sans lui : manual only)
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: low
@@ -407,3 +407,4 @@ Les points que les diagrammes avaient fait apparaître sont tranchés dans la sp
 - **Noms des valeurs** : une seule syntaxe de marqueur, `a-z`, `0-9` et `-`, et les genres à valeurs dynamiques les déclarent dans `values`. Voir [ADR 0044](adr/0044-trigger-kinds-are-an-internal-extension-point-declared-under-one-when-key.md).
 - **Nom de Workflow après substitution** : les caractères de contrôle deviennent des espaces et le nom est coupé à 100 caractères (règle de `validate_name`), jamais un refus.
 - **Bloc d'occurrences d'un agent** (10c) : un bloc `occurrences` de lignes JSON dans les balises du livrable, comme le bloc `items` ; vibetrace ajoute au prompt la consigne du livrable, le format du bloc et les `values` déclarées, et une ligne sans une valeur déclarée est un échec de vérification, les autres lignes passant. Voir l'ADR 0044 et la spec #387.
+- **Vérification manuelle et triggers manual only** (10d) : un bouton « Check now » sur un trigger armé `cron`, `command` ou `agent` fait la vérification tout de suite (clé `manual:<RFC 3339>` pour `cron`, prochaine échéance inchangée ; pour `command` et `agent`, les règles d'une vérification due, le début devient la base de `every`, et le Baseline check en attente est celui qu'on fait). Elle est refusée hors Arming, à revoir, invalide, supprimé, pendant la Trigger pause et pendant une vérification. `every` est optionnel pour `command` et `agent` : sans lui, le trigger n'est vérifié que par ce bouton (« Manual only », ni prochaine échéance ni Baseline check). Cas de référence : un script `gh` structuré qui imprime une Occurrence par commentaire de revue à traiter, la PR comme Subject, lancé quand l'utilisateur appuie. Voir [ADR 0049](adr/0049-a-manual-check-is-a-trigger-check-the-user-asks-for-a-command-or-agent-trigger-without-every-is-checked-only-by-hand.md).

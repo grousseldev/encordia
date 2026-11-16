@@ -331,8 +331,12 @@ The user accepting a Trigger on one machine, as its file, its template, its skil
 _Avoid_: enable, activate, allow, trust, subscribe
 
 **Trigger check**:
-One evaluation of an armed Trigger's condition: a cron due time is reached, a Workflow ends, its command runs, or its agent session runs. An agent's check is a session, counted out of workflow.
+One evaluation of an armed Trigger's condition: a cron due time is reached, a Workflow ends, its command runs, or its agent session runs. An agent's check is a session, counted out of workflow. It can also be a Manual check.
 _Avoid_: poll, run, probe, scan, execution
+
+**Manual check**:
+A Trigger check the user asks for from the interface ("Check now") on an armed Trigger. For cron it produces an Occurrence at once; for command and agent it runs the check without waiting for the Next due time. A command or agent Trigger without `every` is checked only this way ("Manual only").
+_Avoid_: fire, firing (that is the record of a decision), run now, trigger now, manual run, force
 
 **Baseline check**:
 The Trigger check made at Arming, which consumes the occurrences present at that time without launching anything.
@@ -359,11 +363,11 @@ A Trigger check that could not produce occurrences (missing program, timeout, un
 _Avoid_: error, Step warning, Template warning
 
 **Last check**:
-The latest finished Trigger check of the current Arming, with its date and its result: the Occurrences it found (possibly none), failed, or the Baseline check. For cron it is the latest due time reached; for Workflow end, the latest end of a Workflow of its template.
+The latest finished Trigger check of the current Arming, with its date and its result: the Occurrences it found (possibly none), failed, or the Baseline check. For cron it is the latest due time reached; for Workflow end, the latest end of a Workflow of its template. It says whether it was a Manual check.
 _Avoid_: last run, last poll, latest failure (that is a Trigger check failure), last fire
 
 **Next due time**:
-When vibetrace will next make a Trigger check of an armed Trigger on its own: for cron, its next due time; for command and agent, the start of the latest check plus `every`, or "at once", or "after the current check". There is none for Workflow end, during the Trigger pause, or while the trigger needs review.
+When vibetrace will next make a Trigger check of an armed Trigger on its own: for cron, its next due time; for command and agent, the start of the latest check plus `every`, or "at once", or "after the current check". There is none for a manual-only Trigger (command or agent without `every`), for Workflow end, during the Trigger pause, or while the trigger needs review.
 _Avoid_: next run, schedule, next poll, next fire, ETA
 
 **Trigger pause**:

@@ -55,7 +55,7 @@ NEVER:
 | At fixed times (nightly, weekdays at 9) | `cron` | none |
 | Chain: when workflow A ends, launch B with A's result | `workflow_end` | none |
 | A script can tell exactly: tests red, PR behind, file present, API status | `command` | none (the Workflow spends tokens only when it fires) |
-| Judgement needed: drafts, labels, ambiguous or fuzzy cases, reading text | `agent` | a paid session at every check, `every` 1 min at least |
+| Judgement needed: drafts, labels, ambiguous or fuzzy cases, reading text | `agent` | a paid session at every check, `every` 1 min at least, or none (manual only: a session only when you press Check now) |
 
 Decision order: `cron` or `workflow_end` if they fit; else `command` if a script can say it; `agent` last. For `command`: `edge` when the thing is "a result that changes" (one launch on the transition), `structured` when there are several things to handle independently (one Occurrence each, one Workflow per Subject).
 
@@ -107,7 +107,7 @@ when:
 ```yaml
 when:
   agent:
-    every: 30m
+    every: 30m                # optional; 1 minute at least. Left out: manual only
     source: opencode
     model: anthropic/claude-haiku-5-5
     effort: low
@@ -123,6 +123,12 @@ when:
 vibetrace appends to the `prompt` by itself: the path of each skill, the deliverable instruction, the format of the `occurrences` block, the declared `values`. The keys already consumed are never sent to the agent: deduplication is vibetrace's. So the prompt says only **what to look for, how to decide, what not to touch, and how to build the key, the Subject and the values**. It never describes the block syntax. The agent answers with one fenced `occurrences` block in its deliverable, one JSON line each; an empty block means nothing found. A non-zero exit, no Marked reply, no block, several blocks and a bad line are Trigger check failures (good lines still count).
 
 Write the prompt so it is deterministic and read-only: name the exact commands when they exist (`gh pr list --json ...`), the filter in plain rules, and end with "Change nothing: no checkout, no push, no comment". Each check is billed to the trigger's page ("trigger check" sessions); the Baseline check at Arming is a paid session too.
+
+## Check now and manual only (`command` and `agent`)
+
+Every armed `cron`, `command` or `agent` trigger has a **Check now** button (project page row and trigger page header): a **Manual check**. For `command` and `agent` it runs the same check as a scheduled one (same Occurrences, Firing decision, Subjects and consumed keys) and its start becomes the base of `every`; while a Baseline check is pending it makes that one. For `cron` it makes one Occurrence at once (key `manual:<time>`, `scheduled-at` of the click, no Subject) and the Next due time does not move. It is refused (button greyed with the reason) when the trigger is not armed, needs review, is invalid or removed, during the Trigger pause, or while a check runs. On an `agent` it starts a paid session. The Last check and the Firings say "by hand".
+
+Leave `every` out of a `command` or `agent` and the trigger is **manual only**: only Check now checks it, it has no Next due time, no Baseline check and no "Include current occurrences" box, and its first check handles everything that exists. A present `every` is still validated (a duration, 1 minute at least), so a typo is never read as manual only. Use it for the reference case: a structured `gh` script printing one Occurrence per review comment not handled yet, the PR as Subject, so that one click gives one Workflow per PR. Prefer a manual-only `command` to a manual-only `agent` when a script can tell, and a short `every` only when you want it to run on its own.
 
 ## Occurrence design (command structured and agent)
 
