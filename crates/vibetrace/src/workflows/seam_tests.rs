@@ -20081,7 +20081,7 @@ async fn a_cron_due_time_lost_during_the_pause_or_while_the_trigger_needs_review
 }
 
 // --- A Manual check of a cron trigger (milestone 10d, spec #449, ticket #451):
-// "Check now" makes an Occurrence at once and leaves the schedule alone.
+// "Check now" makes an Occurrence at once and leaves the Next due time alone.
 
 impl Setup {
     /// `POST .../triggers/{name}/check`: the status and the body.
@@ -20104,7 +20104,7 @@ fn clock_time(seconds: &AtomicI64) -> chrono::DateTime<chrono::Utc> {
 }
 
 #[tokio::test]
-async fn a_manual_check_of_a_cron_trigger_launches_at_once_with_the_click_time_and_leaves_the_schedule_alone()
+async fn a_manual_check_of_a_cron_trigger_launches_at_once_with_the_click_time_and_leaves_the_next_due_time_alone()
  {
     let (setup, seconds, hold, armed_at) =
         Setup::armed_every_minute(chrono::Duration::minutes(-10), "origin/main").await;
@@ -20155,7 +20155,7 @@ async fn a_manual_check_of_a_cron_trigger_launches_at_once_with_the_click_time_a
     assert_eq!(detail_after["last_check"]["manual"], true);
     assert_eq!(detail_after["firings"][0]["manual"], true);
 
-    // The schedule did not move: the next due time still launches.
+    // The Next due time did not move: it still launches.
     std::fs::write(&hold, "").unwrap();
     setup.finished(id).await;
     let due = next_minute(armed_at);
@@ -22423,7 +22423,7 @@ async fn a_manual_check_moves_the_base_of_every() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(setup.runs(&files, 2).await, 2);
 
-    // `every` after the click: the scheduled check.
+    // `every` after the click: the due check.
     move_clock(&seconds, start + chrono::Duration::seconds(95));
     setup.runs(&files, 3).await;
 }
@@ -22436,7 +22436,7 @@ async fn a_manual_check_while_the_baseline_check_is_pending_is_that_baseline_che
             std::fs::write(files.state.as_path(), "1").unwrap();
         })
         .await;
-    // The scheduled Baseline check failed: it is still pending.
+    // The due Baseline check failed: it is still pending.
     setup.runs(&files, 1).await;
     setup.failures_of("prs-behind", 1).await;
     assert!(setup.baseline_pending("prs-behind"));

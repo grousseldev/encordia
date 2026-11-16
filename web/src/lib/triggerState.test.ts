@@ -40,7 +40,7 @@ describe('byHandMark', () => {
     expect(byHandMark(true)).toBe(' · by hand')
   })
 
-  it('says nothing for a scheduled one', () => {
+  it('says nothing for a due one', () => {
     expect(byHandMark(false)).toBe('')
   })
 })

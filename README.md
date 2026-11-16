@@ -756,7 +756,7 @@ its row of the project's Triggers section and in the header of its page. It
 makes a **Manual check**: for `cron`, one Occurrence at once (key
 `manual:<time>`, `scheduled-at` set to the time of the click) while the next
 due time stays where it was; for `command` and `agent`, the same check as a
-scheduled one (same Occurrences, same rules on Subjects and consumed keys), and
+due one (same Occurrences, same rules on Subjects and consumed keys), and
 its start becomes the base of `every`. While a Baseline check is pending, the
 click makes that Baseline check. The button is greyed, with the reason, when the
 trigger is not armed, needs review, is invalid or removed, the Trigger pause is
