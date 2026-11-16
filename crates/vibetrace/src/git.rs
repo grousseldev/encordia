@@ -1449,18 +1449,27 @@ mod tests {
 
     #[test]
     fn the_budget_of_a_directory_is_shared_by_its_commands() {
-        // Each command takes 1 s, within the 2.5 s budget alone.
-        let bin = fake_git("sleep 1\necho true");
+        // The fake git answers at once and counts its calls, so no real
+        // delay of a command depends on the machine's load.
+        let bin = fake_git("echo call >> calls\necho true");
         let dir = tempfile::TempDir::new().unwrap();
-        let git = Git::new(Some(bin.path().as_os_str().to_owned()))
-            .with_read_budget(std::time::Duration::from_millis(2500));
+        let calls = || {
+            std::fs::read_to_string(dir.path().join("calls"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let budget_length = std::time::Duration::from_secs(2);
+        let git = Git::new(Some(bin.path().as_os_str().to_owned())).with_read_budget(budget_length);
         let budget = git.read_budget();
 
         assert!(git.read_is_work_tree(dir.path(), &budget).unwrap());
-        assert!(git.read_is_work_tree(dir.path(), &budget).unwrap());
+        assert_eq!(calls(), 1);
+        std::thread::sleep(budget_length + std::time::Duration::from_millis(100));
         let err = git.read_is_work_tree(dir.path(), &budget).unwrap_err();
 
         assert_eq!(err.to_string(), "git timed out after 5 s");
+        assert_eq!(calls(), 1, "git was spawned after the budget was spent");
         // A new directory gets a new budget.
         assert!(
             git.read_is_work_tree(dir.path(), &git.read_budget())
