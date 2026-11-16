@@ -11,23 +11,25 @@ source (an issue) and the size of the manual checklist.
 
 ## Procedure
 
-1. **Review.** Follow the `code-review` skill with the fixed point
-   `origin/main` and the issue as the spec source (read it with
-   `gh issue view <n> --comments`; for a feature, its tickets too).
+1. **Review.** Read the issue once (`gh issue view <n> --comments`; for a
+   feature, its tickets too) and save the diff once
+   (`git diff origin/main...HEAD > "$TMPDIR/review.diff"`). Then follow the
+   `code-review` skill with the fixed point `origin/main`, the issue as the
+   spec source, and give both sub-agents the issue text and the path of the
+   saved diff. Do not fetch the issue or the diff again: after a fix, read
+   only the hunk you changed.
 2. **Findings.** Number them per axis: `S1, S2…` for Standards, `P1, P2…` for
    Spec. Show them to the maintainer in one message, as one table per axis:
    the finding in one line, the quoted rule or spec line, the fix you propose,
    and your recommendation (`appliquer`, `ignorer` or `issue de suivi`).
    Then wait for the answer.
 3. **Fixes.** Apply only the accepted findings, one commit each
-   (Conventional Commits, in English, the finding id in the body). Then run
-   the `project-checks` script once with `--fix`; fix and re-run until it
-   passes, and commit what `--fix` reformatted, so the reported SHA holds
-   the checked code. When no fix was applied and an implementation
-   deliverable reports `Checks : PASS … sur <sha>` for the current HEAD,
-   reuse that line instead of running the script. A follow-up issue is
-   created only when the maintainer asks for it, in English, labelled
-   `needs-triage`.
+   (Conventional Commits, in English, the finding id in the body). Only
+   after the last commit, run the `project-checks` script with `--fix`
+   (it answers at once when no fix was applied); fix, commit and re-run
+   until it passes on a `clean` tree. The checks line of your deliverable
+   comes from that last run. A follow-up issue is created only when the
+   maintainer asks for it, in English, labelled `needs-triage`.
 4. **Manual checklist.** Give the number of steps the prompt says, a few
    minutes in total: the nominal path first, then at most two cheap edge
    cases. Each step is one copy-pastable action and its expected result:
