@@ -80,4 +80,10 @@ describe('manualCheckButton', () => {
       title: `Check now: ${text}`,
     })
   })
+
+  it('still says an agent trigger starts a paid session when greyed', () => {
+    const button = manualCheckButton('agent', { available: false, reason: 'paused' })
+
+    expect(button?.title).toBe('Check now: Trigger pause (starts a paid agent session)')
+  })
 })

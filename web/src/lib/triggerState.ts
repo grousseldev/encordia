@@ -85,10 +85,12 @@ export function manualCheckButton(
 ): ManualCheckButton | null {
   if (manualCheck === null) return null
   const label = 'Check now'
+  const paid = 'starts a paid agent session'
   if (manualCheck.reason !== null) {
     const reason = MANUAL_CHECK_BLOCKS[manualCheck.reason]
-    return { label, available: false, reason, title: `${label}: ${reason}` }
+    const title = kind === 'agent' ? `${label}: ${reason} (${paid})` : `${label}: ${reason}`
+    return { label, available: false, reason, title }
   }
-  const title = kind === 'agent' ? `${label}: starts a paid agent session` : label
+  const title = kind === 'agent' ? `${label}: ${paid}` : label
   return { label, available: true, reason: null, title }
 }
