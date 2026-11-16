@@ -25,3 +25,5 @@ A Trigger (spec #387, milestone 10) is a versioned file, `.vibetrace/triggers/<n
 - `template check` reads `.vibetrace/triggers/` as well as `.vibetrace/workflows/`; the repository's templates and the other triggers are always read, for the references and the cycle rule.
 - A trigger can only launch a template that is valid and that declares Workflow inputs, not a Step input (deprecated since ADR 0031): a trigger cannot give one.
 - Version 1 of the file has the top-level keys `version`, `description`, `when`, `template`, `name` and `inputs`, and no others. The Workflow directory is never a field (it is a local choice, made at Arming).
+
+Refined by [ADR 0049](0049-a-manual-check-is-a-trigger-check-the-user-asks-for-a-command-or-agent-trigger-without-every-is-checked-only-by-hand.md): `every` is optional for `command` and `agent` (manual only).
