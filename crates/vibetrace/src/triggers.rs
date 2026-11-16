@@ -300,6 +300,22 @@ struct CheckDone {
     result: CheckOutput,
 }
 
+/// How the result of a check is taken: under the Trigger pause or not, and
+/// whether a Manual check asked for it.
+#[derive(Clone, Copy)]
+struct CheckRun {
+    paused: bool,
+    manual: bool,
+}
+
+/// A launch the shared launch path refused: its Occurrence, the pending keys
+/// it would have dropped, and whether a Manual check found it.
+struct RefusedLaunch {
+    occurrence: Occurrence,
+    pending_drop: Vec<String>,
+    manual: bool,
+}
+
 /// What a check gave: an `Err` is a Trigger check failure's reason.
 enum CheckOutput {
     Command(Result<CommandOutput, String>),
@@ -710,9 +726,12 @@ impl Manager {
                             refused = true;
                             self.refuse(
                                 arming,
-                                (kind, manual),
-                                occurrence,
-                                pending_drop,
+                                kind,
+                                RefusedLaunch {
+                                    occurrence,
+                                    pending_drop,
+                                    manual,
+                                },
                                 reason,
                                 &mut last_refusal,
                             )?
@@ -1113,12 +1132,18 @@ impl Manager {
         let result = match (&trigger.when, done.result) {
             (When::Command { mode, .. }, CheckOutput::Command(result)) => {
                 let checked_at = done.checked_at;
-                let run = (paused, done.manual);
+                let run = CheckRun {
+                    paused,
+                    manual: done.manual,
+                };
                 self.command_done(&conn, &arming, &files, run, (mode, checked_at), result)?
             }
             (When::Agent { .. }, CheckOutput::Agent(result)) => match result {
                 Ok(parsed) => {
-                    let run = (paused, done.manual);
+                    let run = CheckRun {
+                        paused,
+                        manual: done.manual,
+                    };
                     self.found_done(&conn, &arming, &files, run, parsed)?
                 }
                 Err(reason) => {
@@ -1168,7 +1193,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        run: (bool, bool),
+        run: CheckRun,
         (mode, checked_at): (&CommandMode, DateTime<Utc>),
         result: Result<CommandOutput, String>,
     ) -> Result<CheckResult> {
@@ -1199,8 +1224,13 @@ impl Manager {
         .into_iter()
         .collect();
         let occurrences = found.len() as u32;
-        let (paused, manual) = run;
-        let refused = self.check(conn, arming, files, Sensed::Found(&found, manual), paused)?;
+        let refused = self.check(
+            conn,
+            arming,
+            files,
+            Sensed::Found(&found, run.manual),
+            run.paused,
+        )?;
         if !refused {
             let result = if output.exit_code == 0 {
                 EdgeResult::Success
@@ -1239,7 +1269,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        run: (bool, bool),
+        run: CheckRun,
         values: &[String],
         output: &CommandOutput,
     ) -> Result<CheckResult> {
@@ -1261,7 +1291,7 @@ impl Manager {
         conn: &rusqlite::Connection,
         arming: &StoredArming,
         files: &[TriggerFile],
-        (paused, manual): (bool, bool),
+        run: CheckRun,
         parsed: StructuredOutput,
     ) -> Result<CheckResult> {
         let occurrences = parsed.occurrences.len() as u32;
@@ -1289,8 +1319,8 @@ impl Manager {
                 conn,
                 arming,
                 files,
-                Sensed::Found(&parsed.occurrences, manual),
-                paused,
+                Sensed::Found(&parsed.occurrences, run.manual),
+                run.paused,
             )?;
         }
         Ok(if failed {
@@ -1361,12 +1391,16 @@ impl Manager {
     fn refuse(
         &self,
         arming: &StoredArming,
-        (kind, manual): (TriggerKind, bool),
-        occurrence: Occurrence,
-        pending_drop: Vec<String>,
+        kind: TriggerKind,
+        refused: RefusedLaunch,
         reason: String,
         last_refusal: &mut Option<String>,
     ) -> Result<()> {
+        let RefusedLaunch {
+            occurrence,
+            pending_drop,
+            manual,
+        } = refused;
         let Some(record) = firing::refusal_record(kind, last_refusal.as_deref(), &reason) else {
             tracing::debug!(
                 trigger = arming.name,
