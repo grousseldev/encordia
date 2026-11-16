@@ -7,6 +7,7 @@
 import type { LastCheck } from '../bindings/LastCheck'
 import type { TriggerRow } from '../bindings/TriggerRow'
 import { plural } from './format'
+import { byHandMark } from './triggerState'
 
 /** One line of the row: its text, and the relative time for its `title`
  * (`undefined` when it has none). */
@@ -48,7 +49,7 @@ export function formatRelative(value: string, now: Date): string {
 
 function result(check: LastCheck): string {
   const found = check.outcome === 'failed' ? 'failed' : occurrences(check.found ?? 0)
-  return check.baseline ? `${found} · baseline` : found
+  return `${found}${check.baseline ? ' · baseline' : ''}${byHandMark(check.manual)}`
 }
 
 function occurrences(count: number): string {

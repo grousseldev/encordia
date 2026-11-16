@@ -58,6 +58,7 @@ describe('the trigger page, Last check and Next due time', () => {
     outcome: 'found' as const,
     found: 3,
     baseline: false,
+    manual: false,
     workflow_id: null,
     ...overrides,
   })
@@ -170,6 +171,14 @@ describe('the trigger page, Firings', () => {
     const rows = within(section('Firings')).getAllByRole('row').slice(1)
     expect(rows[0].textContent).toContain('lost')
     expect(rows[1].textContent).toContain('lapsed')
+  })
+
+  it('says a Firing was made by a Manual check', () => {
+    open({ firings: [firing({ id: 2, manual: true }), firing({ id: 1 })] })
+
+    const rows = within(section('Firings')).getAllByRole('row').slice(1)
+    expect(rows[0].textContent).toContain('by hand')
+    expect(rows[1].textContent).not.toContain('by hand')
   })
 })
 

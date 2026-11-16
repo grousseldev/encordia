@@ -20,6 +20,7 @@ import {
   workflowPath,
 } from '../lib/format'
 import { firingEndedWorkflow } from '../lib/triggerFirings'
+import { byHandMark } from '../lib/triggerState'
 import { triggerBadge } from '../lib/triggerState'
 import { CostText } from './CostText'
 import { TriggerCheckLines } from './TriggerCheckLines'
@@ -132,8 +133,12 @@ function TriggerHeader({ detail, projectId, projectLabel }: TriggerViewProps) {
 }
 
 function outcomeNote(firing: Firing): string {
-  if (!firing.lapsed) return ''
-  return firing.outcome === 'refused' ? ' (lost: it does not come back)' : ' (due time lapsed)'
+  const lapsed = !firing.lapsed
+    ? ''
+    : firing.outcome === 'refused'
+      ? ' (lost: it does not come back)'
+      : ' (due time lapsed)'
+  return lapsed + byHandMark(firing.manual)
 }
 
 function Firings({ firings }: { firings: Firing[] }) {
