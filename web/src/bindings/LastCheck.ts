@@ -12,6 +12,10 @@ export type LastCheck = { started_at: string, ended_at: string, outcome: CheckOu
  */
 found: number | null, baseline: boolean, 
 /**
+ * The check was a Manual check.
+ */
+manual: boolean, 
+/**
  * The Workflow whose end a `workflow_end` check looked at.
  */
 workflow_id: number | null, };

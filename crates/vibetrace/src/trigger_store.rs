@@ -112,6 +112,8 @@ pub struct LastCheck {
     pub result: CheckResult,
     /// The check was the Baseline check.
     pub baseline: bool,
+    /// The check was a Manual check.
+    pub manual: bool,
     /// The Workflow whose end a `workflow_end` check looked at.
     pub workflow_id: Option<i64>,
 }
@@ -171,6 +173,8 @@ pub struct NewFiring {
     pub workflow_id: Option<i64>,
     /// A cron due time that lapsed, or a refused one that is lost.
     pub lapsed: bool,
+    /// The check that made this Firing was a Manual check.
+    pub manual: bool,
     pub consumed_keys: Vec<String>,
     pub pending_add: Vec<Occurrence>,
     pub pending_drop: Vec<String>,
@@ -188,6 +192,7 @@ pub struct StoredFiring {
     pub reason: Option<String>,
     pub workflow_id: Option<i64>,
     pub lapsed: bool,
+    pub manual: bool,
     pub consumed_keys: Vec<String>,
 }
 
@@ -299,7 +304,8 @@ pub fn arm(conn: &mut Connection, arming: &NewArming, at: DateTime<Utc>) -> Resu
             edge_result = NULL, last_refusal = NULL, removed = 0,
             check_started_at = NULL, check_in_progress = NULL, last_check_started_at = NULL,
             last_check_ended_at = NULL, last_check_outcome = NULL, last_check_found = NULL,
-            last_check_baseline = NULL, last_check_workflow_id = NULL",
+            last_check_baseline = NULL, last_check_workflow_id = NULL,
+            last_check_manual = NULL",
         params![
             arming.project_id,
             arming.name,
@@ -431,6 +437,9 @@ fn last_check_from_row(row: &Row) -> Result<Option<LastCheck>> {
         baseline: row
             .get::<_, Option<bool>>("last_check_baseline")?
             .unwrap_or(false),
+        manual: row
+            .get::<_, Option<bool>>("last_check_manual")?
+            .unwrap_or(false),
         workflow_id: row.get("last_check_workflow_id")?,
     }))
 }
@@ -468,7 +477,8 @@ pub fn record_check(
                 "UPDATE trigger_armings SET check_in_progress = 0,
                     last_check_started_at = ?4, last_check_ended_at = ?5,
                     last_check_outcome = ?6, last_check_found = ?7,
-                    last_check_baseline = ?8, last_check_workflow_id = ?9
+                    last_check_baseline = ?8, last_check_workflow_id = ?9,
+                    last_check_manual = ?10
                  WHERE project_id = ?1 AND name = ?2 AND armed_at = ?3",
                 params![
                     project_id,
@@ -479,7 +489,8 @@ pub fn record_check(
                     outcome,
                     found,
                     check.baseline,
-                    check.workflow_id
+                    check.workflow_id,
+                    check.manual
                 ],
             )
         }
@@ -646,8 +657,8 @@ pub fn record_firing_in(
     tx.execute(
         "INSERT INTO trigger_firings
             (project_id, name, fired_at, key, subject, found_values, outcome, reason,
-             workflow_id, lapsed, consumed_keys)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             workflow_id, lapsed, consumed_keys, manual)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             firing.project_id,
             firing.name,
@@ -659,7 +670,8 @@ pub fn record_firing_in(
             firing.reason,
             firing.workflow_id,
             firing.lapsed,
-            encode(&firing.consumed_keys)?
+            encode(&firing.consumed_keys)?,
+            firing.manual
         ],
     )
     .context("recording the Firing")?;
@@ -749,7 +761,7 @@ pub fn read_firings(conn: &Connection, project_id: i64, name: &str) -> Result<Ve
     let mut stmt = conn
         .prepare(
             "SELECT id, fired_at, key, subject, found_values, outcome, reason, workflow_id,
-                    lapsed, consumed_keys
+                    lapsed, consumed_keys, manual
              FROM trigger_firings WHERE project_id = ?1 AND name = ?2 ORDER BY id DESC",
         )
         .context("preparing the read of the Firings")?;
@@ -766,6 +778,7 @@ pub fn read_firings(conn: &Connection, project_id: i64, name: &str) -> Result<Ve
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, bool>(8)?,
                 row.get::<_, String>(9)?,
+                row.get::<_, Option<bool>>(10)?.unwrap_or(false),
             ))
         })
         .context("reading the Firings")?
@@ -784,6 +797,7 @@ pub fn read_firings(conn: &Connection, project_id: i64, name: &str) -> Result<Ve
                 workflow_id,
                 lapsed,
                 consumed,
+                manual,
             )| {
                 Ok(StoredFiring {
                     id,
@@ -799,6 +813,7 @@ pub fn read_firings(conn: &Connection, project_id: i64, name: &str) -> Result<Ve
                     reason,
                     workflow_id,
                     lapsed,
+                    manual,
                     consumed_keys: serde_json::from_str(&consumed)
                         .context("decoding the consumed keys of a Firing")?,
                 })

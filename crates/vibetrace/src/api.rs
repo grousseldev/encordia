@@ -9765,6 +9765,7 @@ mod tests {
             ended_at: at_time(ended),
             result,
             baseline: false,
+            manual: false,
             workflow_id: None,
         }
     }
@@ -9783,6 +9784,7 @@ mod tests {
             CheckPhase::End {
                 last_check: Some(crate::trigger_store::LastCheck {
                     baseline: true,
+                    manual: true,
                     workflow_id: Some(12),
                     ..last_check(
                         "2026-01-02T03:00:00Z",
@@ -9798,7 +9800,8 @@ mod tests {
 
         let expected_last_check = serde_json::json!({
             "started_at": "2026-01-02T03:00:00Z", "ended_at": "2026-01-02T03:00:00Z",
-            "outcome": "found", "found": 3, "baseline": true, "workflow_id": 12,
+            "outcome": "found", "found": 3, "baseline": true, "manual": true,
+            "workflow_id": 12,
         });
         for row in [&listed[0], &detail] {
             assert_eq!(row["last_check"], expected_last_check, "{row}");
@@ -9807,6 +9810,18 @@ mod tests {
             assert!(at_time(due) > Utc::now(), "{due}");
         }
         assert_eq!(listed[0]["next_due"], detail["next_due"]);
+    }
+
+    #[tokio::test]
+    async fn the_detail_serves_the_manual_flag_of_each_firing() {
+        let (temp, path) = temp_archive();
+        let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
+        arm_at_root(&router, id, "nightly", &repo).await;
+        seed_trigger_history_with(&path, id, "nightly", true);
+
+        let (_, detail) = request(&router, &format!("/api/projects/{id}/triggers/nightly")).await;
+
+        assert_eq!(detail["firings"][0]["manual"], true, "{detail}");
     }
 
     #[tokio::test]
@@ -9835,7 +9850,8 @@ mod tests {
             listed[0]["last_check"],
             serde_json::json!({
                 "started_at": "2026-01-02T03:00:00Z", "ended_at": "2026-01-02T03:00:07Z",
-                "outcome": "failed", "found": null, "baseline": false, "workflow_id": null,
+                "outcome": "failed", "found": null, "baseline": false, "manual": false,
+                "workflow_id": null,
             })
         );
     }
@@ -10159,6 +10175,10 @@ mod tests {
 
     /// One consumed key, one Firing and one pending Occurrence of the trigger.
     fn seed_trigger_history(path: &Path, id: i64, name: &str) {
+        seed_trigger_history_with(path, id, name, false);
+    }
+
+    fn seed_trigger_history_with(path: &Path, id: i64, name: &str, manual: bool) {
         use crate::trigger_store::{FiringOutcome, NewFiring, Occurrence};
         let mut conn = Connection::open(path).unwrap();
         let occurrence = |key: &str| Occurrence {
@@ -10176,6 +10196,7 @@ mod tests {
                 reason: None,
                 workflow_id: None,
                 lapsed: false,
+                manual,
                 consumed_keys: vec!["2026-01-01T03:00:00+00:00".to_string()],
                 pending_add: vec![occurrence("later")],
                 pending_drop: Vec::new(),

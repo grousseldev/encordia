@@ -1391,6 +1391,7 @@ mod tests {
             reason: None,
             workflow_id: None,
             lapsed: false,
+            manual: false,
             consumed_keys: Vec::new(),
             pending_add: Vec::new(),
             pending_drop: Vec::new(),
@@ -1906,6 +1907,7 @@ mod tests {
             ended_at: at(ended),
             result,
             baseline: false,
+            manual: false,
             workflow_id: None,
         }
     }
