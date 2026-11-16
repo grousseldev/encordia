@@ -24,5 +24,6 @@ An armed Trigger only checks when it is due (ADRs 0042 to 0047). A user with a `
 
 - ADR 0044 is refined (`every` is optional for `command` and `agent`). ADR 0047 is refined (no Next due time for a manual-only trigger, and a Manual check is the base of `every`). ADR 0043 is unchanged: one Workflow per Subject.
 - Archive schema v21, one migration in one transaction, every row kept.
+- No due check rewrites the "in progress" flag of a manual-only trigger after a restart, so the trigger manager ends, with no Last check, every check still in progress when it starts.
 - A manual-only trigger never re-handles a consumed key, but its first check handles everything that exists, since it has no Baseline check.
 - Clicking "Check now" on an `agent` trigger starts a paid session: the button says so, with no extra confirmation.
