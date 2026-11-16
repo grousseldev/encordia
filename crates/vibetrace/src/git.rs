@@ -1449,8 +1449,8 @@ mod tests {
 
     #[test]
     fn the_budget_of_a_directory_is_shared_by_its_commands() {
-        // The fake git answers at once and counts its calls, so no real
-        // delay of a command depends on the machine's load.
+        // The fake git answers at once and counts its calls: how long a
+        // command takes under load no longer matters.
         let bin = fake_git("echo call >> calls\necho true");
         let dir = tempfile::TempDir::new().unwrap();
         let calls = || {
