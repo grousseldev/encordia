@@ -22508,6 +22508,37 @@ async fn a_manual_check_that_fails_is_a_check_failure_and_shows_checking_since_w
 }
 
 #[tokio::test]
+async fn a_manual_check_cut_by_a_restart_of_serve_leaves_a_manual_only_trigger_available() {
+    let (setup, _seconds, _hold, files) =
+        Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
+            setup.write_script(
+                ".vibetrace/scripts/check.sh",
+                &format!(
+                    "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
+                    files.log.display(),
+                    files.release.display()
+                ),
+            );
+        })
+        .await;
+    setup.click("prs-behind").await;
+    setup.runs(&files, 1).await;
+    assert_eq!(
+        setup.manual_check_of("prs-behind").await,
+        json!({ "available": false, "reason": "checking" })
+    );
+
+    // `serve` stops during the check: no timer checks a manual-only trigger
+    // again, so the check in progress ends with the restart.
+    let setup = setup.restarted().await;
+    std::fs::write(&files.release, "").unwrap();
+    let row = setup.trigger("prs-behind").await;
+    assert_eq!(row["checking_since"], Value::Null, "{row:#}");
+    setup.click("prs-behind").await;
+    setup.runs(&files, 2).await;
+}
+
+#[tokio::test]
 async fn a_manual_check_of_a_command_trigger_is_refused_while_paused_or_needing_review() {
     let (setup, _seconds, _hold, files) =
         Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {

@@ -362,6 +362,9 @@ impl Sensed<'_> {
 
 impl Manager {
     fn run(mut self, inbox: Receiver<Event>) {
+        if let Err(err) = self.end_cut_checks() {
+            tracing::warn!("ending the checks cut by a restart failed: {err:#}");
+        }
         if let Err(err) = self.retry_every_pending() {
             tracing::warn!("looking at the pending Occurrences failed: {err:#}");
         }
@@ -1160,6 +1163,23 @@ impl Manager {
             result,
             baseline: arming.baseline_pending,
         }))
+    }
+
+    /// Ends, with no Last check, every check still in progress in the
+    /// Archive: no check runs when the manager starts, and a manual-only
+    /// trigger has no due check that would end it.
+    fn end_cut_checks(&self) -> Result<()> {
+        let conn = archive::open_read_only(&self.launch.db_path)?;
+        let mut armings = trigger_store::read_armings_of_kind(&conn, TriggerKind::Command.name())?;
+        armings.extend(trigger_store::read_armings_of_kind(
+            &conn,
+            TriggerKind::Agent.name(),
+        )?);
+        for arming in armings.iter().filter(|arming| arming.check_in_progress) {
+            let phase = CheckPhase::End { last_check: None };
+            self.write_check(arming.project_id, &arming.name, arming.armed_at, phase);
+        }
+        Ok(())
     }
 
     /// Writes one phase of a Trigger check, dated by the clock, and tells the
