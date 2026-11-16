@@ -1,0 +1,9 @@
+version: 1
+description: Rebase the pull requests that are behind their base, when asked
+when:
+  command:
+    run: [./scripts/prs-behind.sh]
+    mode: structured
+    values: [title, base]
+template: no-inputs
+name: "rebase #{{subject}} {{title}} onto {{base}}"

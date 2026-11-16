@@ -733,7 +733,12 @@ impl Manager {
                 continue;
             };
             let every = match &trigger.when {
-                When::Command { every, .. } | When::Agent { every, .. } => *every,
+                When::Command {
+                    every: Some(every), ..
+                }
+                | When::Agent {
+                    every: Some(every), ..
+                } => *every,
                 _ => continue,
             };
             let due = match self.last_started.get(&key) {

@@ -83,6 +83,8 @@ trigger bad-values:
   line 8: values: "pr" is declared twice
 trigger bad-version:
   line 1: unsupported version: found the number 2, only version 1 is supported
+trigger manual-prs:
+  ok (command, launches no-inputs)
 trigger nightly-deps:
   ok (cron, launches no-inputs)
 trigger prs-behind:
@@ -97,4 +99,4 @@ trigger z-cycle-back:
   line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl
 trigger z-cycle-self:
   line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl
-35 trigger(s) checked, 30 invalid
+36 trigger(s) checked, 30 invalid

@@ -9187,7 +9187,7 @@ mod tests {
             rows[1],
             serde_json::json!({
                 "name": "nightly", "description": "Every night", "kind": "cron",
-                "template": "deps", "state": "unarmed", "errors": [], "baseline_check": false,
+                "template": "deps", "state": "unarmed", "errors": [], "baseline_check": false, "manual_only": false,
                 "latest_failure": null, "last_check": null, "checking_since": null,
                 "next_due": null,
             })

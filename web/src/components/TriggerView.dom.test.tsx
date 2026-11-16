@@ -97,6 +97,13 @@ describe('the trigger page, Last check and Next due time', () => {
     expect(screen.getByText(`Next ${time(2, 15, 32)}`)).toBeTruthy()
   })
 
+  it('says Manual only where the next due time would be', () => {
+    open({ state: 'armed', kind: 'command', manual_only: true })
+
+    expect(screen.getByText('Manual only')).toBeTruthy()
+    expect(screen.queryByText('Next', { exact: false })).toBeNull()
+  })
+
   it('shows no line when there is none', () => {
     open({ state: 'armed' })
 

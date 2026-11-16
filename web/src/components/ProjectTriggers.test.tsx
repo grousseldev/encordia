@@ -237,6 +237,13 @@ describe('ProjectTriggers, Last check and Next due time', () => {
     expect(line({ next_due: 'after_current_check' })).toContain('Next after the current check')
   })
 
+  it('says Manual only where the next due time would be', () => {
+    const markup = line({ manual_only: true, state: 'armed' })
+
+    expect(markup).toContain('Manual only')
+    expect(markup).not.toContain('Next')
+  })
+
   it('shows no line when there is no last check, no running check and no next due time', () => {
     const markup = line({})
 

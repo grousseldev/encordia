@@ -62,6 +62,7 @@ describe('upcomingTriggers', () => {
           triggerRow({ name: 'free', state: 'unarmed', next_due: due }),
           triggerRow({ name: 'review', state: 'needs_review', next_due: due }),
           triggerRow({ name: 'gone', state: 'removed', next_due: due }),
+          triggerRow({ name: 'by-hand', kind: 'command', state: 'armed', manual_only: true }),
           triggerRow({ name: 'kept', state: 'armed', next_due: due }),
         ],
       },

@@ -20770,6 +20770,38 @@ async fn arming_a_structured_command_consumes_the_current_occurrences_without_la
 }
 
 #[tokio::test]
+async fn a_manual_only_trigger_is_never_checked_by_the_timer_and_has_no_baseline_check() {
+    let manual_only = PRS_BEHIND.replace("    every: 1m\n", "");
+    assert_ne!(manual_only, PRS_BEHIND);
+    let (setup, seconds, _hold, files) =
+        Setup::armed_command("prs-behind", &manual_only, |setup, files| {
+            setup.write_structured_script(files);
+            std::fs::write(&files.output, pr_line("1@a", "1", "one")).unwrap();
+        })
+        .await;
+
+    for _ in 0..3 {
+        advance_clock(&seconds, 60);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    assert!(
+        std::fs::read_to_string(&files.log).is_err(),
+        "the timer started a check of a manual-only trigger"
+    );
+    assert!(!setup.baseline_pending("prs-behind"));
+    let (status, rows) = setup
+        .get(&format!("/api/projects/{}/triggers", setup.project_id))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert_eq!(rows[0]["state"], "armed", "{rows:#}");
+    assert_eq!(rows[0]["manual_only"], true);
+    assert_eq!(rows[0]["baseline_check"], false);
+    assert_eq!(rows[0]["next_due"], json!(null));
+    assert_eq!(rows[0]["checking_since"], json!(null));
+}
+
+#[tokio::test]
 async fn include_current_launches_the_occurrences_that_are_already_there() {
     let (setup, _seconds, _hold, files) =
         Setup::armed_command_with("prs-behind", PRS_BEHIND, true, |setup, files| {

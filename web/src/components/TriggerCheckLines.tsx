@@ -9,7 +9,7 @@ export function TriggerCheckLines({
   trigger,
   className,
 }: {
-  trigger: Pick<TriggerRow, 'last_check' | 'checking_since' | 'next_due'>
+  trigger: Pick<TriggerRow, 'last_check' | 'checking_since' | 'next_due' | 'manual_only'>
   className: string
 }) {
   const lines = checkLines(trigger, new Date())

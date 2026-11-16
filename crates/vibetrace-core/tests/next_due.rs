@@ -79,7 +79,7 @@ fn a_cron_due_time_in_the_repeated_hour_is_due_at_its_first_pass_only() {
 fn command_when() -> When {
     When::Command {
         run: vec!["true".to_string()],
-        every: Duration::from_secs(600),
+        every: Some(Duration::from_secs(600)),
         timeout: Duration::from_secs(60),
         mode: CommandMode::Edge {
             on: EdgeOn::Failure,
@@ -89,7 +89,7 @@ fn command_when() -> When {
 
 fn agent_when() -> When {
     When::Agent {
-        every: Duration::from_secs(600),
+        every: Some(Duration::from_secs(600)),
         source: StepSource::ClaudeCode,
         model: "sonnet".to_string(),
         effort: Effort::Low,
@@ -132,6 +132,26 @@ fn a_command_or_agent_trigger_is_next_due_one_every_after_its_latest_check_start
             next_due_of_armed(&when, started, true, utc(11, 10, 12, 4)),
             Some(NextDue::At(utc(11, 10, 12, 10)))
         );
+    }
+}
+
+#[test]
+fn a_manual_only_trigger_has_no_next_due_time() {
+    for mut when in [command_when(), agent_when()] {
+        match &mut when {
+            When::Command { every, .. } | When::Agent { every, .. } => *every = None,
+            _ => unreachable!(),
+        }
+        for started in [None, Some(utc(11, 10, 12, 0))] {
+            assert_eq!(
+                next_due_of_armed(&when, started, false, utc(11, 10, 12, 4)),
+                None
+            );
+            assert_eq!(
+                next_due_of_armed(&when, started, true, utc(11, 10, 13, 4)),
+                None
+            );
+        }
     }
 }
 

@@ -685,10 +685,6 @@ fn a_bad_command_is_refused_on_its_line() {
             "line 3: command: missing required key \"run\"",
         ),
         (
-            "command:\n  run: [x]\n  on: failure",
-            "line 3: command: missing required key \"every\"",
-        ),
-        (
             "command:\n  run: ./check.sh\n  every: 5m\n  on: failure",
             "line 4: command: \"run\" must be a list [program, arg...], found the string \"./check.sh\"",
         ),
@@ -1252,6 +1248,50 @@ fn a_bad_structured_command_is_refused_on_its_line() {
 }
 
 #[test]
+fn a_command_without_every_is_manual_only_in_both_modes() {
+    let edge = valid(&with_when("command:\n  run: [x]\n  on: failure"));
+    let structured = valid(&with_when(
+        "command:\n  run: [x]\n  mode: structured\n  values: [pr]",
+    ));
+    let timed = valid(&with_when(
+        "command:\n  run: [x]\n  every: 5m\n  on: failure",
+    ));
+    let cron = valid(&with_when("cron: \"0 3 * * *\""));
+
+    assert!(edge.is_manual_only());
+    assert!(structured.is_manual_only());
+    assert!(!timed.is_manual_only());
+    assert!(!cron.is_manual_only());
+    assert!(!structured.has_baseline_check());
+}
+
+#[test]
+fn a_present_every_of_a_command_is_still_checked() {
+    assert_eq!(
+        errors_of(&with_when(
+            "command:\n  run: [x]\n  every: 30s\n  on: failure"
+        )),
+        ["line 5: command: every: 30s is under the minimum of 1m"]
+    );
+    assert_eq!(
+        errors_of(&with_when(
+            "command:\n  run: [x]\n  every: 30\n  on: failure"
+        )),
+        [
+            "line 5: command: \"every\" must be a string like 30m, found the number 30 (quote it to use it as text)"
+        ]
+    );
+    assert_eq!(
+        errors_of(&with_when(
+            "command:\n  run: [x]\n  every: soon\n  on: failure"
+        )),
+        [
+            "line 5: command: every: malformed duration \"soon\", use a positive integer and one unit s, m or h (90s, 30m, 2h)"
+        ]
+    );
+}
+
+#[test]
 fn only_a_structured_command_has_a_baseline_check() {
     let structured = valid(&with_when(
         "command:\n  run: [x]\n  every: 5m\n  mode: structured\n  values: []",
@@ -1601,7 +1641,7 @@ inputs:
         else {
             panic!("not an agent trigger: {:?}", trigger.when);
         };
-        assert_eq!(*every, Duration::from_secs(30 * 60));
+        assert_eq!(*every, Some(Duration::from_secs(30 * 60)));
         assert_eq!(*source, StepSource::OpenCode);
         assert_eq!(model, "anthropic/claude-haiku-5-5");
         assert_eq!(*effort, Effort::Low);
@@ -1693,11 +1733,10 @@ inputs:
     }
 
     #[test]
-    fn every_is_required_and_at_least_one_minute() {
-        assert_eq!(
-            errors_of(&with("    every: 30m\n", "")),
-            ["line 4: agent: missing required key \"every\""]
-        );
+    fn every_is_optional_and_at_least_one_minute_when_present() {
+        let manual = valid(&with("    every: 30m\n", ""));
+        assert!(manual.is_manual_only());
+        assert!(!manual.has_baseline_check());
         assert_eq!(
             errors_of(&with("every: 30m", "every: 30s")),
             ["line 5: agent: every: 30s is under the minimum of 1m"]

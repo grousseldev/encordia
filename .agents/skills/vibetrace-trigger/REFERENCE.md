@@ -87,13 +87,13 @@ Key and default Subject: the ended Workflow's id (two ended workflows launch two
 when:
   command:
     run: [./scripts/check.sh, --quiet]   # argv, never a shell
-    every: 5m                            # 1 minute at least
+    every: 5m                            # optional; 1 minute at least. Left out: manual only
     timeout: 2m                          # optional, 1 s to 10 min, default 60 s
     mode: edge                           # optional: edge (default) or structured
     on: failure                          # edge only: failure or success
 ```
 
-`run` is a non-empty list, one value per item; vibetrace never runs a shell (write `sh -c` yourself if you want one: it is armed too). The program is looked up on `serve`'s `PATH`, or relative to the project root when it holds a `/`. It runs in the project root with `serve`'s environment, stdin closed, stdout and stderr read up to 64 KiB each. The first check runs at once after Arming, then every `every` since the last start; a check due while the previous runs is skipped. A repository script named in `run` is an **Arming text**: changing it puts the trigger in "needs review". The files that script reads or runs in turn are not covered. A missing program or a timeout is a Trigger check failure (recorded, the trigger stays armed).
+`run` is a non-empty list, one value per item; vibetrace never runs a shell (write `sh -c` yourself if you want one: it is armed too). The program is looked up on `serve`'s `PATH`, or relative to the project root when it holds a `/`. It runs in the project root with `serve`'s environment, stdin closed, stdout and stderr read up to 64 KiB each. The first check runs at once after Arming, then every `every` since the last start (without `every` the trigger is manual only: the timer never checks it, it has no Next due time and no Baseline check); a check due while the previous runs is skipped. A repository script named in `run` is an **Arming text**: changing it puts the trigger in "needs review". The files that script reads or runs in turn are not covered. A missing program or a timeout is a Trigger check failure (recorded, the trigger stays armed).
 
 - **edge** (`on: failure | success` required): fires once on the transition into that result, or on the first result after Arming if it matches. Key `exit:<n>@<check date>`, no Subject, markers `{{stdout}}`, `{{exit-code}}`. No Baseline check.
 - **structured** (`values: [...]` required, `[]` for none, instead of `on`: an `on` is an error): the command prints one JSON line per Occurrence on stdout:
