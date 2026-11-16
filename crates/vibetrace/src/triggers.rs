@@ -42,7 +42,9 @@ use anyhow::Result;
 use chrono::{DateTime, Local, SubsecRound, Utc};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::{self, error::RecvError};
-use vibetrace_core::arming::{ArmedTexts, TriggerState, manual_check_block, trigger_state};
+use vibetrace_core::arming::{
+    ArmedTexts, ManualCheckBlock, TriggerState, manual_check_block, trigger_state,
+};
 use vibetrace_core::execution::WorkflowStatus;
 use vibetrace_core::firing::{self, FiringDecision, Occurrence};
 use vibetrace_core::trigger::{
@@ -572,10 +574,10 @@ impl Manager {
             return Err(block.reason().to_string());
         }
         let (Some(arming), Some(file), Some(root)) = (arming, file, root) else {
-            return Err("the trigger is not armed".to_string());
+            return Err(ManualCheckBlock::NotArmed.reason().to_string());
         };
         let Some(trigger) = file.trigger.clone() else {
-            return Err("the trigger is invalid".to_string());
+            return Err(ManualCheckBlock::Invalid.reason().to_string());
         };
         if matches!(trigger.when, When::WorkflowEnd { .. }) {
             return Err("a workflow_end trigger has nothing to check by hand".to_string());
