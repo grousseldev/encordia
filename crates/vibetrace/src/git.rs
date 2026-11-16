@@ -1475,5 +1475,6 @@ mod tests {
             git.read_is_work_tree(dir.path(), &git.read_budget())
                 .unwrap()
         );
+        assert_eq!(calls(), 2);
     }
 }
