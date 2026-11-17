@@ -30,7 +30,8 @@ the seams with the user": nobody answers you.
    test, say why in `## Tests`, and give the manual check that shows it.
 6. **Docs.** Apply the spec's Documentation changes (`CONTEXT.md`,
    `docs/adr/`, `docs/agents/commands-reference.md`, `README.md`) and update
-   any doc your change makes stale.
+   any doc your change makes stale. Never tick or edit `docs/roadmap.md`:
+   the maintainer decides what it says, from the wrap-up's proposal.
 7. **Checks.** Run the `project-checks` script with `--fix` and handle its
    notes. Do not commit until it says `all checks pass`.
 8. **Commit** on the current branch: Conventional Commits, in English, one

@@ -67,6 +67,10 @@ Nobody answers you.
 
 ## Interactive steps (`interactive: true`)
 
+- `BLOQUÉ` means you cannot go on, not that you wait for the maintainer.
+  When you wait for an answer or an approval (a destructive action, a
+  `--force` flag), ask your question without the `Statut :` line and without
+  the deliverable markers; give the deliverable once the answer is in.
 - Ask in rounds: numbered questions, each with your recommended answer (the
   `grilling` format when that skill is loaded). Only ask what the code, the
   issue and the docs cannot tell you.
