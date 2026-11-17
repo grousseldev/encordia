@@ -32,6 +32,10 @@
   --color-error: #f87171;
   --color-info: #60a5fa;
 
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
   --font-sans: 'DM Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-display: 'Space Grotesk', 'DM Sans', ui-sans-serif, system-ui, sans-serif;
 }
@@ -64,19 +68,19 @@ tbody tr:hover {
 
 @utility field {
   border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-md);
   background-color: var(--color-surface-2);
   color: var(--color-text);
 }
 
 @utility card {
   border: 1px solid var(--color-border);
-  border-radius: 0.75rem;
+  border-radius: var(--radius-lg);
   background-color: var(--color-surface);
 }
 
 @utility btn-primary {
-  border-radius: 0.25rem;
+  border-radius: var(--radius-md);
   background-image: linear-gradient(to right, var(--color-accent-from), var(--color-accent-to));
   color: #fff;
   font-weight: 700;
@@ -86,7 +90,7 @@ tbody tr:hover {
 }
 
 @utility btn-secondary {
-  border-radius: 0.25rem;
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
   background-color: var(--color-surface-2);
   color: var(--color-text);
@@ -96,7 +100,7 @@ tbody tr:hover {
 }
 
 @utility btn-danger {
-  border-radius: 0.25rem;
+  border-radius: var(--radius-md);
   background-color: var(--color-error);
   color: var(--color-canvas);
   font-weight: 700;
