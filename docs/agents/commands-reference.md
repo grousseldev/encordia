@@ -55,7 +55,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   "no_cache" | "no_credential" | "unreadable", …} | null}`; one row per
   Source this `serve` indexes that has a channel, Claude Code then OpenCode,
   oh-my-pi none; the freshness rules of the pure
-  `vibetrace_core::subscription` (a cache measurement older than 24 h is
+  `encordia_core::subscription` (a cache measurement older than 24 h is
   `stale`, a window whose `resets_at` has passed is `reset_since` with null
   figures) apply at the time of the request; an untracked Source has no
   account, no measurement and no limit; `refresh=1`, which the modal sends on
@@ -73,7 +73,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   SSE `subscription-change` (`{source}`, its own `tokio::sync::broadcast`) is
   sent on a new measurement (another `measured_at` or account), a change of
   the reason there is none and a toggle of the tracking, never every 60 s when
-  nothing changes. The poller (`crates/vibetrace/src/subscription.rs`,
+  nothing changes. The poller (`crates/encordia/src/subscription.rs`,
   `SubscriptionConfig` injected into `serve`) keeps the last measurement per
   Tracked Source in memory only (ADR 0037); it reads the cache every 60 s and
   the token channel at startup then every 5 min, never an untracked Source.
@@ -84,7 +84,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `Claude OAuth`, makes no call once `expires` has passed (`token_expired`),
   and otherwise calls `GET /api/oauth/usage` (and `/api/oauth/profile` once
   per new `expires`) with `Authorization: Bearer`, `anthropic-beta:
-  oauth-2025-04-20` and `User-Agent: vibetrace/<version>`; the token is never
+  oauth-2025-04-20` and `User-Agent: encordia/<version>`; the token is never
   copied into a lasting structure, stored, logged, put in an error, returned,
   renewed or written. A `429` pauses the channel until its `Retry-After` (the
   last measurement stays shown), a `401` or `403` is `refused` with its status
@@ -156,7 +156,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `[from, to)`, two RFC 3339 instants with an offset that the browser
   computes as local midnights, `400` with the reason when one is missing or
   malformed, the query is unreadable or `from` is not before `to`; the pure
-  `vibetrace_core::stats::period_activity` sums the LLM calls dated in the
+  `encordia_core::stats::period_activity` sums the LLM calls dated in the
   Period (a call counts when it starts in it) with the common price rule, and
   `period_workflows` the Workflows dated by their launch, counted whole, over
   `archive::read_period_sessions` and `archive::list_every_workflow`; hidden
@@ -190,7 +190,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Default branch first when the repository has one (`Git::default_branch_ref`,
   the Repository status's rule, `ref` its short name such as `origin/main`,
   always clean), then every local branch sorted by name. A **Clean branch**
-  (`vibetrace_core::repository::start_point`, a pure rule) has an upstream,
+  (`encordia_core::repository::start_point`, a pure rule) has an upstream,
   is neither ahead of nor behind it as of the last fetch, and has no
   Uncommitted file (what the Repository status means: staged, modified,
   untracked and not ignored, conflicted) in the directory where it is checked
@@ -199,7 +199,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   of, in this order: `no upstream`, `upstream <upstream> is gone`,
   `<n> ahead of <upstream>`, `<n> behind <upstream>` or
   `<a> ahead, <b> behind <upstream>`, `uncommitted files in <dir>`; so
-  vibetrace's own `vibetrace/session/…` and item branches, which have no
+  Encordia's own `encordia/session/…` and item branches, which have no
   upstream, are listed as not clean. `parse_local_branches` reads one
   `git for-each-ref` over `refs/heads/` (short name, commit, upstream, `track`
   and `worktreepath`, tolerant: a line it cannot read is skipped). Read from
@@ -289,7 +289,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   whatever the `cwd`), each with its number of Workflows, `last_cost` (a
   `Cost`: the `WorkflowStats` cost of the newest Workflow, `unknown` while it
   has no call) and `in_repository` (a file of that name in the project's
-  `.vibetrace/workflows/` now); `404` for an unknown project and for `none`,
+  `.encordia/workflows/` now); `404` for an unknown project and for `none`,
   `200` otherwise, a hidden project included; `500` when the Archive cannot be
   read; only reads, with the same token, `Origin` and `Host` guard). The
   project page
@@ -341,15 +341,15 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   digit, no `..`, not ending with `.` or `.lock`, at most 60 characters, so
   one path component and a valid branch name; anything else `400`, checked
   with the model, name and Source and before the project is read, so before
-  a `404`); blank or absent it is the UTC time, `YYYYMMDD-HHMMSS`. vibetrace
-  builds the path itself, never from the request: `<data dir>/vibetrace/
+  a `404`); blank or absent it is the UTC time, `YYYYMMDD-HHMMSS`. Encordia
+  builds the path itself, never from the request: `<data dir>/encordia/
   session-worktrees/<project id>/<slug>` (`AppState.session_worktree_root`,
   a seam for tests, distinct from the Item worktree root `worktree_root`, so
   `project_worktrees` lists it, named after its directory, accepts it as a
   `cwd` and never takes it for an Item worktree), and runs, from the
   project's root and off the async runtime (`session_worktree::create`,
   `Git::add_worktree_from_ref`, one value per argument, never a shell),
-  `git worktree add --no-track -b vibetrace/session/<slug> <dir> <ref>`,
+  `git worktree add --no-track -b encordia/session/<slug> <dir> <ref>`,
   `<ref>` being the Default branch (`origin/HEAD`, else `origin/main`, else
   `origin/master`, `Git::default_branch_ref`, the Repository status's rule, as
   of the last fetch; nothing is fetched), so the root's `HEAD` and uncommitted
@@ -360,7 +360,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Repository status's own reason, so the web refuses it too) and when the
   repository has no Default branch, each with its own
   message; `409` naming the conflict when the directory (any entry, a
-  symlink included) or the branch `vibetrace/session/<slug>` already exists,
+  symlink included) or the branch `encordia/session/<slug>` already exists,
   never suffixed, nothing changed; `500` when git cannot read the Default
   branch or `git worktree add` fails (the `<project id>` directory then
   removed when empty). `201` answers `{terminal_id, cwd}` (a
@@ -370,7 +370,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   just made, the worktree (`--force`), the branch (`-D`) and the empty
   `<project id>` directory, never what a `409` named; a removal that fails
   is logged at `warn` and the launch's own error is still the answer. That is
-  the only removal vibetrace makes on its own: it never merges, removes or
+  the only removal Encordia makes on its own: it never merges, removes or
   prunes a Session worktree once its session runs, and a Terminal started
   leaves its worktree and branch in place; the user may remove one from the
   Repository section (milestone 6n, ADR 0041).
@@ -380,7 +380,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Sources: model and name validation `400`, the `cwd` whitelist, `422` for a
   missing `opencode` program or directory, `201` with the Terminal's id; it
   runs `opencode mini --standalone --session <id> [--model <provider/model>]`
-  (each value its own argument, never `-c`), `<id>` created by vibetrace in
+  (each value its own argument, never `-c`), `<id>` created by Encordia in
   OpenCode's format (`ses_`, 12 lowercase hex characters decreasing in time,
   14 base62 characters), and records the Launched session at open with that
   id, the model as typed and the Session name. Such a Terminal has no state
@@ -443,7 +443,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `GET /api/projects/{id}/templates/{name}` (`{name, description, inputs,
   steps, errors, warnings, in_repository}`, `200` even when invalid; `404` for an unknown
   project, `none` or a name with neither a file nor a Workflow of the project)
-  read `.vibetrace/workflows/` from the project root at
+  read `.encordia/workflows/` from the project root at
   each request (no cache, no Archive table, no SSE event). A name with no
   file but with Workflows (grouped by `workflows.template_name` within the
   project, whatever the `cwd`) answers `200` with `in_repository: false`:
@@ -536,7 +536,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   engine, the API and the web decide what the user may do in a Step terminal
   with it, never with `waiting_for == "user"` (the only change to the shape
   of the row, no new route),
-  `can_take_over` the pure rule of `vibetrace_core::execution`,
+  `can_take_over` the pure rule of `encordia_core::execution`,
   `taken_over_at` the date of a Takeover (`null` for a step not taken over)
   and `terminal` `{id, state: "running" |
   "exited"} | null` (the step's open Terminal, `null` otherwise)),
@@ -658,7 +658,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   step or item too: `item_id` is null for a step that does not repeat); the
   session detail also carries `deliverable` (`string | null`): the marked
   deliverable of the session's main agent, computed by the server with the
-  engine's own rule (`vibetrace_core::execution::deliverable`), `null`
+  engine's own rule (`encordia_core::execution::deliverable`), `null`
   unless the session belongs to a Workflow and has a Marked reply. The
   session detail also carries `agent_context_windows` (agent id → Context
   window, a number of tokens; milestone 6 bis, spec #206, ADR 0016), next to
@@ -692,7 +692,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   spec #283) and for the selected agent in its detail panel. Every cost the
   API gives (session and project rows, `total_cost`, `agent_costs`) is a
   `Cost`: `{kind, usd, unknown_calls}` (ADR 0017), a sum of per-call costs by the core's
-  `vibetrace_core::pricing` rule, the same for the session list (which reads
+  `encordia_core::pricing` rule, the same for the session list (which reads
   the calls from `llm_calls`), the session detail (which re-parses the
   session). When the agent's recorded cost is complete (ADR
   0002, all or nothing) each call costs its recorded total; otherwise it is
@@ -711,14 +711,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   that name none, the entries' `cost`s being the `Cost`s above), `cost_by_kind`
   (`{input, output, cache_read, cache_write, unsplit}` in USD: for a recorded
   cost the split the Source wrote, oh-my-pi's, else the whole call in
-  `unsplit` (vibetrace never invents a split); for an estimate the price of
+  `unsplit` (Encordia never invents a split); for an estimate the price of
   each kind times its tokens; a call that costs 0 or is unknown adds nothing)
   and `cache_hit_rate` (`null` on a zero denominator): `Σ cache read / Σ
   (input + cache read + cache write)` over the agent's calls that are not
   `<synthetic>` and whose size is not zero; and, for every session inside or
   outside a Workflow (old ones included, from the session files alone;
   ADR 0019, spec #214, ticket #222), `active_ms` (the agent's Active time,
-  `vibetrace_core::stats::agent_active_time`) and `span_ms` (first to last
+  `encordia_core::stats::agent_active_time`) and `span_ms` (first to last
   timestamp, `null` without two), both in milliseconds. The agent panel
   shows `Active <time> (span <time>)` and the graph nodes the Active time.
   `WorkflowStepRow` and
@@ -750,7 +750,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   repeated step the largest of its items'; a unit's compactions are not
   summed, as the unit figures come from `llm_calls` and the Timelines are
   not stored there (the Usage tab shows the current session's main agent's
-  count). The pure rules are `vibetrace_core::stats::CallsStats`
+  count). The pure rules are `encordia_core::stats::CallsStats`
   (`of_agent`, `merge`, `cache_hit_rate`, `peak_context` merged by
   maximum), `stats::context_points`, `stats::compactions`,
   `stats::compaction_times` and `pricing::call_kind_costs`. The Usage tab
@@ -801,7 +801,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `default`), each value its own argument, no shell, no `--`, no message
   argument (`args::opencode_run_args`), from `WorkflowConfig.opencode_program`
   (default `opencode`) looked up on `serve`'s `PATH` at each launch (missing:
-  `program opencode not found on PATH`). `<id>` is created by vibetrace
+  `program opencode not found on PATH`). `<id>` is created by Encordia
   before the launch, in OpenCode's format (`terminal::OpenCodeIds`, the
   Terminals' rule, of which the engine's manager owns its own instance), so the step is linked to its
   session from the first second: a first run, a Retry, a Resume that runs a
@@ -852,7 +852,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   <provider/model>#<effort> --prompt=<prompt>` in the unit's directory
   (`args::opencode_interactive_step_args`: `--prompt=` and the prompt in one
   argument, so a prompt starting with `-` is never read as a flag; `mini` sends
-  it and records it as written), `<id>` created by vibetrace
+  it and records it as written), `<id>` created by Encordia
   (the Terminal manager's `terminal::OpenCodeIds`) and announced to the engine as the
   step's session when the Terminal opens. Takeover and Reopen terminal run
   `opencode mini --standalone --session <session id> --model
@@ -972,7 +972,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   be read or written. The checks change nothing; then, in one write, the
   stop reason and end date are cleared and each `stopped` step or item (for
   a repeated step, the stopped items, the done items kept) follows
-  `vibetrace_core::execution::resume_action`: a step that waited for its
+  `encordia_core::execution::resume_action`: a step that waited for its
   gate waits for it again with its deliverable; a step whose process the
   stop killed (or a stop recorded before schema v6, which has no
   `stopped_from`) runs again in a new session from its prompt, the killed
@@ -1103,7 +1103,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Archive schema v14 (one migration from v13 in one transaction, every row
   kept; milestone 9c, ADR 0027, spec #270, ticket #272): `workflow_steps`
   and `workflow_items` gain `warning`, nullable text, the Step warning of
-  the unit (what vibetrace reports on it without failing it; the mechanism
+  the unit (what Encordia reports on it without failing it; the mechanism
   is generic, the first warning is the Effort fallback below), `NULL` for every
   migrated row. User data: indexing never reads, rebuilds or deletes it.
   `archive::set_unit_warning` (`WriterRequest::SetUnitWarning`) writes or
@@ -1178,7 +1178,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `{id, question, text}`, in the frozen template's order, the question from
   the frozen template and the text from the Archive; `[]` for a template
   without inputs and for a Workflow recorded before the texts were stored,
-  which keeps working). vibetrace never acts on a text. The engine freezes
+  which keeps working). Encordia never acts on a text. The engine freezes
   the texts with the Workflow, holds them in `ActiveWorkflow.workflow_inputs` (the
   reload from the Archive too, so Retry, Takeover and Resume after a `serve`
   restart carry them) and hands them to `build_prompt` for every prompt it
@@ -1215,14 +1215,14 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   from the root (`Git::add_worktree_detached`, one value per argument, never a
   shell), `<commit>` the Start point's commit as just read, so the commit
   recorded is the one checked out, and `CreateWorkflow` with `cwd` = that
-  directory and the Start point. No branch is made by vibetrace: the
+  directory and the Start point. No branch is made by Encordia: the
   template's first git step creates the dev branch (`git switch -c …`) and
   the branch is pushed for the PR from that worktree. The path is
-  `<data dir>/vibetrace/workflow-worktrees/<project id>/<YYYYMMDD-HHMMSS>-<4
+  `<data dir>/encordia/workflow-worktrees/<project id>/<YYYYMMDD-HHMMSS>-<4
   random lowercase hex>` (UTC time; `workflow_worktree::slug`; the Workflow id
   cannot name it, a SQLite rowid `CreateWorkflow` assigns once it knows the
-  `cwd`), built by vibetrace, never from the request
-  (`AppState.workflow_worktree_root`, `<data dir>/vibetrace/workflow-worktrees`
+  `cwd`), built by Encordia, never from the request
+  (`AppState.workflow_worktree_root`, `<data dir>/encordia/workflow-worktrees`
   in `serve` and a temporary directory in the seams, distinct from the Item
   worktree root `worktree_root` and the Session worktree root, so
   `project_worktrees` lists it and accepts it as a `cwd`). Undo: when
@@ -1232,23 +1232,23 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`git worktree remove --force`, or `git worktree prune` when the directory
   is already gone, then the `<project id>` directory when empty; no branch to
   delete); a removal that fails is logged at `warn` and the launch's own
-  error is the answer. That is the only removal vibetrace makes on its own:
+  error is the answer. That is the only removal Encordia makes on its own:
   once the Workflow is recorded nothing removes its worktree unasked, a step
-  that cannot start fails as today, and vibetrace never merges, removes on its
+  that cannot start fails as today, and Encordia never merges, removes on its
   own, prunes or cleans up a Workflow worktree, whatever the Workflow becomes
   (`done`, `failed`, `stopped`, `cancelled`), so Workflow worktrees pile up on
   disk until the user removes them, from the Repository section (milestone 6n,
   ADR 0041: refused while the Workflow is in progress, `stopped` included,
   cancel it first) or with `git worktree remove`. Every step, item and Terminal runs in it;
   the items of a parallel step keep their Item worktrees
-  (`<data dir>/vibetrace/worktrees/<workflow id>/<item id>`, ADR 0013), which
+  (`<data dir>/encordia/worktrees/<workflow id>/<item id>`, ADR 0013), which
   start from the `HEAD` of the Workflow's directory (here the Workflow
   worktree) and are merged into it with `--no-ff`, the Conflict resolution
   merging that directory's `HEAD`, so the project's root is never touched.
   Retry, Takeover and Resume of a Workflow whose worktree is gone answer
   `422 directory <path> does not exist` and recreate nothing. A launch in an
   existing directory behaves as before. The repository's templates
-  (`.vibetrace/workflows/`) work in it: the `branch` step of `feature-impl`,
+  (`.encordia/workflows/`) work in it: the `branch` step of `feature-impl`,
   `improvement` and `bugfix` creates its branch from the current `HEAD`
   (`git switch -c …`), and the cleanup step of `improvement` and `bugfix`
   detaches then deletes the branch inside a linked worktree (`git rev-parse
@@ -1256,7 +1256,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   which fails while `main` is checked out at the root; `feature-impl`'s
   wrap-up switches no branch, and `feature-spec` is unchanged. Known limits:
   a template that creates no branch commits on a detached `HEAD` (kept,
-  since vibetrace never removes the worktree on its own, and shown by the
+  since Encordia never removes the worktree on its own, and shown by the
   Repository section);
   while the worktree is on the dev branch that branch cannot be checked out at
   the root; the first build in a fresh worktree starts from scratch (no
@@ -1264,7 +1264,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   global, the items of Workflows in several Workflow worktrees share its
   places; nothing stops two Workflows from sharing an existing directory.
   The **Worktree removal** (milestone 6n, ADR 0041, spec #372): the user asks
-  vibetrace to remove one of a project's worktrees, with `git worktree
+  Encordia to remove one of a project's worktrees, with `git worktree
   remove`, from the "Remove worktree" button of the Repository section's
   worktree blocks (never the root's, never an Item worktree's, which are not
   in the section). The `worktree_removal` module of the binary has the pure
@@ -1307,7 +1307,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   spent `running`, waiting for its gate (`gate`), waiting for the user
   (`user`: an interactive step's Terminal, a Takeover, a Resume back to the
   user), waiting in `Manager::queue` for a place (`queue`) and `stopped`.
-  `vibetrace_core::execution` has the enum `UnitState` and the pure rule
+  `encordia_core::execution` has the enum `UnitState` and the pure rule
   `unit_state(status, waiting_for)`: `running`, `waiting` (gate or user) and
   `stopped` open that state, `pending`, `done` and `failed` only close the
   open interval. Since milestone 6o (ADR 0048) a unit in its Step terminal
@@ -1341,7 +1341,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   earlier, clipped to the window: an interactive step's agent work in its
   Terminal counts; read from `llm_calls` and `tool_calls` with no re-parse by
   `archive::read_session_activity`, through the rule of
-  `vibetrace_core::stats::activity_intervals`) and `waiting: WaitingTime`
+  `encordia_core::stats::activity_intervals`) and `waiting: WaitingTime`
   (`{gate_ms, user_ms, queue_ms, stopped_ms, other_ms, not_recorded_ms}`,
   adding up to `elapsed_ms - active_ms`). The pure rule is
   `stats::waiting_time(window, active, states)`: every instant of the window
@@ -1385,7 +1385,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   left no trace, so that part is unknown), while one with no gate, which no
   refusal could touch, has its known cost. For a repeated step the figures
   are the sums over its items'. The pure rules are
-  `vibetrace_core::stats::dated_call_costs`, `gate_refusals`,
+  `encordia_core::stats::dated_call_costs`, `gate_refusals`,
   `resolution_starts`, `conflict_resolutions`,
   `rework_since`, `rework_cost` and `counters`; the Usage tab shows "not
   recorded" for a `null` figure and a "Conflict resolutions" row.
@@ -1419,7 +1419,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   ref, commit: string | null} | null, available_bases: ("branch" |
   "head")[], branch_unavailable, reason, files, additions, deletions}`
   (`files` are the `FileDiff`s of the Step diff, parsed by the same
-  `vibetrace_core::diff::parse`, paths relative to the working tree's root;
+  `encordia_core::diff::parse`, paths relative to the working tree's root;
   `directory` is that root, or the session's `cwd` when there is no diff).
   The `cwd` is the one of the session's row in the Archive (no re-parse):
   `base` is a closed enumeration and nothing in the request names a path or
@@ -1643,7 +1643,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   files. `diff` is one fixed command (`git -c core.quotepath=off diff
   --no-color --no-ext-diff --no-textconv -M --src-prefix=a/ --dst-prefix=b/
   <base> <end>`), whatever the user's git configuration says; its text is
-  parsed by the pure `vibetrace_core::diff::parse` (tolerant: an unknown
+  parsed by the pure `encordia_core::diff::parse` (tolerant: an unknown
   header line never fails the parse). The engine records the Diff base just
   before a unit first starts (its process launched or its Terminal opened;
   for an item of a parallel step, after its worktree is created), in the
@@ -1728,7 +1728,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Any other `{{name}}` stays as written, unless it names a Workflow input
   (below), and nothing else is substituted
   (not a deliverable, an item's prompt or the text itself). The text is in
-  every prompt vibetrace builds for the step: its first run, each item's
+  every prompt Encordia builds for the step: its first run, each item's
   session, a Retry, a Resume that runs a killed step again and the Terminal
   an interactive step opens on its prompt (after a `serve` restart too); a
   refused gate, Reopen terminal and Take over send no prompt.
@@ -1746,12 +1746,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Step input: first run, each item, Retry, a Resume that runs a unit again and
   an interactive step's Terminal opened on its prompt, after a `serve`
   restart too.
-  Every `/api` route needs the access token (`vibetrace_token` cookie or
+  Every `/api` route needs the access token (`encordia_token` cookie or
   `Authorization: Bearer`): `401` without it, `403` for a foreign
   `Origin`/`Host`. It prints
   `listening on http://127.0.0.1:<port>/?token=<token>`: open that link once.
 - `cargo run -- template check [--project <dir>] [<file>]`: validate
-  workflow Templates (`.vibetrace/workflows/<name>.yaml`) and print every
+  workflow Templates (`.encordia/workflows/<name>.yaml`) and print every
   error with its line. Without `<file>`, every template of the repository
   (`--project <dir>`, else the nearest ancestor of the current directory
   holding `.git`, a worktree's root included; skills are read from
@@ -1771,11 +1771,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   stays required. The web names the
   Source with `sourceLabel` in the step panel and on the nodes of both graphs.
   `cargo test` checks every template of this repository's
-  `.vibetrace/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
+  `.encordia/workflows/` (`feature-spec.yaml`, `feature-impl.yaml`,
   `improvement.yaml`, `bugfix.yaml`).
   `template check` also validates Triggers (milestone 10, ADR 0044, spec #387,
   ticket #390): without `<file>` it checks every template, then every
-  `.vibetrace/triggers/<name>.yaml` (directly in that directory, `.yaml` only)
+  `.encordia/triggers/<name>.yaml` (directly in that directory, `.yaml` only)
   under a `trigger <name>:` heading, with `ok (<kind>, launches <template>)` or
   one `line <n>: <message>` per error, then a `<n> trigger(s) checked, <m>
   invalid` line (printed only when there are triggers; a repository with
@@ -1783,7 +1783,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the file is a trigger when it has a top-level `when` key and a template
   otherwise, and the repository's templates and other triggers are still read.
   The exit status is non-zero when any template or trigger is invalid. The
-  rules are pure, in `vibetrace_core::trigger` (`check(name, text, templates,
+  rules are pure, in `encordia_core::trigger` (`check(name, text, templates,
   edges)`, `TemplateFacts`, `Edge`): `version: 1`, the top-level keys
   `version`, `description`, `when`, `template`, `name`, `inputs` and no others,
   exactly one kind under `when` (`cron`, `workflow_end` and `command` are
@@ -1816,7 +1816,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   The first check starts at once after the Arming, then every `every` since
   the last one started on the manager's `Clock`; a check due while the
   previous one runs is skipped, a trigger that needs review or is paused runs
-  none. Edge mode (`vibetrace_core::trigger::edge_occurrence`) fires once on
+  none. Edge mode (`encordia_core::trigger::edge_occurrence`) fires once on
   the transition into `on`, or on the first result after the Arming that
   matches; the last result is kept with the Arming (`SetTriggerEdgeResult`,
   not kept when the launch was refused); key `exit:<n>@<check date, RFC 3339>`,
@@ -1831,7 +1831,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   markers of the name and the inputs are `{{key}}`, `{{subject}}` and the
   declared values (no `{{stdout}}` nor `{{exit-code}}`). The command prints one
   JSON line `{"key", "subject"?, "values"}` per Occurrence: the pure
-  `vibetrace_core::trigger::parse_structured(output, cut, declared)` reads a
+  `encordia_core::trigger::parse_structured(output, cut, declared)` reads a
   `StructuredOutput {occurrences, problems}`. `key` is a non-empty one-line
   string, `subject` an optional (or `null`) non-empty one-line string, `values`
   an object with a string for each declared value (an undeclared one is
@@ -1868,7 +1868,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   accepts), `The occurrences block goes inside the deliverable.` and the
   declared values; the consumed keys are never part of it. The binary's
   `agent_check.rs` runs it (`AgentSpec`, `agent_check::run`): in the project
-  root, a session id vibetrace chose for Claude Code and OpenCode (oh-my-pi
+  root, a session id Encordia chose for Claude Code and OpenCode (oh-my-pi
   names its own on its first line), OpenCode's prompt on stdin and its Model
   variant fallback (ADR 0027), the Source's program and delays those of the
   Workflow engine (`Workflows::config()`); when the process exits the Source
@@ -1886,7 +1886,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `skill`. Each check's session is an agent check session (ticket #403, ADR
   0046): `agent_check::run` sends `WriterRequest::RecordTriggerCheckSession`
   (`AgentSpec` carries the trigger's `project_id` and `name`) before the
-  process starts for Claude Code and OpenCode, whose id vibetrace chose, and as
+  process starts for Claude Code and OpenCode, whose id Encordia chose, and as
   soon as oh-my-pi's first line names it, so the session is never archived
   without its link; a link that cannot be written is a Trigger check failure.
   The session is in no `workflow_sessions` row, so it is counted out of
@@ -1959,7 +1959,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the name only compared to the listed names, never joined to a path):
   `GET /api/projects/{id}/triggers` gives `TriggerRow[]` in name order
   (`{name, description, kind, template, state, errors, latest_failure}`: the
-  `*.yaml` files of `.vibetrace/triggers/`, invalid ones with their errors,
+  `*.yaml` files of `.encordia/triggers/`, invalid ones with their errors,
   `kind` and `template` read from the file even then, plus every trigger that
   has an Arming and no file, `removed`); `GET .../triggers/{name}` gives
   `TriggerDetail` (the row's fields flattened, `texts`, `fingerprint`,
@@ -1970,11 +1970,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   and `failures` (`{at, reason}`, newest first)). `texts` lists the trigger file, the launched template
   and the `SKILL.md` of each skill of its steps, once each, then the armed
   texts that are no longer there, each as `TriggerText {role, path, current,
-  armed, diff}`: `diff` is `vibetrace_core::diff::line_diff(path, armed,
+  armed, diff}`: `diff` is `encordia_core::diff::line_diff(path, armed,
   current)` (a missing text is `None`) in the `FileDiff` shape (unified patch,
   3 lines of context, a first Arming shows every file `added`, a text gone is
   `deleted`) or `null` when equal.
-  `fingerprint` is `vibetrace_core::arming::fingerprint` of the current
+  `fingerprint` is `encordia_core::arming::fingerprint` of the current
   texts: FNV-1a 64 as 16 hexadecimal digits over (role, path, text) in order,
   each field ended by byte `0xff`. `place` is `{"cwd": path}`, `{"new_worktree":
   {"from": ref}}` or `null`. `TriggerState` (`unarmed | armed | needs_review |
@@ -2088,7 +2088,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   trigger runs no check unless its state is `armed` (`needs_review`,
   `invalid` and `removed` fire nothing); for a `workflow_end` trigger and a
   Workflow that has ended `done` or `failed`, the pure
-  `vibetrace_core::trigger::workflow_end_occurrence` yields the Occurrence
+  `encordia_core::trigger::workflow_end_occurrence` yields the Occurrence
   (the Workflow is of the watched template, its status is listed and it ended
   strictly after the Arming: the Baseline of this kind; key and Subject are
   its id; values `workflow-id`, `workflow-name`, `workflow-status` and
@@ -2185,7 +2185,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Workflow page reads). The trigger queries are under `triggerKeys.project`, so
   the page refreshes with the section.
   The `cron` kind (ticket #391, `when: {cron: "<5 fields>"}`) is read by the
-  hand-written `vibetrace_core::cron` (no new dependency): `parse(text)` gives
+  hand-written `encordia_core::cron` (no new dependency): `parse(text)` gives
   a `Cron` or the reason, reported as `cron: <reason>` on the `cron` line, and
   `Cron::next_after(&DateTime<Tz>)` is the next due time, generic over
   `chrono::TimeZone`. Numbers only (day of week 0 to 7, both Sunday), `*`,
@@ -2238,7 +2238,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   keeps meaning the Step input) and a `question` that is blank or not a
   string (an entry with no usable id is labelled by its position). Input ids
   and step ids are separate namespaces. The placeholder rules above are
-  `check` only. `fixtures/templates/.vibetrace/workflows/bad-inputs.yaml` shows
+  `check` only. `fixtures/templates/.encordia/workflows/bad-inputs.yaml` shows
   every error in the `template check` snapshot.
   The web shows Workflow inputs in three places (milestone 6i, tickets #318,
   #322 and #323): the Run box (`RunWorkflowForm`, `workflowRun.ts`) asks each
@@ -2309,24 +2309,24 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   The items of an autonomous parallel step (ADR 0013, ticket #168) run at
   once, each in its own Item worktree: when an item becomes ready the engine
   creates, with `git::Git`, the worktree
-  `<data dir>/vibetrace/worktrees/<workflow id>/<item id>` (the root is
+  `<data dir>/encordia/worktrees/<workflow id>/<item id>` (the root is
   `WorkflowConfig::worktree_root`, a temporary directory in the seam) on the
-  branch `vibetrace/<workflow id>/<item id>`, started from the `HEAD` of the
+  branch `encordia/<workflow id>/<item id>`, started from the `HEAD` of the
   Workflow's directory (a detached one included), and the item's session
   runs there; a worktree or branch that cannot be created (a leftover
   directory, an existing branch) fails the item with git's message. Its
   prompt gets `workflow::worktree_instruction` (next to
   `ITEMS_FORMAT_INSTRUCTION`: its own worktree and branch, commit all its
-  work, no branch switch, no push, vibetrace merges it) just before the final
+  work, no branch switch, no push, Encordia merges it) just before the final
   `## Item <id>` section (`build_prompt` takes the item's branch, `None`
   outside a parallel step). When the item becomes `done` (its process exits
   for a step without a gate, or its gate is approved) the engine merges its
   branch into the Workflow's directory with `git merge --no-ff` (message
-  `Merge item <item id> of step <step id> (vibetrace workflow <name>)`, no
+  `Merge item <item id> of step <step id> (Encordia workflow <name>)`, no
   merge for a branch with no new commit), then removes the worktree and
   deletes the branch (a removal that fails is logged, the item stays
   `done`), then starts what needs the item: git runs on the manager thread,
-  so the git operations of a Workflow never overlap. vibetrace never
+  so the git operations of a Workflow never overlap. Encordia never
   stashes, commits or forces anything for the user, so an item that cannot
   be merged cleanly fails (ADR 0013, ticket #170; a plain conflict of an
   autonomous item is first resolved by its own session, below): when its session ends
@@ -2389,7 +2389,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   worktree is removed and its branch deleted, what needs it starts, no
   Marked reply is read or required and its Deliverable does not change; on
   failure it is `failed` with its worktree, branch and `conflict_*` kept,
-  so Takeover and Retry apply as below. vibetrace never commits, stashes
+  so Takeover and Retry apply as below. Encordia never commits, stashes
   or forces anything. A failed item
   leaves its dependants `pending` and the independent items go on; an
   Approve whose merge fails still answers `204`. A Refuse resumes
@@ -2484,7 +2484,7 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   working tree, each with its own message, in that order
   (`workflows::parallel_refusal`, after the skills check at launch, Retry
   and Resume). A template without a parallel step never meets these checks,
-  and vibetrace never falls back to running the items one at a time.
+  and Encordia never falls back to running the items one at a time.
   A Step also takes two optional fields (spec #97). `permissions:
   default|edits|all` is what its session may do unattended: `default`
   passes no flag (the Source's own settings apply), `edits` is Claude
@@ -2513,10 +2513,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   restarted.
 - Web: `cd web && npm run dev | build | lint | test`. `npm run dev` proxies
   `/api` (the Terminal WebSocket included) to `serve` and needs
-  `VIBETRACE_TOKEN=<token>` in the environment (otherwise every call is
+  `ENCORDIA_TOKEN=<token>` in the environment (otherwise every call is
   `401`).
 - ts-rs bindings (`web/src/bindings/`) are regenerated by `cargo test` from
-  the `#[ts(export)]` types in `vibetrace-core`/`vibetrace`, and must be
+  the `#[ts(export)]` types in `encordia-core`/`encordia`, and must be
   committed: CI fails if they are stale. `.cargo/config.toml` sets
   `TS_RS_EXPORT_DIR` with `force = true`, so they are always written into
   the checkout `cargo` runs in (a worktree included), whatever

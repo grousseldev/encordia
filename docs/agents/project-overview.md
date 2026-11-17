@@ -1,8 +1,8 @@
 # Project overview (detail)
 
-Long-form description of what vibetrace does, milestone by milestone. Moved out of `CLAUDE.md` to keep the session context small; read it when you need the history or the scope of a feature.
+Long-form description of what Encordia does, milestone by milestone. Moved out of `CLAUDE.md` to keep the session context small; read it when you need the history or the scope of a feature.
 
-vibetrace is a local, open-source tool to observe and drive AI-assisted dev
+Encordia is a local, open-source tool to observe and drive AI-assisted dev
 workflows: it reads the session data written by coding agents (Claude Code,
 then oh-my-pi, then OpenCode), shows agents/subagents as a graph with tokens, duration and
 cost, groups sessions by project, (milestone 3 bis b, ADR 0004) launches
@@ -35,10 +35,10 @@ resolution). A Template can also declare **Workflow inputs** (milestone 6i,
 ADR 0031, spec #314): top-level `inputs` (`id`, `question`), asked once in the
 Run box before the Step inputs, required, frozen with the Workflow (Archive
 schema v16) and substituted for `{{<id>}}` in the `prompt` of every step, in
-one pass, never interpreted by vibetrace; the Step input is deprecated and
+one pass, never interpreted by Encordia; the Step input is deprecated and
 reported by a Template warning. A Workflow can also run in its own **Workflow
 worktree** (milestone 6j, ADR 0032, spec #328): a detached git worktree that
-vibetrace creates at launch, on request, at a **Start point** (the Default
+Encordia creates at launch, on request, at a **Start point** (the Default
 branch or a **Clean branch**, read on demand, never fetched) and that it never
 merges or removes. A unit in its Step terminal (an interactive step or item,
 a Takeover, a reopened Terminal) is `running` while the **Agent turn** of its

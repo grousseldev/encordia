@@ -1,4 +1,4 @@
-# vibetrace
+# Encordia
 
 Local tool to observe and drive AI-assisted dev workflows: reads the session
 files written by coding agents, shows agents/subagents with tokens, duration and
@@ -9,7 +9,7 @@ cost, and launches new sessions on a Source from the browser.
 ### Sources and cost
 
 **Source**:
-A coding agent whose sessions vibetrace reads: Claude Code, oh-my-pi or OpenCode.
+A coding agent whose sessions Encordia reads: Claude Code, oh-my-pi or OpenCode.
 _Avoid_: provider (that is the model vendor), harness, tool
 
 **LLM call**:
@@ -29,19 +29,19 @@ The cost of an LLM call as written in the session file by the source itself, whe
 _Avoid_: real cost, actual cost
 
 **Estimated cost**:
-The API-equivalent cost vibetrace computes from token usage and the Price history, for each LLM call at the price in force on the call's date and with the call's own model. Never stored: it is computed at read time, so a corrected price version fixes past figures. A sum is estimated as soon as one of its parts is. An LLM call whose model the Price history does not know is not counted as zero: the sum carries its number of unknown calls, shown as `+?` (a call that used no token costs 0 and is never unknown).
+The API-equivalent cost Encordia computes from token usage and the Price history, for each LLM call at the price in force on the call's date and with the call's own model. Never stored: it is computed at read time, so a corrected price version fixes past figures. A sum is estimated as soon as one of its parts is. An LLM call whose model the Price history does not know is not counted as zero: the sum carries its number of unknown calls, shown as `+?` (a call that used no token costs 0 and is never unknown).
 _Avoid_: computed cost, API cost
 
 **Price table**:
-The LiteLLM table of per-token model prices and context windows, downloaded and kept locally by vibetrace; the only source of new prices and of a model's Context window. `serve` records it in the Price history each time it loads one.
+The LiteLLM table of per-token model prices and context windows, downloaded and kept locally by Encordia; the only source of new prices and of a model's Context window. `serve` records it in the Price history each time it loads one.
 _Avoid_: price list, pricing file, catalog (oh-my-pi's own catalog is not a price table)
 
 **Price history**:
-The versions of each model's prices and Context window that vibetrace has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `serve --prices` uses one version of the current table, valid at every date instead.
+The versions of each model's prices and Context window that Encordia has seen, kept in the Archive (one row per model each time its price or window changed in a loaded Price table). It prices an LLM call at the version in force on its date, a call older than every version taking the model's oldest one. It lets the Archive alone price past sessions offline. `serve --prices` uses one version of the current table, valid at every date instead.
 _Avoid_: price archive, price log, rate card
 
 **Subscription**:
-A user's plan with a model provider (Claude Pro, Team, Enterprise…), whose limits renew over windows of time or a monthly spend. vibetrace shows its current state for each Tracked Source, as the account the Source is logged into reports it.
+A user's plan with a model provider (Claude Pro, Team, Enterprise…), whose limits renew over windows of time or a monthly spend. Encordia shows its current state for each Tracked Source, as the account the Source is logged into reports it.
 _Avoid_: provider (that is the vendor), Source (that is the tool), quota (that is the limit, not the plan), plan
 
 **Subscription limit**:
@@ -53,7 +53,7 @@ The state of a Subscription's limits at one moment, with the account it belongs 
 _Avoid_: snapshot, sample, reading
 
 **Tracked Source**:
-A Source whose Subscription the user asked vibetrace to follow. Off by default.
+A Source whose Subscription the user asked Encordia to follow. Off by default.
 _Avoid_: declared source, subscribed source
 
 **Measurement channel**:
@@ -83,7 +83,7 @@ Where a Source keeps its sessions: a directory of Session files (Claude Code, oh
 _Avoid_: storage, backend, database (for the concept)
 
 **Session file**:
-One file a Source writes for a session: an agent's transcript, or a file that describes a subagent (Claude Code's `.meta.json`); or, for a Source whose Session store is a database, one session's rows read from it, one record per line. Files the Source writes alongside but vibetrace does not read (logs, tombstones) are not session files.
+One file a Source writes for a session: an agent's transcript, or a file that describes a subagent (Claude Code's `.meta.json`); or, for a Source whose Session store is a database, one session's rows read from it, one record per line. Files the Source writes alongside but Encordia does not read (logs, tombstones) are not session files.
 _Avoid_: log, trace, virtual file
 
 **Session reference**:
@@ -91,7 +91,7 @@ What designates a session in its Session store: the path of its main file, or th
 _Avoid_: locator, handle, key
 
 **Archive**:
-vibetrace's local copy of the raw lines of every session file it has read, kept even after the Source deletes the file. It holds the last content read from each session file, not a history of its versions.
+Encordia's local copy of the raw lines of every session file it has read, kept even after the Source deletes the file. It holds the last content read from each session file, not a history of its versions.
 _Avoid_: index, cache, database
 
 **Indexing**:
@@ -113,19 +113,19 @@ The git repository a session ran in, worktrees counted with their main repositor
 _Avoid_: repo, workspace, folder
 
 **Terminal**:
-The interactive terminal, shown in vibetrace's interface, in which vibetrace runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode, only the session it was launched or resumed on is followed; a session begun there with `/new` or opened in another tab is not.
+The interactive terminal, shown in Encordia's interface, in which Encordia runs a Source's own interface for the user. One terminal can produce several sessions (the user may clear the conversation and start another). For OpenCode, only the session it was launched or resumed on is followed; a session begun there with `/new` or opened in another tab is not.
 _Avoid_: console, shell, PTY (that is the mechanism)
 
 **Directory command**:
-The `cd` command to a directory, its path quoted for a POSIX shell when it needs to be, that vibetrace shows and copies so the user can paste it into their own terminal. It never runs anything.
-_Avoid_: shortcut, link, open command, terminal command (a Terminal is vibetrace's own)
+The `cd` command to a directory, its path quoted for a POSIX shell when it needs to be, that Encordia shows and copies so the user can paste it into their own terminal. It never runs anything.
+_Avoid_: shortcut, link, open command, terminal command (a Terminal is Encordia's own)
 
 **Launched session**:
-A session that ran in one of vibetrace's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session vibetrace only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal is not one.
+A session that ran in one of Encordia's terminals outside a workflow: started there, resumed there, or begun there after the user cleared the conversation. As opposed to a session Encordia only found on disk, or a step's session (linked to its workflow instead, even when it runs in a terminal). A session begun with `/new` in an OpenCode terminal is not one.
 _Avoid_: spawned session, managed session, resumed session (a resumed session run in a terminal is a launched session)
 
 **Session name**:
-The label the user gives a launched session in vibetrace when launching or resuming it.
+The label the user gives a launched session in Encordia when launching or resuming it.
 _Avoid_: title (that is the one a Source generates for its sessions)
 
 **Repository status**:
@@ -141,7 +141,7 @@ A file no commit has recorded yet, whether staged, modified, untracked or confli
 _Avoid_: dirty file, change, pending change
 
 **Worktree removal**:
-The user asking vibetrace to remove one of a project's worktrees (never its root, never an Item worktree) with `git worktree remove`, from the "Remove worktree" button of the Repository section. The worktree must be used by no running Terminal and no Workflow in progress, and must not be locked; its branch is kept. What would be lost (Uncommitted files, commits no branch keeps) is thrown away only after an explicit confirmation that counts it.
+The user asking Encordia to remove one of a project's worktrees (never its root, never an Item worktree) with `git worktree remove`, from the "Remove worktree" button of the Repository section. The worktree must be used by no running Terminal and no Workflow in progress, and must not be locked; its branch is kept. What would be lost (Uncommitted files, commits no branch keeps) is thrown away only after an explicit confirmation that counts it.
 _Avoid_: delete, prune (that is `git worktree prune`), clean up, discard for the removal itself (that is the internal undo of a failed launch; "discard" only names throwing away the work that would be lost, as in the Discard checkbox and the `discardable` refusal)
 
 ### Workflows
@@ -151,7 +151,7 @@ A YAML file versioned in a project's repository that describes the steps of a wo
 _Avoid_: workflow (that is one execution of a template), pipeline, definition
 
 **Workflow**:
-One execution of a template, launched by vibetrace: the sessions linked together, one or more per step (one per item of a repeated step, a new one when a failed step is run again).
+One execution of a template, launched by Encordia: the sessions linked together, one or more per step (one per item of a repeated step, a new one when a failed step is run again).
 _Avoid_: run, execution, pipeline, job
 
 **Workflow directory**:
@@ -163,8 +163,8 @@ The label of a workflow, given by the user when launching it, by the Trigger tha
 _Avoid_: title, run name
 
 **Workflow status**:
-Where a workflow stands, derived from its step statuses and whether it was cancelled: cancelled (the user cancelled the workflow), running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because vibetrace's server stopped) or done. Cancelled takes precedence over stopped, waiting, running, failed and done.
-_Avoid_: state, phase, paused (vibetrace never suspends a running session)
+Where a workflow stands, derived from its step statuses and whether it was cancelled: cancelled (the user cancelled the workflow), running, waiting (a step needs the user), failed (a step failed and nothing else can start), stopped (by the user or because Encordia's server stopped) or done. Cancelled takes precedence over stopped, waiting, running, failed and done.
+_Avoid_: state, phase, paused (Encordia never suspends a running session)
 
 **Workflow in progress**:
 A Workflow that is `running`, `waiting` or `stopped`; what "In progress (N)" counts.
@@ -179,7 +179,7 @@ One stage of a template, run as its own session with its own Source, model, effo
 _Avoid_: task (that is omp's tool and a `/feature` unit), phase, stage, job
 
 **Effort**:
-The reasoning level a template asks for a step (`low`, `medium`, `high`, `xhigh`, `max`), which vibetrace passes to the step's Source: `--effort` for Claude Code, `--thinking` for oh-my-pi, the Model variant for OpenCode.
+The reasoning level a template asks for a step (`low`, `medium`, `high`, `xhigh`, `max`), which Encordia passes to the step's Source: `--effort` for Claude Code, `--thinking` for oh-my-pi, the Model variant for OpenCode.
 _Avoid_: thinking level, reasoning effort, variant (that is OpenCode's mechanism)
 
 **Model variant**:
@@ -199,11 +199,11 @@ The text the user gives, when launching a workflow, for a step whose template as
 _Avoid_: parameter, argument, variable, prompt (the prompt is the whole text the step's session receives)
 
 **Workflow input**:
-A text the user gives once when launching a workflow, for an input the template declares; frozen with the workflow, it replaces every `{{<id>}}` in the steps' prompts. Required, never interpreted by vibetrace.
+A text the user gives once when launching a workflow, for an input the template declares; frozen with the workflow, it replaces every `{{<id>}}` in the steps' prompts. Required, never interpreted by encordia.
 _Avoid_: parameter, variable, argument, template input (the text belongs to the workflow, the template only asks for it), global input
 
 **Interactive step**:
-A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in vibetrace, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.
+A step whose session the user talks to, in a terminal opened with the step's prompt. The user ends it in Encordia, which is also its approval; quitting the Source does not end it. The other steps are autonomous: they run without the user and end when their Source's process exits.
 _Avoid_: manual step
 
 **Gate**:
@@ -227,19 +227,19 @@ One unit of work a repeated step runs once for, listed by the step it repeats ov
 _Avoid_: element, entry, iteration, sub-step, ticket (that is one possible kind of item)
 
 **Parallel step**:
-A repeated step whose template allows its independent items to run at the same time, each in its own item worktree, within the limit set for vibetrace's server. The other repeated steps run their items one at a time in the workflow's directory.
+A repeated step whose template allows its independent items to run at the same time, each in its own item worktree, within the limit set for Encordia's server. The other repeated steps run their items one at a time in the workflow's directory.
 _Avoid_: concurrent step, fan-out, batch
 
 **Item worktree**:
-The git worktree, on a branch of its own, that vibetrace creates for one item of a parallel step and in which that item's session works. When the item is done, vibetrace merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
-_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and vibetrace never removes it on its own)
+The git worktree, on a branch of its own, that Encordia creates for one item of a parallel step and in which that item's session works. When the item is done, Encordia merges its branch into the workflow's directory (after a Conflict resolution when the merge conflicts), so the items that need it start from its work.
+_Avoid_: sandbox, copy, checkout, clone (a Workflow worktree is another thing: it belongs to a workflow and Encordia never removes it on its own)
 
 **Session worktree**:
-The git worktree, on a branch of its own that starts at the Default branch, that vibetrace creates when the user asks "New session" to start a session apart from the project's other directories. vibetrace neither merges nor removes it on its own once its session runs: the user may ask for its Worktree removal. The one exception is a launch whose Terminal fails to start right after the worktree was made: vibetrace then removes that worktree and its branch, so a failed launch leaves nothing.
-_Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and vibetrace removes it; a Workflow worktree is another thing too: it has no branch of vibetrace's and belongs to a workflow)
+The git worktree, on a branch of its own that starts at the Default branch, that Encordia creates when the user asks "New session" to start a session apart from the project's other directories. Encordia neither merges nor removes it on its own once its session runs: the user may ask for its Worktree removal. The one exception is a launch whose Terminal fails to start right after the worktree was made: Encordia then removes that worktree and its branch, so a failed launch leaves nothing.
+_Avoid_: sandbox, copy, checkout, clone (an Item worktree is another thing: it belongs to a parallel item and Encordia removes it; a Workflow worktree is another thing too: it has no branch of Encordia's and belongs to a workflow)
 
 **Workflow worktree**:
-The git worktree vibetrace creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. vibetrace never merges it and never removes it on its own, except to undo its own creation when the launch fails right after it; the user may ask for its Worktree removal. The Item worktrees of its parallel steps start from it and are merged into it.
+The git worktree Encordia creates, at launch and on request, for one workflow to run in: detached at its Start point, it becomes the workflow's directory. Encordia never merges it and never removes it on its own, except to undo its own creation when the launch fails right after it; the user may ask for its Worktree removal. The Item worktrees of its parallel steps start from it and are merged into it.
 _Avoid_: sandbox, copy, checkout, clone, isolated directory (an Item worktree and a Session worktree are other things)
 
 **Start point**:
@@ -251,7 +251,7 @@ A local branch whose upstream exists, that is neither ahead of nor behind that u
 _Avoid_: up-to-date branch, synced branch, dirty/clean worktree
 
 **Conflict resolution**:
-vibetrace resuming in the background the session of an autonomous item of a parallel step whose merge conflicted, with a fixed instruction: merge into its branch the commit the workflow's directory was at when the merge conflicted, resolve the conflicts and commit; vibetrace then merges the item again. One per conflict, with no new gate and no new deliverable. Its LLM calls count in the Rework cost.
+Encordia resuming in the background the session of an autonomous item of a parallel step whose merge conflicted, with a fixed instruction: merge into its branch the commit the workflow's directory was at when the merge conflicted, resolve the conflicts and commit; Encordia then merges the item again. One per conflict, with no new gate and no new deliverable. Its LLM calls count in the Rework cost.
 _Avoid_: auto-merge, rebase, fix-up, auto-fix, retry (Retry is something else)
 
 **Step diff**:
@@ -283,11 +283,11 @@ The user closing a workflow for good. A workflow that is running or waiting is s
 _Avoid_: abort, abandon, close, archive, discard, kill, delete. It is not a stop, which can be resumed.
 
 **Template warning**:
-What vibetrace reports on a valid template without refusing it, with its line: in 6i, a step that uses the deprecated Step input. It never fails `template check`, a launch, a Retry or a Resume.
+What Encordia reports on a valid template without refusing it, with its line: in 6i, a step that uses the deprecated Step input. It never fails `template check`, a launch, a Retry or a Resume.
 _Avoid_: lint, notice, deprecation error, Step warning (that one is on a step of a workflow that ran, kept in the Archive)
 
 **Step warning**:
-What vibetrace reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
+What Encordia reports on a step or an item without failing it: in 9c, an Effort that is not a Model variant of the model, the step having run with OpenCode's default configuration. Kept in the Archive, replaced at each new autonomous run of the unit's Source.
 _Avoid_: error, failure (those fail the step), notice, alert (reserved for V2 alerts), Template warning (that one is on a template, before any run)
 
 ### Workflow statistics
@@ -319,7 +319,7 @@ _Avoid_: timeline (that is an agent's), log, events
 ### Triggers
 
 **Trigger**:
-A versioned file of a project (`.vibetrace/triggers/<name>.yaml`) that tells vibetrace when to launch a Workflow of one Template, with which Workflow inputs and name. It does nothing on a machine until armed there.
+A versioned file of a project (`.encordia/triggers/<name>.yaml`) that tells Encordia when to launch a Workflow of one Template, with which Workflow inputs and name. It does nothing on a machine until armed there.
 _Avoid_: hook, schedule, automation, rule, watcher (Watching is indexing), event (that names SSE)
 
 **Trigger kind**:
@@ -355,7 +355,7 @@ What an Occurrence is about (a PR, or the ended Workflow). A Trigger has at most
 _Avoid_: target, topic, scope
 
 **Firing**:
-What vibetrace decided and recorded for one Occurrence: launched, deferred or refused.
+What Encordia decided and recorded for one Occurrence: launched, deferred or refused.
 _Avoid_: run, trigger event, launch (that is the Workflow's), execution
 
 **Trigger check failure**:
@@ -367,7 +367,7 @@ The latest finished Trigger check of the current Arming, with its date and its r
 _Avoid_: last run, last poll, latest failure (that is a Trigger check failure), last fire
 
 **Next due time**:
-When vibetrace will next make a Trigger check of an armed Trigger on its own: for cron, its next due time; for command and agent, the start of the latest check plus `every`, or "at once", or "after the current check". There is none for a manual-only Trigger (command or agent without `every`), for Workflow end, during the Trigger pause, or while the trigger needs review.
+When Encordia will next make a Trigger check of an armed Trigger on its own: for cron, its next due time; for command and agent, the start of the latest check plus `every`, or "at once", or "after the current check". There is none for a manual-only Trigger (command or agent without `every`), for Workflow end, during the Trigger pause, or while the trigger needs review.
 _Avoid_: next run, schedule, next poll, next fire, ETA
 
 **Trigger pause**:
@@ -377,7 +377,7 @@ _Avoid_: disable, stop (Stop belongs to a Workflow), mute
 ### Home
 
 **Home**:
-The home page of vibetrace (`/`), which shows the Workflows in progress, the upcoming Triggers (the armed ones that have a Next due time) and the Activity of every project.
+The home page of Encordia (`/`), which shows the Workflows in progress, the upcoming Triggers (the armed ones that have a Next due time) and the Activity of every project.
 _Avoid_: dashboard, landing page, overview (that is a project page's tab)
 
 **Period**:
@@ -425,7 +425,7 @@ Text a model wrote back in an LLM call, as shown to the user; thinking is not pa
 _Avoid_: answer, response, assistant message, completion
 
 **Agent turn**:
-What an agent does from a Prompt until it hands back: its LLM calls and its Tool calls, Subagents included. It is *in progress* as long as the Source has not recorded its end. It is *ended* when the Source records it: a Reply that calls no tool, an interruption or an error. A Source that writes no fact vibetrace recognises leaves it *unknown*, treated as ended.
+What an agent does from a Prompt until it hands back: its LLM calls and its Tool calls, Subagents included. It is *in progress* as long as the Source has not recorded its end. It is *ended* when the Source records it: a Reply that calls no tool, an interruption or an error. A Source that writes no fact Encordia recognises leaves it *unknown*, treated as ended.
 _Avoid_: turn (alone; already avoided for an LLM call), round, exchange, step
 
 **Tool call**:

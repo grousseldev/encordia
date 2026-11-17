@@ -6,13 +6,13 @@ French and stays short. This query measures how well the real deliverables
 follow it, per template and step, from the Archive.
 
 Run it read-only (safe while `serve` runs). The Archive is
-`<data dir>/vibetrace/vibetrace.db` (macOS:
-`~/Library/Application Support/vibetrace/vibetrace.db`). Set `since` to
+`<data dir>/encordia/encordia.db` (macOS:
+`~/Library/Application Support/encordia/encordia.db`). Set `since` to
 compare before and after a change of the templates or skills (the date of
 the commit that changed them).
 
 ```bash
-sqlite3 -readonly -column -header "$HOME/Library/Application Support/vibetrace/vibetrace.db" "
+sqlite3 -readonly -column -header "$HOME/Library/Application Support/encordia/encordia.db" "
 WITH d AS (
   SELECT w.template_name AS template, s.step_id AS step, s.deliverable AS text
   FROM workflow_steps s JOIN workflows w ON w.id = s.workflow_id
