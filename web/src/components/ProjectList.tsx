@@ -6,6 +6,7 @@
 import { Link, useNavigate } from 'react-router'
 import type { ProjectRow } from '../bindings/ProjectRow'
 import { CostText } from './CostText'
+import { EmptyState } from './EmptyState'
 import { formatProject, formatTimestamp, projectPath } from '../lib/format'
 
 export interface ProjectListProps {
@@ -20,18 +21,18 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
 
   if (projects.length === 0) {
     return (
-      <p className="mt-6 text-muted">
+      <EmptyState className="mt-6">
         No project yet. A project appears here as serve indexes the first session run in it, or when
         you type a directory in Add project.
-      </p>
+      </EmptyState>
     )
   }
 
   if (shown.length === 0) {
     return (
-      <p className="mt-6 text-muted">
+      <EmptyState className="mt-6">
         Every project is hidden. Tick Show hidden to list them again.
-      </p>
+      </EmptyState>
     )
   }
 

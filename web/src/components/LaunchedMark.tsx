@@ -12,7 +12,7 @@ export function LaunchedMark({ launched, name }: LaunchedMarkProps) {
   return (
     <>
       {launched && (
-        <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs text-emerald-800">
+        <span className="ml-2 rounded bg-success/15 px-1.5 py-0.5 text-xs text-success">
           launched
         </span>
       )}

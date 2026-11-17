@@ -14,7 +14,7 @@ export function Choice<T extends string>({
 }) {
   return (
     <div role="group" aria-label={label} className="flex items-center gap-1">
-      <span className="text-neutral-500">{label}</span>
+      <span className="text-muted">{label}</span>
       {options.map(([option, text]) => (
         <button
           key={option}
@@ -23,8 +23,8 @@ export function Choice<T extends string>({
           onClick={() => onChange(option)}
           className={`rounded border px-2 py-0.5 ${
             value === option
-              ? 'border-neutral-900 bg-neutral-900 text-white'
-              : 'border-neutral-300 hover:bg-neutral-50'
+              ? 'border-transparent bg-accent-from text-white'
+              : 'border-border hover:bg-surface-2'
           }`}
         >
           {text}

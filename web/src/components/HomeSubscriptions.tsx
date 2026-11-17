@@ -19,8 +19,8 @@ export function HomeSubscriptions({ rows, now }: HomeSubscriptionsProps) {
   if (tracked.length === 0) return null
   return (
     <section className="mt-8">
-      <h2 className="text-lg font-semibold">Subscriptions</h2>
-      <ul className="mt-2 divide-y divide-neutral-200 rounded border border-neutral-200">
+      <h2 className="font-display text-lg font-semibold">Subscriptions</h2>
+      <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
         {tracked.map((row) => {
           const content = rowContent(row)
           const account = accountText(row.account)
@@ -28,18 +28,18 @@ export function HomeSubscriptions({ rows, now }: HomeSubscriptionsProps) {
             <li key={row.source} className="px-3 py-2">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <h3 className="font-medium">{sourceLabel(row.source)}</h3>
-                <span className="rounded bg-neutral-100 px-1.5 text-xs text-neutral-600">
+                <span className="rounded bg-muted/15 px-1.5 text-xs text-muted">
                   {row.channel}
                 </span>
                 {row.measured_at !== null && (
-                  <span className="text-xs text-neutral-500">
+                  <span className="text-xs text-muted">
                     {`as of ${formatInstant(row.measured_at, now)}`}
                   </span>
                 )}
               </div>
-              {account !== null && <p className="mt-0.5 text-sm text-neutral-600">{account}</p>}
+              {account !== null && <p className="mt-0.5 text-sm text-muted">{account}</p>}
               {content.kind === 'text' && (
-                <p className="mt-2 text-sm text-neutral-600">{content.text}</p>
+                <p className="mt-2 text-sm text-muted">{content.text}</p>
               )}
               {content.kind === 'limits' && (
                 <div className="mt-2 text-sm">

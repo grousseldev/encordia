@@ -49,7 +49,7 @@ describe('HomeReviewTriggers', () => {
   })
 
   it('carries the amber classes of the needs review badge', () => {
-    expect(render([row])).toMatch(/class="[^"]*bg-amber-100[^"]*text-amber-800[^"]*"/)
+    expect(render([row])).toMatch(/class="[^"]*bg-warning\/15[^"]*text-warning[^"]*"/)
   })
 
   it('renders nothing when the list is empty', () => {

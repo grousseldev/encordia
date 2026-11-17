@@ -15,6 +15,7 @@ import { formatTimestamp, plural, projectPath, triggerPath } from '../lib/format
 import { nextDueLine } from '../lib/triggerChecks'
 import { TRIGGER_KINDS } from '../lib/triggerState'
 import type { UpcomingTrigger } from '../lib/upcomingTriggers'
+import { EmptyState } from './EmptyState'
 
 export interface HomeUpcomingTriggersProps {
   rows: UpcomingTrigger[]
@@ -39,22 +40,22 @@ export function HomeUpcomingTriggers({
   const paused = pause?.paused === true
   return (
     <section className="mt-6">
-      <h2 className="text-lg font-semibold">Upcoming triggers</h2>
+      <h2 className="font-display text-lg font-semibold">Upcoming triggers</h2>
       {paused && (
-        <p className="mt-2 text-sm text-amber-700">
+        <p className="mt-2 text-sm text-warning">
           {pause.since === null
             ? 'Triggers paused'
             : `Triggers paused since ${formatTimestamp(pause.since)}`}
         </p>
       )}
       {pauseFailed && (
-        <p className="mt-2 text-sm text-red-600">Could not read the Trigger pause.</p>
+        <p className="mt-2 text-sm text-error">Could not read the Trigger pause.</p>
       )}
       {rows.length === 0 && !paused && !pauseFailed && (
-        <p className="mt-2 text-neutral-500">No upcoming trigger.</p>
+        <EmptyState className="mt-2">No upcoming trigger.</EmptyState>
       )}
       {rows.length > 0 && (
-        <ul className="mt-2 divide-y divide-neutral-200 rounded border border-neutral-200">
+        <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
           {rows.map(({ project, trigger }) => {
             const next = nextDueLine(trigger, now)
             return (
@@ -71,14 +72,14 @@ export function HomeUpcomingTriggers({
                 <Link to={projectPath(project.id)} className="text-sm underline">
                   {project.name}
                 </Link>
-                <span className="text-sm text-neutral-500">
+                <span className="text-sm text-muted">
                   {trigger.kind === null ? '' : TRIGGER_KINDS[trigger.kind]}
                 </span>
                 {trigger.template !== null && (
-                  <span className="text-sm text-neutral-600">{trigger.template}</span>
+                  <span className="text-sm text-muted">{trigger.template}</span>
                 )}
                 {next !== null && (
-                  <span className="ml-auto text-sm tabular-nums text-neutral-700" title={next.title}>
+                  <span className="ml-auto text-sm tabular-nums text-text" title={next.title}>
                     {next.text}
                   </span>
                 )}
@@ -88,7 +89,7 @@ export function HomeUpcomingTriggers({
         </ul>
       )}
       {failedProjects > 0 && (
-        <p className="mt-2 text-sm text-red-600">
+        <p className="mt-2 text-sm text-error">
           {`Could not read the triggers of ${plural(failedProjects, 'project')}.`}
         </p>
       )}

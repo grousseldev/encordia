@@ -51,8 +51,8 @@ export function ProjectListPage() {
 
   return (
     <main className="mx-auto max-w-5xl p-8">
-      <h1 className="text-2xl font-semibold">Projects</h1>
-      <p className="mt-2 text-neutral-500">
+      <h1 className="font-display text-2xl font-semibold">Projects</h1>
+      <p className="mt-2 text-muted">
         The git repositories your sessions ran in, most recently active first.
       </p>
 
@@ -71,9 +71,9 @@ export function ProjectListPage() {
         onSubmit={(path) => declare.mutate(path)}
       />
 
-      {isPending && <p className="mt-6 text-neutral-500">Loading projects…</p>}
+      {isPending && <p className="mt-6 text-muted">Loading projects…</p>}
 
-      {isError && <p className="mt-6 text-red-600">Could not load the project list. Retrying…</p>}
+      {isError && <p className="mt-6 text-error">Could not load the project list. Retrying…</p>}
 
       {data && <ProjectList projects={data} showHidden={showHidden} />}
     </main>
