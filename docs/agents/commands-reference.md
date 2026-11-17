@@ -94,6 +94,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   (`source` primary key, `tracked`, `tracked_at`), user data like `projects`
   that indexing and `rebuild_derived` never read, rebuild or delete; no row
   means not tracked; no measurement is ever stored. The web (`Layout`'s
+  sidebar: logo and "Encordia", Home · Projects · Sessions with an icon each,
+  the "Subscriptions" button and a collapse toggle at the bottom; the choice
+  is kept in `localStorage` (`encordia.sidebar`), and from 800 to 1024 px wide
+  the sidebar is icons only whatever the choice, the toggle hidden; the
+  Subscriptions button shows the gauge of the most loaded limit among the
+  Tracked Sources, none when nothing is measured; the favicon is the PNG logo;
   `SubscriptionsControl`, `SubscriptionsDialog`, `SubscriptionGauges`,
   `HomeSubscriptions` after "Top projects by cost") writes the texts
   ("unknown: <reason>", "measuring…", times in the browser's time zone) with
