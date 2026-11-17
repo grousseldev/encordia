@@ -1,4 +1,4 @@
-# Auditing a encordia trigger
+# Auditing an Encordia trigger
 
 A method to check that a Trigger, and the template it launches, spend as few tokens as possible for the same result. It has two parts: the Trigger itself (the cost of knowing when to fire), then the launched template, which is audited with the method of `../encordia-template/AUDIT.md` (read it now, do not copy it here).
 

@@ -1,6 +1,6 @@
 ---
 name: cleanup-after-merge
-description: "Bring the repository back to main once a encordia workflow's PR is merged (worktree, local and remote branch, main up to date) with cleanup.sh, asking the maintainer before each destructive action. Used by the cleanup and wrap-up steps of this repository's workflows."
+description: "Bring the repository back to main once an Encordia workflow's PR is merged (worktree, local and remote branch, main up to date) with cleanup.sh, asking the maintainer before each destructive action. Used by the cleanup and wrap-up steps of this repository's workflows."
 disable-model-invocation: true
 ---
 

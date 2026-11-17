@@ -1,4 +1,4 @@
-# Auditing a encordia template
+# Auditing an Encordia template
 
 A method to check that a template is as efficient as it can be, in two ways: the quality of its initial prompts, and the factorisation of what several steps repeat. Tokens are the common currency: every decision below is weighed by what it saves or costs in tokens, without losing the quality of the result.
 

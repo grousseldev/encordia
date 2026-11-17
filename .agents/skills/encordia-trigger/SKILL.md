@@ -1,11 +1,11 @@
 ---
 name: encordia-trigger
-description: "Guide a user from "I want this to start by itself" to a encordia Trigger (`.encordia/triggers/*.yaml`), and adapt their existing workflow templates to it (inputs, prompts, gates). Use when the user wants encordia to launch a workflow on its own (at a cron time, after another workflow ends, when a command fails, when an agent finds something), or to create, change, check or audit a trigger (cost of its checks, of the workflows it launches, scriptable operations)."
+description: "Guide a user from "I want this to start by itself" to an Encordia Trigger (`.encordia/triggers/*.yaml`), and adapt their existing workflow templates to it (inputs, prompts, gates). Use when the user wants encordia to launch a workflow on its own (at a cron time, after another workflow ends, when a command fails, when an agent finds something), or to create, change, check or audit a trigger (cost of its checks, of the workflows it launches, scriptable operations)."
 ---
 
 # encordia-trigger
 
-Turns "I want this to happen by itself" into a encordia **Trigger**: a YAML file at `.encordia/triggers/<name>.yaml` that launches a Workflow of **one existing Template** of the same repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file. Writing or changing the template itself is the job of the `encordia-template` skill (`../encordia-template/`, next to this skill).
+Turns "I want this to happen by itself" into an Encordia **Trigger**: a YAML file at `.encordia/triggers/<name>.yaml` that launches a Workflow of **one existing Template** of the same repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file. Writing or changing the template itself is the job of the `encordia-template` skill (`../encordia-template/`, next to this skill).
 
 A trigger is the easy half. The hard half is that a template written for a human at the Run box is often wrong for a machine: it asks questions nobody answers, waits on gates, or assumes a conversation. So this skill always compares the need with the existing workflows before it writes anything.
 

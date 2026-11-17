@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Preflight of a encordia workflow: is the repository ready to start?
+# Preflight of an Encordia workflow: is the repository ready to start?
 # Usage: preflight.sh [--tests]
 # Prints one Markdown line per check, then a summary line.
 # Exit code: 0 when every check passes, 1 otherwise.

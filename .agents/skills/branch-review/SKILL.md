@@ -1,6 +1,6 @@
 ---
 name: branch-review
-description: "Review a encordia workflow branch with the maintainer: run the code-review skill against origin/main, put each finding to the maintainer with a proposed fix, apply the accepted ones as separate commits, then give a short manual test checklist. Used by the review step of this repository's workflows."
+description: "Review an Encordia workflow branch with the maintainer: run the code-review skill against origin/main, put each finding to the maintainer with a proposed fix, apply the accepted ones as separate commits, then give a short manual test checklist. Used by the review step of this repository's workflows."
 disable-model-invocation: true
 ---
 

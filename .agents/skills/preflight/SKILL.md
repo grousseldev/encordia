@@ -1,6 +1,6 @@
 ---
 name: preflight
-description: "Check that the repository is ready for a encordia workflow (issue tracker doc, gh authenticated, clean tree at origin/main, tests green) by running preflight.sh, and report it in a fixed shape. Used by the preflight step of this repository's workflows."
+description: "Check that the repository is ready for an Encordia workflow (issue tracker doc, gh authenticated, clean tree at origin/main, tests green) by running preflight.sh, and report it in a fixed shape. Used by the preflight step of this repository's workflows."
 disable-model-invocation: true
 ---
 
