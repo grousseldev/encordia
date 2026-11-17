@@ -1,4 +1,4 @@
-//! Core of vibetrace: turns the session files written by AI coding agents
+//! Core of encordia: turns the session files written by AI coding agents
 //! (Claude Code, oh-my-pi, OpenCode) into one common data model.
 //!
 //! - [`model`]: the normalized model (session → agents → tool calls).

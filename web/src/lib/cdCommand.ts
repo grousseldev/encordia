@@ -1,5 +1,5 @@
 // The Directory command (milestone 6m, ADR 0040, spec #371, ticket #373): the
-// `cd` command to a directory that vibetrace shows and copies, so the user
+// `cd` command to a directory that encordia shows and copies, so the user
 // pastes it in their own terminal. It is the only shell-quoting rule of the
 // project.
 

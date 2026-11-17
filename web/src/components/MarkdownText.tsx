@@ -16,7 +16,7 @@ export function MarkdownText({ text, className = '' }: { text: string; className
     >
       <Markdown
         remarkPlugins={REMARK_PLUGINS}
-        // A link opens next to vibetrace rather than replacing it.
+        // A link opens next to encordia rather than replacing it.
         components={{ a: (props) => <a {...props} target="_blank" rel="noreferrer" /> }}
       >
         {text}

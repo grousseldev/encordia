@@ -254,7 +254,7 @@ pub struct Agent {
     pub context: Option<ContextSize>,
     /// Whether this agent's Agent turn is in progress or ended, from the
     /// last fact its Source wrote (ADR 0048). `None` when the Source wrote
-    /// no fact vibetrace recognises: unknown, treated as ended.
+    /// no fact encordia recognises: unknown, treated as ended.
     pub turn: Option<AgentTurn>,
     /// Every LLM call of this agent, in session file order (ADR 0017).
     pub calls: Vec<LlmCallUsage>,

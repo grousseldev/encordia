@@ -3,7 +3,7 @@
 # Workflow seam. It runs in a PTY, as the real one does for a step Terminal.
 # The test's wrapper sets FAKE_ROOT to the OpenCode data directory it watches
 # (the directory of `opencode.db`). OpenCode keeps no state file: nothing
-# tells vibetrace which session a client is on.
+# tells encordia which session a client is on.
 #
 # It checks its arguments: mini --standalone --session <id> --model
 # <provider/model>#<effort> --prompt=<prompt> for a new session, or mini

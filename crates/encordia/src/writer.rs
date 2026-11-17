@@ -1218,8 +1218,8 @@ mod tests {
             place: ArmedPlace::Cwd("/work/app".to_string()),
             baseline_pending: false,
             texts: vec![
-                text("trigger", ".vibetrace/triggers/a.yaml", "version: 1\n"),
-                text("template", ".vibetrace/workflows/t.yaml", "steps: []\n"),
+                text("trigger", ".encordia/triggers/a.yaml", "version: 1\n"),
+                text("template", ".encordia/workflows/t.yaml", "steps: []\n"),
             ],
         }
     }
@@ -1286,8 +1286,8 @@ mod tests {
         assert_eq!(
             stored.texts,
             vec![
-                text("trigger", ".vibetrace/triggers/a.yaml", "version: 1\n"),
-                text("template", ".vibetrace/workflows/t.yaml", "steps: []\n"),
+                text("trigger", ".encordia/triggers/a.yaml", "version: 1\n"),
+                text("template", ".encordia/workflows/t.yaml", "steps: []\n"),
             ]
         );
 
@@ -1297,7 +1297,7 @@ mod tests {
         };
         again.texts = vec![text(
             "trigger",
-            ".vibetrace/triggers/a.yaml",
+            ".encordia/triggers/a.yaml",
             "version: 1\n# v2\n",
         )];
         arm(&request_tx, again);
@@ -1314,7 +1314,7 @@ mod tests {
             stored.texts,
             vec![text(
                 "trigger",
-                ".vibetrace/triggers/a.yaml",
+                ".encordia/triggers/a.yaml",
                 "version: 1\n# v2\n"
             )]
         );

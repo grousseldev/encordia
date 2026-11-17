@@ -1,4 +1,4 @@
-//! `vibetrace` command line.
+//! `encordia` command line.
 
 mod agent_check;
 mod api;
@@ -47,7 +47,7 @@ use encordia_core::source::UserDirs;
 use tokio::sync::{broadcast, oneshot, watch as watch_channel};
 use tracing_subscriber::EnvFilter;
 
-/// Which tool's sessions vibetrace knows: the `--source` of `index` and
+/// Which tool's sessions encordia knows: the `--source` of `index` and
 /// `serve`, the Source of a Terminal and the one an adapter is looked up
 /// by (ADR 0024, milestone 9b). OpenCode is run in a Terminal (milestone
 /// 9b) but never as a Workflow step (milestone 9c: a step's Source is a
@@ -104,7 +104,7 @@ enum Command {
         #[command(subcommand)]
         command: PricesCommand,
     },
-    /// Work with the workflow templates of a repository (`.vibetrace/workflows/`).
+    /// Work with the workflow templates of a repository (`.encordia/workflows/`).
     Template {
         #[command(subcommand)]
         command: TemplateCommand,
@@ -127,7 +127,7 @@ enum Command {
         /// three). The API always serves the whole Archive regardless.
         #[arg(long, value_enum)]
         source: Option<Source>,
-        /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
+        /// Archive file (default: `<data dir>/encordia/encordia.db`).
         #[arg(long)]
         db: Option<PathBuf>,
         /// LiteLLM price table (default: the
@@ -153,7 +153,7 @@ enum Command {
         /// Restrict indexing to one Source (default: all three).
         #[arg(long, value_enum)]
         source: Option<Source>,
-        /// Archive file (default: `<data dir>/vibetrace/vibetrace.db`).
+        /// Archive file (default: `<data dir>/encordia/encordia.db`).
         #[arg(long)]
         db: Option<PathBuf>,
         /// Keep indexing after the full index: watch every selected
@@ -196,7 +196,7 @@ enum PricesCommand {
 }
 
 fn main() -> Result<()> {
-    // Logs go to stderr. Use e.g. `RUST_LOG=debug vibetrace ...` to see more.
+    // Logs go to stderr. Use e.g. `RUST_LOG=debug encordia ...` to see more.
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -316,7 +316,7 @@ fn load_prices(path: &PathBuf) -> Result<PriceTable> {
 }
 
 /// The Archive file both `index` and `serve` write to: `--db <path>` if
-/// given, else `<data dir>/vibetrace/vibetrace.db`, its parent directory
+/// given, else `<data dir>/encordia/encordia.db`, its parent directory
 /// created if missing.
 fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
     let db_path = match db {
@@ -324,7 +324,7 @@ fn resolve_db_path(db: Option<PathBuf>) -> Result<PathBuf> {
         None => {
             let data_dir = dirs::data_dir()
                 .context("no standard data directory on this system; pass --db <path>")?;
-            data_dir.join("vibetrace").join("vibetrace.db")
+            data_dir.join("encordia").join("encordia.db")
         }
     };
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -501,12 +501,12 @@ async fn run_serve(
     let db_path = resolve_db_path(db)?;
     // Held until the process ends: no other `serve` may use this Archive.
     let _archive_lock = lock_archive(&db_path)?;
-    let vibetrace_dir = dirs::data_dir()
+    let encordia_dir = dirs::data_dir()
         .context("no standard data directory on this system")?
-        .join("vibetrace");
-    let worktree_root = vibetrace_dir.join("worktrees");
-    let session_worktree_root = vibetrace_dir.join("session-worktrees");
-    let workflow_worktree_root = vibetrace_dir.join("workflow-worktrees");
+        .join("encordia");
+    let worktree_root = encordia_dir.join("worktrees");
+    let session_worktree_root = encordia_dir.join("session-worktrees");
+    let workflow_worktree_root = encordia_dir.join("workflow-worktrees");
     let mut conn = archive::open(&db_path)?;
 
     let from_cache = prices_path.is_none();
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn one_serve_per_archive() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("vibetrace.db");
+        let db = dir.path().join("encordia.db");
         let other = dir.path().join("other.db");
 
         let first = lock_archive(&db).expect("a first lock succeeds");

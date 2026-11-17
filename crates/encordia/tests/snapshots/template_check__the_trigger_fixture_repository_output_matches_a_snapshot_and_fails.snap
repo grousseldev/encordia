@@ -2,18 +2,18 @@
 source: crates/encordia/tests/template_check.rs
 expression: stdout(&output)
 ---
-broken (triggers/.vibetrace/workflows/broken.yaml)
+broken (triggers/.encordia/workflows/broken.yaml)
   line 2: "steps" must not be empty
-feature-impl (triggers/.vibetrace/workflows/feature-impl.yaml)
+feature-impl (triggers/.encordia/workflows/feature-impl.yaml)
   ok (1 step)
-feature-spec (triggers/.vibetrace/workflows/feature-spec.yaml)
+feature-spec (triggers/.encordia/workflows/feature-spec.yaml)
   ok (2 steps)
-no-inputs (triggers/.vibetrace/workflows/no-inputs.yaml)
+no-inputs (triggers/.encordia/workflows/no-inputs.yaml)
   ok (1 step)
-step-input (triggers/.vibetrace/workflows/step-input.yaml)
+step-input (triggers/.encordia/workflows/step-input.yaml)
   ok (1 step)
   line 8: warning: step "only": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
-two-inputs (triggers/.vibetrace/workflows/two-inputs.yaml)
+two-inputs (triggers/.encordia/workflows/two-inputs.yaml)
   ok (1 step)
 6 template(s) checked, 1 invalid
 trigger Bad_Name:

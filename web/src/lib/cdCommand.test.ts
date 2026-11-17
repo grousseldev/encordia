@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { cdCommand } from './cdCommand'
 
-const MACOS_WORKTREE = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
+const MACOS_WORKTREE = '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'
 const EVERY_ALLOWED = '/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/0123456789/._-+@%:,='
 
 describe('cdCommand', () => {
@@ -16,7 +16,7 @@ describe('cdCommand', () => {
 
   it('puts the path of a macOS Workflow worktree, which has a space, in single quotes', () => {
     expect(cdCommand(MACOS_WORKTREE)).toBe(
-      "cd '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'",
+      "cd '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'",
     )
   })
 

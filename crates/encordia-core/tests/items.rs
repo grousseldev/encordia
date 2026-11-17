@@ -67,8 +67,8 @@ fn the_format_instruction_is_fixed() {
 
 #[test]
 fn the_worktree_instruction_names_the_branch_and_is_fixed() {
-    let text = worktree_instruction("vibetrace/7/t101");
-    assert!(text.contains("`vibetrace/7/t101`"), "{text}");
+    let text = worktree_instruction("encordia/7/t101");
+    assert!(text.contains("`encordia/7/t101`"), "{text}");
     insta::assert_snapshot!(text);
 }
 

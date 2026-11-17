@@ -104,7 +104,7 @@ const MIGRATIONS: [&str; 21] = [
 /// in the same transaction.
 const DERIVED_REBUILD_VERSION: i64 = 12;
 
-/// The Archive's schema version this build of vibetrace understands
+/// The Archive's schema version this build of encordia understands
 /// (`PRAGMA user_version`): the number of [`MIGRATIONS`].
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -115,14 +115,14 @@ const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// one, never two at once).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Opens `path` as a vibetrace Archive, creating it and its schema on
+/// Opens `path` as a encordia Archive, creating it and its schema on
 /// first use, or migrating an older one in place.
 ///
 /// Every open sets WAL mode and [`BUSY_TIMEOUT`]. `PRAGMA user_version`
 /// records the schema version: any version below [`SCHEMA_VERSION`]
 /// (0 is a brand new, empty file) runs the missing [`MIGRATIONS`] in
 /// order, in one transaction, keeping every existing row; already at
-/// [`SCHEMA_VERSION`] is used as is; any other version (a newer vibetrace
+/// [`SCHEMA_VERSION`] is used as is; any other version (a newer encordia
 /// wrote it) is a hard error naming the file and both versions, instead
 /// of reading or writing a file this build cannot understand.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -145,8 +145,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         })?;
     } else if version != SCHEMA_VERSION {
         bail!(
-            "{} was written by an incompatible vibetrace version (schema version {version}, \
-             this vibetrace expects version {SCHEMA_VERSION})",
+            "{} was written by an incompatible encordia version (schema version {version}, \
+             this encordia expects version {SCHEMA_VERSION})",
             path.display()
         );
     }
@@ -293,7 +293,7 @@ CREATE TABLE session_projects (
 ";
 
 /// The v2 -> v3 step (spec #72, ADR 0004): Launched sessions, the sessions
-/// that ran in one of vibetrace's Terminals. User data like `projects`:
+/// that ran in one of encordia's Terminals. User data like `projects`:
 /// indexing never writes it, a rebuild of the derived tables never touches
 /// it, and a row is not tied to the session being in the Archive yet (nor
 /// still on disk). `requested_model` is stored but not exposed by the API.
@@ -632,7 +632,7 @@ CREATE TABLE subscription_sources (
 ///   check).
 /// - `trigger_pending`: the Occurrences deferred, to retry, with their
 ///   `values` as a JSON object.
-/// - `trigger_firings`: what vibetrace decided for each Occurrence
+/// - `trigger_firings`: what encordia decided for each Occurrence
 ///   (`outcome` `launched` | `deferred` | `refused`), `lapsed` when a cron
 ///   due time lapsed or a refused one is lost, `consumed_keys` as a JSON
 ///   array.
@@ -1946,7 +1946,7 @@ pub fn load_price_history(conn: &Connection) -> Result<PriceHistory> {
     Ok(PriceHistory::from_versions(versions))
 }
 
-/// Records that a session ran in one of vibetrace's Terminals (spec #72,
+/// Records that a session ran in one of encordia's Terminals (spec #72,
 /// ADR 0004): a Launched session, written by the writer thread only.
 /// No row for `(source, session_id)`: inserted with `launched_at`. A row
 /// exists: `launched_at` is kept, a non-empty `requested_model` / `name`
@@ -3008,7 +3008,7 @@ pub struct ResumeUpdate {
 /// Terminal could not start: `failure` says why). `run_again` is set for a
 /// step or item that runs again in a new session: its deliverable is
 /// cleared and its current session becomes an earlier one (`replaced_by`
-/// `resume`); `session_id` is the new session when vibetrace chose it
+/// `resume`); `session_id` is the new session when encordia chose it
 /// (Claude Code), else its Source names it later. `live_diff` is set for a
 /// unit that is back to `running`, or waiting for the user: its Step diff
 /// is live again on the same base, so the frozen text and the reason a
@@ -3247,7 +3247,7 @@ mod reads {
         /// working directory; `None` for "No project".
         pub project: Option<SessionProject>,
         /// A Launched session row exists for the session (it ran in one of
-        /// vibetrace's Terminals; ADR 0004).
+        /// encordia's Terminals; ADR 0004).
         pub launched: bool,
         /// The Session name given at launch or resume; `None` when the
         /// session is not launched or was launched with no name.
@@ -3387,7 +3387,7 @@ mod reads {
     }
 
     /// A session's Launched session row; `None` when it never ran in one
-    /// of vibetrace's Terminals. Matches on Source and session id whether
+    /// of encordia's Terminals. Matches on Source and session id whether
     /// or not the session is archived (a row may come first).
     pub fn session_launch(
         conn: &Connection,
@@ -4160,7 +4160,7 @@ mod reads {
         /// The git tree recorded when the step first started: its Diff base;
         /// `None` until it starts and for a step from before schema v10.
         pub diff_base: Option<String>,
-        /// The Step warning (ticket #272): what vibetrace reports on the step
+        /// The Step warning (ticket #272): what encordia reports on the step
         /// without failing it; `None` for a step with none, a repeated
         /// step (its items carry theirs) and a step from before schema v14.
         pub warning: Option<String>,
@@ -8536,7 +8536,7 @@ mod tests {
         update_workflow_step(&mut conn, &done, at("2026-09-20T09:01:00Z")).unwrap();
         let worktree = ItemWorktree {
             path: "/data/worktrees/1/t1".to_string(),
-            branch: "vibetrace/1/t1".to_string(),
+            branch: "encordia/1/t1".to_string(),
         };
 
         let mut start = step_update(id, "implement", StepStatus::Running, None);
@@ -8587,7 +8587,7 @@ mod tests {
             conn.execute(
                 "INSERT INTO workflow_items
                      (workflow_id, step_id, item_id, position, needs, prompt, status, worktree, branch)
-                 VALUES (1, 'build', 'one', 0, '[]', 'Do one.', 'done', '/data/w/1/one', 'vibetrace/1/one'),
+                 VALUES (1, 'build', 'one', 0, '[]', 'Do one.', 'done', '/data/w/1/one', 'encordia/1/one'),
                         (1, 'build', 'two', 1, '[]', 'Do two.', 'pending', NULL, NULL)",
                 [],
             )
@@ -8609,7 +8609,7 @@ mod tests {
             items[0].worktree,
             Some(ItemWorktree {
                 path: "/data/w/1/one".to_string(),
-                branch: "vibetrace/1/one".to_string(),
+                branch: "encordia/1/one".to_string(),
             })
         );
         assert_eq!(items[0].merge, None);
@@ -10639,7 +10639,7 @@ mod tests {
                     (project_id, name, kind, armed_at, place_cwd, baseline_pending, edge_result)
                  VALUES (1, 'chain', 'command', '2026-11-02T10:00:00.000Z', '/work/app', 0, 'failure');
                  INSERT INTO trigger_texts (project_id, name, position, role, path, text)
-                 VALUES (1, 'chain', 0, 'trigger', '.vibetrace/triggers/chain.yaml', 'version: 1');
+                 VALUES (1, 'chain', 0, 'trigger', '.encordia/triggers/chain.yaml', 'version: 1');
                  INSERT INTO trigger_consumed_keys (project_id, name, key, consumed_at)
                  VALUES (1, 'chain', 'k1', '2026-11-02T10:01:00.000Z');
                  INSERT INTO trigger_firings
@@ -10756,7 +10756,7 @@ mod tests {
                 baseline_pending: true,
                 texts: vec![ArmingText {
                     role: "trigger".to_string(),
-                    path: ".vibetrace/triggers/chain.yaml".to_string(),
+                    path: ".encordia/triggers/chain.yaml".to_string(),
                     text: "version: 1\n".to_string(),
                 }],
             },

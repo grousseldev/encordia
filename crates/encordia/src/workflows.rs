@@ -163,7 +163,7 @@ pub struct WorkflowConfig {
     pub index_delay: Duration,
     pub kill_grace: Duration,
     pub git: Git,
-    /// `<data dir>/vibetrace/worktrees` in `serve`: an item's worktree is
+    /// `<data dir>/encordia/worktrees` in `serve`: an item's worktree is
     /// `<worktree_root>/<workflow id>/<item id>`.
     pub worktree_root: PathBuf,
     /// How many items of parallel steps may be `running` or waiting for the
@@ -1838,7 +1838,7 @@ impl Manager {
 
     /// Creates the Item worktree of `unit` when it is an item of a parallel
     /// step (ADR 0013): `<worktree root>/<workflow id>/<item id>` on the new
-    /// branch `vibetrace/<workflow id>/<item id>`, started from the current
+    /// branch `encordia/<workflow id>/<item id>`, started from the current
     /// `HEAD` of the Workflow's directory, a detached one included. `Ok(None)`
     /// for any other unit. `Err` is git's message when the worktree or the
     /// branch cannot be created (a leftover directory, an existing branch).
@@ -1865,7 +1865,7 @@ impl Manager {
             .worktree_root
             .join(workflow_id.to_string())
             .join(item_id);
-        let branch = format!("vibetrace/{workflow_id}/{item_id}");
+        let branch = format!("encordia/{workflow_id}/{item_id}");
         let git = &self.config.git;
         let head = git.head(&active.cwd).map_err(|err| format!("{err:#}"))?;
         git.add_worktree(&active.cwd, &branch, &path, &head)
@@ -1878,7 +1878,7 @@ impl Manager {
 
     /// The failure reason of the item `unit` when its worktree holds
     /// changes that are not committed (anything `git status --porcelain`
-    /// reports, untracked files that are not ignored included): vibetrace
+    /// reports, untracked files that are not ignored included): encordia
     /// never commits for the user, and a merge would lose them. `Ok` for a
     /// unit with no Item worktree. An `Err` is also git's message when it
     /// cannot say.
@@ -1917,7 +1917,7 @@ impl Manager {
 
     /// Merges the branch of the done item `unit` of a parallel step into the
     /// Workflow's directory with a merge commit (`--no-ff`), unless it holds
-    /// no commit: then there is nothing to merge. vibetrace never stashes,
+    /// no commit: then there is nothing to merge. encordia never stashes,
     /// commits or forces anything for the user, so first the item's worktree
     /// is checked again for uncommitted changes
     /// ([`Manager::check_worktree`]), then, when there is a merge to make,
@@ -1954,7 +1954,7 @@ impl Manager {
             )));
         }
         let message = format!(
-            "Merge item {} of step {} (vibetrace workflow {})",
+            "Merge item {} of step {} (encordia workflow {})",
             unit.item_id.as_deref().unwrap_or_default(),
             unit.step_id,
             active.name
@@ -2454,7 +2454,7 @@ impl Manager {
     /// and oh-my-pi get a closed stdin; OpenCode gets the prompt (or the
     /// gate's comment) on a piped one (ADR 0026), and a run that may fall
     /// back on OpenCode's default for its model when its Effort is not a
-    /// Model variant (ADR 0027). Returns the session id when vibetrace chose
+    /// Model variant (ADR 0027). Returns the session id when encordia chose
     /// it (a new Claude Code or OpenCode session), else it is already known
     /// (a resume) or comes later with a [`Request::SessionKnown`], and the
     /// process. `Err` is the step's failure reason.
@@ -3670,7 +3670,7 @@ impl Manager {
     /// (never a resume of the killed one): its process is tracked, its
     /// killed session and old deliverable are forgotten here (the Archive
     /// keeps the session as an earlier one). Returns the new session id
-    /// when vibetrace chose it (Claude Code); `Err` is the reason the
+    /// when encordia chose it (Claude Code); `Err` is the reason the
     /// process could not start.
     fn run_again(
         &mut self,
@@ -4910,7 +4910,7 @@ pub fn unindexed_steps(steps: &[Step], indexed: &[Source]) -> Option<String> {
 }
 
 /// Why a template with a parallel step cannot run here: each of its items
-/// needs a git worktree (ADR 0013), and vibetrace never falls back to
+/// needs a git worktree (ADR 0013), and encordia never falls back to
 /// running them one at a time. In this order: `git` is not on the `PATH`,
 /// the project (`project_root`) is a plain directory with no repository,
 /// `cwd`, the Workflow's directory, is not a git working tree. `None` when
@@ -4953,7 +4953,7 @@ fn not_a_work_tree(cwd: &Path, why: &str) -> String {
 
 /// The first Item worktree that is gone among the stopped items of a
 /// Workflow a Resume would put back in it (an item that waited for its
-/// gate, or for the user in a Terminal): vibetrace never resumes a session
+/// gate, or for the user in a Terminal): encordia never resumes a session
 /// somewhere else than where its work is. An item whose process the stop
 /// killed gets a new worktree and needs no old one.
 fn resume_worktree_gone(active: &ActiveWorkflow, stored: &StoredWorkflow) -> Option<PathBuf> {

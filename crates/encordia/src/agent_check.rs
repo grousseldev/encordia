@@ -4,7 +4,7 @@
 //! One autonomous session, run like a step of a Workflow (the step
 //! arguments of [`crate::workflows::args`], the per-Source rules of ADR 0026
 //! and 0027 for OpenCode), in the project root: Claude Code and OpenCode get
-//! a session id vibetrace chose, oh-my-pi names its own on its first output
+//! a session id encordia chose, oh-my-pi names its own on its first output
 //! line. There is no timeout: the session runs until its process exits.
 //! Stopping `serve`, the Trigger pause and disarming set `cancelled`, which
 //! gives the process group `SIGTERM` and, after the grace, `SIGKILL`.
@@ -156,7 +156,7 @@ fn link_session(spec: &AgentSpec, step: &Step, session_id: &str) -> Result<(), S
     .map_err(|err| format!("cannot link the check's session: {err:#}"))
 }
 
-/// The first start of `step`'s session with the session id vibetrace chose
+/// The first start of `step`'s session with the session id encordia chose
 /// for it (none for oh-my-pi), and the start that replaces it when OpenCode
 /// refuses its Model variant.
 fn start_of(step: &Step, prompt: &str) -> Result<(Option<String>, Start, Option<Start>), String> {

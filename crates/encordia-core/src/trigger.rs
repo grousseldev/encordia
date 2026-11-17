@@ -1,5 +1,5 @@
 //! Triggers (milestone 10, spec #387, ADR 0044): [`check`] turns the YAML
-//! text of `.vibetrace/triggers/<name>.yaml` into the validated
+//! text of `.encordia/triggers/<name>.yaml` into the validated
 //! [`Trigger`], or into **every** error it has, each with its line when
 //! known (ADR 0007, extended).
 //!
@@ -36,7 +36,7 @@ const COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "on"];
 /// The keys of a `command` in structured mode: `values` takes `on`'s place.
 const STRUCTURED_COMMAND_KEYS: [&str; 5] = ["run", "every", "timeout", "mode", "values"];
 
-/// The modes of a `command` this version of vibetrace runs.
+/// The modes of a `command` this version of encordia runs.
 const AVAILABLE_COMMAND_MODES: [&str; 2] = ["edge", "structured"];
 
 /// The keys of an `agent`: it has no `timeout`, a check runs until its
@@ -184,7 +184,7 @@ impl Trigger {
     /// the deliverable instruction of a step, the format of the occurrences
     /// block ([`occurrences_format_instruction`]) and where it goes, then the
     /// values each Occurrence holds. The keys already consumed are never
-    /// part of it: vibetrace drops them, not the model. `None` for any other
+    /// part of it: encordia drops them, not the model. `None` for any other
     /// kind.
     pub fn agent_prompt(&self, skill_paths: &[String]) -> Option<String> {
         let step = self.agent_step()?;
@@ -299,7 +299,7 @@ impl When {
     }
 }
 
-/// When vibetrace will next check a trigger on its own.
+/// When encordia will next check a trigger on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextDue {
     /// At this time.
@@ -825,7 +825,7 @@ pub fn parse_structured(output: &str, cut: bool, declared: &[String]) -> Structu
 /// What an agent check is told about the occurrences block its deliverable
 /// must hold: the block, its lines and their keys, with an example whose
 /// values are the `declared` ones. It lives next to [`parse_occurrences`] so
-/// that what vibetrace asks for and what it accepts cannot diverge.
+/// that what encordia asks for and what it accepts cannot diverge.
 pub fn occurrences_format_instruction(declared: &[String]) -> String {
     let values = |value: &str| -> String {
         let pairs: Vec<String> = declared

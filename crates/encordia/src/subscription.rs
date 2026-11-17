@@ -504,8 +504,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Far above the answers of Anthropic, which are a few KB.
 const BODY_LIMIT: u64 = 1024 * 1024;
 
-/// vibetrace says what it is and never passes for Claude Code.
-const USER_AGENT: &str = concat!("vibetrace/", env!("CARGO_PKG_VERSION"));
+/// encordia says what it is and never passes for Claude Code.
+const USER_AGENT: &str = concat!("encordia/", env!("CARGO_PKG_VERSION"));
 
 /// OpenCode's access token and when it expires, for the time of one check.
 /// No `Debug`, no `Clone`: it is read, used and dropped.

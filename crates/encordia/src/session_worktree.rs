@@ -1,5 +1,5 @@
-//! The Session worktree (ADR 0029): a git worktree vibetrace creates on
-//! request for a new session, on a new branch `vibetrace/session/<slug>`
+//! The Session worktree (ADR 0029): a git worktree encordia creates on
+//! request for a new session, on a new branch `encordia/session/<slug>`
 //! that starts at the Default branch, in
 //! `<session worktree root>/<project id>/<slug>`. Nothing here removes or
 //! merges one: once its session runs, the user owns it.
@@ -10,7 +10,7 @@ use crate::git::Git;
 use crate::worktree::{self, Refusal};
 
 /// What every Session worktree's branch name starts with.
-const BRANCH_PREFIX: &str = "vibetrace/session/";
+const BRANCH_PREFIX: &str = "encordia/session/";
 
 /// The longest name a Session worktree takes.
 const MAX_SLUG_LEN: usize = 60;

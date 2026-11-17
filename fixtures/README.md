@@ -42,12 +42,12 @@ by the snapshot tests (`cargo test`, review with `cargo insta review`).
   `Claude OAuth` credential, loaded by the tests into a temporary database.
   Emails are `@example.com`, UUIDs and tokens obviously fake.
 - `templates/` is a synthetic repository for `template check`: templates
-  under `.vibetrace/workflows/` (one valid, the others invalid by error
+  under `.encordia/workflows/` (one valid, the others invalid by error
   family) and stub skills under `.agents/skills/` and `.claude/skills/`.
 - `triggers/` is a synthetic repository for the trigger half of `template
-  check` (milestone 10): a handful of templates under `.vibetrace/workflows/`
+  check` (milestone 10): a handful of templates under `.encordia/workflows/`
   (with inputs, with a Step input, an invalid one) and the trigger files under
-  `.vibetrace/triggers/`, one valid trigger per kind (`spec-to-impl` for `workflow_end`,
+  `.encordia/triggers/`, one valid trigger per kind (`spec-to-impl` for `workflow_end`,
   `nightly-deps` for `cron`) and one invalid trigger per error family
   (`bad-*`, the two cycles `z-cycle-*`).
 - `workflow/` holds the fake Source programs of the Workflow seam

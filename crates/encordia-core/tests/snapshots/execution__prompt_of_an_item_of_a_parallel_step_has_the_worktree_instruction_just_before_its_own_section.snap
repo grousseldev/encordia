@@ -1,6 +1,6 @@
 ---
 source: crates/encordia-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &deliverables, false, Some(&item), None,\nSome(\"vibetrace/7/t2\"))"
+expression: "build_prompt(&step, &[], &deliverables, false, Some(&item), None,\nSome(\"encordia/7/t2\"))"
 ---
 Implement the tickets.
 Keep the commits small.
@@ -17,7 +17,7 @@ The list of commits made.
 
 ## Worktree
 
-You work in your own git worktree, on the branch `vibetrace/7/t2`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. vibetrace merges the branch into the workflow's directory once this item is done.
+You work in your own git worktree, on the branch `encordia/7/t2`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. encordia merges the branch into the workflow's directory once this item is done.
 
 ## Item t2
 

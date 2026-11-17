@@ -2,7 +2,7 @@
 source: crates/encordia/tests/template_check.rs
 expression: stdout(&output)
 ---
-missing-skill (templates/.vibetrace/workflows/missing-skill.yaml)
+missing-skill (templates/.encordia/workflows/missing-skill.yaml)
   line 5: step "first": skill "nope" not found in .agents/skills/ or .claude/skills/
   line 5: step "first": skill "also-missing" not found in .agents/skills/ or .claude/skills/
   line 12: step "second": skill "nope" not found in .agents/skills/ or .claude/skills/

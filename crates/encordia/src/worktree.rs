@@ -1,4 +1,4 @@
-//! What the worktrees vibetrace creates on request for a project share: the
+//! What the worktrees encordia creates on request for a project share: the
 //! Session worktree (ADR 0029, [`crate::session_worktree`]) and the Workflow
 //! worktree (ADR 0032, [`crate::workflow_worktree`]). Both live in
 //! `<their root>/<project id>/<slug>`, start with the same checks and are
@@ -29,7 +29,7 @@ pub fn timestamp_slug(now: DateTime<Utc>) -> String {
     now.format("%Y%m%d-%H%M%S").to_string()
 }
 
-/// The checks every worktree vibetrace creates for a project starts with,
+/// The checks every worktree encordia creates for a project starts with,
 /// `what` naming it in the messages (`a Session worktree`): the project's
 /// root, once `git` is on the `PATH`, the project has a root and a git
 /// repository, and the root is a git working tree (not a bare repository:

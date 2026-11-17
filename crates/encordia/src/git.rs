@@ -770,7 +770,7 @@ impl TemporaryIndex {
     fn new(index_dir: &Path) -> TemporaryIndex {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let name = format!(
-            "vibetrace-index-{}-{}",
+            "encordia-index-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );

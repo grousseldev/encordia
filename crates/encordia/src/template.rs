@@ -16,10 +16,10 @@ use encordia_core::workflow::{self, Template, TemplateError};
 use crate::workflows;
 
 /// Where a repository keeps its templates, relative to its root.
-const WORKFLOWS_DIR: &str = ".vibetrace/workflows";
+const WORKFLOWS_DIR: &str = ".encordia/workflows";
 
 /// Where a repository keeps its triggers, relative to its root (ADR 0044).
-const TRIGGERS_DIR: &str = ".vibetrace/triggers";
+const TRIGGERS_DIR: &str = ".encordia/triggers";
 
 /// Where a repository keeps its skills, relative to its root, in lookup
 /// order.

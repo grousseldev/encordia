@@ -34,7 +34,7 @@ import type { WorkflowStepTerminal } from "./WorkflowStepTerminal";
  * declares no `input`): the one the step's own `Step.input` question asked
  * for. Items do not repeat it.
  *
- * `warning` is the step's Step warning (ticket #272), what vibetrace
+ * `warning` is the step's Step warning (ticket #272), what encordia
  * reports on it without failing it, `null` when it has none; a repeated
  * step's is always `null`, its items carry theirs.
  */

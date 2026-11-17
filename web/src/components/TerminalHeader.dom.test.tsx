@@ -8,8 +8,8 @@ import { cdCommand } from '../lib/cdCommand'
 import { terminalRow } from '../test-data'
 import { TerminalHeader } from './TerminalHeader'
 
-const CWD = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
-const ITEM_CWD = '/Users/demo/Library/Application Support/vibetrace/worktrees/7/t42'
+const CWD = '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'
+const ITEM_CWD = '/Users/demo/Library/Application Support/encordia/worktrees/7/t42'
 const ITEM_LINK: SessionWorkflow = { id: 7, name: 'Release run', step_id: 'implement', item_id: 't42' }
 
 function renderHeader(terminal: TerminalRow) {
@@ -60,7 +60,7 @@ describe('TerminalHeader, the Directory command button', () => {
     const popover = screen.getByRole('dialog', { name: 'Copy cd command' })
     const line = screen.getByTitle(cdCommand(CWD))
     expect(line.textContent).toBe(
-      "cd '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'",
+      "cd '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'",
     )
     expect(popover.contains(line)).toBe(true)
   })

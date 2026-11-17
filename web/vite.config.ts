@@ -11,10 +11,10 @@ const apiTarget = 'http://127.0.0.1:4317'
 // its link (`?token=`), `encordia token rotate` replaces it. The proxy
 // sends it as `Authorization: Bearer`, since the browser has no cookie for
 // this dev server.
-const token = process.env.VIBETRACE_TOKEN
+const token = process.env.ENCORDIA_TOKEN
 if (!token) {
   console.warn(
-    'VIBETRACE_TOKEN is not set: every /api call will answer 401. ' +
+    'ENCORDIA_TOKEN is not set: every /api call will answer 401. ' +
       'Export the token from the link `encordia serve` printed.',
   )
 }
@@ -42,7 +42,7 @@ export default defineConfig({
           if (origin === undefined || origin === `http://${req.headers.host}`) {
             return undefined
           }
-          const refusal = 'vibetrace dev proxy: foreign Origin refused'
+          const refusal = 'encordia dev proxy: foreign Origin refused'
           if (res === undefined) {
             req.socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n${refusal}`)
           } else {

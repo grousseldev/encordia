@@ -11,7 +11,7 @@ import type { Usage } from "./Usage";
  */
 export type SessionRow = { source: string, session_id: string, cwd: string | null, started_at: string | null, ended_at: string | null, main_agent_model: string | null, main_agent_provider: string | null, agent_count: number, llm_calls: number, usage: Usage, cost: Cost, parse_issue_count: number, project: SessionProject | null, 
 /**
- * The session ran in one of vibetrace's Terminals (ADR 0004).
+ * The session ran in one of encordia's Terminals (ADR 0004).
  */
 launched: boolean, 
 /**

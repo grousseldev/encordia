@@ -1,4 +1,4 @@
-//! The Workflow worktree (milestone 6j, ADR 0032): a git worktree vibetrace
+//! The Workflow worktree (milestone 6j, ADR 0032): a git worktree encordia
 //! creates, on request, for one Workflow to run in. It is detached at a
 //! Start point's commit, in `<workflow worktree root>/<project id>/<slug>`,
 //! and no branch is made: the template creates the dev branch. Nothing here
@@ -20,7 +20,7 @@ pub enum Refusal {
     /// The start point asked for is not one of the project's Start points:
     /// `400`.
     UnknownStart(String),
-    /// What every worktree of vibetrace's can be refused for: `422` for the
+    /// What every worktree of encordia's can be refused for: `422` for the
     /// project or the machine, `409` for a start point that is not clean or
     /// a directory that is taken, `500` for a git failure.
     Shared(SharedRefusal),

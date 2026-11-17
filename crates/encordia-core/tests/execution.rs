@@ -1122,7 +1122,7 @@ fn prompt_of_an_item_of_a_parallel_step_has_the_worktree_instruction_just_before
         &PromptContext {
             deliverables: deliverables.to_vec(),
             item: Some(item.clone()),
-            branch: Some("vibetrace/7/t2".to_string()),
+            branch: Some("encordia/7/t2".to_string()),
             ..PromptContext::default()
         }
     ));
@@ -1335,7 +1335,7 @@ fn step_with_prompt(prompt: &str, extra: &str) -> Step {
 }
 
 /// The step's own prompt as the session reads it: everything before the
-/// deliverable note vibetrace adds.
+/// deliverable note encordia adds.
 fn own_prompt(built: &str) -> &str {
     built
         .split("\n\nGive this session's deliverable")

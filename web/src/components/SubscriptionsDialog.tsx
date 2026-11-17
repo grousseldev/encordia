@@ -116,7 +116,7 @@ export function SubscriptionsDialogView({
     return (
       <ConfirmDialog
         title={`Track ${name}'s subscription?`}
-        message={`vibetrace ${OPENCODE_TRACKING_CONSENT}.`}
+        message={`encordia ${OPENCODE_TRACKING_CONSENT}.`}
         confirmLabel={`Track ${name}`}
         dismissLabel="Cancel"
         pendingLabel="Tracking…"

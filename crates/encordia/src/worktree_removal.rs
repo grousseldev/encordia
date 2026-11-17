@@ -1,4 +1,4 @@
-//! The Worktree removal (milestone 6n, ADR 0041): the user asking vibetrace
+//! The Worktree removal (milestone 6n, ADR 0041): the user asking encordia
 //! to remove one of a project's worktrees with `git worktree remove`, run
 //! from the project's root. The branch is kept. Which path may be removed is
 //! the route's business: it only passes one taken from the project's list.

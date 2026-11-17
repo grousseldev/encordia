@@ -1,6 +1,6 @@
 //! The security layer of every `/api` route (ADR 0004, spec #63): `Host`
 //! and `Origin` checks against DNS rebinding and cross-site requests,
-//! then the access token, as the `vibetrace_token` cookie or an
+//! then the access token, as the `encordia_token` cookie or an
 //! `Authorization: Bearer` header. [`guard`] is a middleware added to the
 //! API routes only by [`crate::api::router`]: the embedded front holds no
 //! session data and stays public.
@@ -14,7 +14,7 @@ use crate::api::AppState;
 
 /// The cookie the front's fallback sets from `?token=` and the layer
 /// reads back.
-pub(crate) const COOKIE_NAME: &str = "vibetrace_token";
+pub(crate) const COOKIE_NAME: &str = "encordia_token";
 
 /// `403` for an unexpected `Host` or a foreign `Origin` (an absent
 /// `Origin` is fine: non-browser clients and same-origin GETs), then

@@ -45,7 +45,7 @@ impl Machine {
         conn.execute_batch(sql).unwrap();
     }
 
-    fn vibetrace(&self, args: &[&str]) -> Output {
+    fn encordia(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_encordia"))
             .args(args)
             .env("HOME", self.dir.path().join("home"))
@@ -58,7 +58,7 @@ impl Machine {
         let archive = self.dir.path().join("archive.db");
         let mut args = vec!["index", "--db", archive.to_str().unwrap()];
         args.extend_from_slice(extra);
-        self.vibetrace(&args)
+        self.encordia(&args)
     }
 }
 
@@ -196,7 +196,7 @@ fn index_and_serve_list_opencode_among_their_sources() {
     let machine = Machine::new();
 
     for command in ["index", "serve"] {
-        let help = String::from_utf8(machine.vibetrace(&[command, "--help"]).stdout).unwrap();
+        let help = String::from_utf8(machine.encordia(&[command, "--help"]).stdout).unwrap();
         assert!(
             help.contains("[possible values: omp, claude-code, opencode]"),
             "{command}: {help}"
@@ -209,7 +209,7 @@ fn sessions_and_inspect_are_retired_and_the_help_lists_the_other_commands() {
     let machine = Machine::new();
 
     for command in ["sessions", "inspect"] {
-        let output = machine.vibetrace(&[command]);
+        let output = machine.encordia(&[command]);
         assert!(!output.status.success());
         assert!(
             stderr(&output).contains("unrecognized subcommand"),
@@ -218,7 +218,7 @@ fn sessions_and_inspect_are_retired_and_the_help_lists_the_other_commands() {
         );
     }
 
-    let help = String::from_utf8(machine.vibetrace(&["--help"]).stdout).unwrap();
+    let help = String::from_utf8(machine.encordia(&["--help"]).stdout).unwrap();
     let listed: Vec<&str> = help
         .lines()
         .skip_while(|line| !line.starts_with("Commands:"))

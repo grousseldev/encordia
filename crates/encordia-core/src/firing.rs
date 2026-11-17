@@ -1,5 +1,5 @@
 //! The pure Firing decision of a Trigger (milestone 10, spec #387, ADR 0042
-//! and 0043): what vibetrace does with the Occurrences a Trigger check found,
+//! and 0043): what encordia does with the Occurrences a Trigger check found,
 //! once the keys it already consumed are dropped: launch them, or defer them
 //! while a Workflow of the same Subject runs or waits, and how a refusal of
 //! the launch path is recorded.
@@ -21,7 +21,7 @@ pub struct Occurrence {
 }
 
 /// `found` without the Occurrences whose key is in `consumed`, and without a
-/// key found twice (the first one is kept), in the order found. vibetrace
+/// key found twice (the first one is kept), in the order found. encordia
 /// drops consumed keys, never the model.
 pub fn unconsumed(found: Vec<Occurrence>, consumed: &[String]) -> Vec<Occurrence> {
     let mut left: Vec<Occurrence> = Vec::new();

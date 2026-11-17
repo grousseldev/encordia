@@ -244,7 +244,7 @@ dirty_if_asked() {
 }
 
 # The Conflict resolution (ADR 0028): when the merge of a parallel item
-# conflicted, vibetrace resumes the item's session with a fixed instruction
+# conflicted, encordia resumes the item's session with a fixed instruction
 # whose first line is `## Conflict resolution`, so a test cannot put a
 # marker in it. A fake resumed with it reads its markers from the session it
 # resumes instead, from the item's own prompt (anywhere in the session
@@ -267,7 +267,7 @@ dirty_if_asked() {
 #   FAKE_RESOLVE_COST=<usd>
 #                  the Reply records that cost and is dated now, a second
 #                  after the fake started, so it falls after the moment
-#                  vibetrace recorded the resolution (the session dates of
+#                  encordia recorded the resolution (the session dates of
 #                  the other Replies are fixed)
 
 # is_conflict_instruction: whether the prompt is the Conflict resolution's

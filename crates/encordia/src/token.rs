@@ -10,11 +10,11 @@ use anyhow::{Context, Result};
 /// The token's length in characters: 32 random bytes as lowercase hex.
 const TOKEN_LEN: usize = 64;
 
-/// `<data dir>/vibetrace/token`, the same folder as the default Archive,
+/// `<data dir>/encordia/token`, the same folder as the default Archive,
 /// independent of `--db`.
 pub fn default_path() -> Result<PathBuf> {
     let data_dir = dirs::data_dir().context("no standard data directory on this system")?;
-    Ok(data_dir.join("vibetrace").join("token"))
+    Ok(data_dir.join("encordia").join("token"))
 }
 
 /// The token stored in `path`, created first (32 random bytes as 64
@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn the_first_start_creates_the_token_file_and_the_next_start_reuses_it() {
         let temp = tempfile::TempDir::new().unwrap();
-        let path = temp.path().join("vibetrace").join("token");
+        let path = temp.path().join("encordia").join("token");
 
         let first = load_or_create(&path).unwrap();
         let second = load_or_create(&path).unwrap();
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn rotating_creates_the_token_file_when_there_is_none() {
         let temp = tempfile::TempDir::new().unwrap();
-        let path = temp.path().join("vibetrace").join("token");
+        let path = temp.path().join("encordia").join("token");
 
         rotate(&path).unwrap();
 

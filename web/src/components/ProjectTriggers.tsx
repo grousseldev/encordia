@@ -113,7 +113,7 @@ function TriggerList({
     return (
       <p className="mt-2 text-sm text-neutral-500">
         No trigger in this project. Triggers go in{' '}
-        <code className="font-mono">.vibetrace/triggers/&lt;name&gt;.yaml</code>.
+        <code className="font-mono">.encordia/triggers/&lt;name&gt;.yaml</code>.
       </p>
     )
   }
