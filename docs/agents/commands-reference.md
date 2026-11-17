@@ -121,12 +121,12 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   `web/src/lib/statusTone.ts` is the only table from the seven statuses to a
   tone and a fill, and `StatusBadge` draws it: running `info`, done `success`,
   waiting `warning`, failed `error`, pending `muted`, stopped `muted` outlined,
-  cancelled `muted` solid; the accent is never a status colour,
-  the Workflow and Template pages (headers, Step panel, Gate and deliverable
+  cancelled `muted` solid; the accent is never a status colour.
+  The Workflow and Template pages (headers, Step panel, Gate and deliverable
   areas) and the React Flow graph (`colorMode="dark"`, tokens for the canvas,
   edges and controls; a step node's border takes its status's tone, as its
-  badge does) use the dark tokens, with no change of text, route or field,
-  the Home's blocks, in order (web only): "Workflows in progress", "Triggers
+  badge does) use the dark tokens, with no change of text, route or field.
+  The Home's blocks, in order (web only): "Workflows in progress", "Triggers
   needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
   in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
   the non-hidden projects, by project name then Trigger name; each read-only row
