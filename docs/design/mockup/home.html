@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home - Encordia mockup</title>
+<link rel="icon" type="image/png" sizes="32x32" href="../encordia-logo-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="../encordia-logo-16.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><img src="../encordia-logo-32.png" srcset="../encordia-logo-64.png 2x" alt="" width="32" height="32"><span class="brand-name">Encordia</span></a>
+    <nav style="display:flex;flex-direction:column;gap:4px">
+      <a class="nav-item active" href="home.html" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg><span class="nav-label">Home</span></a>
+      <a class="nav-item" href="project.html" title="Projects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="nav-label">Projects</span></a>
+      <a class="nav-item" href="session.html" title="Sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg><span class="nav-label">Sessions</span></a>
+      </nav>
+    <div class="sidebar-bottom">
+      <button class="nav-item sub-btn" type="button" title="Subscriptions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg><span class="nav-label">Subscriptions</span>
+        <span class="sub-gauge"><span class="gauge warn"><i style="width:78%"></i></span><span class="pct num">78%</span></span></button>
+      <button class="nav-item toggle" type="button" id="toggle" title="Collapse the sidebar" aria-label="Collapse the sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="nav-label">Collapse</span></button>
+    </div>
+  </aside>
+  <main class="main">
+
+    <div class="page-head"><div><h1>Home</h1><p class="muted">Sessions, Workflows and limits across your Projects.</p></div>
+      <button class="btn primary" type="button">Run a Workflow</button></div>
+    <section class="grid cols-4">
+      <div class="card stat"><div class="label">Cost this week</div><div class="figure">$48.20</div><div class="hint">+12% vs last week</div></div>
+      <div class="card stat"><div class="label">Tokens this week</div><div class="figure">14.2M</div><div class="hint">across 3 Sources</div></div>
+      <div class="card stat"><div class="label">Sessions this week</div><div class="figure">87</div><div class="hint">4 running now</div></div>
+      <div class="card stat"><div class="label">Workflows in progress</div><div class="figure">2</div><div class="hint">1 waiting at a Gate</div></div>
+    </section>
+    <section class="grid cols-2">
+      <div class="card"><div class="card-head"><h2>Workflows</h2><a class="muted" href="workflow.html">View all</a></div>
+        <table><thead><tr><th>Workflow</th><th>Project</th><th>Status</th><th class="r">Cost</th></tr></thead><tbody>
+          <tr><td><a href="workflow.html">feature-impl #12</a></td><td>acme-shop</td><td><span class="badge running">running</span></td><td class="r">$3.41</td></tr>
+          <tr><td>improvement #11</td><td>acme-shop</td><td><span class="badge waiting">waiting</span></td><td class="r">$0.96</td></tr>
+          <tr><td>bugfix #10</td><td>pixel-garden</td><td><span class="badge done">done</span></td><td class="r">$1.27</td></tr>
+          <tr><td>feature-spec #9</td><td>pixel-garden</td><td><span class="badge failed">failed</span></td><td class="r">$0.58</td></tr>
+          <tr><td>bugfix #8</td><td>orbit-api</td><td><span class="badge stopped">stopped</span></td><td class="r">$0.12</td></tr>
+        </tbody></table></div>
+      <div class="card"><div class="card-head"><h2>Subscriptions</h2><a class="muted" href="usage.html">Details</a></div>
+        <div class="list">
+          <div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><span>Claude Code, 5 hour window</span><span class="figure">78%</span></div><div class="gauge warn" style="margin-top:8px"><i style="width:78%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">Resets in 1 h 40 min</div></div>
+          <div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><span>Claude Code, weekly</span><span class="figure">41%</span></div><div class="gauge ok" style="margin-top:8px"><i style="width:41%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">Resets on Friday</div></div>
+          <div class="list-item" style="display:block"><div class="row" style="justify-content:space-between"><span>OpenCode, monthly</span><span class="figure">93%</span></div><div class="gauge crit" style="margin-top:8px"><i style="width:93%"></i></div><div class="muted" style="font-size:12px;margin-top:4px">Resets on the 1st</div></div>
+        </div></div>
+    </section>
+    <section class="grid cols-2">
+      <div class="card"><div class="card-head"><h2>Top Projects</h2><a class="muted" href="project.html">All Projects</a></div>
+        <div class="list">
+          <div class="list-item"><a href="project.html">acme-shop</a><span class="num muted">$21.40 · 5.8M tokens</span></div>
+          <div class="list-item"><a href="project.html">pixel-garden</a><span class="num muted">$14.10 · 4.1M tokens</span></div>
+          <div class="list-item"><a href="project.html">orbit-api</a><span class="num muted">$9.55 · 2.6M tokens</span></div>
+        </div></div>
+      <div class="card"><div class="card-head"><h2>Triggers</h2></div>
+        <div class="list">
+          <div class="list-item"><span>nightly-bugfix <span class="tag">acme-shop</span></span><span class="badge done">Armed</span></div>
+          <div class="list-item"><span>weekly-audit <span class="tag">orbit-api</span></span><span class="badge pending">Not armed</span></div>
+        </div></div>
+    </section>
+  </main>
+</div>
+<script>
+document.getElementById("toggle").addEventListener("click", function () {
+  document.getElementById("app").classList.toggle("collapsed");
+});
+</script>
+</body>
+</html>
