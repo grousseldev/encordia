@@ -145,7 +145,7 @@ export function RunWorkflowForm({
         <button
           type="submit"
           disabled={pending}
-          className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
+          className="btn-primary px-3 py-1 text-sm disabled:opacity-50"
         >
           Run
         </button>

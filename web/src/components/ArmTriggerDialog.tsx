@@ -199,7 +199,7 @@ function ArmForm({
           <button
             type="submit"
             disabled={armDisabled(detail, pending)}
-            className="rounded border border-border px-3 py-1 text-sm hover:bg-surface-2 disabled:opacity-50"
+            className="btn-primary px-3 py-1 text-sm disabled:opacity-50"
           >
             {rearm ? 'Re-arm' : 'Arm'}
           </button>

@@ -17,8 +17,7 @@ export interface StepGateProps {
   onRefuse: (comment: string) => void
 }
 
-const BUTTON =
-  'btn-secondary px-3 py-1 text-sm disabled:opacity-50'
+const BUTTON = 'px-3 py-1 text-sm disabled:opacity-50'
 
 export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps) {
   const [comment, setComment] = useState('')
@@ -33,7 +32,12 @@ export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps)
     <section className="mt-4 border-t border-border pt-3">
       <h3 className="font-display font-medium">Gate</h3>
       <p className="mt-1 text-muted">The steps that need this one wait for your decision.</p>
-      <button type="button" onClick={onApprove} disabled={pending} className={`mt-2 ${BUTTON}`}>
+      <button
+        type="button"
+        onClick={onApprove}
+        disabled={pending}
+        className={`btn-primary mt-2 ${BUTTON}`}
+      >
         Approve
       </button>
       <form onSubmit={refuse} className="mt-3 flex flex-col gap-2">
@@ -45,7 +49,11 @@ export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps)
           rows={4}
           className="field px-2 py-1 text-sm"
         />
-        <button type="submit" disabled={pending || !refusable} className={`self-start ${BUTTON}`}>
+        <button
+          type="submit"
+          disabled={pending || !refusable}
+          className={`btn-secondary self-start ${BUTTON}`}
+        >
           Refuse with a comment
         </button>
       </form>
