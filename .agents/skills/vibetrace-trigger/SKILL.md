@@ -1,6 +1,6 @@
 ---
 name: vibetrace-trigger
-description: "Guide a user from "I want this to start by itself" to a vibetrace Trigger (`.vibetrace/triggers/*.yaml`), and adapt their existing workflow templates to it (inputs, prompts, gates). Use when the user wants vibetrace to launch a workflow on its own (at a cron time, after another workflow ends, when a command fails, when an agent finds something), or to create, change or check a trigger."
+description: "Guide a user from "I want this to start by itself" to a vibetrace Trigger (`.vibetrace/triggers/*.yaml`), and adapt their existing workflow templates to it (inputs, prompts, gates). Use when the user wants vibetrace to launch a workflow on its own (at a cron time, after another workflow ends, when a command fails, when an agent finds something), or to create, change, check or audit a trigger (cost of its checks, of the workflows it launches, scriptable operations)."
 ---
 
 # vibetrace-trigger
@@ -55,10 +55,16 @@ Use the glossary terms exactly (`CONTEXT.md`): **Trigger**, **Trigger kind**, **
     - **what the user must do**: the skill never arms anything. Arming is done on the project page, section Triggers, by reading the diff, choosing the directory (a Workflow worktree from the Default branch by default) and, for a structured `command` or an `agent`, whether to consume the current Occurrences (Baseline check; paid for an agent) or launch for them. Until then the trigger does nothing, and any later edit of the trigger, its template, its skills' `SKILL.md` or its script puts it back in "needs review".
     Never push or commit unless asked.
 
+## Audit
+
+When the user asks to audit, optimise or reduce the cost of a trigger, or when a trigger runs often and costs more than expected, follow [AUDIT.md](AUDIT.md) (after `REFERENCE.md`). It covers the trigger (cheapest kind, check cost per day, key and Subject, inputs passed as identifiers) and then the launched template, with the method of `.agents/skills/vibetrace-template/AUDIT.md`, weighed by firings per week. It is read-only: report ranked findings with their estimated token savings, wait for the user's pick, then apply with the procedure above.
+
+While designing a new trigger (steps 4 to 8), apply its principles without running the audit: the cheapest kind that can tell, a short deterministic `agent` prompt, a key that changes only when the thing does, ids rather than content in the inputs, and a `command` script instead of an `agent` check wherever a script can decide.
+
 ## Rules of conduct
 
 - Start from the user's workflows, not from a blank file. A trigger that launches a template nobody reads is an anti-pattern.
 - Ask few questions, propose defaults, and always say where a value comes from (an existing template, the reference).
 - Never invent a model name, a script, a skill or a marker. If a `command` needs a script that does not exist, write it with the user (and say it becomes an Arming text) or fall back to another kind.
 - Be explicit about unattended risk: a workflow launched by a trigger runs while nobody watches. `permissions: all` on its steps, a missing gate before a push or a PR, and an `agent` check running every minute are the three things to question out loud.
-- When only reviewing a trigger, skip steps 2, 4 and 7, and report findings against the reference checklist.
+- When only reviewing a trigger, skip steps 2, 4 and 7, and report findings against the reference checklist. An efficiency audit is a separate request: see "Audit".

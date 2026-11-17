@@ -1,6 +1,6 @@
 ---
 name: vibetrace-template
-description: "Create, edit or review a vibetrace workflow template (`.vibetrace/workflows/*.yaml`). Use when the user asks for a workflow template, a vibetrace workflow, or to change or check one."
+description: "Create, edit, review or audit a vibetrace workflow template (`.vibetrace/workflows/*.yaml`). Use when the user asks for a workflow template, a vibetrace workflow, to change or check one, or to audit it for prompt quality, repeated text across steps, scriptable operations and token cost."
 ---
 
 # vibetrace-template
@@ -17,3 +17,9 @@ Writes or reviews a vibetrace workflow template, a YAML file at `.vibetrace/work
    When a step of the template you edit has an `input`, replace it with an entry of the top-level `inputs` list (`id`, `question`) and put the explicit `{{id}}` in the step's `prompt`: the Step `input` is deprecated, `template check` warns about it, and the `## Input` section it adds when the prompt has no `{{input}}` does not exist for `inputs`. A new template never uses a step `input`.
 6. **Run `vibetrace template check`** (`cargo run -- template check` in the vibetrace repository itself, `--project <dir>` for another repository) and fix the file until it says `ok`. Do not stop on the first error: it lists them all.
 7. **Sum up** the step graph (which steps run in what order, which run at the same time) and what each step hands over to the next ones, and point out anything the check cannot see: `permissions: all`, a model name nothing verified, and the launch-time refusals of the reference.
+
+## Audit
+
+When the user asks to audit, optimise, shorten or reduce the cost of a template, or to check that its prompts are good or that steps repeat themselves, follow [AUDIT.md](AUDIT.md) (after `REFERENCE.md`): inventory, prompt quality, factorisation, scripting what needs no agent, graph structure, then a ranked report with estimated token savings. It is read-only: wait for the user's pick before editing, then apply with the procedure above.
+
+Also apply its principles while writing a new template (steps 5 to 6): short self-contained prompts, short deliverables, a minimal `deliverables_from`, no repeated text, and a script for anything deterministic. Offer the full audit once the new template is written when it has 4 or more steps, a `for_each`, or a repeated block of text. Do not run it unasked on a small template.
