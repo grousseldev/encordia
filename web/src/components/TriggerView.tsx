@@ -82,7 +82,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="mt-2 text-sm text-neutral-500">{children}</p>
+  return <p className="mt-2 text-sm text-muted">{children}</p>
 }
 
 function placeText(place: TriggerPlace): string {
@@ -100,10 +100,10 @@ function TriggerHeader({ detail, projectId, projectLabel }: TriggerViewProps) {
           {`← ${projectLabel}`}
         </Link>
         <h1 className="text-2xl font-semibold">{detail.name}</h1>
-        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.style}`}>
+        <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${badge.style}`}>
           {badge.label}
         </span>
-        {detail.kind !== null && <span className="text-sm text-neutral-500">{KINDS[detail.kind]}</span>}
+        {detail.kind !== null && <span className="text-sm text-muted">{KINDS[detail.kind]}</span>}
         {detail.template !== null && (
           <Link to={templatePath(projectId, detail.template)} className="text-sm underline">
             {detail.template}
@@ -113,17 +113,17 @@ function TriggerHeader({ detail, projectId, projectLabel }: TriggerViewProps) {
           <CheckNowButton projectId={projectId} trigger={detail} />
         </span>
       </div>
-      {detail.description !== null && <p className="mt-1 text-neutral-600">{detail.description}</p>}
-      <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">
+      {detail.description !== null && <p className="mt-1 text-muted">{detail.description}</p>}
+      <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-muted">
         {detail.armed_at !== null && <span>{`Armed ${formatTimestamp(detail.armed_at)}`}</span>}
         {detail.place !== null && <span>{placeText(detail.place)}</span>}
       </p>
-      <TriggerCheckLines trigger={detail} className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600" />
+      <TriggerCheckLines trigger={detail} className="mt-1 flex flex-wrap gap-x-6 text-sm text-muted" />
       {detail.errors.length > 0 && (
         <ul className="mt-2 flex flex-col gap-1 text-sm">
           {detail.errors.map((problem, index) => (
-            <li key={index} className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-1">
-              <span className="w-16 shrink-0 font-mono text-xs text-red-700">
+            <li key={index} className="flex gap-3 rounded border border-error/40 bg-error/10 px-3 py-1">
+              <span className="w-16 shrink-0 font-mono text-xs text-error">
                 {problem.line === null ? '' : `line ${problem.line}`}
               </span>
               <span className="whitespace-pre-wrap">{problem.message}</span>
@@ -149,7 +149,7 @@ function Firings({ firings }: { firings: Firing[] }) {
   return (
     <table className="mt-2 w-full text-left text-sm">
       <thead>
-        <tr className="border-b border-neutral-200 text-neutral-500">
+        <tr className="border-b border-border text-muted">
           <th className="py-1 pr-3 font-normal">Date</th>
           <th className="py-1 pr-3 font-normal">Key</th>
           <th className="py-1 pr-3 font-normal">Subject</th>
@@ -162,7 +162,7 @@ function Firings({ firings }: { firings: Firing[] }) {
         {firings.map((firing) => {
           const ended = firingEndedWorkflow(firing)
           return (
-            <tr key={firing.id} className="border-b border-neutral-100 align-top">
+            <tr key={firing.id} className="border-b border-border align-top">
               <td className="py-1 pr-3">{formatTimestamp(firing.at)}</td>
               <td className="py-1 pr-3 font-mono text-xs break-all">{firing.key}</td>
               <td className="py-1 pr-3">
@@ -199,7 +199,7 @@ function Pending({ detail }: { detail: TriggerDetail }) {
   return (
     <table className="mt-2 w-full text-left text-sm">
       <thead>
-        <tr className="border-b border-neutral-200 text-neutral-500">
+        <tr className="border-b border-border text-muted">
           <th className="py-1 pr-3 font-normal">Key</th>
           <th className="py-1 pr-3 font-normal">Subject</th>
           <th className="py-1 font-normal">Found</th>
@@ -207,7 +207,7 @@ function Pending({ detail }: { detail: TriggerDetail }) {
       </thead>
       <tbody>
         {detail.pending.map((pending) => (
-          <tr key={pending.key} className="border-b border-neutral-100 align-top">
+          <tr key={pending.key} className="border-b border-border align-top">
             <td className="py-1 pr-3 font-mono text-xs break-all">{pending.key}</td>
             <td className="py-1 pr-3">{pending.subject}</td>
             <td className="py-1">{formatTimestamp(pending.found_at)}</td>
@@ -223,7 +223,7 @@ function Failures({ detail }: { detail: TriggerDetail }) {
   return (
     <ul className="mt-2 flex flex-col gap-1 text-sm">
       {detail.failures.map((failure, index) => (
-        <li key={index} className="text-red-700">
+        <li key={index} className="text-error">
           {`${formatTimestamp(failure.at)}: ${failure.reason}`}
         </li>
       ))}
@@ -242,7 +242,7 @@ function Missed({ detail }: { detail: TriggerDetail }) {
             {`Workflow ${missed.workflow_id}`}
           </Link>
           {` ended while ${MISSED_CAUSES[missed.cause]}`}
-          <span className="text-neutral-500">{` (${formatTimestamp(missed.at)})`}</span>
+          <span className="text-muted">{` (${formatTimestamp(missed.at)})`}</span>
         </li>
       ))}
     </ul>
@@ -263,7 +263,7 @@ function AgentChecks({ detail }: { detail: TriggerDetail }) {
       ) : (
         <table className="mt-2 w-full text-left text-sm">
           <thead>
-            <tr className="border-b border-neutral-200 text-neutral-500">
+            <tr className="border-b border-border text-muted">
               <th className="py-1 pr-3 font-normal">Date</th>
               <th className="py-1 pr-3 font-normal">Session</th>
               <th className="py-1 font-normal">Cost</th>
@@ -271,7 +271,7 @@ function AgentChecks({ detail }: { detail: TriggerDetail }) {
           </thead>
           <tbody>
             {detail.check_sessions.map((session) => (
-              <tr key={`${session.source}/${session.session_id}`} className="border-b border-neutral-100">
+              <tr key={`${session.source}/${session.session_id}`} className="border-b border-border">
                 <td className="py-1 pr-3">{formatTimestamp(session.at)}</td>
                 <td className="py-1 pr-3">
                   <Link to={sessionPath(session.source, session.session_id)} className="font-mono text-xs underline">
