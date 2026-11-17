@@ -56,7 +56,7 @@ export function ContextGauge({ context, contextWindow }: ContextGaugeProps) {
         <dd>{formatTokens(context.tokens)}</dd>
       ) : (
         <dd>
-          <span className={GAUGE_TEXT_CLASS[gauge.level]}>{gauge.percent}%</span>{' '}
+          <span className={`font-display ${GAUGE_TEXT_CLASS[gauge.level]}`}>{gauge.percent}%</span>{' '}
           {formatTokens(context.tokens)}/{formatTokens(contextWindow)}
         </dd>
       )}

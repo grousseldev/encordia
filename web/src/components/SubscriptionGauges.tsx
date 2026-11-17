@@ -32,7 +32,11 @@ export function SubscriptionGauges({ limits, now }: SubscriptionGaugesProps) {
               <span className={gauge.faded ? undefined : 'text-muted'}>{gauge.label}</span>
               {gauge.figure !== null && (
                 <span
-                  className={gauge.level === null ? undefined : GAUGE_TEXT_CLASS[gauge.level]}
+                  className={
+                    gauge.level === null
+                      ? 'font-display'
+                      : `font-display ${GAUGE_TEXT_CLASS[gauge.level]}`
+                  }
                 >
                   {gauge.figure}
                 </span>

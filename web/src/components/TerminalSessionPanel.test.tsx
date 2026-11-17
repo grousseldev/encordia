@@ -134,7 +134,7 @@ describe('TerminalSessionPanel', () => {
 
       const gauge = markup.indexOf('>Context window<')
       expect(gauge).toBeGreaterThan(markup.indexOf('>Agents<'))
-      expect(markup.slice(gauge)).toContain('<span class="text-success">20%</span> 40.0k/200.0k')
+      expect(markup.slice(gauge)).toContain('<span class="font-display text-success">20%</span> 40.0k/200.0k')
     })
 
     it('shows no gauge for a main agent without a Context size', () => {
