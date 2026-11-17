@@ -11,7 +11,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { ProjectStats } from '../bindings/ProjectStats'
-import { PALETTE } from '../lib/chartPalette'
+import { AXIS_PROPS, CHART_CHROME, PAIR_COLORS, PALETTE } from '../lib/chartPalette'
 import {
   groupCostPoints,
   groupTimePoints,
@@ -43,8 +43,6 @@ export interface ProjectStatsTabProps {
 
 const CHART_HEIGHT = 280
 
-const WORKFLOW_COLORS = ['#2563eb', '#a3a3a3']
-
 export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProps) {
   const [period, setPeriod] = useState<Period>('day')
   const [stacking, setStacking] = useState<Stacking>('workflow')
@@ -53,7 +51,7 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
 
   const chart = groupCostPoints(stats.cost_points, period, stacking)
   const timeData = groupTimePoints(stats.time_points, period)
-  const colors = stacking === 'workflow' ? WORKFLOW_COLORS : PALETTE
+  const colors = stacking === 'workflow' ? PAIR_COLORS : PALETTE
   const unknownCalls = chart.periods.reduce((sum, entry) => sum + entry.cost.unknown_calls, 0)
   return (
     <section className="mt-4">
@@ -74,10 +72,11 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
             initialDimension={{ width: 640, height: CHART_HEIGHT }}
           >
             <BarChart data={chart.periods} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
-              <XAxis dataKey="key" fontSize={11} />
-              <YAxis width={56} tickFormatter={formatUsd} fontSize={11} />
+              <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} />
+              <XAxis dataKey="key" {...AXIS_PROPS} />
+              <YAxis width={56} tickFormatter={formatUsd} {...AXIS_PROPS} />
               <Tooltip
+                contentStyle={CHART_CHROME.tooltip}
                 formatter={(value, name, item: { payload?: CostPeriod }) => [
                   item.payload === undefined
                     ? formatUsd(Number(value))
@@ -116,23 +115,23 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
             initialDimension={{ width: 640, height: CHART_HEIGHT }}
           >
             <BarChart data={timeData} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
-              <XAxis dataKey="key" fontSize={11} />
-              <YAxis width={56} tickFormatter={formatDurationMs} fontSize={11} />
-              <Tooltip formatter={(value, name) => [formatDurationMs(Number(value)), name]} />
+              <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} />
+              <XAxis dataKey="key" {...AXIS_PROPS} />
+              <YAxis width={56} tickFormatter={formatDurationMs} {...AXIS_PROPS} />
+              <Tooltip contentStyle={CHART_CHROME.tooltip} formatter={(value, name) => [formatDurationMs(Number(value)), name]} />
               <Legend />
               <Bar
                 dataKey="activeMs"
                 name="Active"
                 stackId="time"
-                fill={WORKFLOW_COLORS[0]}
+                fill={PAIR_COLORS[0]}
                 isAnimationActive={false}
               />
               <Bar
                 dataKey="waitingMs"
                 name="Waiting"
                 stackId="time"
-                fill={WORKFLOW_COLORS[1]}
+                fill={PAIR_COLORS[1]}
                 isAnimationActive={false}
               />
             </BarChart>

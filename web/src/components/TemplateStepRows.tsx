@@ -22,6 +22,7 @@ import {
   type StepMetric,
   type StepRow,
 } from '../lib/templateSeries'
+import { AXIS_PROPS, CHART_CHROME } from '../lib/chartPalette'
 import { Choice } from './Choice'
 import { changeLines, workflowDot, workflowTooltipHead, type ChartWorkflow } from './WorkflowChartParts'
 
@@ -128,14 +129,14 @@ function StepChart({
       initialDimension={{ width: 640, height: ROW_HEIGHT }}
     >
       <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 8 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" vertical={false} />
-        <XAxis dataKey="label" fontSize={11} hide={!showLabels} />
+        <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} vertical={false} />
+        <XAxis dataKey="label" {...AXIS_PROPS} hide={!showLabels} />
         <YAxis hide domain={[-0.1, 1.1]} />
         <Tooltip content={<StepTooltip />} />
         {changeLines(data, marks)}
         <Line
           dataKey="position"
-          stroke="#a3a3a3"
+          stroke={CHART_CHROME.rowLine}
           strokeWidth={1}
           connectNulls={false}
           dot={workflowDot(4, onOpen)}
