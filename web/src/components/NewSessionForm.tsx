@@ -39,7 +39,7 @@ export interface NewSessionFormProps {
   onCancel: () => void
 }
 
-const FIELD = 'rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text'
+const FIELD = 'field px-2 py-1 text-sm'
 
 /** The form a Source expects its model in, when it is not just an id:
  * OpenCode takes `provider/model`. Nothing for the other Sources. */
@@ -73,7 +73,7 @@ export function NewSessionForm({
   }
 
   return (
-    <form onSubmit={submit} className="mt-4 rounded-lg border border-border bg-surface p-4">
+    <form onSubmit={submit} className="mt-4 card p-4">
       <div className="flex flex-wrap items-end gap-4">
         <label className="flex flex-col gap-1 text-sm">
           Source

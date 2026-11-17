@@ -20,7 +20,7 @@ export function HomeSubscriptions({ rows, now }: HomeSubscriptionsProps) {
   return (
     <section className="mt-8">
       <h2 className="font-display text-lg font-semibold">Subscriptions</h2>
-      <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
+      <ul className="mt-2 divide-y divide-border card">
         {tracked.map((row) => {
           const content = rowContent(row)
           const account = accountText(row.account)

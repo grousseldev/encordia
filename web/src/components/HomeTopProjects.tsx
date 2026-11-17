@@ -18,7 +18,7 @@ export function HomeTopProjects({ projects }: { projects: ProjectActivity[] }) {
       {projects.length === 0 ? (
         <EmptyState className="mt-2">No project has cost anything in this period</EmptyState>
       ) : (
-        <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
+        <ul className="mt-2 divide-y divide-border card">
           {projects.map((row) => (
             <li
               key={row.project?.id ?? 'none'}

@@ -33,7 +33,7 @@ function Card({
   children: React.ReactNode
 }) {
   return (
-    <section aria-label={title} className="rounded-lg border border-border bg-surface p-4">
+    <section aria-label={title} className="card p-4">
       <h3 className="text-sm font-medium text-muted">{title}</h3>
       <p className="text-xs text-muted">{subtitle}</p>
       {children}
