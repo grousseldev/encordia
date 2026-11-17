@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow - Encordia mockup</title>
+<link rel="icon" type="image/png" sizes="32x32" href="../encordia-logo-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="../encordia-logo-16.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><img src="../encordia-logo-32.png" srcset="../encordia-logo-64.png 2x" alt="" width="32" height="32"><span class="brand-name">Encordia</span></a>
+    <nav style="display:flex;flex-direction:column;gap:4px">
+      <a class="nav-item" href="home.html" title="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg><span class="nav-label">Home</span></a>
+      <a class="nav-item active" href="project.html" title="Projects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="nav-label">Projects</span></a>
+      <a class="nav-item" href="session.html" title="Sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg><span class="nav-label">Sessions</span></a>
+      </nav>
+    <div class="sidebar-bottom">
+      <button class="nav-item sub-btn" type="button" title="Subscriptions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg><span class="nav-label">Subscriptions</span>
+        <span class="sub-gauge"><span class="gauge warn"><i style="width:78%"></i></span><span class="pct num">78%</span></span></button>
+      <button class="nav-item toggle" type="button" id="toggle" title="Collapse the sidebar" aria-label="Collapse the sidebar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg><span class="nav-label">Collapse</span></button>
+    </div>
+  </aside>
+  <main class="main">
+
+    <div class="page-head"><div><div class="crumbs"><a href="project.html">acme-shop</a> / Workflows</div><h1>feature-impl #12 <span class="badge running">running</span></h1></div>
+      <div class="row"><button class="btn danger" type="button">Stop</button><button class="btn primary" type="button">Approve</button></div></div>
+    <section class="grid side-panel">
+      <div class="graph"><svg viewBox="0 0 760 330" role="img" aria-label="Step graph">
+        <path class="edge" d="M200 66 H290"/><path class="edge" d="M470 66 H560"/><path class="edge active" d="M650 98 V160 H470"/><path class="edge" d="M290 192 H200"/>
+        <path class="edge" d="M110 130 V230"/>
+        <g><rect class="node done" x="20" y="34" width="180" height="64" rx="12"/>
+      <text class="t-title" x="34" y="60">spec</text><text class="t-sub" x="34" y="80">$0.42 · 3 min</text></g>
+        <g><rect class="node done" x="290" y="34" width="180" height="64" rx="12"/>
+      <text class="t-title" x="304" y="60">tickets</text><text class="t-sub" x="304" y="80">$0.61 · 5 min</text></g>
+        <g><rect class="node running" x="560" y="34" width="180" height="64" rx="12"/>
+      <text class="t-title" x="574" y="60">implement</text><text class="t-sub" x="574" y="80">$1.90 · running</text></g>
+        <g><rect class="node waiting" x="290" y="160" width="180" height="64" rx="12"/>
+      <text class="t-title" x="304" y="186">review</text><text class="t-sub" x="304" y="206">waiting at a Gate</text></g>
+        <g><rect class="node pending" x="20" y="230" width="180" height="64" rx="12"/>
+      <text class="t-title" x="34" y="256">pull-request</text><text class="t-sub" x="34" y="276">not started</text></g>
+        <g><rect class="node pending" x="560" y="230" width="180" height="64" rx="12"/>
+      <text class="t-title" x="574" y="256">wrap-up</text><text class="t-sub" x="574" y="276">not started</text></g>
+      </svg></div>
+      <aside class="card"><div class="card-head"><h2>Step: implement</h2><span class="badge running">running</span></div>
+        <dl class="kv"><dt>Template</dt><dd>feature-impl</dd><dt>Agent</dt><dd>Claude Code</dd><dt>Duration</dt><dd class="num">4 min 12 s</dd><dt>Tokens</dt><dd class="num">412k</dd><dt>Cost</dt><dd class="num">$1.90</dd></dl>
+        <div class="diff" style="margin-top:16px"><div class="diff-file">src/basket.ts</div>
+<div class="ctx"> function total(items) {</div><div class="del">-  return items.reduce((a, i) =&gt; a + i.price, 0)</div><div class="add">+  return items.reduce((a, i) =&gt; a + i.price * i.qty, 0)</div><div class="ctx"> }</div></div></aside>
+    </section>
+  </main>
+</div>
+<script>
+document.getElementById("toggle").addEventListener("click", function () {
+  document.getElementById("app").classList.toggle("collapsed");
+});
+</script>
+</body>
+</html>
