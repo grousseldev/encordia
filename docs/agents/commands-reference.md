@@ -126,6 +126,18 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   areas) and the React Flow graph (`colorMode="dark"`, tokens for the canvas,
   edges and controls; a step node's border takes its status's tone, as its
   badge does) use the dark tokens, with no change of text, route or field.
+  The xterm terminal takes its theme from the tokens: `TerminalView` reads
+  the computed values of `--color-canvas` (background and cursor accent),
+  `--color-text` (foreground) and `--color-accent` (cursor, and the selection
+  at 40% opacity) once, at mount, through `terminalTheme` in
+  `web/src/lib/terminal.ts`; the ANSI colours stay xterm's defaults.
+  The Recharts charts take their literal colours from
+  `web/src/lib/chartPalette.ts`: the series palette and the chart chrome (grid,
+  axes at 12 px, tooltip, reference lines); the Template charts' points are
+  coloured through `statusTone` (`pointStyle` in `web/src/lib/templateSeries.ts`),
+  hollow for a running or waiting Workflow. Markdown (`MarkdownText`) is
+  rendered with `prose prose-invert`, and a diff (`DiffTab`) tints an added
+  line with `success` and a removed one with `error`, in the mono font.
   The Home's blocks, in order (web only): "Workflows in progress", "Triggers
   needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
   in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
