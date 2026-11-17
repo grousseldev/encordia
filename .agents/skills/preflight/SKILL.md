@@ -10,7 +10,7 @@ Run, from the repository root, the command the step's prompt gives:
 
 ```
 .agents/skills/preflight/preflight.sh            # without the tests
-.agents/skills/preflight/preflight.sh --tests    # with cargo test on the base
+.agents/skills/preflight/preflight.sh --tests    # with the project checks on the base (reused when this code already passed)
 ```
 
 The script prints one line per check (`- PASS <check>: <detail>` or
@@ -48,7 +48,7 @@ Statut : BLOQUÉ — 1 vérification en échec
 - FAIL clean-tree: 2 changed or untracked file(s): web/src/App.tsx, notes.md (commit, stash or discard them)
 - PASS on-main: branch main
 - PASS up-to-date: HEAD = origin/main (58cf40d)
-- PASS cargo-test: 846 passed
+- PASS checks: all checks pass on abc1234 (clean), reused: this exact code already passed
 ## Corrections
 - clean-tree : `git stash -u` ou committer les deux fichiers, puis relancer le workflow.
 ```

@@ -75,16 +75,15 @@ else
   fi
 fi
 
-# Tests on the base, so that later failures are ours.
+# Checks on the base, so that later failures are ours. check.sh answers at
+# once when this exact code already passed (an earlier preflight, a review).
 if [ "$run_tests" = 1 ]; then
   log="${TMPDIR:-/tmp}/vibetrace-preflight-tests.log"
-  # LC_ALL=C: some tests compare git's messages, which are translated otherwise.
-  if LC_ALL=C cargo test --quiet --no-fail-fast >"$log" 2>&1; then
-    passed=$(grep -E '^test result:' "$log" | sed -E 's/.* ([0-9]+) passed.*/\1/' | paste -sd+ - | bc)
-    pass "cargo-test" "${passed:-0} passed"
+  check="$(dirname "$0")/../project-checks/check.sh"
+  if "$check" --no-web >"$log" 2>&1; then
+    pass "checks" "$(grep '^RESULT:' "$log" | sed 's/^RESULT: //')"
   else
-    names=$(grep -E '^test .* FAILED$' "$log" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | head -5 | paste -sd ',' - | sed 's/,/, /g')
-    fail "cargo-test" "failing: ${names:-see the log} (log: $log)"
+    fail "checks" "$(grep -E '^- FAIL|^RESULT:' "$log" | paste -sd ';' -) (log: $log)"
   fi
   # cargo test regenerates the ts-rs bindings: stale ones show up as changes.
   if [ -n "$(git status --porcelain -- web/src/bindings)" ]; then
