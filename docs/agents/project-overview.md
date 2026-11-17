@@ -70,7 +70,7 @@ from `opencode.db` on each check, never stored, renewed or written. A
 **Trigger** (milestone 10, ADRs 0042 to 0049, specs #387, #407 and #449; 10a ships the mechanism
 with the `cron` and `workflow_end` kinds, 10b the `command` kind (edge and structured modes), 10c the
 `agent` kind and 10d the **Manual check** ("Check now", ADR 0049, spec #449) and manual-only
-`command` and `agent` triggers, with `every` left out) is a versioned file `.vibetrace/triggers/<name>.yaml` that
+`command` and `agent` triggers, with `every` left out) is a versioned file `.encordia/triggers/<name>.yaml` that
 launches a Workflow of a template of the same repository when its condition is
 met, and does nothing on a machine until the user **arms** it there; code, UI
 and docs never say hook, schedule, automation, rule or watcher for a Trigger,
@@ -78,5 +78,5 @@ nor enable or activate for Arming. Design
 notes (in French): `docs/besoin-fonctionnel.md`, `docs/architecture.md`,
 `docs/triggers-design.md` (Triggers: use cases and sequences);
 milestones and their status: `docs/roadmap.md`. To write or edit a workflow
-Template, use the `vibetrace-template` skill
-(`.agents/skills/vibetrace-template/`, its format reference is `REFERENCE.md`).
+Template, use the `encordia-template` skill
+(`.agents/skills/encordia-template/`, its format reference is `REFERENCE.md`).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Preflight of a vibetrace workflow: is the repository ready to start?
+# Preflight of a encordia workflow: is the repository ready to start?
 # Usage: preflight.sh [--tests]
 # Prints one Markdown line per check, then a summary line.
 # Exit code: 0 when every check passes, 1 otherwise.
@@ -78,7 +78,7 @@ fi
 # Checks on the base, so that later failures are ours. check.sh answers at
 # once when this exact code already passed (an earlier preflight, a review).
 if [ "$run_tests" = 1 ]; then
-  log="${TMPDIR:-/tmp}/vibetrace-preflight-tests.log"
+  log="${TMPDIR:-/tmp}/encordia-preflight-tests.log"
   check="$(dirname "$0")/../project-checks/check.sh"
   if "$check" --no-web >"$log" 2>&1; then
     pass "checks" "$(grep '^RESULT:' "$log" | sed 's/^RESULT: //')"

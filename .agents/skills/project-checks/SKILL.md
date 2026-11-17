@@ -1,6 +1,6 @@
 ---
 name: project-checks
-description: "Run vibetrace's checks the same way every time (cargo fmt, clippy, cargo test, and npm lint, test and build in web/ when web/ changed) with check.sh, and read its result. Use before any commit, after review fixes, and after a rebase."
+description: "Run encordia's checks the same way every time (cargo fmt, clippy, cargo test, and npm lint, test and build in web/ when web/ changed) with check.sh, and read its result. Use before any commit, after review fixes, and after a rebase."
 ---
 
 # project-checks
@@ -26,7 +26,7 @@ force that choice.
 It prints one line per check (`- PASS`, `- FAIL`, `- SKIP`), then notes, the
 last 40 lines of each failing log, and `RESULT: … on <sha> (clean)` (or
 `+ uncommitted changes`). It exits `0` only when every check passes. Full
-logs are in `$TMPDIR/vibetrace-checks/<check>.log`.
+logs are in `$TMPDIR/encordia-checks/<check>.log`.
 
 A passing run records the exact code it checked (the git tree of the working
 tree, uncommitted changes included). Run again on the same code, in any

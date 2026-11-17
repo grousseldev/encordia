@@ -1,8 +1,8 @@
-# Auditing a vibetrace trigger
+# Auditing a encordia trigger
 
-A method to check that a Trigger, and the template it launches, spend as few tokens as possible for the same result. It has two parts: the Trigger itself (the cost of knowing when to fire), then the launched template, which is audited with the method of `../vibetrace-template/AUDIT.md` (read it now, do not copy it here).
+A method to check that a Trigger, and the template it launches, spend as few tokens as possible for the same result. It has two parts: the Trigger itself (the cost of knowing when to fire), then the launched template, which is audited with the method of `../encordia-template/AUDIT.md` (read it now, do not copy it here).
 
-Same rules as there: read-only analysis, ranked findings with an estimated saving, the user picks, then you apply the picks with the normal procedure of `SKILL.md` and the `vibetrace-template` skill. Never edit during the audit. Never invent a script, a model name or a skill: check it exists.
+Same rules as there: read-only analysis, ranked findings with an estimated saving, the user picks, then you apply the picks with the normal procedure of `SKILL.md` and the `encordia-template` skill. Never edit during the audit. Never invent a script, a model name or a skill: check it exists.
 
 ## Why a trigger changes the arithmetic
 
@@ -30,9 +30,9 @@ Walk the decision order of `REFERENCE.md` ("Choosing a kind") again, with the co
 
 - **`command` stdout is small**: only the JSON lines, nothing else. Unread output is free, but a script that prints a lot into `{{stdout}}` of an edge trigger sends it into the template inputs: trim it in the script.
 - **`agent` prompt** (paid at every check, so every word counts):
-  - It states only what to look for, how to decide, what not to touch, how to build the key, the Subject and the values. It never describes the `occurrences` block, the deliverable instruction or the skills' paths: vibetrace adds them.
+  - It states only what to look for, how to decide, what not to touch, how to build the key, the Subject and the values. It never describes the `occurrences` block, the deliverable instruction or the skills' paths: encordia adds them.
   - It names the exact commands and fields (`gh pr list --state open --json number,headRefOid,isDraft --limit 50`), so the session does not explore. Everything that is a mechanical rule is written as a rule, not left to be found.
-  - It does not ask the agent to deduplicate: vibetrace never sends the keys already consumed. Remove any "skip what was already handled".
+  - It does not ask the agent to deduplicate: encordia never sends the keys already consumed. Remove any "skip what was already handled".
   - It ends with "Change nothing".
   - It lists no skill it does not need. A skill on a check is read at every check and is an Arming text.
 - **Model and effort** are the cheapest that can tell: a detection task normally runs on the smallest model at `low` effort. A `medium` or above on a check needs a reason.
@@ -54,7 +54,7 @@ Walk the decision order of `REFERENCE.md` ("Choosing a kind") again, with the co
 
 ## Part 2: the launched template
 
-Run the audit of `../vibetrace-template/AUDIT.md` on it (inventory, prompt quality, factorisation, scripting, graph), with these changes of emphasis for an unattended launch:
+Run the audit of `../encordia-template/AUDIT.md` on it (inventory, prompt quality, factorisation, scripting, graph), with these changes of emphasis for an unattended launch:
 
 - **Weigh each finding by the firings per week**, not per run: a saving of 3 000 tokens in a step that fires 100 times a week outranks a 30 000-token saving in one that never fires.
 - **Scripting weighs more.** A trigger usually repeats the same deterministic start: check out the PR, create the branch, collect the failing test names, list the comments to handle. If the Subject or the inputs already give the identifier, a script that builds the starting state removes a reasoning pass from every Workflow. The trigger's own `command` can often print the data (a title, a base) as `values`, so the template does not re-fetch it: check that no template step runs the same `gh` query as the check did, and pass it as an input instead.

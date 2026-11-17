@@ -1,6 +1,6 @@
 ---
 name: start-branch
-description: "Create the working branch of a vibetrace workflow from the current HEAD, with the repository's naming convention (<type>/<issue>-<slug>). Used by the branch step of this repository's workflows."
+description: "Create the working branch of a encordia workflow from the current HEAD, with the repository's naming convention (<type>/<issue>-<slug>). Used by the branch step of this repository's workflows."
 disable-model-invocation: true
 ---
 

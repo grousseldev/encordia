@@ -530,7 +530,7 @@ def build_omp_outputs(session_path: Path) -> dict[str, str]:
 # The Session store of OpenCode is a SQLite database, not a directory of
 # files: the input is its `opencode.db` plus the id of one root session, and
 # the output is SQL text (one file, no binary `.db`) that the tests load into
-# a temporary database. Only the two v2 tables vibetrace reads are written
+# a temporary database. Only the two v2 tables encordia reads are written
 # (see `crates/encordia-core/src/opencode/`).
 
 ANONYMOUS_OPENCODE_FILE = "real-session.sql"
@@ -573,7 +573,7 @@ OPENCODE_TOOL_METADATA_KEEP = frozenset({"sessionID", "status"})
 OPENCODE_OTHER_BLOCK_KEEP = frozenset({"type"})
 
 # The tables as OpenCode v2 creates them, minus the foreign key of
-# `session_v2` to OpenCode's `project` table (never read by vibetrace); the
+# `session_v2` to OpenCode's `project` table (never read by encordia); the
 # same text as `fixtures/opencode/session-tree.sql`.
 OPENCODE_SCHEMA_SQL = """CREATE TABLE `session_v2` (
   `id` text PRIMARY KEY,

@@ -2680,7 +2680,7 @@ steps:
     }
 
     const TEMPLATE_REFERENCE: &str =
-        include_str!("../../../.agents/skills/vibetrace-template/REFERENCE.md");
+        include_str!("../../../.agents/skills/encordia-template/REFERENCE.md");
 
     /// The first `yaml` block of the reference: its annotated example.
     fn reference_example() -> &'static str {

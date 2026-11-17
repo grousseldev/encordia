@@ -55,13 +55,13 @@ Statut : OK — #425 implémenté en 2 commits
 - `a1b2c3d` feat(core): read the end of an Agent turn from Claude Code sessions
 - `d4e5f6a` docs: add Agent turn to the commands reference
 ## Changements
-- `crates/vibetrace-core/src/claude_code.rs` : `parse_turn_end`, nouvelle variante `TurnEnd`
+- `crates/encordia-core/src/claude_code.rs` : `parse_turn_end`, nouvelle variante `TurnEnd`
 - `docs/agents/commands-reference.md` : section Agent turn
 ## Tests
 - Rouge : `turn_end_is_read_from_a_claude_code_session` échouait (`left: None, right: Some(TurnEnd)`)
 - Checks : PASS (fmt, clippy, test) sur `d4e5f6a`
 ## Snapshots acceptés
-- `crates/vibetrace-core/tests/snapshots/model__claude_code_turns.snap` : un `turn_end` par tour
+- `crates/encordia-core/tests/snapshots/model__claude_code_turns.snap` : un `turn_end` par tour
 ## Décisions prises seul
 - Seam : snapshot YAML de `parse_session`, la spec n'en nomme pas pour ce ticket.
 ```

@@ -1,6 +1,6 @@
 ---
 name: preflight
-description: "Check that the repository is ready for a vibetrace workflow (issue tracker doc, gh authenticated, clean tree at origin/main, tests green) by running preflight.sh, and report it in a fixed shape. Used by the preflight step of this repository's workflows."
+description: "Check that the repository is ready for a encordia workflow (issue tracker doc, gh authenticated, clean tree at origin/main, tests green) by running preflight.sh, and report it in a fixed shape. Used by the preflight step of this repository's workflows."
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,7 @@ is `git fetch origin main`. A detached HEAD is fine: a Workflow started in a
 new worktree is detached at its start commit.
 
 Do not re-run a check by hand, do not try to fix a failure, do not add checks:
-report what the script says. The skills of the steps need no check: vibetrace
+report what the script says. The skills of the steps need no check: encordia
 refuses the launch when one is missing. If the script cannot run, answer
 `Statut : BLOQUÉ` with the error.
 

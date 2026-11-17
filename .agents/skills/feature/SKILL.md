@@ -1,13 +1,13 @@
 ---
 name: feature
-description: "Legacy: drive a new vibetrace feature end to end outside vibetrace (grill, spec issue, tickets, TDD implementation, review, PR). Superseded by the feature-spec and feature-impl workflow templates. Use only when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
+description: "Legacy: drive a new encordia feature end to end outside encordia (grill, spec issue, tickets, TDD implementation, review, PR). Superseded by the feature-spec and feature-impl workflow templates. Use only when the maintainer types /feature <idea> or /feature resume #<spec-issue>."
 disable-model-invocation: true
 ---
 
 # /feature
 
-> **Legacy.** The reference loop is now the vibetrace templates
-> `.vibetrace/workflows/feature-spec.yaml` then `feature-impl.yaml` (see
+> **Legacy.** The reference loop is now the encordia templates
+> `.encordia/workflows/feature-spec.yaml` then `feature-impl.yaml` (see
 > `docs/workflow.md`), whose steps share the skills `workflow-step`,
 > `preflight`, `implement-ticket`, `branch-review`, `open-pr` and
 > `cleanup-after-merge`. This skill is kept as is and no longer updated: it
@@ -53,7 +53,7 @@ For each task other than phase 1:
    or the issue numbers, the branch, and the handoff block of the previous
    task. Nothing else from this conversation. Give the spawn a **task
    label** (omp: the task `name`; Claude Code: the `description`), so
-   vibetrace shows readable nodes:
+   encordia shows readable nodes:
 
    - Shape: `P<phase><Phase>[<issue>][R<attempt>]`, letters and digits only.
      No `.` (omp's agent-id hierarchy separator), no `#` (breaks

@@ -1,6 +1,6 @@
 ---
 name: roadmap-idea
-description: "Add a new idea to the vibetrace roadmap (docs/roadmap.md): grill it into a real need when it is still vague, rewrite it so it stays understandable months later, then propose where it goes among the existing milestones based on business value, implementation complexity and how it affects other milestones. Use when the maintainer types /roadmap-idea <idea>, or asks to add an idea, a milestone or a 'jalon' to the project plan."
+description: "Add a new idea to the encordia roadmap (docs/roadmap.md): grill it into a real need when it is still vague, rewrite it so it stays understandable months later, then propose where it goes among the existing milestones based on business value, implementation complexity and how it affects other milestones. Use when the maintainer types /roadmap-idea <idea>, or asks to add an idea, a milestone or a 'jalon' to the project plan."
 ---
 
 # /roadmap-idea

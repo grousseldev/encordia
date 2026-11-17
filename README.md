@@ -186,7 +186,7 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
    ![A project's Overview tab](docs/images/project-overview.png)
 
 5. **Run a template.** A template is a YAML file of your repository,
-   `.vibetrace/workflows/<name>.yaml`: the steps of a workflow, each its own
+   `.encordia/workflows/<name>.yaml`: the steps of a workflow, each its own
    session. Validate it, from inside the repository, with
    `vibetrace template check` (every error with its line; `--project <dir>`
    from elsewhere), and see its planned steps on the template's page:
@@ -338,7 +338,7 @@ A **Template** describes a **Workflow**: the ordered **Steps** of a team's
 agent workflow, each with its Source (`claude-code`, `omp` or `opencode`),
 model, effort, skills, prompt and **Deliverable**, and the steps it needs. It
 lives in your repository, next to the code it is reviewed with:
-`.vibetrace/workflows/<name>.yaml` at the repository root. The file name
+`.encordia/workflows/<name>.yaml` at the repository root. The file name
 without `.yaml` is the template's name; only `*.yaml` files directly in that
 directory count. This repository's own templates are the reference cases:
 `feature-spec.yaml` (idea to spec issue), `feature-impl.yaml` (spec to PR),
@@ -350,8 +350,8 @@ A template is written by the team that runs it, so it is validated strictly
 reported with its line, never silently ignored. The complete format (every
 key, the cross-field rules, what vibetrace adds to each prompt by itself, and
 the cases that pass the check but are refused at launch) is in
-[`.agents/skills/vibetrace-template/REFERENCE.md`](.agents/skills/vibetrace-template/REFERENCE.md),
-which the `vibetrace-template` skill (same directory) uses to write or review
+[`.agents/skills/encordia-template/REFERENCE.md`](.agents/skills/encordia-template/REFERENCE.md),
+which the `encordia-template` skill (same directory) uses to write or review
 a template; copy that directory into another repository to take it along.
 
 **Workflow inputs.** A template can declare, at its top level, what it asks
@@ -407,26 +407,26 @@ deprecated use, or its errors one per line, `line <n>:
 This repository's reference template:
 
 ```text
-feature-impl (/Users/me/code/vibetrace/.vibetrace/workflows/feature-impl.yaml)
+feature-impl (/Users/me/code/vibetrace/.encordia/workflows/feature-impl.yaml)
   ok (7 steps)
 1 template(s) checked, 0 invalid
 ```
 
 and a valid template that still uses a step `input`
-(`fixtures/templates/.vibetrace/workflows/valid.yaml`), whose warning does not
+(`fixtures/templates/.encordia/workflows/valid.yaml`), whose warning does not
 make it invalid:
 
 ```text
-valid (fixtures/templates/.vibetrace/workflows/valid.yaml)
+valid (fixtures/templates/.encordia/workflows/valid.yaml)
   ok (6 steps)
   line 10: warning: step "grill": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
 1 template(s) checked, 0 invalid
 ```
 
-and a template with errors (`fixtures/templates/.vibetrace/workflows/unknown-keys.yaml`):
+and a template with errors (`fixtures/templates/.encordia/workflows/unknown-keys.yaml`):
 
 ```text
-unknown-keys (fixtures/templates/.vibetrace/workflows/unknown-keys.yaml)
+unknown-keys (fixtures/templates/.encordia/workflows/unknown-keys.yaml)
   line 2: unknown key "descripton" at the top level, expected version, description, inputs, steps
   line 10: step "first": unknown key "skils", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
   line 11: step "first": unknown key "need", expected id, source, model, effort, interactive, input, prompt, skills, needs, gate, for_each, parallel, deliverable, permissions, deliverables_from
@@ -450,7 +450,7 @@ runs the template).
 
 `template check` validates **Triggers** too, see below: without `<file>` it
 checks every template, then every trigger of
-`.vibetrace/triggers/`, and with `<file>` a file with a top-level `when` key
+`.encordia/triggers/`, and with `<file>` a file with a top-level `when` key
 is checked as a trigger and any other file as a template.
 
 ## Triggers
@@ -459,7 +459,7 @@ A **Trigger** launches a Workflow by itself when a condition is met: a cron due
 time, the end of another Workflow, the result of a command, what an agent
 finds. It
 is a versioned file of your repository, like a template:
-`.vibetrace/triggers/<name>.yaml` at the repository root, the file name
+`.encordia/triggers/<name>.yaml` at the repository root, the file name
 without `.yaml` being the trigger's name (`.yaml` only, directly in that
 directory). It launches only a Workflow of **one template of the same
 repository**, never a bare session or any other action, and it does
@@ -508,7 +508,7 @@ first pass. Key: the due time in RFC 3339 with its offset. No Subject. Value:
 `{{scheduled-at}}` (`YYYY-MM-DD HH:MM`, local time).
 
 ```yaml
-# .vibetrace/triggers/nightly-deps.yaml
+# .encordia/triggers/nightly-deps.yaml
 version: 1
 description: Update the Rust and npm dependencies every weeknight
 when:
@@ -531,7 +531,7 @@ fires. Two triggers whose `workflow_end` edges form a cycle (a template that
 launches itself included) are refused on the first one that closes it.
 
 ```yaml
-# .vibetrace/triggers/spec-to-impl.yaml
+# .encordia/triggers/spec-to-impl.yaml
 version: 1
 description: Implement each spec as soon as feature-spec has published it
 when:
@@ -591,7 +591,7 @@ trigger's page and the trigger stays armed.
   `{{key}}`, `{{subject}}` and each declared value.
 
 ```yaml
-# .vibetrace/triggers/rebase-my-prs.yaml
+# .encordia/triggers/rebase-my-prs.yaml
 version: 1
 description: Rebase my pull requests that are behind their base
 when:
@@ -1555,7 +1555,7 @@ that does not validate; a template with workflows still `running`, `waiting`
 or `stopped` also has an "In progress (N)" button before "Run", which opens a
 small panel listing them (a coloured status dot and the name linking to the
 workflow; Escape or a click outside closes it); when there is none, it says templates go in
-`.vibetrace/workflows/<name>.yaml`. A row opens
+`.encordia/workflows/<name>.yaml`. A row opens
 `/projects/:projectId/templates/:name`, the template's page: its steps as a
 graph laid out left to right (a step's dependants on its right, unlike the
 top-down Agent graph), one node per step showing its
@@ -2225,7 +2225,7 @@ answers `403`, a missing or wrong token `401`):
   other, each within 5 s.
 - `GET /api/projects/{project_id}/templates`: the templates of the
   project's repository, in name order (`404` for an unknown id and for
-  `none`, which has no repository). They are read from `.vibetrace/workflows/`
+  `none`, which has no repository). They are read from `.encordia/workflows/`
   in the project's root at each request, validated like `template check`
   does, with the skills of that root. An invalid template is listed too:
   its `step_count` is `null` and its `errors` are not empty (`line` is
