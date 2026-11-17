@@ -91,3 +91,19 @@ tbody tr:hover {
     filter: brightness(1.1);
   }
 }
+
+/* React Flow on the dark theme (ADR 0050): its own dark mode, with the
+   tokens for the canvas, the edges and the controls. */
+.react-flow.dark {
+  --xy-background-color: var(--color-canvas);
+  --xy-edge-stroke: var(--color-muted);
+  --xy-edge-stroke-selected: var(--color-accent);
+  --xy-controls-button-background-color: var(--color-surface-2);
+  --xy-controls-button-background-color-hover: var(--color-border);
+  --xy-controls-button-color: var(--color-text);
+  --xy-controls-button-color-hover: var(--color-text);
+  --xy-controls-button-border-color: var(--color-border);
+  --xy-minimap-background-color: var(--color-surface);
+  --xy-minimap-mask-background-color: rgb(11 16 32 / 70%);
+  --xy-minimap-node-background-color: var(--color-surface-2);
+}

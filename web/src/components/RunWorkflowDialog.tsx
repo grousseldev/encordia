@@ -45,7 +45,7 @@ export function RunWorkflowDialog({
   return (
     <Dialog title={`Run ${templateName}`} widthClass="max-w-3xl" onClose={onClose}>
       {template.state === 'loading' && (
-        <p className="px-4 py-3 text-sm text-neutral-500">Loading the template…</p>
+        <p className="px-4 py-3 text-sm text-muted">Loading the template…</p>
       )}
       {template.state === 'invalid' && (
         <div className="px-4 py-3">
@@ -53,7 +53,7 @@ export function RunWorkflowDialog({
         </div>
       )}
       {template.state === 'unavailable' && (
-        <p role="alert" className="px-4 py-3 text-sm text-red-600">
+        <p role="alert" className="px-4 py-3 text-sm text-error">
           {template.message}
         </p>
       )}

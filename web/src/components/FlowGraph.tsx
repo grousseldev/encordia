@@ -18,13 +18,25 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import type { AgentFlowNode, StepFlowNode } from '../lib/layout'
+import { statusTone, type Status, type Tone } from '../lib/statusTone'
 import { StatusBadge } from './StatusBadge'
 import { StepNodeBadges } from './StepNodeBadges'
 import { StepNodeSummary } from './StepNodeSummary'
 
-function nodeClassName(selected: boolean | undefined): string {
-  return `flex h-full flex-col justify-between rounded-md border bg-white px-3 py-2 text-xs shadow-sm ${
-    selected ? 'border-blue-500 ring-2 ring-blue-300' : 'border-neutral-300'
+// A step node's border takes its status's tone (`statusTone`, the same
+// colours as `StatusBadge`); a node with no status keeps the neutral border.
+const NODE_BORDER: Record<Tone, string> = {
+  info: 'border-info',
+  success: 'border-success',
+  warning: 'border-warning',
+  error: 'border-error',
+  muted: 'border-muted',
+}
+
+function nodeClassName(selected: boolean | undefined, status?: Status): string {
+  const border = status === undefined ? 'border-border' : NODE_BORDER[statusTone(status).tone]
+  return `flex h-full flex-col justify-between rounded-lg border bg-surface px-3 py-2 text-xs text-text shadow-sm ${border} ${
+    selected ? 'ring-2 ring-accent' : ''
   }`
 }
 
@@ -37,10 +49,10 @@ function AgentNodeView({ data, selected }: NodeProps<AgentFlowNode>) {
       <div className="truncate font-medium" title={data.label}>
         {data.label}
       </div>
-      <div className="truncate text-neutral-500" title={data.model}>
+      <div className="truncate text-muted" title={data.model}>
         {data.model}
       </div>
-      <div className="flex justify-between gap-2 text-neutral-500">
+      <div className="flex justify-between gap-2 text-muted">
         <span title={data.costTitle}>{data.cost}</span>
         <span>{data.duration}</span>
         <span>{data.tokens}</span>
@@ -52,7 +64,7 @@ function AgentNodeView({ data, selected }: NodeProps<AgentFlowNode>) {
 
 function StepNodeView({ data, id, selected }: NodeProps<StepFlowNode>) {
   return (
-    <div className={nodeClassName(selected)}>
+    <div className={nodeClassName(selected, data.status)}>
       <Handle type="target" position={Position.Left} style={{ visibility: 'hidden' }} />
       <div className="flex items-baseline justify-between gap-2">
         <div className="truncate font-medium" title={data.label ?? id}>
@@ -89,6 +101,7 @@ export function FlowGraph({ graphKey, nodes, edges, selectedId, onSelect }: Flow
   return (
     <ReactFlow
       key={graphKey}
+      colorMode="dark"
       nodes={flowNodes}
       edges={edges}
       nodeTypes={nodeTypes}
@@ -102,7 +115,7 @@ export function FlowGraph({ graphKey, nodes, edges, selectedId, onSelect }: Flow
       onNodeClick={handleNodeClick}
       onPaneClick={() => onSelect(null)}
     >
-      <Background />
+      <Background color="var(--color-subtle)" />
       <Controls />
     </ReactFlow>
   )

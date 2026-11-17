@@ -50,19 +50,19 @@ export function TemplateStepRows({
   return (
     <section className="mt-8">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 className="text-lg font-semibold">Per step</h2>
+        <h2 className="font-display text-lg font-semibold">Per step</h2>
         <div className="text-sm">
           <Choice label="Metric" options={STEP_METRIC_OPTIONS} value={metric} onChange={setMetric} />
         </div>
       </div>
-      <ul className="mt-3 divide-y divide-neutral-200">
+      <ul className="mt-3 divide-y divide-border">
         {rows.map((row, index) => (
           <li key={row.id} className="flex items-center gap-4 py-2">
             <div className="w-40 shrink-0">
               <p className="truncate font-medium" title={row.id}>
                 {row.id}
               </p>
-              <p className="text-xs text-neutral-500">{stepScaleText(metric, row)}</p>
+              <p className="text-xs text-muted">{stepScaleText(metric, row)}</p>
             </div>
             <div className="min-w-0 flex-1" style={{ height: ROW_HEIGHT }}>
               <StepChart
@@ -78,7 +78,7 @@ export function TemplateStepRows({
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-xs text-neutral-500">
+      <p className="mt-2 text-xs text-muted">
         Each row is on its own scale, from its smallest to its largest value; a gap is a Workflow
         without the step or without a figure for it. Counters are over the Workflows shown.
       </p>
@@ -89,7 +89,7 @@ export function TemplateStepRows({
 function Counters({ row }: { row: StepRow }) {
   const { failures, retries, takeovers, gateRefusals, conflictResolutions } = row.counters
   return (
-    <div className="grid w-56 shrink-0 grid-cols-2 gap-x-3 text-xs text-neutral-600">
+    <div className="grid w-56 shrink-0 grid-cols-2 gap-x-3 text-xs text-muted">
       <span>{`Failures ${failures}`}</span>
       <span>{`Retries ${retries}`}</span>
       <span>{`Takeovers ${takeovers}`}</span>
@@ -151,7 +151,7 @@ function StepTooltip({ active, payload }: { active?: boolean; payload?: { payloa
   const datum = payload?.[0]?.payload
   if (!active || datum === undefined || datum.figure === null) return null
   return (
-    <div className="rounded border border-neutral-300 bg-white p-2 text-xs shadow">
+    <div className="rounded border border-border bg-surface-2 p-2 text-xs shadow">
       {workflowTooltipHead(datum)}
       <p className="mt-1 font-medium">{datum.figure}</p>
     </div>

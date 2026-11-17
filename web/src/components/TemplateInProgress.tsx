@@ -12,9 +12,9 @@ import type { WorkflowStatus } from '../bindings/WorkflowStatus'
 import { workflowPath } from '../lib/format'
 
 const DOT_COLORS: Partial<Record<WorkflowStatus, string>> = {
-  running: 'bg-blue-500',
-  waiting: 'bg-amber-500',
-  stopped: 'bg-neutral-400',
+  running: 'bg-info',
+  waiting: 'bg-warning',
+  stopped: 'bg-muted',
 }
 
 /** The panel's rows: one per Workflow, in the order given, a status dot
@@ -22,14 +22,14 @@ const DOT_COLORS: Partial<Record<WorkflowStatus, string>> = {
  * to the Workflow's page. */
 export function InProgressPanel({ workflows }: { workflows: WorkflowRow[] }) {
   return (
-    <ul className="absolute right-0 z-10 mt-1 w-max max-w-xs rounded border border-neutral-200 bg-white py-1 shadow-md">
+    <ul className="absolute right-0 z-10 mt-1 w-max max-w-xs rounded border border-border bg-surface-2 py-1 shadow-md">
       {workflows.map((workflow) => (
         <li key={workflow.id} className="flex items-center gap-2 px-3 py-1">
           <span
             role="img"
             title={workflow.status}
             aria-label={workflow.status}
-            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT_COLORS[workflow.status] ?? 'bg-neutral-300'}`}
+            className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${DOT_COLORS[workflow.status] ?? 'bg-subtle'}`}
           />
           <Link to={workflowPath(workflow.id)} className="underline">
             {workflow.name}
@@ -66,7 +66,7 @@ export function TemplateInProgress({ workflows }: { workflows: WorkflowRow[] }) 
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="whitespace-nowrap rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+        className="whitespace-nowrap btn-secondary px-3 py-1"
       >
         {`In progress (${workflows.length})`}
       </button>

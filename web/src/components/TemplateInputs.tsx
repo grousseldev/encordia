@@ -15,7 +15,7 @@ export function TemplateInputs({ inputs }: { inputs: WorkflowInput[] }) {
             <code className="w-32 shrink-0 truncate font-mono text-xs" title={input.id}>
               {input.id}
             </code>
-            <span className="whitespace-pre-wrap text-neutral-700">{input.question}</span>
+            <span className="whitespace-pre-wrap text-text">{input.question}</span>
           </li>
         ))}
       </ul>

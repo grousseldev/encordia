@@ -120,10 +120,10 @@ export function WorkflowPage() {
     return <WorkflowNotFound workflowId={workflowId} />
   }
   if (workflow.isPending) {
-    return <p className="p-8 text-neutral-500">Loading workflow…</p>
+    return <p className="p-8 text-muted">Loading workflow…</p>
   }
   if (workflow.isError) {
-    return <p className="p-8 text-red-600">Could not load this workflow. Retrying…</p>
+    return <p className="p-8 text-error">Could not load this workflow. Retrying…</p>
   }
   if (!workflow.data.found) {
     return <WorkflowNotFound workflowId={workflowId} />
@@ -206,8 +206,8 @@ export function WorkflowPage() {
 function WorkflowNotFound({ workflowId }: { workflowId: string }) {
   return (
     <main className="mx-auto max-w-3xl p-8">
-      <h1 className="text-2xl font-semibold">Workflow not found</h1>
-      <p className="mt-2 text-neutral-500">No workflow {workflowId}.</p>
+      <h1 className="font-display text-2xl font-semibold">Workflow not found</h1>
+      <p className="mt-2 text-muted">No workflow {workflowId}.</p>
       <p className="mt-4">
         <Link to="/projects" className="underline">
           Back to the projects

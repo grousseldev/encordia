@@ -95,16 +95,16 @@ export function TemplatePage() {
   const backTo = `/projects/${encodeURIComponent(projectId)}`
 
   if (template.isPending) {
-    return <p className="p-8 text-neutral-500">Loading template…</p>
+    return <p className="p-8 text-muted">Loading template…</p>
   }
   if (template.isError) {
-    return <p className="p-8 text-red-600">Could not load this template. Retrying…</p>
+    return <p className="p-8 text-error">Could not load this template. Retrying…</p>
   }
   if (!template.data.found) {
     return (
       <main className="mx-auto max-w-3xl p-8">
-        <h1 className="text-2xl font-semibold">Template not found</h1>
-        <p className="mt-2 text-neutral-500">
+        <h1 className="font-display text-2xl font-semibold">Template not found</h1>
+        <p className="mt-2 text-muted">
           No template {name} in project {projectId}.
         </p>
         <p className="mt-4">
@@ -140,14 +140,14 @@ export function TemplatePage() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
+      <header className="shrink-0 border-b border-border bg-surface px-4 py-2">
         <div className="flex flex-wrap items-baseline gap-4">
           <Link to={projectLink} className="text-sm underline">
             {`← ${projectLabel}`}
           </Link>
-          <h1 className="text-lg font-semibold">{detail.name}</h1>
+          <h1 className="font-display text-lg font-semibold">{detail.name}</h1>
           {detail.in_repository && (
-            <span className="font-mono text-xs text-neutral-500">
+            <span className="font-mono text-xs text-muted">
               {`.encordia/workflows/${detail.name}.yaml`}
             </span>
           )}
@@ -155,17 +155,17 @@ export function TemplatePage() {
             <button
               type="button"
               onClick={() => setRunFormOpen(true)}
-              className="ml-auto rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+              className="ml-auto btn-secondary px-3 py-1 text-sm"
             >
               Run
             </button>
           )}
         </div>
         {detail.description !== null && (
-          <p className="mt-1 text-sm text-neutral-600">{detail.description}</p>
+          <p className="mt-1 text-sm text-muted">{detail.description}</p>
         )}
         {!detail.in_repository && (
-          <p role="note" className="mt-1 text-sm text-amber-700">
+          <p role="note" className="mt-1 text-sm text-warning">
             This template is no longer in the repository. Its last frozen template, as its newest
             workflow ran it, is shown below.
           </p>

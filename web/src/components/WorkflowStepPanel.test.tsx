@@ -1286,7 +1286,7 @@ describe('WorkflowStepPanel, Usage tab', () => {
 
       const markup = renderUsage(step, {}, null)
 
-      expect(markup).toContain('<dt class="text-neutral-500">Step cost</dt><dd><span title=')
+      expect(markup).toContain('<dt class="text-muted">Step cost</dt><dd><span title=')
       expect(markup).toContain('>~$2.1000 +?</span>')
       expect(markup).toContain('>Per item<')
       const rows = [...markup.matchAll(/<tr[^>]*data-item="([^"]+)"[^>]*>(.*?)<\/tr>/g)].map(

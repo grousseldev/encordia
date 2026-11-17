@@ -58,9 +58,9 @@ export function workflowTooltipHead(workflow: WorkflowBar) {
     <>
       <p className="font-medium">{`${workflow.name} (#${workflow.id})`}</p>
       <p>{workflow.status}</p>
-      <p className="text-neutral-500">{`Started ${formatTimestamp(workflow.startedAt)}`}</p>
+      <p className="text-muted">{`Started ${formatTimestamp(workflow.startedAt)}`}</p>
       {workflow.endedAt !== null && (
-        <p className="text-neutral-500">{`Ended ${formatTimestamp(workflow.endedAt)}`}</p>
+        <p className="text-muted">{`Ended ${formatTimestamp(workflow.endedAt)}`}</p>
       )}
       {workflow.templateChanged && <p>Template changed</p>}
     </>

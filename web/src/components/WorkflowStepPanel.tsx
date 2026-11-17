@@ -180,9 +180,9 @@ export function WorkflowStepPanel({
       kind="workflow"
       defaultClassName="w-[40%] min-w-96"
       minWidth={384}
-      className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
+      className="overflow-y-auto border-l border-border bg-surface p-4 text-sm"
     >
-      <h2 className="text-base font-semibold">{unit.title}</h2>
+      <h2 className="font-display text-base font-semibold">{unit.title}</h2>
       <Tabs tabs={STEP_PANEL_TABS} value={tab} onChange={onSelectTab} className="mt-2" />
       {tab === 'session' ? (
         <SessionTab session={unit.session} timeline={timeline} />
@@ -196,7 +196,7 @@ export function WorkflowStepPanel({
       ) : tab === 'diff' ? (
         unit.acting === null ? (
           // A repeated step has no diff of its own: it lives on its items.
-          <p className="mt-4 text-neutral-500">
+          <p className="mt-4 text-muted">
             {row.items === null ? 'No items yet.' : 'Select an item to see its diff.'}
           </p>
         ) : (
@@ -231,7 +231,7 @@ function Overview({
           <span className="flex items-center justify-end gap-1">
             <StatusBadge status={unit.status} />
             {unit.takenOverAt !== null && (
-              <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-medium text-violet-800">
+              <span className="rounded bg-info/15 px-1.5 py-0.5 text-xs font-medium text-info">
                 taken over
               </span>
             )}
@@ -242,7 +242,7 @@ function Overview({
         {unit.warning !== null && <Field label="Warning">{unit.warning}</Field>}
         <Field label="Session">
           {unit.session === null ? (
-            <span className="text-neutral-500">No session yet</span>
+            <span className="text-muted">No session yet</span>
           ) : (
             <Link
               to={sessionPath(unit.session.source, unit.session.session_id)}
@@ -298,16 +298,16 @@ function Overview({
       {row.input !== null && (
         // The text the user gave at launch: shown in full, never rendered.
         <>
-          <h3 className="mt-4 font-medium">Input</h3>
-          <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-neutral-50 p-2 font-mono text-xs">
+          <h3 className="font-display mt-4 font-medium">Input</h3>
+          <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 font-mono text-xs">
             {row.input}
           </pre>
         </>
       )}
       {unit.prompt !== null && (
         <>
-          <h3 className="mt-4 font-medium">Prompt</h3>
-          <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-neutral-50 p-2 font-mono text-xs">
+          <h3 className="font-display mt-4 font-medium">Prompt</h3>
+          <pre className="mt-2 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 font-mono text-xs">
             {unit.prompt}
           </pre>
         </>
@@ -315,21 +315,21 @@ function Overview({
       {unit.failure !== null &&
         (unit.takenOverAt === null ? (
           <>
-            <h3 className="mt-4 font-medium text-red-700">Failure</h3>
-            <p className="mt-2 break-words text-red-700">{unit.failure}</p>
+            <h3 className="font-display mt-4 font-medium text-error">Failure</h3>
+            <p className="mt-2 break-words text-error">{unit.failure}</p>
           </>
         ) : (
           // The Archive keeps the reason of a failure the user then took
           // over: history, not a current error.
-          <p className="mt-4 break-words text-neutral-500">
+          <p className="mt-4 break-words text-muted">
             {`Failed before takeover: ${unit.failure}`}
           </p>
         ))}
-      <h3 className="mt-4 font-medium">Deliverable</h3>
+      <h3 className="font-display mt-4 font-medium">Deliverable</h3>
       {unit.deliverable === null ? (
-        <p className="mt-2 text-neutral-500">No deliverable yet.</p>
+        <p className="mt-2 text-muted">No deliverable yet.</p>
       ) : (
-        <MarkdownText text={unit.deliverable} className="mt-2 rounded bg-neutral-50 p-2" />
+        <MarkdownText text={unit.deliverable} className="mt-2 rounded bg-surface-2 p-2" />
       )}
       <EarlierSessions sessions={unit.earlierSessions} />
       {unit.acting !== null && <StepActions unit={unit.acting} {...actions} />}
@@ -354,7 +354,7 @@ function SessionTab({
   timeline: MainTimeline
 }) {
   const navigate = useNavigate()
-  if (session === null) return <p className="mt-4 text-neutral-500">No session yet.</p>
+  if (session === null) return <p className="mt-4 text-muted">No session yet.</p>
   const path = sessionPath(session.source, session.session_id)
   return (
     <div className="mt-4">
@@ -362,13 +362,13 @@ function SessionTab({
         Open the full session
       </Link>
       {timeline.status === 'loading' && (
-        <p className="mt-2 text-neutral-500">Loading the session…</p>
+        <p className="mt-2 text-muted">Loading the session…</p>
       )}
       {timeline.status === 'error' && (
-        <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
+        <p className="mt-2 text-error">Could not load the session. Retrying…</p>
       )}
       {timeline.status === 'missing' && (
-        <p className="mt-2 text-neutral-500">
+        <p className="mt-2 text-muted">
           The session is not in the Archive yet: it shows here once it is indexed.
         </p>
       )}
@@ -404,14 +404,14 @@ function UsageTab({
   running: boolean
 }) {
   if (session === null && stats === null) {
-    return <p className="mt-4 text-neutral-500">No session yet.</p>
+    return <p className="mt-4 text-muted">No session yet.</p>
   }
   return (
     <>
       {stats !== null && <StepCost stats={stats} items={items ?? undefined} />}
       {session !== null && (
         <>
-          {stats !== null && <h3 className="mt-4 font-medium">Current session</h3>}
+          {stats !== null && <h3 className="font-display mt-4 font-medium">Current session</h3>}
           <SessionUsage source={session.source} sessionId={session.session_id} running={running} />
           <ContextCurve
             key={session.session_id}
@@ -432,7 +432,7 @@ function EarlierSessions({ sessions }: { sessions: WorkflowEarlierSession[] }) {
   if (sessions.length === 0) return null
   return (
     <>
-      <h3 className="mt-4 font-medium">Earlier sessions</h3>
+      <h3 className="font-display mt-4 font-medium">Earlier sessions</h3>
       <ul className="mt-2 space-y-2">
         {sessions.map((earlier) => (
           <li key={`${earlier.session.source}/${earlier.session.session_id}`}>
@@ -442,11 +442,11 @@ function EarlierSessions({ sessions }: { sessions: WorkflowEarlierSession[] }) {
             >
               Open the session
             </Link>
-            <span className="text-neutral-600">
+            <span className="text-muted">
               {` · replaced by ${earlier.replaced_by} ${formatTimestamp(earlier.replaced_at)}`}
             </span>
             {earlier.failure !== null && (
-              <p className="mt-1 break-words text-neutral-600">{`Failure: ${earlier.failure}`}</p>
+              <p className="mt-1 break-words text-muted">{`Failure: ${earlier.failure}`}</p>
             )}
           </li>
         ))}
@@ -462,8 +462,8 @@ function formatDate(value: string | null): string {
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 border-b border-neutral-100 py-1">
-      <span className="shrink-0 text-neutral-500">{label}</span>
+    <div className="flex items-baseline justify-between gap-2 border-b border-border py-1">
+      <span className="shrink-0 text-muted">{label}</span>
       <span className="break-words text-right">{children}</span>
     </div>
   )
