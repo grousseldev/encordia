@@ -57,7 +57,7 @@ export function ContextCurve({ source, sessionId, peakContext }: ContextCurvePro
           aria-label="Agent"
           value={agentId ?? ''}
           onChange={(event) => setSelected(event.target.value)}
-          className="rounded border border-neutral-300 bg-white px-1 py-0.5"
+          className="rounded border border-border bg-surface-2 px-1 py-0.5 text-text"
         >
           {agents.map((agent) => (
             <option key={agent.id} value={agent.id}>
@@ -67,22 +67,27 @@ export function ContextCurve({ source, sessionId, peakContext }: ContextCurvePro
         </select>
       </div>
       {curve.points.length === 0 ? (
-        <p className="mt-2 text-neutral-500">No LLM call with a context size yet.</p>
+        <p className="mt-2 text-muted">No LLM call with a context size yet.</p>
       ) : (
         <div className="mt-2" style={{ height: CHART_HEIGHT }}>
           <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 320, height: CHART_HEIGHT }}>
             <LineChart data={curve.points} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
               <XAxis
                 dataKey="at"
                 type="number"
                 scale="time"
                 domain={[Math.min(...times), Math.max(...times)]}
                 tickFormatter={(at: number) => new Date(at).toLocaleTimeString()}
-                fontSize={11}
+                fontSize={12} tick={{ fill: 'var(--color-muted)' }}
               />
-              <YAxis width={44} tickFormatter={formatTokens} fontSize={11} />
+              <YAxis width={44} tickFormatter={formatTokens} fontSize={12} tick={{ fill: 'var(--color-muted)' }} />
               <Tooltip
+                contentStyle={{
+                  background: 'var(--color-surface-2)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                }}
                 labelFormatter={(at) => new Date(Number(at)).toLocaleTimeString()}
                 formatter={(value, name) => [formatTokens(Number(value)), name]}
               />
@@ -101,7 +106,7 @@ export function ContextCurve({ source, sessionId, peakContext }: ContextCurvePro
               <Line
                 name="Context size"
                 dataKey="tokens"
-                stroke="var(--color-neutral-900)"
+                stroke="var(--color-info)"
                 dot={{ r: 2 }}
                 isAnimationActive={false}
               />

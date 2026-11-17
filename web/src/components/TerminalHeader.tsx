@@ -18,24 +18,24 @@ export interface TerminalHeaderProps {
 
 export function TerminalHeader({ terminal, close }: TerminalHeaderProps) {
   return (
-    <header className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
+    <header className="flex shrink-0 items-center gap-4 border-b border-border px-4 py-2">
       <Link to={projectPath(terminal.project_id)} className="text-sm underline">
         ← Project
       </Link>
       <span className="text-sm">{sourceLabel(terminal.source)}</span>
-      <span className="min-w-0 truncate text-sm text-neutral-500" title={terminal.cwd}>
+      <span className="min-w-0 truncate text-sm text-muted" title={terminal.cwd}>
         {terminal.cwd}
       </span>
       <span className="shrink-0">
         <CopyCommand command={cdCommand(terminal.cwd)} label="Copy cd command" />
       </span>
       <span className="text-sm font-medium">{terminalStateLabel(terminal)}</span>
-      {close.error && <span className="text-sm text-red-600">Could not close. Try again.</span>}
+      {close.error && <span className="text-sm text-error">Could not close. Try again.</span>}
       <button
         type="button"
         disabled={close.pending}
         onClick={close.onClose}
-        className="ml-auto shrink-0 rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+        className="ml-auto shrink-0 btn-secondary px-3 py-1 text-sm disabled:opacity-50"
       >
         Close
       </button>

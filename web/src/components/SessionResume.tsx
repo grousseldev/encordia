@@ -37,8 +37,8 @@ export interface SessionResumeProps {
   onReset: () => void
 }
 
-const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
-const BUTTON = 'rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50'
+const FIELD = 'rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text'
+const BUTTON = 'btn-secondary px-3 py-1 text-sm'
 
 export function SessionResume({
   hasProject,
@@ -87,7 +87,7 @@ export function SessionResume({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2 rounded border border-neutral-200 p-3">
+    <form onSubmit={submit} className="flex flex-col gap-2 rounded border border-border p-3">
       <div className="flex flex-wrap items-end gap-4">
         <label className="flex flex-col gap-1 text-sm">
           Model
@@ -119,7 +119,7 @@ export function SessionResume({
         </button>
       </div>
       {error !== null && (
-        <p role="alert" className="text-sm text-red-600">
+        <p role="alert" className="text-sm text-error">
           {error}
         </p>
       )}

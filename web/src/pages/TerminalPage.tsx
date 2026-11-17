@@ -54,10 +54,10 @@ export function TerminalPage() {
   })
 
   if (isPending) {
-    return <p className="p-8 text-neutral-500">Loading terminal…</p>
+    return <p className="p-8 text-muted">Loading terminal…</p>
   }
   if (isError) {
-    return <p className="p-8 text-red-600">Could not load this terminal. Retrying…</p>
+    return <p className="p-8 text-error">Could not load this terminal. Retrying…</p>
   }
   if (!data.found) {
     return <TerminalNotFound />
@@ -72,14 +72,14 @@ export function TerminalPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 min-w-0 flex-1 bg-black p-2">
+        <div className="min-h-0 min-w-0 flex-1 bg-canvas p-2">
           <TerminalView terminalId={terminal.id} />
         </div>
         <ResizablePanel
           kind="terminal"
           defaultClassName="w-[30%] min-w-72"
           minWidth={288}
-          className="flex min-h-0 flex-col border-l border-neutral-200"
+          className="flex min-h-0 flex-col border-l border-border"
         >
           <TerminalSessions
             source={terminal.source}
@@ -140,7 +140,7 @@ function TerminalNotFound() {
   return (
     <main className="mx-auto max-w-3xl p-8">
       <h1 className="text-2xl font-semibold">Terminal not found</h1>
-      <p className="mt-2 text-neutral-500">
+      <p className="mt-2 text-muted">
         This terminal is gone: it was closed, or Encordia restarted.
       </p>
       <p className="mt-4">

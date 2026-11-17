@@ -43,7 +43,7 @@ export function StepTerminalDiff({
     return (
       <>
         <ChoiceSwitch pressed={choice} onChoose={onChoose} />
-        <p className="mt-4 text-neutral-500">Waiting for session…</p>
+        <p className="mt-4 text-muted">Waiting for session…</p>
       </>
     )
   }
@@ -112,8 +112,8 @@ function ChoiceSwitch({
           onClick={() => onChoose(choice)}
           className={`rounded border px-2 py-0.5 ${
             choice === pressed
-              ? 'border-neutral-900 bg-neutral-900 text-white'
-              : 'border-neutral-300 hover:bg-neutral-50'
+              ? 'border-accent bg-surface-2 text-text'
+              : 'border-border hover:bg-surface-2'
           }`}
         >
           {label}

@@ -47,12 +47,12 @@ export function StepTerminalPanel({
         type="button"
         disabled={pending}
         onClick={onDone}
-        className="mt-3 shrink-0 self-start rounded border border-neutral-300 bg-white px-3 py-1 hover:bg-neutral-50 disabled:opacity-50"
+        className="mt-3 shrink-0 self-start btn-secondary px-3 py-1 disabled:opacity-50"
       >
         Step done
       </button>
       {error !== null && (
-        <p role="alert" className="mt-2 shrink-0 break-words text-red-600">
+        <p role="alert" className="mt-2 shrink-0 break-words text-error">
           {error}
         </p>
       )}
@@ -63,13 +63,13 @@ export function StepTerminalPanel({
 /** The session's deliverable as the server computed it, rendered as
  * Markdown; without one, a hint on how to get it. */
 export function DeliverableText({ preview }: { preview: DeliverablePreview }) {
-  if (preview.status === 'loading') return <p className="mt-1 text-neutral-500">Loading…</p>
+  if (preview.status === 'loading') return <p className="mt-1 text-muted">Loading…</p>
   if (preview.status === 'error') {
-    return <p className="mt-1 text-red-600">Could not read the session's deliverable.</p>
+    return <p className="mt-1 text-error">Could not read the session's deliverable.</p>
   }
   if (preview.deliverable === null) {
     return (
-      <div className="mt-1 text-neutral-500">
+      <div className="mt-1 text-muted">
         <p>No deliverable yet.</p>
         <p>Ask the agent for its deliverable.</p>
       </div>
@@ -78,7 +78,7 @@ export function DeliverableText({ preview }: { preview: DeliverablePreview }) {
   return (
     <MarkdownText
       text={preview.deliverable}
-      className="mt-1 rounded border border-neutral-200 bg-white p-2"
+      className="mt-1 rounded border border-border bg-surface p-2"
     />
   )
 }

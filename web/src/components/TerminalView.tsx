@@ -21,6 +21,7 @@ import {
   reconnectDelay,
   resizeMessage,
   terminalSocketUrl,
+  terminalTheme,
 } from '../lib/terminal'
 
 export function TerminalView({ terminalId }: { terminalId: string }) {
@@ -37,6 +38,9 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
       fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
       fontSize: 13,
       scrollback: 5000,
+      theme: terminalTheme((name) =>
+        getComputedStyle(document.documentElement).getPropertyValue(name),
+      ),
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -165,7 +169,7 @@ export function TerminalView({ terminalId }: { terminalId: string }) {
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
       {reconnecting && (
-        <p className="absolute top-0 right-0 rounded bg-amber-100 px-2 py-1 text-xs text-amber-900">
+        <p className="absolute top-0 right-0 rounded bg-warning px-2 py-1 text-xs text-canvas">
           Connection lost, reconnecting…
         </p>
       )}

@@ -9,6 +9,7 @@ import {
   TERMINAL_SOURCES,
   terminalSocketUrl,
   terminalStateLabel,
+  terminalTheme,
 } from './terminal'
 
 describe('sourceLabel', () => {
@@ -161,5 +162,28 @@ describe('modelSuggestions', () => {
 
     expect(modelSuggestions(withProvider, 'claude-code')).toEqual(['claude-opus-5-5'])
     expect(modelSuggestions(withProvider, 'omp')).toEqual(['gpt-5'])
+  })
+})
+
+describe('terminalTheme', () => {
+  const tokens: Record<string, string> = {
+    '--color-canvas': ' #0b1020 ',
+    '--color-text': '#f8fafc',
+    '--color-accent': '#f97316',
+  }
+  const read = (name: string) => tokens[name] ?? ''
+
+  it('takes the background, foreground, cursor and selection from the tokens', () => {
+    expect(terminalTheme(read)).toEqual({
+      background: '#0b1020',
+      foreground: '#f8fafc',
+      cursor: '#f97316',
+      cursorAccent: '#0b1020',
+      selectionBackground: '#f9731666',
+    })
+  })
+
+  it('leaves xterm defaults for a token that is missing', () => {
+    expect(terminalTheme(() => '')).toEqual({})
   })
 })

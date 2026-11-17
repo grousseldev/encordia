@@ -67,7 +67,7 @@ export function DetailPanel({
       kind="session"
       defaultClassName="w-96 min-w-96"
       minWidth={384}
-      className="overflow-y-auto border-l border-neutral-200 p-4 text-sm"
+      className="overflow-y-auto border-l border-border p-4 text-sm"
     >
       <Tabs tabs={SESSION_PANEL_TABS} value={tab} onChange={onSelectTab} />
       {tab === 'diff' ? (
@@ -158,9 +158,9 @@ function AgentDetail({
 
       <div>
         <h3 className="font-medium">Timeline</h3>
-        {timeline.isPending && <p className="mt-2 text-neutral-500">Loading timeline…</p>}
+        {timeline.isPending && <p className="mt-2 text-muted">Loading timeline…</p>}
         {timeline.isError && (
-          <p className="mt-2 text-red-600">Could not load the timeline. Retrying…</p>
+          <p className="mt-2 text-error">Could not load the timeline. Retrying…</p>
         )}
         {timeline.result?.found && (
           // Keyed by agent: selecting another agent starts a fresh
@@ -207,8 +207,8 @@ function SessionSummary({
           <h3 className="font-medium">Parse issues</h3>
           <ul className="mt-2 flex flex-col gap-2">
             {session.issues.map((issue, index) => (
-              <li key={index} className="text-neutral-600">
-                <div className="font-mono text-xs text-neutral-500">
+              <li key={index} className="text-muted">
+                <div className="font-mono text-xs text-muted">
                   {issue.file}:{issue.line}
                 </div>
                 <p>{issue.message}</p>
@@ -223,8 +223,8 @@ function SessionSummary({
 
 function Field({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 border-b border-neutral-100 py-1">
-      <span className="shrink-0 text-neutral-500">{label}</span>
+    <div className="flex items-baseline justify-between gap-2 border-b border-border py-1">
+      <span className="shrink-0 text-muted">{label}</span>
       <span className={mono ? 'break-all text-right font-mono text-xs' : 'truncate text-right'}>
         {value}
       </span>
