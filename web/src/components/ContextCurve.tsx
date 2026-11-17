@@ -90,13 +90,13 @@ export function ContextCurve({ source, sessionId, peakContext }: ContextCurvePro
                 name="Context window"
                 dataKey="window"
                 type="stepAfter"
-                stroke="var(--error)"
+                stroke="var(--color-error)"
                 strokeDasharray="4 4"
                 dot={false}
                 isAnimationActive={false}
               />
               {curve.marks.map((at) => (
-                <ReferenceLine key={at} x={at} stroke="var(--warning)" strokeDasharray="2 2" />
+                <ReferenceLine key={at} x={at} stroke="var(--color-warning)" strokeDasharray="2 2" />
               ))}
               <Line
                 name="Context size"
