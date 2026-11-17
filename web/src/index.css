@@ -46,3 +46,48 @@ body {
   font-size: 14px;
   line-height: 1.5;
 }
+
+/* Shared look of the interactive elements and the tables (ADR 0050). */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+th {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+tbody tr:hover {
+  background-color: var(--color-surface-2);
+}
+
+@utility btn-primary {
+  border-radius: 0.25rem;
+  background-image: linear-gradient(to right, var(--color-accent-from), var(--color-accent-to));
+  color: #fff;
+  font-weight: 700;
+  &:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+}
+
+@utility btn-secondary {
+  border-radius: 0.25rem;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface-2);
+  color: var(--color-text);
+  &:hover:not(:disabled) {
+    border-color: var(--color-muted);
+  }
+}
+
+@utility btn-danger {
+  border-radius: 0.25rem;
+  background-color: var(--color-error);
+  color: var(--color-canvas);
+  font-weight: 700;
+  &:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+}

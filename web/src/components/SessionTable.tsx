@@ -31,7 +31,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
   return (
     <table className="mt-6 w-full border-collapse text-left text-sm">
       <thead>
-        <tr className="border-b border-neutral-300">
+        <tr className="border-b border-border">
           <th className="py-2 pr-4 font-medium">Source</th>
           {showProject && <th className="py-2 pr-4 font-medium">Project</th>}
           <th className="py-2 pr-4 font-medium">Start</th>
@@ -54,7 +54,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
               key={`${row.source}/${row.session_id}`}
               onClick={() => navigate(sessionPath(row.source, row.session_id))}
               title={row.cwd ?? undefined}
-              className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50"
+              className="cursor-pointer border-b border-border/50 hover:bg-surface-2"
             >
               <td className="py-2 pr-4">
                 {sourceLabel(row.source)}

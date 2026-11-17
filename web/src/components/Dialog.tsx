@@ -76,7 +76,7 @@ export function Dialog({ title, onClose, widthClass = 'max-w-md', children }: Di
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-canvas/80 backdrop-blur-sm pt-24"
       onClick={(event) => {
         if (event.target === event.currentTarget) close.current()
       }}
@@ -86,7 +86,7 @@ export function Dialog({ title, onClose, widthClass = 'max-w-md', children }: Di
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`w-full ${widthClass} rounded-md bg-white shadow-lg`}
+        className={`w-full ${widthClass} rounded-md border border-border bg-surface shadow-lg`}
       >
         <h2 id={titleId} className="px-4 pt-3 text-lg font-semibold">
           {title}

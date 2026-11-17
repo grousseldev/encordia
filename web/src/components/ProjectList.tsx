@@ -20,7 +20,7 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
 
   if (projects.length === 0) {
     return (
-      <p className="mt-6 text-neutral-500">
+      <p className="mt-6 text-muted">
         No project yet. A project appears here as serve indexes the first session run in it, or when
         you type a directory in Add project.
       </p>
@@ -29,7 +29,7 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
 
   if (shown.length === 0) {
     return (
-      <p className="mt-6 text-neutral-500">
+      <p className="mt-6 text-muted">
         Every project is hidden. Tick Show hidden to list them again.
       </p>
     )
@@ -38,7 +38,7 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
   return (
     <table className="mt-6 w-full border-collapse text-left text-sm">
       <thead>
-        <tr className="border-b border-neutral-300">
+        <tr className="border-b border-border">
           <th className="py-2 pr-4 font-medium">Project</th>
           <th className="py-2 pr-4 font-medium">Root</th>
           <th className="py-2 pr-4 font-medium">Sessions</th>
@@ -53,19 +53,19 @@ export function ProjectList({ projects, showHidden }: ProjectListProps) {
             <tr
               key={project.id ?? 'none'}
               onClick={() => navigate(path)}
-              className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50"
+              className="cursor-pointer border-b border-border/50 hover:bg-surface-2"
             >
               <td className="py-2 pr-4">
                 <Link to={path} onClick={(event) => event.stopPropagation()} className="underline">
                   {formatProject(project.root)}
                 </Link>
                 {project.hidden && (
-                  <span className="ml-2 rounded bg-neutral-200 px-1.5 py-0.5 text-xs text-neutral-700">
+                  <span className="ml-2 rounded bg-muted/15 px-1.5 py-0.5 text-xs text-muted">
                     hidden
                   </span>
                 )}
               </td>
-              <td className="py-2 pr-4 text-neutral-500">{project.root ?? ''}</td>
+              <td className="py-2 pr-4 text-muted">{project.root ?? ''}</td>
               <td className="py-2 pr-4">{project.session_count}</td>
               <td className="py-2 pr-4">{formatTimestamp(project.last_activity)}</td>
               <td className="py-2 pr-4"><CostText cost={project.cost} /></td>

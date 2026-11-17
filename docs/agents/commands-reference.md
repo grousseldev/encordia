@@ -110,7 +110,11 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   flight) on `subscription-change`, `resync` and the reconnection, and no other
   event does; there is no timer in the browser. Indication only: no launch
   path (Terminal, step, Workflow, Retry, Resume) reads the Subscription, and
-  no alert is sent),
+  no alert is sent). Status colours (ADR 0050): the pure
+  `web/src/lib/statusTone.ts` is the only table from the seven statuses to a
+  tone and a fill, and `StatusBadge` draws it: running `info`, done `success`,
+  waiting `warning`, failed `error`, pending `muted`, stopped `muted` outlined,
+  cancelled `muted` solid; the accent is never a status colour,
   the Home's blocks, in order (web only): "Workflows in progress", "Triggers
   needing review" (issue #443: from the same Trigger reads, `triggersNeedingReview`
   in `web/src/lib/triggersNeedingReview.ts` keeps the `needs_review` Triggers of
