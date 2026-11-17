@@ -100,6 +100,10 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   the sidebar is icons only whatever the choice, the toggle hidden; the
   Subscriptions button shows the gauge of the most loaded limit among the
   Tracked Sources, none when nothing is measured; the favicon is the PNG logo;
+  the Home blocks and the project and session lists are dark cards (Space
+  Grotesk for headings and standalone figures, token colours only, `triggerBadge`
+  included) and an empty list shows the logo at reduced opacity above its text
+  (`EmptyState`);
   `SubscriptionsControl`, `SubscriptionsDialog`, `SubscriptionGauges`,
   `HomeSubscriptions` after "Top projects by cost") writes the texts
   ("unknown: <reason>", "measuring…", times in the browser's time zone) with
