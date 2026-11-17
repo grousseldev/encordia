@@ -115,7 +115,7 @@ const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 /// one, never two at once).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Opens `path` as a encordia Archive, creating it and its schema on
+/// Opens `path` as an Encordia Archive, creating it and its schema on
 /// first use, or migrating an older one in place.
 ///
 /// Every open sets WAL mode and [`BUSY_TIMEOUT`]. `PRAGMA user_version`

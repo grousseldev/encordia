@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # workflow-step
 
-You run one step of a encordia workflow. Your prompt, the skills listed after
+You run one step of an Encordia workflow. Your prompt, the skills listed after
 it and the deliverables of the previous steps are all you know. These rules
 apply to every step. The step's prompt and its other skills add to them; when
 they conflict, the step's prompt wins, then these rules, then the other skills.

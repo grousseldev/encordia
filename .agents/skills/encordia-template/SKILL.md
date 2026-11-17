@@ -1,11 +1,11 @@
 ---
 name: encordia-template
-description: "Create, edit, review or audit a encordia workflow template (`.encordia/workflows/*.yaml`). Use when the user asks for a workflow template, a encordia workflow, to change or check one, or to audit it for prompt quality, repeated text across steps, scriptable operations and token cost."
+description: "Create, edit, review or audit an Encordia workflow template (`.encordia/workflows/*.yaml`). Use when the user asks for a workflow template, an Encordia workflow, to change or check one, or to audit it for prompt quality, repeated text across steps, scriptable operations and token cost."
 ---
 
 # encordia-template
 
-Writes or reviews a encordia workflow template, a YAML file at `.encordia/workflows/<name>.yaml` in the target repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file.
+Writes or reviews an Encordia workflow template, a YAML file at `.encordia/workflows/<name>.yaml` in the target repository. The complete format is in [REFERENCE.md](REFERENCE.md), next to this file.
 
 ## Procedure
 
