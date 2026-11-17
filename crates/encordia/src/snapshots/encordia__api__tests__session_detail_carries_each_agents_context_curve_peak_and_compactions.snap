@@ -1,0 +1,41 @@
+---
+source: crates/encordia/src/api.rs
+expression: stats
+---
+01a0d9c2-0000-7000-8000-000000000002:
+  active_ms: 25000
+  by_model:
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.142052
+      llm_calls: 3
+      model: claude-sonnet-5
+      provider: anthropic
+      usage:
+        cache_read: 298000
+        cache_write: 13000
+        input: 34
+        output: 250
+  cache_hit_rate: 0.958094613
+  compaction_times:
+    - "2026-10-01T10:05:00Z"
+  compactions: 1
+  context_points:
+    - at: "2026-10-01T10:00:02Z"
+      tokens: 150020
+      window: 200000
+    - at: "2026-10-01T10:00:10Z"
+      tokens: 152008
+      window: 200000
+    - at: "2026-10-01T10:05:02Z"
+      tokens: 9006
+      window: 1000000
+  cost_by_kind:
+    cache_read: 0.0894
+    cache_write: 0.0488
+    input: 0.000102
+    output: 0.00375
+    unsplit: 0
+  peak_context: 152008
+  span_ms: 309000

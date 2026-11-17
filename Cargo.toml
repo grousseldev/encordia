@@ -11,7 +11,7 @@ description = "Local observability for AI-assisted dev workflows: watch your cod
 keywords = ["ai", "agents", "observability", "claude-code", "tracing"]
 
 [workspace.dependencies]
-vibetrace-core = { path = "crates/vibetrace-core" }
+encordia-core = { path = "crates/encordia-core" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }

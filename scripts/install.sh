@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the web front, then installs the `vibetrace` binary with it embedded.
+# Builds the web front, then installs the `encordia` binary with it embedded.
 #
 # Run it from anywhere; it works on the checkout it lives in. Running it again
 # is the update path: `git pull`, then `scripts/install.sh`.
@@ -45,7 +45,7 @@ if [ "$node_major" -lt "$MIN_NODE_MAJOR" ]; then
   die "Node $MIN_NODE_MAJOR or later is required, found $node_version"
 fi
 
-# Optional tools: vibetrace installs without them, but cannot use them.
+# Optional tools: encordia installs without them, but cannot use them.
 have git || warn "git was not found on the PATH; projects, the Repository status, Step diffs and parallel items need it"
 have claude || warn "claude was not found on the PATH; launching Claude Code sessions and steps will fail"
 have omp || warn "omp was not found on the PATH; launching oh-my-pi sessions and steps will fail"
@@ -53,8 +53,8 @@ have omp || warn "omp was not found on the PATH; launching oh-my-pi sessions and
 echo "==> building the web front (web/)"
 (cd "$root/web" && npm ci && npm run build)
 
-echo "==> installing vibetrace (cargo install)"
-(cd "$root" && cargo install --path crates/vibetrace --locked)
+echo "==> installing encordia (cargo install)"
+(cd "$root" && cargo install --path crates/encordia --locked)
 
 if [ -n "${CARGO_INSTALL_ROOT:-}" ]; then
   bin_dir="$CARGO_INSTALL_ROOT/bin"
@@ -69,8 +69,8 @@ else
   bin_dir='~/.cargo/bin'
 fi
 
-echo "==> vibetrace installed in $bin_dir/vibetrace"
+echo "==> encordia installed in $bin_dir/encordia"
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
-  *) warn "$bin_dir is not on your PATH; add it to run vibetrace by name" ;;
+  *) warn "$bin_dir is not on your PATH; add it to run encordia by name" ;;
 esac

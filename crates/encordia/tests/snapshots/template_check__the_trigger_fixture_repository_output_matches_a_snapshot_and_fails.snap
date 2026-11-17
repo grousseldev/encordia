@@ -1,0 +1,102 @@
+---
+source: crates/encordia/tests/template_check.rs
+expression: stdout(&output)
+---
+broken (triggers/.vibetrace/workflows/broken.yaml)
+  line 2: "steps" must not be empty
+feature-impl (triggers/.vibetrace/workflows/feature-impl.yaml)
+  ok (1 step)
+feature-spec (triggers/.vibetrace/workflows/feature-spec.yaml)
+  ok (2 steps)
+no-inputs (triggers/.vibetrace/workflows/no-inputs.yaml)
+  ok (1 step)
+step-input (triggers/.vibetrace/workflows/step-input.yaml)
+  ok (1 step)
+  line 8: warning: step "only": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
+two-inputs (triggers/.vibetrace/workflows/two-inputs.yaml)
+  ok (1 step)
+6 template(s) checked, 1 invalid
+trigger Bad_Name:
+  malformed trigger name "Bad_Name", use a-z, 0-9 and "-", not starting with "-"
+trigger bad-agent-effort:
+  line 8: agent: unknown effort "lazy", expected one of low, medium, high, xhigh, max
+trigger bad-agent-model:
+  line 7: agent: "model" must be "provider/model" for an OpenCode agent, found "haiku"
+trigger bad-agent-permissions:
+  line 9: agent: OpenCode has no "edits" permissions, use default or all
+trigger bad-agent-skill:
+  line 10: agent: skill "ghost" not found in .agents/skills/ or .claude/skills/
+trigger bad-agent-source:
+  line 6: agent: unknown source "gemini", expected one of claude-code, omp, opencode
+trigger bad-command-duration:
+  line 5: command: every: 30s is under the minimum of 1m
+  line 6: command: timeout: 11m is over the maximum of 10m
+trigger bad-command-edge:
+  line 3: command: edge mode needs "on": failure or success
+trigger bad-command-marker:
+  line 8: "name" uses {{scheduled-at}}, which names no value of the command kind
+trigger bad-command-run:
+  line 4: command: "run" must hold strings, found true
+trigger bad-cron:
+  line 3: cron: day of the week: names such as "MON" are not supported, use numbers
+trigger bad-cron-marker:
+  line 3: cron: hour: 24 is out of range, expected 0-23
+  line 5: "name" uses {{workflow-id}}, which names no value of the cron kind
+trigger bad-deliverable:
+  line 7: input "spec-issue" uses {{deliverable-ghost}}, but template "feature-spec" has no step "ghost"
+trigger bad-empty-status:
+  line 5: workflow_end: "status" must not be empty
+trigger bad-input-type:
+  line 7: input "spec-issue" must be a string, found the number 42 (quote it to use it as text)
+trigger bad-inputs:
+  line 7: missing input "second", template "two-inputs" asks for it
+  line 8: unknown input "extra", template "two-inputs" declares first, second
+trigger bad-invalid-template:
+  line 5: template "broken" is invalid, fix its errors first
+trigger bad-marker:
+  line 6: "name" uses {{scheduled-at}}, which names no value of the workflow_end kind
+  line 8: input "spec-issue" uses {{nope}}, which names no value of the workflow_end kind
+trigger bad-status:
+  line 5: workflow_end: status "cancelled" is refused, a cancelled Workflow never triggers
+  line 5: workflow_end: status "done" is listed twice
+  line 5: workflow_end: unknown status "running", expected done or failed
+trigger bad-step-input:
+  line 5: template "step-input" asks a Step input, which a trigger cannot give: declare Workflow inputs instead
+trigger bad-structured-on:
+  line 8: command: "on" is for edge mode, structured mode reads every Occurrence from the output
+  line 10: "name" uses {{base}}, which names no value of the command kind
+trigger bad-structured-values:
+  line 3: command: structured mode needs "values": a list of ids, [] for none
+trigger bad-two-kinds:
+  line 2: "when" names 2 kinds (workflow_end, command), name exactly one
+trigger bad-unknown-key:
+  line 2: unknown key "schedule" at the top level, expected version, description, when, template, name, inputs
+  line 6: workflow_end: unknown key "every", expected template, status
+trigger bad-unknown-kind:
+  line 3: unknown kind "webhook", available kinds: cron, workflow_end, command, agent
+trigger bad-unknown-template:
+  line 4: workflow_end: template "ghost-watched" is not a template of this repository
+  line 5: template "ghost" is not a template of this repository
+trigger bad-values:
+  line 8: values: malformed id "Bad Id", use a-z, 0-9 and "-", not starting with "-"
+  line 8: values: "key" is provided by every Occurrence, declare another id
+  line 8: values: "pr" is declared twice
+trigger bad-version:
+  line 1: unsupported version: found the number 2, only version 1 is supported
+trigger manual-prs:
+  ok (command, launches no-inputs)
+trigger nightly-deps:
+  ok (cron, launches no-inputs)
+trigger prs-behind:
+  ok (command, launches no-inputs)
+trigger rebase-my-prs:
+  ok (agent, launches two-inputs)
+trigger spec-to-impl:
+  ok (workflow_end, launches feature-impl)
+trigger tests-red:
+  ok (command, launches no-inputs)
+trigger z-cycle-back:
+  line 4: workflow_end closes a cycle of triggers: feature-impl -> feature-spec -> feature-impl
+trigger z-cycle-self:
+  line 3: workflow_end closes a cycle of triggers: feature-impl -> feature-impl
+36 trigger(s) checked, 30 invalid

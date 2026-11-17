@@ -1,0 +1,7 @@
+---
+source: crates/encordia-core/tests/items.rs
+expression: text
+---
+## Worktree
+
+You work in your own git worktree, on the branch `vibetrace/7/t101`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. vibetrace merges the branch into the workflow's directory once this item is done.

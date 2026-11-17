@@ -125,11 +125,11 @@ every time you re-run it. Before committing its output:
    `"<redacted N chars>"`. For OpenCode, also search the SQL for your user
    name, your project's name and any `ses_` id you do not want public.
 2. Run `cargo test`: the leak test in
-   `crates/vibetrace-core/tests/claude_code.rs` (it walks the whole
+   `crates/encordia-core/tests/claude_code.rs` (it walks the whole
    `fixtures/` tree, so it covers every format, the OpenCode `.sql` included)
    fails if any real home path slipped through, and the relevant snapshot
    test shows what vibetrace makes of the session. A new OpenCode fixture is
-   read by `crates/vibetrace-core/tests/opencode.rs` (model snapshot) and
+   read by `crates/encordia-core/tests/opencode.rs` (model snapshot) and
    `OpenCodeStore` / `fixture_cases` in the API tests
-   (`crates/vibetrace/src/opencode_store.rs`, `crates/vibetrace/src/api.rs`).
+   (`crates/encordia/src/opencode_store.rs`, `crates/encordia/src/api.rs`).
 

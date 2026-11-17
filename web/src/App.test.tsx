@@ -237,7 +237,7 @@ describe('App after a 401', () => {
     const markup = render('/')
 
     expect(markup).toContain('Not authorized')
-    expect(markup).toContain('vibetrace serve')
+    expect(markup).toContain('encordia serve')
     expect(markup).toContain('token rotate')
     expect(markup).not.toContain('Loading projects')
   })

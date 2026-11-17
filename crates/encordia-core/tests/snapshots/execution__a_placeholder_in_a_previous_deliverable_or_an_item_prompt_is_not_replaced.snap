@@ -1,0 +1,17 @@
+---
+source: crates/encordia-core/tests/execution.rs
+expression: "build_prompt(&step, &[], &deliverables, false, Some(&item),\nSome(\"a dark mode\"))"
+---
+Idea: a dark mode.
+
+Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.
+
+## Deliverables of previous steps
+
+### tickets
+
+Echo {{input}} and {{ input }}.
+
+## Item t1
+
+Item says {{input}}.

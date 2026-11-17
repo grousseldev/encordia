@@ -1,8 +1,0 @@
----
-source: crates/vibetrace/tests/template_check.rs
-expression: stdout(&output)
----
-valid (templates/.vibetrace/workflows/valid.yaml)
-  ok (6 steps)
-  line 10: warning: step "grill": "input" is deprecated: declare it in "inputs" and use {{<id>}} in the prompt
-1 template(s) checked, 0 invalid

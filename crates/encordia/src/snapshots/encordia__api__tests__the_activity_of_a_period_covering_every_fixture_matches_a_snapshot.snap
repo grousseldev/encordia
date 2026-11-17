@@ -1,0 +1,92 @@
+---
+source: crates/encordia/src/api.rs
+expression: body
+---
+cost:
+  in_workflow:
+    kind: unknown
+    unknown_calls: 0
+    usd: ~
+  outside:
+    kind: estimated
+    unknown_calls: 7
+    usd: 27.1878991
+  total:
+    kind: estimated
+    unknown_calls: 7
+    usd: 27.1878991
+rework:
+  cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0
+  share: ~
+  step_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0
+sessions:
+  by_source:
+    - sessions: 2
+      source: claude-code
+    - sessions: 2
+      source: omp
+  in_workflow: 0
+  launched: 1
+  observed: 3
+  total: 4
+top_projects:
+  - cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 27.1858702
+    last_activity: "2026-09-26T14:46:18.600Z"
+    project:
+      id: 2
+      name: real-omp-session
+    sessions: 1
+    share: 0.999925375
+  - cost:
+      kind: recorded
+      unknown_calls: 2
+      usd: 0.0014889
+    last_activity: "2026-09-20T10:00:36Z"
+    project:
+      id: 1
+      name: omp-app
+    sessions: 1
+    share: 0.000054763
+  - cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.00042
+    last_activity: "2026-09-25T13:45:50.040Z"
+    project:
+      id: 4
+      name: real-session
+    sessions: 1
+    share: 0.000015448
+  - cost:
+      kind: estimated
+      unknown_calls: 5
+      usd: 0.00012
+    last_activity: "2026-09-20T10:01:16Z"
+    project:
+      id: 3
+      name: demo-app
+    sessions: 1
+    share: 0.000004414
+workflows:
+  active_ms: 0
+  cancelled: 0
+  done: 0
+  failed: 0
+  in_progress: 0
+  launched: 0
+  waiting:
+    gate_ms: 0
+    not_recorded_ms: 0
+    other_ms: 0
+    queue_ms: 0
+    stopped_ms: 0
+    user_ms: 0

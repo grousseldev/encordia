@@ -1,0 +1,13 @@
+---
+source: crates/encordia/src/api.rs
+expression: "time_figures(&detail[\"steps\"][0])"
+---
+active_ms: 30200
+elapsed_ms: 5400000
+waiting:
+  gate_ms: 1200000
+  not_recorded_ms: 0
+  other_ms: 4169800
+  queue_ms: 0
+  stopped_ms: 0
+  user_ms: 0
