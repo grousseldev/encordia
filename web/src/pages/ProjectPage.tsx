@@ -174,10 +174,10 @@ export function ProjectPage() {
   const stats = useQuery(projectStatsQuery(id ?? 0, id !== null && tab === 'stats'))
 
   if (isPending) {
-    return <p className="p-8 text-neutral-500">Loading project…</p>
+    return <p className="p-8 text-muted">Loading project…</p>
   }
   if (isError) {
-    return <p className="p-8 text-red-600">Could not load this project. Retrying…</p>
+    return <p className="p-8 text-error">Could not load this project. Retrying…</p>
   }
   if (!data.found) {
     return <ProjectNotFound projectId={projectId} />

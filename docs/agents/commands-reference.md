@@ -104,6 +104,9 @@ Exhaustive reference for the CLI commands, the `serve` HTTP API, the web UI beha
   Grotesk for headings and standalone figures, token colours only, `triggerBadge`
   included) and an empty list shows the logo at reduced opacity above its text
   (`EmptyState`);
+  a project's page (header, Overview, Repository, Templates, Workflows,
+  Terminals, Triggers and Stats tabs) uses the same dark cards, borders and
+  token colours, with no change of text, route or field;
   `SubscriptionsControl`, `SubscriptionsDialog`, `SubscriptionGauges`,
   `HomeSubscriptions` after "Top projects by cost") writes the texts
   ("unknown: <reason>", "measuring…", times in the browser's time zone) with

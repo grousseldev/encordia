@@ -57,7 +57,7 @@ export function ProjectTriggers(props: ProjectTriggersProps) {
   return (
     <section className="mt-6">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <h2 className="text-lg font-semibold">Triggers</h2>
+        <h2 className="font-display text-lg font-semibold">Triggers</h2>
         <PauseSwitch {...props.pause} />
       </div>
       <TriggerList {...props} />
@@ -80,10 +80,10 @@ function PauseSwitch({ state, error, busy, onSet }: TriggerPauseControl) {
         Pause all triggers
       </label>
       {state?.paused && state.since !== null && (
-        <span className="text-sm text-amber-700">{`Paused since ${formatTimestamp(state.since)}`}</span>
+        <span className="text-sm text-warning">{`Paused since ${formatTimestamp(state.since)}`}</span>
       )}
       {error !== null && (
-        <p role="alert" className="w-full text-sm text-red-600">
+        <p role="alert" className="w-full text-sm text-error">
           {error}
         </p>
       )}
@@ -102,16 +102,16 @@ function TriggerList({
 }: ProjectTriggersProps) {
   if (triggers === null) {
     return error === null ? (
-      <p className="mt-2 text-sm text-neutral-500">Loading triggers…</p>
+      <p className="mt-2 text-sm text-muted">Loading triggers…</p>
     ) : (
-      <p role="alert" className="mt-2 text-sm text-red-600">
+      <p role="alert" className="mt-2 text-sm text-error">
         {error}
       </p>
     )
   }
   if (triggers.length === 0) {
     return (
-      <p className="mt-2 text-sm text-neutral-500">
+      <p className="mt-2 text-sm text-muted">
         No trigger in this project. Triggers go in{' '}
         <code className="font-mono">.encordia/triggers/&lt;name&gt;.yaml</code>.
       </p>
@@ -123,7 +123,7 @@ function TriggerList({
         {triggers.map((trigger) => {
           const badge = triggerBadge(trigger.state)
           return (
-            <li key={trigger.name} className="border-b border-neutral-100 py-2">
+            <li key={trigger.name} className="border-b border-border py-2">
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <Link
                   to={triggerPath(projectId, trigger.name)}
@@ -131,13 +131,13 @@ function TriggerList({
                 >
                   {trigger.name}
                 </Link>
-                <span className="text-neutral-500">
+                <span className="text-muted">
                   {trigger.kind === null ? '' : TRIGGER_KINDS[trigger.kind]}
                 </span>
                 {trigger.template !== null && (
-                  <span className="text-neutral-600">{trigger.template}</span>
+                  <span className="text-muted">{trigger.template}</span>
                 )}
-                <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${badge.style}`}>
+                <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${badge.style}`}>
                   {badge.label}
                 </span>
                 <span className="ml-auto flex flex-wrap gap-2">
@@ -148,7 +148,7 @@ function TriggerList({
                       type="button"
                       disabled={busy}
                       onClick={() => (action === 'disarm' ? onDisarm(trigger.name) : onArm(trigger.name))}
-                      className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50 disabled:opacity-50"
+                      className="btn-secondary px-3 py-1 disabled:opacity-50"
                     >
                       {LABELS[action]}
                     </button>
@@ -156,11 +156,11 @@ function TriggerList({
                 </span>
               </div>
               {trigger.description !== null && (
-                <p className="mt-1 text-neutral-600">{trigger.description}</p>
+                <p className="mt-1 text-muted">{trigger.description}</p>
               )}
-              <TriggerCheckLines trigger={trigger} className="mt-1 flex flex-wrap gap-x-6 text-neutral-600" />
+              <TriggerCheckLines trigger={trigger} className="mt-1 flex flex-wrap gap-x-6 text-muted" />
               {trigger.last_check?.outcome === 'failed' && trigger.latest_failure !== null && (
-                <p className="mt-1 text-red-700">
+                <p className="mt-1 text-error">
                   {`Check failed ${formatTimestamp(trigger.latest_failure.at)}: ${trigger.latest_failure.reason}`}
                 </p>
               )}
@@ -169,9 +169,9 @@ function TriggerList({
                   {trigger.errors.map((problem, index) => (
                     <li
                       key={index}
-                      className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-1"
+                      className="flex gap-3 rounded border border-error/40 bg-error/10 px-3 py-1"
                     >
-                      <span className="w-16 shrink-0 font-mono text-xs text-red-700">
+                      <span className="w-16 shrink-0 font-mono text-xs text-error">
                         {problem.line === null ? '' : `line ${problem.line}`}
                       </span>
                       <span className="whitespace-pre-wrap">{problem.message}</span>
@@ -184,7 +184,7 @@ function TriggerList({
         })}
       </ul>
       {actionError !== null && (
-        <p role="alert" className="mt-2 text-sm text-red-600">
+        <p role="alert" className="mt-2 text-sm text-error">
           {actionError}
         </p>
       )}

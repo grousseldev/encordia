@@ -11,7 +11,7 @@ import { StatusBadge } from './StatusBadge'
 export function ProjectWorkflows({ workflows }: { workflows: WorkflowRow[] | null }) {
   return (
     <section className="mt-6">
-      <h2 className="text-lg font-semibold">Workflows</h2>
+      <h2 className="font-display text-lg font-semibold">Workflows</h2>
       <WorkflowList workflows={workflows} />
     </section>
   )
@@ -19,11 +19,11 @@ export function ProjectWorkflows({ workflows }: { workflows: WorkflowRow[] | nul
 
 function WorkflowList({ workflows }: { workflows: WorkflowRow[] | null }) {
   if (workflows === null) {
-    return <p className="mt-2 text-sm text-neutral-500">Loading workflows…</p>
+    return <p className="mt-2 text-sm text-muted">Loading workflows…</p>
   }
   if (workflows.length === 0) {
     return (
-      <p className="mt-2 text-sm text-neutral-500">
+      <p className="mt-2 text-sm text-muted">
         No workflow yet. Run a template from the Overview tab.
       </p>
     )
@@ -33,14 +33,14 @@ function WorkflowList({ workflows }: { workflows: WorkflowRow[] | null }) {
       {workflows.map((workflow) => (
         <li
           key={workflow.id}
-          className="col-span-full grid grid-cols-subgrid items-baseline border-b border-neutral-100 py-2"
+          className="col-span-full grid grid-cols-subgrid items-baseline border-b border-border py-2"
         >
           <Link to={workflowPath(workflow.id)} className="font-medium underline">
             {workflow.name}
           </Link>
-          <span className="whitespace-nowrap text-neutral-600">{workflow.template_name}</span>
+          <span className="whitespace-nowrap text-muted">{workflow.template_name}</span>
           <StatusBadge status={workflow.status} />
-          <span className="whitespace-nowrap text-neutral-500">
+          <span className="whitespace-nowrap text-muted">
             {formatTimestamp(workflow.started_at)}
           </span>
         </li>

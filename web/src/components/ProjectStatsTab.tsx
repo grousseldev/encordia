@@ -48,8 +48,8 @@ const WORKFLOW_COLORS = ['#2563eb', '#a3a3a3']
 export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProps) {
   const [period, setPeriod] = useState<Period>('day')
   const [stacking, setStacking] = useState<Stacking>('workflow')
-  if (error !== null) return <p className="mt-4 text-sm text-red-600">{error}</p>
-  if (stats === null) return <p className="mt-4 text-sm text-neutral-500">Reading stats…</p>
+  if (error !== null) return <p className="mt-4 text-sm text-error">{error}</p>
+  if (stats === null) return <p className="mt-4 text-sm text-muted">Reading stats…</p>
 
   const chart = groupCostPoints(stats.cost_points, period, stacking)
   const timeData = groupTimePoints(stats.time_points, period)
@@ -58,14 +58,14 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
   return (
     <section className="mt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 className="text-lg font-semibold">Cost over time</h2>
+        <h2 className="font-display text-lg font-semibold">Cost over time</h2>
         <div className="flex gap-4 text-sm">
           <Choice label="Period" options={PERIODS} value={period} onChange={setPeriod} />
           <Choice label="Stack by" options={STACKINGS} value={stacking} onChange={setStacking} />
         </div>
       </div>
       {chart.periods.length === 0 ? (
-        <p className="mt-3 text-sm text-neutral-500">No LLM call in this project yet.</p>
+        <p className="mt-3 text-sm text-muted">No LLM call in this project yet.</p>
       ) : (
         <div className="mt-3" style={{ height: CHART_HEIGHT }}>
           <ResponsiveContainer
@@ -101,13 +101,13 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
         </div>
       )}
       {unknownCalls > 0 && (
-        <p className="mt-2 text-sm text-neutral-500">
+        <p className="mt-2 text-sm text-muted">
           {`${unknownCallsText(unknownCalls, 'these figures')}.`}
         </p>
       )}
-      <h2 className="mt-8 text-lg font-semibold">Time of the workflows</h2>
+      <h2 className="font-display mt-8 text-lg font-semibold">Time of the workflows</h2>
       {timeData.length === 0 ? (
-        <p className="mt-3 text-sm text-neutral-500">No workflow in this project yet.</p>
+        <p className="mt-3 text-sm text-muted">No workflow in this project yet.</p>
       ) : (
         <div className="mt-3" style={{ height: CHART_HEIGHT }}>
           <ResponsiveContainer
@@ -139,11 +139,11 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
           </ResponsiveContainer>
         </div>
       )}
-      <h2 className="mt-8 text-lg font-semibold">Templates</h2>
+      <h2 className="font-display mt-8 text-lg font-semibold">Templates</h2>
       {stats.templates.length === 0 ? (
-        <p className="mt-3 text-sm text-neutral-500">No template has a workflow yet.</p>
+        <p className="mt-3 text-sm text-muted">No template has a workflow yet.</p>
       ) : (
-        <ul className="mt-3 divide-y divide-neutral-200 text-sm">
+        <ul className="mt-3 divide-y divide-border text-sm">
           {stats.templates.map((template) => (
             <li key={template.name} className="flex flex-wrap items-baseline gap-x-4 py-2">
               <Link
@@ -152,12 +152,12 @@ export function ProjectStatsTab({ projectId, stats, error }: ProjectStatsTabProp
               >
                 {template.name}
               </Link>
-              <span className="text-neutral-500">{plural(template.workflow_count, 'workflow')}</span>
-              <span className="text-neutral-500">
+              <span className="text-muted">{plural(template.workflow_count, 'workflow')}</span>
+              <span className="text-muted">
                 last <CostText cost={template.last_cost} />
               </span>
               {!template.in_repository && (
-                <span className="text-neutral-500">no longer in the repository</span>
+                <span className="text-muted">no longer in the repository</span>
               )}
             </li>
           ))}

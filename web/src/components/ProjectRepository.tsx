@@ -44,19 +44,19 @@ export function ProjectRepository({
   return (
     <section className="mt-6">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-lg font-semibold">Repository</h2>
+        <h2 className="font-display text-lg font-semibold">Repository</h2>
         <button
           type="button"
           disabled={refreshing}
           onClick={onRefresh}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
         >
           Refresh
         </button>
       </div>
-      {error !== null && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {error !== null && <p className="mt-2 text-sm text-error">{error}</p>}
       {statuses === null && error === null && (
-        <p className="mt-2 text-sm text-neutral-500">Reading repository…</p>
+        <p className="mt-2 text-sm text-muted">Reading repository…</p>
       )}
       {statuses?.map((status, index) => (
         <DirectoryBlock
@@ -87,25 +87,25 @@ function DirectoryBlock({
   onRemove: (() => void) | null
 }) {
   return (
-    <div className="mt-3 rounded border border-neutral-200 p-3 text-sm">
+    <div className="mt-3 rounded border border-border bg-surface p-3 text-sm">
       <div className="flex items-start justify-between gap-4">
         <p>
           <span className="font-medium">{status.name}</span>{' '}
-          <span className="font-mono text-xs text-neutral-500">{status.path}</span>
+          <span className="font-mono text-xs text-muted">{status.path}</span>
         </p>
         {onRemove !== null && (
           <button
             type="button"
             aria-label={`Remove worktree ${status.name}`}
             onClick={onRemove}
-            className="shrink-0 rounded border border-neutral-300 px-2 py-0.5 text-xs hover:bg-neutral-50"
+            className="shrink-0 btn-secondary px-2 py-0.5 text-xs"
           >
             Remove worktree
           </button>
         )}
       </div>
       {status.state === 'unavailable' ? (
-        <p className="mt-1 text-neutral-500">
+        <p className="mt-1 text-muted">
           unavailable{status.reason !== null && <>: {status.reason}</>}
         </p>
       ) : (
@@ -121,9 +121,9 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
     <>
       <p className="mt-1">
         <Head head={status.head} />
-        <span className="ml-3 text-neutral-600">{summary}</span>
+        <span className="ml-3 text-muted">{summary}</span>
         {status.operation !== null && (
-          <span className="ml-3 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+          <span className="ml-3 rounded bg-warning/15 px-2 py-0.5 text-xs text-warning">
             {status.operation}
           </span>
         )}
@@ -131,21 +131,21 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
       <Upstream status={status} />
       <DefaultBranchLine status={status} />
       {status.last_commit !== null && (
-        <p className="mt-1 text-neutral-600">
-          <span className="text-neutral-500">Last commit</span>{' '}
+        <p className="mt-1 text-muted">
+          <span className="text-muted">Last commit</span>{' '}
           <code className="font-mono">{status.last_commit.sha.slice(0, 7)}</code>{' '}
           {status.last_commit.subject}
         </p>
       )}
       {status.files.length > 0 && (
         <details className="mt-1">
-          <summary className="cursor-pointer text-neutral-500">Files</summary>
+          <summary className="cursor-pointer text-muted">Files</summary>
           {KINDS.map((kind) => {
             const files = status.files.filter((file) => file.kind === kind)
             if (files.length === 0) return null
             return (
               <div key={kind} className="mt-1">
-                <p className="text-xs font-medium text-neutral-500">{kind}</p>
+                <p className="text-xs font-medium text-muted">{kind}</p>
                 <ul className="font-mono text-xs">
                   {files.map((file) => (
                     <li key={file.path}>{file.path}</li>
@@ -166,20 +166,20 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
 function Upstream({ status }: { status: RepositoryStatus }) {
   if (status.head === null || status.head.branch === null) return null
   const { upstream } = status
-  if (upstream === null) return <p className="mt-1 text-neutral-500">no upstream</p>
+  if (upstream === null) return <p className="mt-1 text-muted">no upstream</p>
   const name = <code className="font-mono">{upstream.ref}</code>
   if (upstream.gone) {
     return (
-      <p className="mt-1 text-neutral-500">
+      <p className="mt-1 text-muted">
         upstream {name} is gone
       </p>
     )
   }
   if (upstream.ahead === null || upstream.behind === null) {
-    return <p className="mt-1 text-neutral-500">tracks {name}</p>
+    return <p className="mt-1 text-muted">tracks {name}</p>
   }
   return (
-    <p className="mt-1 text-neutral-600">
+    <p className="mt-1 text-muted">
       vs {name}: {`+${upstream.ahead} −${upstream.behind}`}
     </p>
   )
@@ -192,11 +192,11 @@ function DefaultBranchLine({ status }: { status: RepositoryStatus }) {
   const { head, default_branch: defaultBranch, upstream } = status
   if (head === null || head.sha === null) return null
   if (defaultBranch === null) {
-    return <p className="mt-1 text-neutral-500">no default branch known</p>
+    return <p className="mt-1 text-muted">no default branch known</p>
   }
   if (upstream !== null && upstream.ref === defaultBranch.ref) return null
   return (
-    <p className="mt-1 text-neutral-600">
+    <p className="mt-1 text-muted">
       vs <code className="font-mono">{defaultBranch.ref}</code>:{' '}
       {`+${defaultBranch.ahead} −${defaultBranch.behind}`}
     </p>
@@ -215,7 +215,7 @@ function Head({ head }: { head: RepositoryStatus['head'] }) {
   return (
     <span>
       <code className="font-mono">{head.branch}</code>
-      {head.sha === null && <span className="ml-2 text-neutral-500">no commit yet</span>}
+      {head.sha === null && <span className="ml-2 text-muted">no commit yet</span>}
     </span>
   )
 }

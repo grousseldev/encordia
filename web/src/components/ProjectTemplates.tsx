@@ -31,7 +31,7 @@ export function ProjectTemplates({
 }: ProjectTemplatesProps) {
   return (
     <section className="mt-6">
-      <h2 className="text-lg font-semibold">Templates</h2>
+      <h2 className="font-display text-lg font-semibold">Templates</h2>
       <TemplateList projectId={projectId} templates={templates} workflows={workflows} onRun={onRun} />
     </section>
   )
@@ -39,11 +39,11 @@ export function ProjectTemplates({
 
 function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplatesProps) {
   if (templates === null) {
-    return <p className="mt-2 text-sm text-neutral-500">Loading templates…</p>
+    return <p className="mt-2 text-sm text-muted">Loading templates…</p>
   }
   if (templates.length === 0) {
     return (
-      <p className="mt-2 text-sm text-neutral-500">
+      <p className="mt-2 text-sm text-muted">
         No template in this project. Templates go in{' '}
         <code className="font-mono">.encordia/workflows/&lt;name&gt;.yaml</code>.
       </p>
@@ -56,7 +56,7 @@ function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplat
         return (
           <li
             key={template.name}
-            className="col-span-full grid grid-cols-subgrid items-baseline border-b border-neutral-100 py-2"
+            className="col-span-full grid grid-cols-subgrid items-baseline border-b border-border py-2"
           >
             <Link
               to={templatePath(projectId, template.name)}
@@ -64,11 +64,11 @@ function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplat
             >
               {template.name}
             </Link>
-            <span className="text-neutral-600">{template.description}</span>
+            <span className="text-muted">{template.description}</span>
             {template.step_count === null ? (
-              <span className="text-red-700">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
+              <span className="text-error">{`invalid · ${plural(template.errors.length, 'error')}`}</span>
             ) : (
-              <span className="whitespace-nowrap text-neutral-500">
+              <span className="whitespace-nowrap text-muted">
                 {plural(template.step_count, 'step')}
               </span>
             )}
@@ -78,7 +78,7 @@ function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplat
               <button
                 type="button"
                 onClick={() => onRun(template.name)}
-                className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-50"
+                className="btn-secondary px-3 py-1"
               >
                 Run
               </button>
