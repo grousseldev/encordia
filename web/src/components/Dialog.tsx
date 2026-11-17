@@ -86,7 +86,7 @@ export function Dialog({ title, onClose, widthClass = 'max-w-md', children }: Di
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`w-full ${widthClass} rounded-lg border border-border bg-surface shadow-lg`}
+        className={`w-full ${widthClass} rounded-lg border border-border bg-surface-2 shadow-lg`}
       >
         <h2 id={titleId} className="px-4 pt-3 text-lg font-semibold">
           {title}
