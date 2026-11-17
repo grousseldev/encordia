@@ -21,15 +21,11 @@ fn fnv1a64_gives_the_published_test_vectors() {
 #[test]
 fn the_fingerprint_of_the_texts_is_sixteen_hex_digits_and_stays_stable() {
     let texts = [
-        text(
-            "trigger",
-            ".vibetrace/triggers/nightly.yaml",
-            "version: 1\n",
-        ),
-        text("template", ".vibetrace/workflows/deps.yaml", "steps: []\n"),
+        text("trigger", ".encordia/triggers/nightly.yaml", "version: 1\n"),
+        text("template", ".encordia/workflows/deps.yaml", "steps: []\n"),
     ];
 
-    assert_eq!(fingerprint(&texts), "4d781b6e806cc2c5");
+    assert_eq!(fingerprint(&texts), "d5bc6dd9a0326361");
 }
 
 #[test]
@@ -79,12 +75,8 @@ mod state {
 
     fn texts() -> Vec<ArmingText> {
         vec![
-            text(
-                "trigger",
-                ".vibetrace/triggers/nightly.yaml",
-                "version: 1\n",
-            ),
-            text("template", ".vibetrace/workflows/deps.yaml", "steps: []\n"),
+            text("trigger", ".encordia/triggers/nightly.yaml", "version: 1\n"),
+            text("template", ".encordia/workflows/deps.yaml", "steps: []\n"),
             text("skill", ".agents/skills/grilling/SKILL.md", "ask\n"),
         ]
     }

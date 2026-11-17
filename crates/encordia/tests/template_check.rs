@@ -1,4 +1,4 @@
-//! `vibetrace template check` (spec #87 / ticket #89), through the real
+//! `encordia template check` (spec #87 / ticket #89), through the real
 //! binary: stdout pinned by insta snapshots on `fixtures/templates/`, exit
 //! status and stderr asserted separately.
 
@@ -10,7 +10,7 @@ fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
 
-/// Runs `vibetrace template check <args>` with `cwd` as working directory.
+/// Runs `encordia template check <args>` with `cwd` as working directory.
 fn check(cwd: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_encordia"))
         .args(["template", "check"])
@@ -57,7 +57,7 @@ fn a_valid_template_alone_checks_ok_and_succeeds() {
         &[
             "--project",
             "templates",
-            "templates/.vibetrace/workflows/valid.yaml",
+            "templates/.encordia/workflows/valid.yaml",
         ],
     );
 
@@ -84,7 +84,7 @@ fn a_valid_trigger_alone_checks_ok_and_succeeds() {
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/triggers/spec-to-impl.yaml",
+            "triggers/.encordia/triggers/spec-to-impl.yaml",
         ],
     );
 
@@ -101,7 +101,7 @@ fn a_single_invalid_trigger_is_checked_against_the_other_triggers_of_the_reposit
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/triggers/z-cycle-back.yaml",
+            "triggers/.encordia/triggers/z-cycle-back.yaml",
         ],
     );
 
@@ -121,7 +121,7 @@ fn a_cron_trigger_is_checked_alone_and_an_invalid_expression_is_reported_on_its_
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/triggers/nightly-deps.yaml",
+            "triggers/.encordia/triggers/nightly-deps.yaml",
         ],
     );
     assert_eq!(
@@ -135,7 +135,7 @@ fn a_cron_trigger_is_checked_alone_and_an_invalid_expression_is_reported_on_its_
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/triggers/bad-cron.yaml",
+            "triggers/.encordia/triggers/bad-cron.yaml",
         ],
     );
     assert_eq!(
@@ -155,7 +155,7 @@ fn an_agent_trigger_is_checked_alone_and_what_a_step_would_refuse_is_reported_on
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/triggers/rebase-my-prs.yaml",
+            "triggers/.encordia/triggers/rebase-my-prs.yaml",
         ],
     );
     assert_eq!(
@@ -187,7 +187,7 @@ fn an_agent_trigger_is_checked_alone_and_what_a_step_would_refuse_is_reported_on
         ),
     ];
     for (name, expected) in cases {
-        let file = format!("triggers/.vibetrace/triggers/{name}.yaml");
+        let file = format!("triggers/.encordia/triggers/{name}.yaml");
         let invalid = check(&fixtures_dir(), &["--project", "triggers", &file]);
         assert_eq!(
             stdout(&invalid),
@@ -205,7 +205,7 @@ fn a_file_without_when_is_still_checked_as_a_template() {
         &[
             "--project",
             "triggers",
-            "triggers/.vibetrace/workflows/broken.yaml",
+            "triggers/.encordia/workflows/broken.yaml",
         ],
     );
 
@@ -216,7 +216,7 @@ fn a_file_without_when_is_still_checked_as_a_template() {
 #[test]
 fn a_repository_with_triggers_and_no_template_checks_them_and_fails() {
     let temp = tempfile::TempDir::new().unwrap();
-    let triggers = temp.path().join(".vibetrace/triggers");
+    let triggers = temp.path().join(".encordia/triggers");
     fs::create_dir_all(&triggers).unwrap();
     fs::write(
         triggers.join("orphan.yaml"),
@@ -255,19 +255,19 @@ fn a_missing_file_fails_and_names_it() {
 #[test]
 fn a_repository_without_a_template_fails_and_names_the_directory_searched() {
     let temp = tempfile::TempDir::new().unwrap();
-    fs::create_dir_all(temp.path().join(".vibetrace/workflows")).unwrap();
+    fs::create_dir_all(temp.path().join(".encordia/workflows")).unwrap();
 
     let output = check(temp.path(), &["--project", temp.path().to_str().unwrap()]);
 
     assert!(!output.status.success());
-    let searched = temp.path().join(".vibetrace/workflows");
+    let searched = temp.path().join(".encordia/workflows");
     assert!(stderr(&output).contains(searched.to_str().unwrap()));
 }
 
 #[test]
 fn a_file_that_is_not_utf8_is_listed_invalid_with_one_error_without_a_line() {
     let temp = tempfile::TempDir::new().unwrap();
-    let workflows = temp.path().join(".vibetrace/workflows");
+    let workflows = temp.path().join(".encordia/workflows");
     fs::create_dir_all(&workflows).unwrap();
     fs::write(workflows.join("binary.yaml"), [0xff, 0xfe, 0x00]).unwrap();
 
@@ -312,10 +312,10 @@ fn from_a_worktree_the_worktree_s_own_root_is_checked_not_the_main_repository() 
     fs::create_dir_all(main.join(".git")).unwrap();
     // A worktree: its `.git` is a file, and it holds a single template.
     let worktree = main.join("wt");
-    let workflows = worktree.join(".vibetrace/workflows");
+    let workflows = worktree.join(".encordia/workflows");
     fs::create_dir_all(&workflows).unwrap();
     fs::copy(
-        main.join(".vibetrace/workflows/valid.yaml"),
+        main.join(".encordia/workflows/valid.yaml"),
         workflows.join("only.yaml"),
     )
     .unwrap();
@@ -335,7 +335,7 @@ fn from_a_worktree_the_worktree_s_own_root_is_checked_not_the_main_repository() 
 
 /// A repository in `root` with one template, `t`, whose single step uses `skills`.
 fn repository_with_a_step_using(root: &Path, skills: &str) {
-    let workflows = root.join(".vibetrace/workflows");
+    let workflows = root.join(".encordia/workflows");
     fs::create_dir_all(&workflows).unwrap();
     fs::write(
         workflows.join("t.yaml"),
@@ -398,7 +398,7 @@ fn a_single_file_has_its_skills_checked_against_the_repository_directory() {
         &[
             "--project",
             "templates",
-            "templates/.vibetrace/workflows/missing-skill.yaml",
+            "templates/.encordia/workflows/missing-skill.yaml",
         ],
     );
 
@@ -450,7 +450,7 @@ fn this_repository_s_templates_branch_from_head_and_clean_up_inside_a_linked_wor
         .collect();
     let step_skills = |template: &str, step: &str| -> Vec<String> {
         let path = repo
-            .join(".vibetrace/workflows")
+            .join(".encordia/workflows")
             .join(format!("{template}.yaml"));
         let text = fs::read_to_string(path).unwrap();
         let template = encordia_core::workflow::check(&text, &skills).unwrap();

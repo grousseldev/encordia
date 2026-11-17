@@ -10,7 +10,7 @@ import type { SubscriptionRow } from '../bindings/SubscriptionRow'
 import type { SubscriptionUnavailable } from '../bindings/SubscriptionUnavailable'
 import { type ContextLevel, contextGauge } from './contextGauge'
 
-/** What the confirmation before tracking OpenCode says vibetrace will do
+/** What the confirmation before tracking OpenCode says encordia will do
  * (User Story 27): the one place a secret is read and sent. */
 export const OPENCODE_TRACKING_CONSENT =
   "reads OpenCode's Claude OAuth access token from `opencode.db` on each check and sends it to `api.anthropic.com/api/oauth/usage` and `/api/oauth/profile`; never stores, refreshes or writes it"

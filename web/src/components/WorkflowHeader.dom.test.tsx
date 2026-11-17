@@ -7,7 +7,7 @@ import { cdCommand } from '../lib/cdCommand'
 import { workflowDetail, workflowTriggerLink } from '../test-data'
 import { WorkflowHeader } from './WorkflowHeader'
 
-const CWD = '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'
+const CWD = '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'
 
 function renderHeader(status: WorkflowDetail['status'] = 'running') {
   return render(
@@ -44,7 +44,7 @@ describe('WorkflowHeader, the Directory command popover', () => {
     expect(trigger().getAttribute('aria-controls')).toBe(popover.id)
     const line = screen.getByTitle(cdCommand(CWD))
     expect(line.textContent).toBe(
-      "cd '/Users/demo/Library/Application Support/vibetrace/workflow-worktrees/1/20261104-101500-a1b2'",
+      "cd '/Users/demo/Library/Application Support/encordia/workflow-worktrees/1/20261104-101500-a1b2'",
     )
     expect(popover.contains(line)).toBe(true)
   })

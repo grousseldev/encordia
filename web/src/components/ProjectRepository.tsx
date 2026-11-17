@@ -160,7 +160,7 @@ function AvailableBlock({ status }: { status: RepositoryStatus }) {
   )
 }
 
-/** The upstream line: the counts are as of the last fetch (vibetrace never
+/** The upstream line: the counts are as of the last fetch (encordia never
  * fetches), so the compared ref is always named. A detached HEAD tracks
  * nothing and shows no line. */
 function Upstream({ status }: { status: RepositoryStatus }) {

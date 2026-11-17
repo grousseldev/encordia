@@ -75,7 +75,7 @@ last_check: LastCheck | null,
  */
 checking_since: string | null, 
 /**
- * When vibetrace next checks the trigger on its own, computed now;
+ * When encordia next checks the trigger on its own, computed now;
  * `None` when there is none.
  */
 next_due: NextDue | null, 

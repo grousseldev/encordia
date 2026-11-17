@@ -1,7 +1,7 @@
 //! The command of a `command` trigger (milestone 10, spec #387, ticket #400,
 //! ADR 0045): what one Trigger check runs.
 //!
-//! vibetrace never runs a shell: the program and its arguments are argv. The
+//! encordia never runs a shell: the program and its arguments are argv. The
 //! program is looked up on `serve`'s `PATH`, or taken relative to the project
 //! root when it holds a `/`. It runs in the project root with `serve`'s
 //! environment, its stdin closed and a process group of its own; its stdout

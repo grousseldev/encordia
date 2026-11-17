@@ -128,7 +128,7 @@ pub enum CheckPhase {
     End { last_check: Option<LastCheck> },
 }
 
-/// What vibetrace decided for one Occurrence.
+/// What encordia decided for one Occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

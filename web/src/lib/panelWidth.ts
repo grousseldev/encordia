@@ -17,7 +17,7 @@ export const MAX_WIDTH_FRACTION = 0.7
 export type WidthStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 export function panelStorageKey(kind: PanelKind): string {
-  return `vibetrace.panelWidth.${kind}`
+  return `encordia.panelWidth.${kind}`
 }
 
 /** The widest a panel may be in a window `viewport` px wide: 70 % of it, but

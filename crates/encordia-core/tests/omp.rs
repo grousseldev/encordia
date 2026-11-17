@@ -126,7 +126,7 @@ fn claude_code_adapter_rejects_an_omp_file() {
 
 #[test]
 fn orphaned_subagent_attaches_to_the_main_agent_and_records_a_parse_issue() {
-    let dir = std::env::temp_dir().join("vibetrace-omp-orphan-test");
+    let dir = std::env::temp_dir().join("encordia-omp-orphan-test");
     let _ = fs::remove_dir_all(&dir);
     let stem = "2026-09-21T10-00-00-000Z_orphan-test";
     let subagent_dir = dir.join(stem);
@@ -164,7 +164,7 @@ fn orphaned_subagent_attaches_to_the_main_agent_and_records_a_parse_issue() {
 
 #[test]
 fn subagent_without_a_session_header_is_loaded_and_records_a_parse_issue() {
-    let dir = std::env::temp_dir().join("vibetrace-omp-headerless-test");
+    let dir = std::env::temp_dir().join("encordia-omp-headerless-test");
     let _ = fs::remove_dir_all(&dir);
     let stem = "2026-09-21T11-00-00-000Z_headerless-test";
     let subagent_dir = dir.join(stem);
@@ -202,7 +202,7 @@ fn subagent_without_a_session_header_is_loaded_and_records_a_parse_issue() {
 /// temporary directory and loads it, spec #54/#57. `name` must be unique
 /// per test so tests running in parallel never share a directory.
 fn load_synthetic_session(name: &str, lines: &str) -> Session {
-    let dir = std::env::temp_dir().join(format!("vibetrace-omp-{name}"));
+    let dir = std::env::temp_dir().join(format!("encordia-omp-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.jsonl");

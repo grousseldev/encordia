@@ -598,7 +598,7 @@ impl Setup {
     }
 
     fn write_template(&self, name: &str, text: &str) {
-        let dir = self.repo.join(".vibetrace/workflows");
+        let dir = self.repo.join(".encordia/workflows");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
     }
@@ -1383,7 +1383,7 @@ async fn a_template_edited_or_removed_after_launch_does_not_change_the_workflow_
     setup.write_template("flow", &template_of(&[step("other", "")]));
     assert_eq!(setup.detail(id).await, before);
     // Removed, with the skill it named.
-    std::fs::remove_file(setup.repo.join(".vibetrace/workflows/flow.yaml")).unwrap();
+    std::fs::remove_file(setup.repo.join(".encordia/workflows/flow.yaml")).unwrap();
     std::fs::remove_dir_all(setup.repo.join(".agents")).unwrap();
     assert_eq!(setup.detail(id).await, before);
     assert_eq!(setup.workflows().await, list_before);
@@ -1583,7 +1583,7 @@ async fn an_item_of_a_parallel_step_starts_with_pwd_its_worktree() {
 }
 
 #[tokio::test]
-async fn an_autonomous_opencode_step_runs_to_done_on_the_session_vibetrace_chose_with_its_prompt_on_stdin()
+async fn an_autonomous_opencode_step_runs_to_done_on_the_session_encordia_chose_with_its_prompt_on_stdin()
  {
     let setup = Setup::faked().await;
     setup.git_init();
@@ -1591,7 +1591,7 @@ async fn an_autonomous_opencode_step_runs_to_done_on_the_session_vibetrace_chose
         .run(&[
             step_with("build", "opencode", "Build it.", "permissions: all"),
             // The same prompt on a Source that takes it as an argument: what
-            // the prompt is, as vibetrace builds it.
+            // the prompt is, as encordia builds it.
             step_with("twin", "omp", "Build it.", "permissions: all"),
             step_with("review", "omp", "Review it.", "needs: [build]"),
         ])
@@ -1619,7 +1619,7 @@ async fn an_autonomous_opencode_step_runs_to_done_on_the_session_vibetrace_chose
         )),
         "{text}"
     );
-    // The prompt reached stdin exactly as vibetrace built it.
+    // The prompt reached stdin exactly as encordia built it.
     assert_eq!(
         echoed_prompt(&text),
         echoed_prompt(&deliverable(&detail, "twin"))
@@ -4261,7 +4261,7 @@ async fn an_interactive_step_opens_in_a_terminal_once_its_needs_are_done_and_the
         assert!(reply.contains("Write the spec."), "{reply}");
         let flags = match source {
             "omp" => "args: --model m-talk --thinking low\ncwd:".to_string(),
-            // `mini` on its private server, the session vibetrace chose,
+            // `mini` on its private server, the session encordia chose,
             // the model with its effort as the variant; the prompt came
             // in its `--prompt=` argument, never `--auto`.
             "opencode" => format!(
@@ -6800,7 +6800,7 @@ async fn resuming_the_session_of_a_running_item_answers_409_naming_the_item() {
 async fn this_repositorys_feature_impl_template_launches_with_its_repeated_step() {
     let setup = Setup::new().await;
     let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.vibetrace/workflows/feature-impl.yaml");
+        .join("../../.encordia/workflows/feature-impl.yaml");
     setup.write_template("feature-impl", &std::fs::read_to_string(template).unwrap());
     for skill in [
         "workflow-step",
@@ -8311,7 +8311,7 @@ async fn retry_of_a_failed_step_runs_it_again_in_a_new_session_keeps_the_failed_
         );
         assert!(text.contains("Write."), "{source}: {text}");
         assert!(!text.contains("--resume"), "{source}: {text}");
-        // The new session is the one vibetrace chose, for the Sources that
+        // The new session is the one encordia chose, for the Sources that
         // take an id.
         let session_flag = match source {
             "claude-code" => Some(format!("--session-id {second}")),
@@ -10726,7 +10726,7 @@ impl Setup {
     /// the template `flow`; returns its id and its root.
     fn declare_plain_project(&self, steps: &[String]) -> (i64, PathBuf) {
         let root = self.repo.parent().unwrap().join("plain");
-        let templates = root.join(".vibetrace/workflows");
+        let templates = root.join(".encordia/workflows");
         std::fs::create_dir_all(&templates).unwrap();
         std::fs::write(templates.join("flow.yaml"), template_of(steps)).unwrap();
         let mut conn = archive::open(&self.db_path).unwrap();
@@ -10985,12 +10985,12 @@ impl Setup {
             .map(str::to_string)
     }
 
-    /// The local branches whose name starts with `vibetrace/`.
-    fn vibetrace_branches(&self) -> Vec<String> {
+    /// The local branches whose name starts with `encordia/`.
+    fn encordia_branches(&self) -> Vec<String> {
         self.git(&[
             "branch",
             "--list",
-            "vibetrace/*",
+            "encordia/*",
             "--format=%(refname:short)",
         ])
         .lines()
@@ -11045,7 +11045,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     for item in ["t1", "t2"] {
         assert_eq!(
             setup.branch_of_worktree(&expected(item)),
-            Some(format!("vibetrace/{id}/{item}"))
+            Some(format!("encordia/{id}/{item}"))
         );
     }
     // The item rows say where each item works, the user's way to open it
@@ -11053,7 +11053,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     for item in ["t1", "t2"] {
         let row = item_row(&running, "implement", item);
         assert_eq!(row["worktree"], expected(item), "{row:#}");
-        assert_eq!(row["branch"], format!("vibetrace/{id}/{item}"), "{row:#}");
+        assert_eq!(row["branch"], format!("encordia/{id}/{item}"), "{row:#}");
         assert!(row.get("merge").is_some_and(Value::is_null), "{row:#}");
     }
     for item in ["t3", "t4"] {
@@ -11080,7 +11080,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
             text.contains(&format!("\ncwd:{}\n", expected(item))),
             "{text}"
         );
-        let branch = format!("`vibetrace/{id}/{item}`");
+        let branch = format!("`encordia/{id}/{item}`");
         let told = text.find(&branch).unwrap_or_else(|| panic!("{text}"));
         let section = text.find(&format!("## Item {item}")).unwrap();
         assert!(told < section, "{text}");
@@ -11097,7 +11097,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
 
     // The Workflow's directory has one `--no-ff` merge per item with a
     // commit (t4 has none), t3's after the two it needed, and no worktree or
-    // `vibetrace/` branch is left.
+    // `encordia/` branch is left.
     let merges = setup.git(&[
         "log",
         "--merges",
@@ -11109,22 +11109,22 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     assert_eq!(merges.len(), 3, "{merges:?}");
     assert_eq!(
         merges[2],
-        "Merge item t3 of step implement (vibetrace workflow parallel run)"
+        "Merge item t3 of step implement (encordia workflow parallel run)"
     );
     let mut first_two = merges[..2].to_vec();
     first_two.sort();
     assert_eq!(
         first_two,
         [
-            "Merge item t1 of step implement (vibetrace workflow parallel run)",
-            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+            "Merge item t1 of step implement (encordia workflow parallel run)",
+            "Merge item t2 of step implement (encordia workflow parallel run)",
         ]
     );
     for file in ["a.txt", "b.txt", "c.txt"] {
         assert!(setup.repo.join(file).is_file(), "{file}");
     }
     assert_eq!(setup.worktree_paths(), [main]);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
     assert!(!root.join("t1").exists() && !root.join("t4").exists());
 
     // Each item row says how it was merged: the merge commit of an item with
@@ -11132,7 +11132,7 @@ async fn independent_items_of_a_parallel_step_run_at_once_each_in_its_own_worktr
     let commits = setup.git(&["log", "--merges", "--format=%H %s"]);
     for item in ["t1", "t2", "t3"] {
         let subject =
-            format!("Merge item {item} of step implement (vibetrace workflow parallel run)");
+            format!("Merge item {item} of step implement (encordia workflow parallel run)");
         let commit = commits
             .lines()
             .find_map(|line| line.strip_suffix(&format!(" {subject}")))
@@ -11182,7 +11182,7 @@ async fn the_worktree_of_the_item_whose_merge_ends_the_workflow_is_removed_too()
     let setup = Setup::faked().await;
     setup.git_init();
     let main = setup.repo.to_str().unwrap().to_string();
-    let branches_gone = |kept: &[String]| setup.vibetrace_branches() == kept;
+    let branches_gone = |kept: &[String]| setup.encordia_branches() == kept;
 
     // The parallel step is the last one: its last merge ends the Workflow.
     let id = setup
@@ -11218,7 +11218,7 @@ async fn the_worktree_of_the_item_whose_merge_ends_the_workflow_is_removed_too()
     assert_eq!(detail["status"], "failed", "{detail:#}");
     assert_eq!(item_statuses(&detail, "each"), ["failed", "done"]);
     assert!(setup.repo.join("b.txt").is_file());
-    let t1_branch = [format!("vibetrace/{id}/t1")];
+    let t1_branch = [format!("encordia/{id}/t1")];
     eventually("t2's branch to go", || branches_gone(&t1_branch)).await;
     let t2 = setup.worktrees.join(id.to_string()).join("t2");
     assert!(!t2.exists(), "{}", t2.display());
@@ -11253,7 +11253,7 @@ async fn a_gated_parallel_item_is_merged_on_its_approve_not_before_and_a_refuse_
     assert!(!setup.repo.join("a.txt").exists());
     assert_eq!(setup.merge_subjects(), Vec::<String>::new());
     assert!(worktree.is_dir());
-    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t1")]);
+    assert_eq!(setup.encordia_branches(), [format!("encordia/{id}/t1")]);
 
     // A Refuse resumes its session in its own worktree.
     let (status, body) = setup
@@ -11287,11 +11287,11 @@ async fn a_gated_parallel_item_is_merged_on_its_approve_not_before_and_a_refuse_
     assert_eq!(item_statuses(&merged, "implement"), ["done", "waiting"]);
     assert_eq!(
         setup.merge_subjects(),
-        ["Merge item t1 of step implement (vibetrace workflow parallel run)"]
+        ["Merge item t1 of step implement (encordia workflow parallel run)"]
     );
     assert!(setup.repo.join("a.txt").is_file());
     assert!(!worktree.exists());
-    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+    assert_eq!(setup.encordia_branches(), [format!("encordia/{id}/t2")]);
 
     let (status, body) = setup.approve_item(id, "implement", "t2").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -11300,7 +11300,7 @@ async fn a_gated_parallel_item_is_merged_on_its_approve_not_before_and_a_refuse_
     // t2 committed nothing: no merge for it, and nothing left behind.
     assert_eq!(setup.merge_subjects().len(), 1);
     assert_eq!(setup.worktree_paths().len(), 1);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -11330,7 +11330,7 @@ async fn an_item_whose_worktree_cannot_be_created_fails_with_gits_message_and_th
     // An existing branch fails the item the same way.
     let setup = Setup::faked().await;
     setup.git_init();
-    setup.git(&["branch", "vibetrace/1/t1"]);
+    setup.git(&["branch", "encordia/1/t1"]);
     let id = setup.run_parallel_items(&block, "").await;
     let detail = setup.finished(id).await;
     assert_eq!(item_statuses(&detail, "implement"), ["failed", "done"]);
@@ -11366,7 +11366,7 @@ async fn the_items_of_a_step_that_is_not_parallel_run_in_the_workflows_directory
     }
     assert!(!setup.worktrees.exists());
     assert_eq!(setup.worktree_paths().len(), 1);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
 }
 
 impl Setup {
@@ -11419,7 +11419,7 @@ async fn an_item_worktree_is_recorded_in_the_archive_and_never_offered_nor_accep
         setup.stored_worktree(id, "implement", "t1"),
         Some((
             worktree.to_str().unwrap().to_string(),
-            format!("vibetrace/{id}/t1")
+            format!("encordia/{id}/t1")
         ))
     );
 
@@ -11522,7 +11522,7 @@ async fn an_item_that_ends_with_uncommitted_changes_in_its_worktree_fails_before
     );
     assert_eq!(
         setup.merge_subjects(),
-        ["Merge item t2 of step implement (vibetrace workflow parallel run)"]
+        ["Merge item t2 of step implement (encordia workflow parallel run)"]
     );
     assert!(worktree.is_dir());
 }
@@ -11640,7 +11640,7 @@ async fn an_unresolved_merge_conflict_fails_the_item_aborts_the_merge_and_keeps_
         std::fs::read_to_string(worktree.join("README")).unwrap(),
         "two\n"
     );
-    assert_eq!(setup.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+    assert_eq!(setup.encordia_branches(), [format!("encordia/{id}/t2")]);
 }
 
 #[tokio::test]
@@ -11792,7 +11792,7 @@ impl Setup {
         );
         assert_eq!(t2["merge"], Value::Null, "{t2:#}");
         assert!(self.worktrees.join(id.to_string()).join("t2").is_dir());
-        assert_eq!(self.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+        assert_eq!(self.encordia_branches(), [format!("encordia/{id}/t2")]);
         t2["failure"].as_str().unwrap().to_string()
     }
 }
@@ -11833,12 +11833,12 @@ async fn a_merge_conflict_is_resolved_by_the_items_own_session_then_merged_and_i
     assert_eq!(
         setup.merge_subjects(),
         [
-            "Merge item t1 of step implement (vibetrace workflow parallel run)",
-            "Merge item t2 of step implement (vibetrace workflow parallel run)"
+            "Merge item t1 of step implement (encordia workflow parallel run)",
+            "Merge item t2 of step implement (encordia workflow parallel run)"
         ]
     );
     assert!(!worktree.exists());
-    assert!(setup.vibetrace_branches().is_empty());
+    assert!(setup.encordia_branches().is_empty());
     // The item was `running` throughout, `resolving` for the conflict.
     assert_eq!(setup.states(id, "implement/t2"), ["running", "resolving"]);
     // Its resolution counts once and its calls are rework.
@@ -12213,7 +12213,7 @@ async fn an_approved_item_whose_merge_conflicts_is_resolved_with_no_second_gate_
         "merged\n"
     );
     assert_eq!(setup.merge_subjects().len(), 2);
-    assert!(setup.vibetrace_branches().is_empty());
+    assert!(setup.encordia_branches().is_empty());
     // Its Status history: the gate, then the resolution, never a `running`
     // after the gate, so the Approve is no refusal, and no second gate.
     assert_eq!(
@@ -12347,7 +12347,7 @@ impl Setup {
         );
         assert_eq!(t2["merge"], Value::Null, "{t2:#}");
         assert!(self.worktrees.join(id.to_string()).join("t2").is_dir());
-        assert_eq!(self.vibetrace_branches(), [format!("vibetrace/{id}/t2")]);
+        assert_eq!(self.encordia_branches(), [format!("encordia/{id}/t2")]);
         assert_eq!(self.item_diff_of(id, "implement", "t2").await, *diff);
     }
 
@@ -12476,7 +12476,7 @@ fn seed_resolving_item_in_repo(conn: &mut rusqlite::Connection, project_id: i64)
     git(&root, &["add", "README"]);
     git(&root, &["commit", "--quiet", "-m", "initial"]);
     let worktree = root.parent().unwrap().join("item-worktree");
-    let branch = "vibetrace/1/t2";
+    let branch = "encordia/1/t2";
     git(
         &root,
         &[
@@ -12661,12 +12661,12 @@ async fn resume_of_an_item_stopped_after_its_session_committed_the_resolution_me
     assert_eq!(
         setup.merge_subjects(),
         [
-            "Merge item t1 of step implement (vibetrace workflow parallel run)",
-            "Merge item t2 of step implement (vibetrace workflow parallel run)"
+            "Merge item t1 of step implement (encordia workflow parallel run)",
+            "Merge item t2 of step implement (encordia workflow parallel run)"
         ]
     );
     assert!(!worktree.exists());
-    assert!(setup.vibetrace_branches().is_empty());
+    assert!(setup.encordia_branches().is_empty());
     // Its dependant ran once it was merged.
     assert_eq!(item_row(&detail, "implement", "t3")["status"], "done");
     let (_, raw) = setup.get(&format!("/api/workflows/{id}")).await;
@@ -12861,8 +12861,8 @@ async fn takeover_of_an_item_failed_on_a_conflict_resumes_its_session_in_its_wor
     assert_eq!(
         setup.merge_subjects(),
         [
-            "Merge item t1 of step implement (vibetrace workflow parallel run)",
-            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+            "Merge item t1 of step implement (encordia workflow parallel run)",
+            "Merge item t2 of step implement (encordia workflow parallel run)",
         ]
     );
     assert_eq!(
@@ -12877,7 +12877,7 @@ async fn takeover_of_an_item_failed_on_a_conflict_resumes_its_session_in_its_wor
     // The worktree and the branch are gone, t3 ran after the merge.
     assert!(!worktree.exists());
     assert_eq!(setup.worktree_paths().len(), 1);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
     setup
         .wait_for(id, "the Terminal to be closed", |detail| {
             item_row(detail, "implement", "t2")["terminal"].is_null()
@@ -13019,7 +13019,7 @@ async fn retry_after_a_failed_resolution_starts_a_new_session_in_a_new_worktree_
     let failure = setup.failed_resolution_of_t2(id, &head, &failed);
     let first = item_session_id(&failed, "implement", "t2");
     let worktree = setup.worktrees.join(id.to_string()).join("t2");
-    let branch = format!("vibetrace/{id}/t2");
+    let branch = format!("encordia/{id}/t2");
     let old_commit = setup.git(&["rev-parse", &branch]).trim().to_string();
     // The failed attempt left a file in its worktree: Retry throws it away.
     std::fs::write(worktree.join("scratch.txt"), "notes\n").unwrap();
@@ -13160,7 +13160,7 @@ async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_fr
         .await;
     let first = item_session_id(&before, "implement", "t2");
     let t4_before = item_row(&before, "implement", "t4").clone();
-    let branch = format!("vibetrace/{id}/t2");
+    let branch = format!("encordia/{id}/t2");
     let old_commit = setup.git(&["rev-parse", &branch]);
     let worktree = setup.worktrees.join(id.to_string()).join("t2");
     // The failed attempt left a file in its worktree: Retry throws it away.
@@ -13196,8 +13196,8 @@ async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_fr
     assert_eq!(
         setup.merge_subjects(),
         [
-            "Merge item t1 of step implement (vibetrace workflow parallel run)",
-            "Merge item t2 of step implement (vibetrace workflow parallel run)",
+            "Merge item t1 of step implement (encordia workflow parallel run)",
+            "Merge item t2 of step implement (encordia workflow parallel run)",
         ]
     );
     assert!(setup.repo.join("a.txt").is_file());
@@ -13206,11 +13206,8 @@ async fn retry_of_a_failed_parallel_item_runs_a_new_session_in_a_new_worktree_fr
     assert_eq!(item_row(&detail, "implement", "t4"), &t4_before);
     assert!(setup.worktrees.join(id.to_string()).join("t4").is_dir());
     // t3 is `done` before the engine removes its branch.
-    let only_t4 = [format!("vibetrace/{id}/t4")];
-    eventually("t3's branch to go", || {
-        setup.vibetrace_branches() == only_t4
-    })
-    .await;
+    let only_t4 = [format!("encordia/{id}/t4")];
+    eventually("t3's branch to go", || setup.encordia_branches() == only_t4).await;
 
     std::fs::write(&hold, "").unwrap();
     let detail = setup.finished(id).await;
@@ -13283,7 +13280,7 @@ async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in
             assert_eq!(row["worktree"], worktree(item), "{source}: {row:#}");
             assert_eq!(
                 row["branch"],
-                format!("vibetrace/{id}/{item}"),
+                format!("encordia/{id}/{item}"),
                 "{source}: {row:#}"
             );
             let terminal = setup.terminal(&terminal_of(item)).await;
@@ -13302,7 +13299,7 @@ async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in
                 "{source}: {reply}"
             );
             assert!(
-                reply.contains(&format!("`vibetrace/{id}/{item}`")),
+                reply.contains(&format!("`encordia/{id}/{item}`")),
                 "{source}: {reply}"
             );
         }
@@ -13325,15 +13322,15 @@ async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in
         );
         assert_eq!(
             setup.merge_subjects(),
-            ["Merge item t1 of step implement (vibetrace workflow parallel run)"],
+            ["Merge item t1 of step implement (encordia workflow parallel run)"],
             "{source}"
         );
         assert!(setup.repo.join("a.txt").is_file(), "{source}");
         assert!(!setup.repo.join("b.txt").exists(), "{source}");
         assert!(!root.join("t1").exists(), "{source}");
         assert_eq!(
-            setup.vibetrace_branches(),
-            [format!("vibetrace/{id}/t2")],
+            setup.encordia_branches(),
+            [format!("encordia/{id}/t2")],
             "{source}"
         );
         assert_eq!(item_row(&detail, "implement", "t2"), &t2_before, "{source}");
@@ -13374,13 +13371,13 @@ async fn an_interactive_parallel_step_opens_one_terminal_per_active_item_each_in
         assert_eq!(
             setup.merge_subjects(),
             [
-                "Merge item t1 of step implement (vibetrace workflow parallel run)",
-                "Merge item t2 of step implement (vibetrace workflow parallel run)",
+                "Merge item t1 of step implement (encordia workflow parallel run)",
+                "Merge item t2 of step implement (encordia workflow parallel run)",
             ],
             "{source}"
         );
         assert_eq!(setup.worktree_paths().len(), 1, "{source}");
-        assert_eq!(setup.vibetrace_branches(), Vec::<String>::new(), "{source}");
+        assert_eq!(setup.encordia_branches(), Vec::<String>::new(), "{source}");
     }
 }
 
@@ -13460,7 +13457,7 @@ async fn an_interactive_parallel_item_whose_terminal_cannot_start_fails_with_the
     // Where it was to work is kept, like a failed autonomous item's.
     let worktree = setup.worktrees.join(id.to_string()).join("t1");
     assert_eq!(t1["worktree"], worktree.to_str().unwrap(), "{t1:#}");
-    assert_eq!(t1["branch"], format!("vibetrace/{id}/t1"), "{t1:#}");
+    assert_eq!(t1["branch"], format!("encordia/{id}/t1"), "{t1:#}");
     assert_eq!(setup.terminal_count().await, 0);
 }
 
@@ -13754,7 +13751,7 @@ async fn stop_keeps_the_worktrees_and_resume_runs_a_killed_item_in_a_new_worktre
     let killed = item_session_id(&running, "implement", "t1");
     let pids = setup.hanging(1).await;
     let worktree = setup.worktrees.join(id.to_string()).join("t1");
-    let branch = format!("vibetrace/{id}/t1");
+    let branch = format!("encordia/{id}/t1");
     // The attempt the Stop kills had committed some work.
     setup.commit_in(&worktree, "wip.txt", "wip\n");
     let old_commit = setup.git(&["rev-parse", &branch]).trim().to_string();
@@ -13770,7 +13767,7 @@ async fn stop_keeps_the_worktrees_and_resume_runs_a_killed_item_in_a_new_worktre
     }
     assert!(worktree.join("wip.txt").is_file());
     assert_eq!(setup.worktree_paths().len(), 2);
-    assert_eq!(setup.vibetrace_branches(), [branch.as_str()]);
+    assert_eq!(setup.encordia_branches(), [branch.as_str()]);
     let t1 = item_row(&stopped, "implement", "t1");
     assert_eq!(t1["worktree"], worktree.to_str().unwrap());
     assert_eq!(t1["branch"], branch.as_str());
@@ -13817,10 +13814,10 @@ async fn stop_keeps_the_worktrees_and_resume_runs_a_killed_item_in_a_new_worktre
     assert!(!files.contains("wip.txt"), "{files}");
     assert_eq!(
         setup.merge_subjects(),
-        ["Merge item t1 of step implement (vibetrace workflow parallel run)"]
+        ["Merge item t1 of step implement (encordia workflow parallel run)"]
     );
     assert_eq!(setup.worktree_paths().len(), 1);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -13849,7 +13846,7 @@ async fn resume_puts_a_gate_waiting_item_back_at_its_gate_in_its_kept_worktree()
     assert_eq!(item_statuses(&stopped, "implement"), ["stopped", "stopped"]);
     // Nothing is merged or removed by the Stop.
     assert_eq!(setup.worktree_paths().len(), 3);
-    assert_eq!(setup.vibetrace_branches().len(), 2);
+    assert_eq!(setup.encordia_branches().len(), 2);
     assert_eq!(setup.merge_subjects(), Vec::<String>::new());
 
     let (status, body) = setup.resume(id).await;
@@ -13898,7 +13895,7 @@ async fn resume_puts_a_gate_waiting_item_back_at_its_gate_in_its_kept_worktree()
     // t2 committed nothing: only t1 was merged.
     assert_eq!(setup.merge_subjects().len(), 1);
     assert_eq!(setup.worktree_paths().len(), 1);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -13925,7 +13922,7 @@ async fn stop_closes_the_terminals_of_parallel_items_and_resume_reopens_them_in_
         assert_eq!(status, StatusCode::NO_CONTENT, "{source}: {body}");
         assert_eq!(setup.terminal_count().await, 0, "{source}");
         assert_eq!(setup.worktree_paths().len(), 3, "{source}");
-        assert_eq!(setup.vibetrace_branches().len(), 2, "{source}");
+        assert_eq!(setup.encordia_branches().len(), 2, "{source}");
 
         let (status, body) = setup.resume(id).await;
 
@@ -17189,8 +17186,8 @@ async fn cancelling_a_running_workflow_keeps_its_items_worktrees_and_frees_its_p
         })
         .await;
     let worktrees = setup.worktree_paths();
-    let branches = setup.vibetrace_branches();
-    assert_eq!(branches, [format!("vibetrace/{first}/t1")]);
+    let branches = setup.encordia_branches();
+    assert_eq!(branches, [format!("encordia/{first}/t1")]);
     // The only place is taken: the second Workflow's item queues.
     let second = setup.run_parallel_items(&block, "").await;
     setup
@@ -17215,13 +17212,13 @@ async fn cancelling_a_running_workflow_keeps_its_items_worktrees_and_frees_its_p
     );
     assert!(
         setup
-            .vibetrace_branches()
-            .contains(&format!("vibetrace/{first}/t1"))
+            .encordia_branches()
+            .contains(&format!("encordia/{first}/t1"))
     );
     let cancelled = setup.detail(first).await;
     let t1 = item_row(&cancelled, "implement", "t1");
     assert_eq!(t1["status"], "stopped");
-    assert_eq!(t1["branch"], format!("vibetrace/{first}/t1"));
+    assert_eq!(t1["branch"], format!("encordia/{first}/t1"));
     assert!(t1["worktree"].is_string());
     // The place is free: the other Workflow's item starts.
     setup
@@ -17417,21 +17414,21 @@ async fn cancelling_keeps_the_worktrees_and_branches_of_parallel_items() {
     assert_eq!(setup.stop(id).await.0, StatusCode::NO_CONTENT);
     let stopped = setup.stopped(id).await;
     let worktrees = setup.worktree_paths();
-    let branches = setup.vibetrace_branches();
-    assert_eq!(branches, [format!("vibetrace/{id}/t1")]);
+    let branches = setup.encordia_branches();
+    assert_eq!(branches, [format!("encordia/{id}/t1")]);
 
     let (status, body) = setup.cancel(id).await;
 
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert_eq!(setup.worktree_paths(), worktrees);
-    assert_eq!(setup.vibetrace_branches(), branches);
+    assert_eq!(setup.encordia_branches(), branches);
     let cancelled = setup.detail(id).await;
     let t1 = item_row(&cancelled, "implement", "t1");
     assert_eq!(
         t1["worktree"],
         item_row(&stopped, "implement", "t1")["worktree"]
     );
-    assert_eq!(t1["branch"], format!("vibetrace/{id}/t1"));
+    assert_eq!(t1["branch"], format!("encordia/{id}/t1"));
 }
 
 #[tokio::test]
@@ -17527,7 +17524,7 @@ async fn a_serve_restart_leaves_a_cancelled_workflow_as_it_is() {
 
 // --- Interactive OpenCode steps, Takeover and Reopen terminal (milestone 9c,
 // ticket #277): the step Terminal runs `opencode mini` on the session
-// vibetrace chose and follows only that session.
+// encordia chose and follows only that session.
 
 #[tokio::test]
 async fn an_interactive_opencode_step_gets_its_prompt_in_one_argument_even_when_it_starts_with_a_dash()
@@ -17787,7 +17784,7 @@ async fn a_repeated_opencode_step_runs_a_session_per_item_and_a_failed_item_leav
     assert_eq!(t2["can_retry"], true);
     assert_eq!(row(&failed, "review")["status"], "pending");
     // One OpenCode session per item that started, each run on the id
-    // vibetrace chose for it, the model with the effort as its variant, and
+    // encordia chose for it, the model with the effort as its variant, and
     // the session carrying its Workflow badge.
     let mut sessions = Vec::new();
     for item in ["t1", "t2", "t4"] {
@@ -17896,7 +17893,7 @@ async fn two_parallel_opencode_items_run_at_once_each_session_recorded_in_its_wo
     for item in ["t1", "t2"] {
         let row = item_row(&running, "implement", item);
         assert_eq!(row["worktree"], worktree(item).to_str().unwrap(), "{row:#}");
-        assert_eq!(row["branch"], format!("vibetrace/{id}/{item}"), "{row:#}");
+        assert_eq!(row["branch"], format!("encordia/{id}/{item}"), "{row:#}");
     }
     assert_eq!(
         item_row(&running, "implement", "t3")["status"],
@@ -17949,7 +17946,7 @@ async fn two_parallel_opencode_items_run_at_once_each_session_recorded_in_its_wo
             text.contains(&format!("\ncwd:{}\n", worktree(item).display())),
             "{text}"
         );
-        assert!(text.contains(&format!("`vibetrace/{id}/{item}`")), "{text}");
+        assert!(text.contains(&format!("`encordia/{id}/{item}`")), "{text}");
     }
     // Merged as for the other Sources: a merge commit for each item with
     // commits, `nothing` for the one with none, then worktrees and branches
@@ -17963,7 +17960,7 @@ async fn two_parallel_opencode_items_run_at_once_each_session_recorded_in_its_wo
         "nothing"
     );
     eventually("the worktrees to go", || setup.worktree_paths().len() == 1).await;
-    assert!(setup.vibetrace_branches().is_empty());
+    assert!(setup.encordia_branches().is_empty());
     assert!(setup.repo.join("a.txt").exists() && setup.repo.join("b.txt").exists());
     let t3 = item_row(&detail, "implement", "t3")["deliverable"]
         .as_str()
@@ -18065,7 +18062,7 @@ impl Setup {
         // The templates and skills the test writes are not Uncommitted files.
         std::fs::write(
             self.repo.join(".git/info/exclude"),
-            ".vibetrace/\n.agents/\n",
+            ".encordia/\n.agents/\n",
         )
         .unwrap();
         self.git(&["branch", "-M", "main"]);
@@ -18176,7 +18173,7 @@ async fn a_workflow_launched_in_a_new_workflow_worktree_runs_there_detached_at_t
         deliverable(&detail, "only").contains(&format!("\ncwd:{}\n", dir.display())),
         "{detail:#}"
     );
-    // The root keeps its branch, `HEAD`, files and branches: vibetrace made
+    // The root keeps its branch, `HEAD`, files and branches: encordia made
     // no branch.
     assert_eq!(setup.root_state(), before);
 }
@@ -18257,9 +18254,9 @@ async fn a_new_workflow_worktree_is_refused_with_422_without_git_without_a_repos
         .output()
         .unwrap();
     assert!(created.status.success());
-    std::fs::create_dir_all(bare_root.join(".vibetrace/workflows")).unwrap();
+    std::fs::create_dir_all(bare_root.join(".encordia/workflows")).unwrap();
     std::fs::write(
-        bare_root.join(".vibetrace/workflows/flow.yaml"),
+        bare_root.join(".encordia/workflows/flow.yaml"),
         template_of(&[step("only", "")]),
     )
     .unwrap();
@@ -18452,7 +18449,7 @@ async fn the_items_of_a_parallel_step_in_a_workflow_worktree_start_from_its_head
         );
         assert_eq!(
             setup.branch_of_worktree(worktree.to_str().unwrap()),
-            Some(format!("vibetrace/{id}/{item}"))
+            Some(format!("encordia/{id}/{item}"))
         );
         setup.git_in(
             &worktree,
@@ -18494,14 +18491,14 @@ async fn the_items_of_a_parallel_step_in_a_workflow_worktree_start_from_its_head
     for file in ["README", "base.txt", "a.txt", "b.txt"] {
         assert!(files.split_whitespace().any(|f| f == file), "{files}");
     }
-    // Still detached: vibetrace made no branch for it, and the items'
+    // Still detached: encordia made no branch for it, and the items'
     // worktrees and branches are gone.
     assert_eq!(setup.git_in(&dir, &["branch", "--show-current"]), "");
     assert_eq!(
         setup.worktree_paths(),
         [setup.repo.to_str().unwrap(), dir.to_str().unwrap()]
     );
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
     assert!(!setup.worktrees.join(id.to_string()).join("t1").exists());
     // The root's branch, `HEAD`, files and branches were never touched.
     assert_eq!(setup.root_state(), before);
@@ -18547,7 +18544,7 @@ async fn a_conflict_of_a_parallel_item_in_a_workflow_worktree_is_resolved_agains
         "readme\n"
     );
     assert_eq!(setup.root_state(), before);
-    assert_eq!(setup.vibetrace_branches(), Vec::<String>::new());
+    assert_eq!(setup.encordia_branches(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -18989,7 +18986,7 @@ fn impl_template(hold: &Path) -> String {
 
 impl Setup {
     fn write_trigger(&self, name: &str, text: &str) {
-        let dir = self.repo.join(".vibetrace/triggers");
+        let dir = self.repo.join(".encordia/triggers");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
     }
@@ -20510,14 +20507,14 @@ async fn a_workflow_that_ends_while_the_trigger_needs_review_is_missed_and_its_p
 // ADR 0045): `serve` runs the command of an armed trigger every `every`, on
 // the injected clock, and fires on the transition into the result `on` names.
 
-/// Launches a `nightly` Workflow each time `./.vibetrace/scripts/check.sh`
+/// Launches a `nightly` Workflow each time `./.encordia/scripts/check.sh`
 /// goes red, its exit code in the name and its output as the input.
 const TESTS_RED: &str = "\
 version: 1
 description: Fix the tests when they go red
 when:
   command:
-    run: [./.vibetrace/scripts/check.sh]
+    run: [./.encordia/scripts/check.sh]
     every: 1m
     on: failure
 template: nightly
@@ -20568,7 +20565,7 @@ impl Setup {
     /// in `state`.
     fn write_state_script(&self, files: &CheckFiles) {
         self.write_script(
-            ".vibetrace/scripts/check.sh",
+            ".encordia/scripts/check.sh",
             &format!(
                 "code=$(cat {})\necho run >> {}\necho \"output of the check\"\nexit $code\n",
                 files.state.display(),
@@ -20730,7 +20727,7 @@ async fn a_command_past_its_timeout_is_killed_with_its_process_group_and_is_a_ch
             // It ignores SIGTERM and so does the process it starts: only the
             // SIGKILL to the whole group, 3 seconds later, ends them.
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "trap '' TERM\nsleep 300 &\necho $! > {pids}\necho $$ >> {pids}\nwait\n",
                     pids = files.pids.display()
@@ -20765,13 +20762,13 @@ async fn a_command_past_its_timeout_is_killed_with_its_process_group_and_is_a_ch
 
 #[tokio::test]
 async fn a_missing_program_is_a_check_failure_recorded_every_time_without_disarming() {
-    let text = TESTS_RED.replace("./.vibetrace/scripts/check.sh", "no-such-program-vibetrace");
+    let text = TESTS_RED.replace("./.encordia/scripts/check.sh", "no-such-program-encordia");
     let (setup, seconds, _hold, _files) = Setup::armed_command("tests-red", &text, |_, _| {}).await;
 
     let failures = setup.failures_of("tests-red", 1).await;
     assert_eq!(
         failures[0]["reason"],
-        "program no-such-program-vibetrace not found on PATH"
+        "program no-such-program-encordia not found on PATH"
     );
     advance_clock(&seconds, 1);
     setup.failures_of("tests-red", 2).await;
@@ -20803,7 +20800,7 @@ async fn a_changed_script_needs_review_and_no_check_runs_until_it_is_armed_again
         "{detail:#}"
     );
 
-    let script = setup.repo.join(".vibetrace/scripts/check.sh");
+    let script = setup.repo.join(".encordia/scripts/check.sh");
     let text = std::fs::read_to_string(&script).unwrap();
     std::fs::write(&script, format!("{text}# a change nobody read\n")).unwrap();
     assert_eq!(setup.trigger("tests-red").await["state"], "needs_review");
@@ -20825,7 +20822,7 @@ async fn a_check_that_falls_due_while_the_previous_one_runs_is_skipped() {
     let (setup, seconds, _hold, files) =
         Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
                     files.log.display(),
@@ -20861,7 +20858,7 @@ version: 1
 description: Rebase the pull requests that are behind their base
 when:
   command:
-    run: [./.vibetrace/scripts/check.sh]
+    run: [./.encordia/scripts/check.sh]
     every: 1m
     mode: structured
     values: [title]
@@ -20883,7 +20880,7 @@ impl Setup {
     /// (after two lines on stderr) and otherwise prints `output`.
     fn write_structured_script(&self, files: &CheckFiles) {
         self.write_script(
-            ".vibetrace/scripts/check.sh",
+            ".encordia/scripts/check.sh",
             &format!(
                 "echo run >> {log}\ncode=$(cat {state})\nif [ \"$code\" != 0 ]; then\n  echo \"warming up\" >&2\n  echo \"gh: rate limited\" >&2\n  exit $code\nfi\ncat {output}\n",
                 log = files.log.display(),
@@ -21691,8 +21688,8 @@ async fn the_skill_of_an_agent_is_part_of_its_arming_and_a_change_of_it_needs_re
     assert_eq!(
         texts,
         [
-            ("trigger", ".vibetrace/triggers/rebase-my-prs.yaml"),
-            ("template", ".vibetrace/workflows/nightly.yaml"),
+            ("trigger", ".encordia/triggers/rebase-my-prs.yaml"),
+            ("template", ".encordia/workflows/nightly.yaml"),
             ("skill", ".agents/skills/tdd/SKILL.md"),
             ("skill", ".agents/skills/grilling/SKILL.md"),
         ],
@@ -22043,7 +22040,7 @@ async fn a_check_in_progress_is_set_while_it_runs_and_cleared_by_its_end_each_an
         Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
             changes = Some(setup.state.trigger_changes.subscribe());
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
                     files.log.display(),
@@ -22079,7 +22076,7 @@ async fn a_check_killed_by_the_pause_leaves_the_last_check_as_it_was_and_ends_th
     let (setup, seconds, _hold, files) =
         Setup::armed_command("tests-red", TESTS_RED, |setup, files| {
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "echo run >> {}\nwhile [ -f {} ] && [ ! -f {} ]; do sleep 0.05; done\n",
                     files.log.display(),
@@ -22475,7 +22472,7 @@ async fn a_manual_check_that_fails_is_a_check_failure_and_shows_checking_since_w
     let (setup, _seconds, _hold, files) =
         Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\necho 'gh: rate limited' >&2\nexit 4\n",
                     files.log.display(),
@@ -22512,7 +22509,7 @@ async fn a_manual_check_cut_by_a_restart_of_serve_leaves_a_manual_only_trigger_a
     let (setup, _seconds, _hold, files) =
         Setup::armed_command("prs-behind", &manual_only_prs(), |setup, files| {
             setup.write_script(
-                ".vibetrace/scripts/check.sh",
+                ".encordia/scripts/check.sh",
                 &format!(
                     "echo run >> {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n",
                     files.log.display(),

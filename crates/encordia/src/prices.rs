@@ -20,7 +20,7 @@ use ureq::Agent;
 const PRICE_TABLE_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 
-/// Name of the cache file, inside `dirs::cache_dir()/vibetrace/`. The file
+/// Name of the cache file, inside `dirs::cache_dir()/encordia/`. The file
 /// holds the downloaded body verbatim, so it stays a valid `--prices` input.
 const CACHE_FILE_NAME: &str = "model_prices_and_context_window.json";
 
@@ -97,7 +97,7 @@ pub fn read_cache(path: &Path) -> Option<PriceTable> {
 ///
 /// The body is written verbatim to a temporary file in the cache file's own
 /// directory (its name includes the process id, so two concurrent
-/// vibetrace processes never write the same temporary file), then
+/// encordia processes never write the same temporary file), then
 /// `fs::rename`d over the cache file: on both Unix and Windows this
 /// replaces an existing destination in one step, so a reader always sees
 /// either the old complete file or the new one, never a half-written file.
@@ -150,7 +150,7 @@ pub fn write_cache(path: &Path, body: &str) -> Result<PriceTable> {
 /// standard cache directory (`dirs::cache_dir()` returns `None`, e.g. on
 /// an unsupported platform, or `$HOME` unset on Linux).
 pub fn cache_path() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("vibetrace").join(CACHE_FILE_NAME))
+    Some(dirs::cache_dir()?.join("encordia").join(CACHE_FILE_NAME))
 }
 
 /// Downloads the LiteLLM price table body, verbatim, with one blocking
@@ -205,7 +205,7 @@ pub fn update() -> Result<(PriceTable, PathBuf)> {
 pub fn load_or_refresh() -> Option<PriceTable> {
     let Some(path) = cache_path() else {
         eprintln!(
-            "vibetrace: no cache directory on this system, costs will show as $? \
+            "encordia: no cache directory on this system, costs will show as $? \
              (pass --prices to use a price table anyway)"
         );
         return None;
@@ -231,7 +231,7 @@ pub fn load_or_refresh() -> Option<PriceTable> {
 /// failure, warns naming what failed and what is used instead, then falls
 /// back to the previous cache if it is still readable.
 fn refresh(path: &Path, reason: &str) -> Option<PriceTable> {
-    eprintln!("vibetrace: {reason}, downloading a fresh price table…");
+    eprintln!("encordia: {reason}, downloading a fresh price table…");
     match download().and_then(|body| write_cache(path, &body)) {
         Ok(table) => Some(table),
         Err(err) => {
@@ -242,7 +242,7 @@ fn refresh(path: &Path, reason: &str) -> Option<PriceTable> {
                 "no price table, costs will show as $?"
             };
             eprintln!(
-                "vibetrace: {err:#}, using {used} \
+                "encordia: {err:#}, using {used} \
                  (run `encordia prices update` once online, or pass --prices <file>)"
             );
             fallback
@@ -312,7 +312,7 @@ mod tests {
     /// A fresh, empty subdirectory of `std::env::temp_dir()` for one test,
     /// removed first in case a previous run was interrupted.
     fn test_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("vibetrace-prices-{name}"));
+        let dir = std::env::temp_dir().join(format!("encordia-prices-{name}"));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

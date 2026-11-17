@@ -177,7 +177,7 @@ fn loads_real_anonymized_session() {
 /// temporary directory and loads it, spec #54/#56. `name` must be unique
 /// per test so tests running in parallel never share a directory.
 fn load_synthetic_session(name: &str, lines: &str) -> Session {
-    let dir = std::env::temp_dir().join(format!("vibetrace-claude-code-{name}"));
+    let dir = std::env::temp_dir().join(format!("encordia-claude-code-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.jsonl");

@@ -531,11 +531,11 @@ export function triggerRow(overrides: Partial<TriggerRow> = {}): TriggerRow {
 export function triggerText(overrides: Partial<TriggerText> = {}): TriggerText {
   return {
     role: 'trigger',
-    path: '.vibetrace/triggers/nightly.yaml',
+    path: '.encordia/triggers/nightly.yaml',
     current: 'version: 1\n',
     armed: null,
     diff: fileDiff({
-      path: '.vibetrace/triggers/nightly.yaml',
+      path: '.encordia/triggers/nightly.yaml',
       status: 'added',
       additions: 1,
       deletions: 0,

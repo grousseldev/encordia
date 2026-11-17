@@ -251,11 +251,11 @@ impl Server {
         body["terminal_id"].as_str().unwrap().to_string()
     }
 
-    /// The headers of a page of vibetrace's own: the token as a cookie
+    /// The headers of a page of encordia's own: the token as a cookie
     /// and this server's origin.
     fn own_headers(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("cookie", format!("vibetrace_token={TOKEN}")),
+            ("cookie", format!("encordia_token={TOKEN}")),
             ("origin", format!("http://127.0.0.1:{}", self.port)),
         ]
     }
@@ -794,7 +794,7 @@ async fn an_opencode_launch_runs_mini_in_the_directory_and_records_its_session_a
         session_id.starts_with("ses_") && session_id.len() == 30,
         "{session_id}"
     );
-    // The Session name is vibetrace's own: `mini` has no flag for it.
+    // The Session name is encordia's own: `mini` has no flag for it.
     let expected = format!(
         "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:{session_id}\r\narg:--model\r\narg:anthropic/claude-sonnet-5-5\r\ndir:"
     );
@@ -957,7 +957,7 @@ async fn an_opencode_resume_runs_mini_on_the_sessions_id_in_its_directory_and_re
     let mut ws = server.connect(&id).await;
     let output = read_until(&mut ws, &format!("dir:{}", server.project_root)).await;
 
-    // The same session, never `-c` or a fork; the name is vibetrace's own.
+    // The same session, never `-c` or a fork; the name is encordia's own.
     let expected = "arg:mini\r\narg:--standalone\r\narg:--session\r\narg:ses_resumed\r\narg:--model\r\narg:openai/gpt-5-mini\r\ndir:";
     assert!(output.contains(expected), "{output:?}");
     let conn = Connection::open(&server.db_path).unwrap();
@@ -999,13 +999,13 @@ async fn the_upgrade_needs_the_token_a_matching_origin_and_host() {
     let server = Server::start("/bin/cat", "/bin/cat").await;
     let id = server.launch("omp", json!({})).await;
     let origin = ("origin", format!("http://127.0.0.1:{}", server.port));
-    let cookie = ("cookie", format!("vibetrace_token={TOKEN}"));
+    let cookie = ("cookie", format!("encordia_token={TOKEN}"));
 
     // No token.
     let result = server.try_connect(&id, std::slice::from_ref(&origin)).await;
     assert_eq!(refused_with(result), StatusCode::UNAUTHORIZED);
     // A wrong token.
-    let wrong = ("cookie", format!("vibetrace_token={}", "f".repeat(64)));
+    let wrong = ("cookie", format!("encordia_token={}", "f".repeat(64)));
     let result = server.try_connect(&id, &[origin.clone(), wrong]).await;
     assert_eq!(refused_with(result), StatusCode::UNAUTHORIZED);
     // A foreign Origin.
@@ -1698,7 +1698,7 @@ async fn closing_a_step_terminal_tells_the_engine_once_and_closing_another_tells
 }
 
 /// OpenCode runs a step's Terminal since milestone 9c: `mini` on a private
-/// server, the session vibetrace chose, the step's model with its effort as
+/// server, the session encordia chose, the step's model with its effort as
 /// the variant and the prompt in one `--prompt=` argument, in the unit's
 /// directory. No state file: the Terminal's session never changes, and
 /// nothing is recorded as a Launched session.
@@ -1723,7 +1723,7 @@ async fn a_new_opencode_step_terminal_runs_mini_on_its_session_with_the_prompt_i
     let row = server.terminal_row(&id).await;
     let session_id = row["current_session"]
         .as_str()
-        .expect("the session id vibetrace chose is known from the start")
+        .expect("the session id encordia chose is known from the start")
         .to_string();
 
     assert!(

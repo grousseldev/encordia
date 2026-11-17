@@ -2,7 +2,7 @@
 
 /**
  * A cost split by token kind, in USD (spec #214). `unsplit` is the part of
- * a recorded total the Source did not split by kind: vibetrace never
+ * a recorded total the Source did not split by kind: encordia never
  * invents a split.
  */
 export type KindCosts = { input: number, output: number, cache_read: number, cache_write: number, unsplit: number, };

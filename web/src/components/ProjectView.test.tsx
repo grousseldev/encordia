@@ -296,7 +296,7 @@ describe('ProjectView, templates (spec #87)', () => {
     )
 
     expect(markup).not.toContain('Templates')
-    expect(markup).not.toContain('.vibetrace/workflows')
+    expect(markup).not.toContain('.encordia/workflows')
   })
 })
 
@@ -332,7 +332,7 @@ describe('ProjectView, triggers (spec #387)', () => {
     )
 
     expect(markup).not.toContain('Triggers')
-    expect(markup).not.toContain('.vibetrace/triggers')
+    expect(markup).not.toContain('.encordia/triggers')
   })
 })
 

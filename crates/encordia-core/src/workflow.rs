@@ -23,7 +23,7 @@ pub use items::{
     ITEMS_FORMAT_INSTRUCTION, Item, check_items, conflict_instruction, worktree_instruction,
 };
 
-/// A validated template: what `.vibetrace/workflows/<name>.yaml` says.
+/// A validated template: what `.encordia/workflows/<name>.yaml` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     pub description: Option<String>,

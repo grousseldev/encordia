@@ -572,8 +572,8 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
         workflowItemRow({
           id: 't1',
           status: 'failed',
-          branch: 'vibetrace/7/t1',
-          worktree: '/data/vibetrace/worktrees/7/<t1>',
+          branch: 'encordia/7/t1',
+          worktree: '/data/encordia/worktrees/7/<t1>',
         }),
       ],
     })
@@ -581,9 +581,9 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     const markup = renderItem(row, 't1')
 
     expect(markup).toContain('Branch')
-    expect(markup).toContain('vibetrace/7/t1')
+    expect(markup).toContain('encordia/7/t1')
     expect(markup).toContain('Worktree')
-    expect(markup).toContain('/data/vibetrace/worktrees/7/&lt;t1&gt;')
+    expect(markup).toContain('/data/encordia/worktrees/7/&lt;t1&gt;')
   })
 
   it('shows neither branch, worktree nor merge for an item that has none', () => {
@@ -601,8 +601,8 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
           workflowItemRow({
             id: 't1',
             status: 'done',
-            branch: 'vibetrace/7/t1',
-            worktree: '/data/vibetrace/worktrees/7/t1',
+            branch: 'encordia/7/t1',
+            worktree: '/data/encordia/worktrees/7/t1',
             merge,
           }),
         ],
@@ -613,12 +613,12 @@ describe('WorkflowStepPanel, an item of a repeated step', () => {
     expect(merged).toContain('Merged as')
     expect(merged).toContain('>abcdef1<')
     expect(merged).toContain('title="abcdef1234567890"')
-    expect(merged).toContain('vibetrace/7/t1 (removed)')
-    expect(merged).toContain('/data/vibetrace/worktrees/7/t1 (removed)')
+    expect(merged).toContain('encordia/7/t1 (removed)')
+    expect(merged).toContain('/data/encordia/worktrees/7/t1 (removed)')
 
     const nothing = renderItem(done({ state: 'nothing' }), 't1')
     expect(nothing).toContain('Nothing to merge (no commit)')
-    expect(nothing).toContain('vibetrace/7/t1 (removed)')
+    expect(nothing).toContain('encordia/7/t1 (removed)')
   })
 
   it('shows the Conflict resolution of an item with its state, shortened sha and every file, for each state, and none for null', () => {
@@ -885,7 +885,7 @@ describe('WorkflowStepPanel, Context window gauge', () => {
           id: 't1',
           status: 'done',
           session: { source: 'omp', session_id: 's1' },
-          branch: 'vibetrace/t1',
+          branch: 'encordia/t1',
           worktree: '/tmp/wt/t1',
           merge: { state: 'merged', commit: 'abcdef1234567890' },
         }),

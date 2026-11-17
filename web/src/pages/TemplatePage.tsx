@@ -148,7 +148,7 @@ export function TemplatePage() {
           <h1 className="text-lg font-semibold">{detail.name}</h1>
           {detail.in_repository && (
             <span className="font-mono text-xs text-neutral-500">
-              {`.vibetrace/workflows/${detail.name}.yaml`}
+              {`.encordia/workflows/${detail.name}.yaml`}
             </span>
           )}
           {detail.in_repository && detail.steps !== null && projectRoot !== null && !runFormOpen && (

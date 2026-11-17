@@ -87,7 +87,7 @@ describe('ProjectTemplates', () => {
   it('says where templates go when the project has none', () => {
     const markup = render([])
 
-    expect(markup).toContain('.vibetrace/workflows/&lt;name&gt;.yaml')
+    expect(markup).toContain('.encordia/workflows/&lt;name&gt;.yaml')
     expect(markup).not.toContain('<ul')
   })
 
@@ -95,7 +95,7 @@ describe('ProjectTemplates', () => {
     const markup = render(null)
 
     expect(markup).toContain('Loading templates')
-    expect(markup).not.toContain('.vibetrace/workflows')
+    expect(markup).not.toContain('.encordia/workflows')
   })
 })
 

@@ -165,7 +165,7 @@ pub fn omp_launch_args(model: Option<&str>) -> Vec<String> {
 /// OpenCode's arguments for a new session: its minimal interface on a
 /// private server (`--standalone`, so closing the Terminal stops the
 /// Source and the user's shared server is never used), on the session id
-/// vibetrace chose (`--session` creates a session that does not exist),
+/// encordia chose (`--session` creates a session that does not exist),
 /// then `--model` (`provider/model`) when given. Each value is its own
 /// argument, and never `-c`: it would take the directory's latest session
 /// without checking it is free.
@@ -217,7 +217,7 @@ pub(crate) struct OpenCodeIds {
 }
 
 impl OpenCodeIds {
-    /// A new id, dated now. vibetrace creates it before it starts OpenCode
+    /// A new id, dated now. encordia creates it before it starts OpenCode
     /// on it (`--session` creates a session that does not exist).
     pub(crate) fn next(&mut self) -> Result<String> {
         let ms = Utc::now().timestamp_millis().max(0) as u64;
@@ -1139,7 +1139,7 @@ impl Manager {
                 (args, None, Owner::Launched(labels))
             }
             (Some(launch), Source::OpenCode) => {
-                // The session is vibetrace's from the Terminal's opening;
+                // The session is encordia's from the Terminal's opening;
                 // `mini` keeps no state file, so it never changes.
                 let session_id = self.opencode_ids.next()?;
                 let args =

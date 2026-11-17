@@ -26,7 +26,7 @@ use encordia_core::workflow::{Permissions, Step};
 
 /// Claude Code's arguments for a new step session: print mode with
 /// streamed JSON (`--verbose` is required with it), the session id
-/// vibetrace chose, the step's model and effort, the permission flag its
+/// encordia chose, the step's model and effort, the permission flag its
 /// `permissions` ask for, then the prompt.
 pub fn claude_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     claude_args(["--session-id", session_id], step, prompt)
@@ -56,7 +56,7 @@ pub fn omp_resume_args(session_id: &str, step: &Step, comment: &str) -> Vec<Stri
 }
 
 /// Claude Code's arguments for a new interactive step Terminal: no print
-/// flags, the session id vibetrace chose, the step's model and effort, the
+/// flags, the session id encordia chose, the step's model and effort, the
 /// permission flag its `permissions` ask for, then the prompt after `--`.
 pub fn claude_interactive_step_args(session_id: &str, step: &Step, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = ["--session-id", session_id].map(String::from).to_vec();
@@ -238,7 +238,7 @@ pub fn opencode_error_message(line: &[u8]) -> Option<String> {
 
 /// OpenCode's arguments for a new interactive step Terminal: its minimal
 /// interface on a private server (`--standalone`: closing the Terminal
-/// stops the Source), on the session id vibetrace chose, the step's
+/// stops the Source), on the session id encordia chose, the step's
 /// `provider/model` with its effort as the Model variant, and the prompt
 /// attached to its flag (`--prompt=<prompt>`, one argument, so a prompt that
 /// starts with `-` is never read as a flag; `mini` sends it and records it

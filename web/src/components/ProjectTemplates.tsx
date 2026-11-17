@@ -45,7 +45,7 @@ function TemplateList({ projectId, templates, workflows, onRun }: ProjectTemplat
     return (
       <p className="mt-2 text-sm text-neutral-500">
         No template in this project. Templates go in{' '}
-        <code className="font-mono">.vibetrace/workflows/&lt;name&gt;.yaml</code>.
+        <code className="font-mono">.encordia/workflows/&lt;name&gt;.yaml</code>.
       </p>
     )
   }

@@ -23,7 +23,7 @@ const ITEM_KEYS: [&str; 3] = ["id", "needs", "prompt"];
 
 /// What a session is told about the items block its deliverable must hold:
 /// the block, its keys and the id rule, with an example. It lives next to
-/// [`check_items`] so that what vibetrace asks for and what it accepts
+/// [`check_items`] so that what encordia asks for and what it accepts
 /// cannot diverge.
 pub const ITEMS_FORMAT_INSTRUCTION: &str = r#"The deliverable must list the items that the steps repeating over this step will run, one session per item. Put the list in exactly one fenced code block whose info string is `items`, written as a YAML list. Each item has these keys, and no other:
 
@@ -46,13 +46,13 @@ Example with two items, the second one needing the first:
 
 /// What the session of an item of a parallel step is told about where it
 /// works (ADR 0013): its own git worktree, on `branch`; it commits all its
-/// work there and never switches branch or pushes; vibetrace merges the
+/// work there and never switches branch or pushes; encordia merges the
 /// branch into the Workflow's directory once the item is done. It lives next
-/// to [`ITEMS_FORMAT_INSTRUCTION`] so that what vibetrace asks of an item and
+/// to [`ITEMS_FORMAT_INSTRUCTION`] so that what encordia asks of an item and
 /// what the engine does with its branch stay together.
 pub fn worktree_instruction(branch: &str) -> String {
     format!(
-        "## Worktree\n\nYou work in your own git worktree, on the branch `{branch}`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. vibetrace merges the branch into the workflow's directory once this item is done."
+        "## Worktree\n\nYou work in your own git worktree, on the branch `{branch}`. Commit all your work on that branch before you end this session: only committed work is merged. Do not switch branches and do not push. encordia merges the branch into the workflow's directory once this item is done."
     )
 }
 
@@ -62,7 +62,7 @@ pub fn worktree_instruction(branch: &str) -> String {
 /// branch, resolve the conflicts in `files` keeping the intent of both
 /// sides, commit the merge, stay on its branch and push nothing, and give no
 /// deliverable. It lives next to [`worktree_instruction`] so that what
-/// vibetrace asks of the session and what the engine checks afterwards stay
+/// encordia asks of the session and what the engine checks afterwards stay
 /// together.
 pub fn conflict_instruction(commit: &str, files: &[String]) -> String {
     let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();

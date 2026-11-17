@@ -346,7 +346,7 @@ fn call_cost(call: &LlmCallUsage, recorded_is_complete: bool, history: &PriceHis
 }
 
 /// A cost split by token kind, in USD (spec #214). `unsplit` is the part of
-/// a recorded total the Source did not split by kind: vibetrace never
+/// a recorded total the Source did not split by kind: encordia never
 /// invents a split.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]

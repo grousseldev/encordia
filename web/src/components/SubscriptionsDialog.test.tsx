@@ -141,7 +141,7 @@ describe('SubscriptionsDialogView', () => {
     expect(markup).not.toContain('as of')
   })
 
-  it("replaces the list with OpenCode's confirmation, saying what vibetrace will do", () => {
+  it("replaces the list with OpenCode's confirmation, saying what encordia will do", () => {
     const markup = render({
       rows: [subscriptionRow({ source: 'opencode', channel: 'token', tracked: false })],
       confirming: 'opencode',

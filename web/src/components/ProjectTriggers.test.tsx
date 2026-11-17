@@ -127,7 +127,7 @@ describe('ProjectTriggers', () => {
 
   it('says it is loading, and says where trigger files go when there are none', () => {
     expect(render(null)).toContain('Loading triggers')
-    expect(render([])).toContain('.vibetrace/triggers/')
+    expect(render([])).toContain('.encordia/triggers/')
   })
 
   it('shows why the list could not be read', () => {

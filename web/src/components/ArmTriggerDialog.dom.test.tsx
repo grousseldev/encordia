@@ -48,7 +48,7 @@ describe('ArmTriggerDialog', () => {
     open(ready())
 
     expect(screen.getByRole('dialog', { name: 'Arm nightly' })).toBeTruthy()
-    expect(screen.getByText('.vibetrace/triggers/nightly.yaml')).toBeTruthy()
+    expect(screen.getByText('.encordia/triggers/nightly.yaml')).toBeTruthy()
     expect(screen.getByText('+version: 1', { exact: false })).toBeTruthy()
   })
 
@@ -209,9 +209,9 @@ describe('ArmTriggerDialog', () => {
           triggerText(),
           triggerText({
             role: 'template',
-            path: '.vibetrace/workflows/deps.yaml',
+            path: '.encordia/workflows/deps.yaml',
             diff: fileDiff({
-              path: '.vibetrace/workflows/deps.yaml',
+              path: '.encordia/workflows/deps.yaml',
               status: 'modified',
               additions: 1,
               deletions: 1,
@@ -229,8 +229,8 @@ describe('ArmTriggerDialog', () => {
     )
     expect(scrolls).toHaveLength(1)
     const scroll = scrolls[0]
-    expect(scroll.textContent).toContain('.vibetrace/triggers/nightly.yaml')
-    expect(scroll.textContent).toContain('.vibetrace/workflows/deps.yaml')
+    expect(scroll.textContent).toContain('.encordia/triggers/nightly.yaml')
+    expect(scroll.textContent).toContain('.encordia/workflows/deps.yaml')
 
     const title = screen.getByRole('heading', { name: 'Arm nightly' })
     const footer = [

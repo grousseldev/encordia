@@ -91,13 +91,13 @@ pub struct AppState {
     pub terminals: Terminals,
     pub workflows: Workflows,
     pub sources: Arc<Vec<crate::Source>>,
-    /// `<data dir>/vibetrace/session-worktrees` in `serve`: a Session
+    /// `<data dir>/encordia/session-worktrees` in `serve`: a Session
     /// worktree is `<session_worktree_root>/<project id>/<slug>`. Distinct
     /// from the Item worktrees' root, so that the list of a project's
     /// worktrees keeps Session worktrees and never takes one for an Item
     /// worktree.
     pub session_worktree_root: Arc<PathBuf>,
-    /// `<data dir>/vibetrace/workflow-worktrees` in `serve` (milestone 6j,
+    /// `<data dir>/encordia/workflow-worktrees` in `serve` (milestone 6j,
     /// ADR 0032): a Workflow worktree is `<workflow_worktree_root>/<project
     /// id>/<YYYYMMDD-HHMMSS>-<4 hex>`. Distinct from the Item worktrees' and
     /// the Session worktrees' roots, so that the list of a project's
@@ -537,7 +537,7 @@ struct SessionRow {
     cost: CostJson,
     parse_issue_count: u32,
     project: Option<SessionProject>,
-    /// The session ran in one of vibetrace's Terminals (ADR 0004).
+    /// The session ran in one of encordia's Terminals (ADR 0004).
     launched: bool,
     /// The Session name given at launch or resume; `null` when the session
     /// is not launched or was launched unnamed.
@@ -2291,7 +2291,7 @@ async fn create_session_worktree(
     created.map_err(|refusal| Box::new(worktree_refusal_response(refusal)))
 }
 
-/// The response to a worktree vibetrace did not create: `422` for the
+/// The response to a worktree encordia did not create: `422` for the
 /// project or the machine, `409` for what is taken or not usable, `500`
 /// for a git failure.
 fn worktree_refusal_response(refusal: worktree::Refusal) -> Response {
@@ -2533,7 +2533,7 @@ async fn close_terminal(
 /// `GET /api/terminals/{terminal_id}/ws`: upgrades to the WebSocket of one
 /// view of the Terminal ([`terminal::relay`]). Besides the security layer,
 /// an `Origin` header is required (`403` when absent): a WebSocket has no
-/// CORS and a browser always sends one, so only vibetrace's own page gets
+/// CORS and a browser always sends one, so only encordia's own page gets
 /// through. `404` for an unknown Terminal, before upgrading.
 async fn terminal_ws(
     State(state): State<AppState>,
@@ -2721,7 +2721,7 @@ fn workflow_input_rows(
 /// declares no `input`): the one the step's own `Step.input` question asked
 /// for. Items do not repeat it.
 ///
-/// `warning` is the step's Step warning (ticket #272), what vibetrace
+/// `warning` is the step's Step warning (ticket #272), what encordia
 /// reports on it without failing it, `null` when it has none; a repeated
 /// step's is always `null`, its items carry theirs.
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -3830,7 +3830,7 @@ impl TryFrom<RawLaunchWorkflowBody> for LaunchWorkflowBody {
 /// when `git` is not on `serve`'s `PATH`, the project has no git repository
 /// or its root is not a git working tree, `400` when `from` is none of the
 /// Start points read now, `409` with the reason when it is not clean and
-/// `409` when the directory vibetrace chose exists, `500` for a git
+/// `409` when the directory encordia chose exists, `500` for a git
 /// failure. The Workflow worktree is then created, detached at the Start
 /// point's commit under `serve`'s Workflow worktree root, and the Workflow
 /// is recorded with it as its directory and with its start. A failure
@@ -7538,7 +7538,7 @@ mod tests {
             &repo,
             &["config", "branch.orphaned.merge", "refs/heads/gone"],
         );
-        git_in(&repo, &["branch", "vibetrace/session/x", &second]);
+        git_in(&repo, &["branch", "encordia/session/x", &second]);
         let worktrees = std::fs::canonicalize(temp.path()).unwrap().join("trees");
         for branch in ["busy", "tidy", "ghost"] {
             git_in(
@@ -7581,13 +7581,13 @@ mod tests {
                     &commit_of("diverged"),
                     Some("1 ahead, 1 behind origin/main")
                 ),
+                point("encordia/session/x", &second, Some("no upstream")),
                 point("ghost", &second, None),
                 point("lonely", &second, Some("no upstream")),
                 point("main", &second, None),
                 point("orphaned", &second, Some("upstream origin/gone is gone")),
                 point("synced", &second, None),
                 point("tidy", &second, None),
-                point("vibetrace/session/x", &second, Some("no upstream")),
             ])
         );
     }
@@ -8686,7 +8686,7 @@ mod tests {
         assert_eq!(body["files"][0]["status"], "added");
     }
 
-    /// `.vibetrace/workflows/` files of the template tests: a minimal
+    /// `.encordia/workflows/` files of the template tests: a minimal
     /// valid template, a valid one using every field and the skill the
     /// repository has, one with errors whose description is readable, and
     /// a file that is not a template. `a` and `a-b` pin the name order
@@ -8708,7 +8708,7 @@ mod tests {
     ];
 
     /// A project whose root is a temporary repository holding `files`
-    /// under `.vibetrace/workflows/` and the skill `grilling`; returns the
+    /// under `.encordia/workflows/` and the skill `grilling`; returns the
     /// router, the project's id and the repository's root.
     async fn templates_project(
         temp: &tempfile::TempDir,
@@ -8718,9 +8718,9 @@ mod tests {
         let repo = std::fs::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir_all(repo.join(".agents/skills/grilling")).unwrap();
         std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "stub").unwrap();
-        std::fs::create_dir_all(repo.join(".vibetrace/workflows")).unwrap();
+        std::fs::create_dir_all(repo.join(".encordia/workflows")).unwrap();
         for (name, text) in files {
-            std::fs::write(repo.join(".vibetrace/workflows").join(name), text).unwrap();
+            std::fs::write(repo.join(".encordia/workflows").join(name), text).unwrap();
         }
         Connection::open(path)
             .unwrap()
@@ -8795,7 +8795,7 @@ mod tests {
         let (status, body) = request(&router, &uri).await;
         assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
 
-        std::fs::remove_dir_all(repo.join(".vibetrace")).unwrap();
+        std::fs::remove_dir_all(repo.join(".encordia")).unwrap();
         let (status, body) = request(&router, &uri).await;
         assert_eq!((status, body), (StatusCode::OK, serde_json::json!([])));
 
@@ -9028,7 +9028,7 @@ mod tests {
         // A file a path join of the name could reach from the workflows
         // directory.
         std::fs::write(
-            repo.join(".vibetrace/secret.yaml"),
+            repo.join(".encordia/secret.yaml"),
             "version: 1\nsteps: []\n",
         )
         .unwrap();
@@ -9084,7 +9084,7 @@ mod tests {
 
     /// A router with a writer thread and the real `git`, over a project whose
     /// root holds the template `deps`, the skill `grilling` and `triggers`
-    /// under `.vibetrace/triggers/`. Returns the router, the project's id and
+    /// under `.encordia/triggers/`. Returns the router, the project's id and
     /// the root.
     async fn triggers_project(
         temp: &tempfile::TempDir,
@@ -9103,11 +9103,11 @@ mod tests {
     ) -> (Router, i64, PathBuf) {
         std::fs::create_dir_all(repo.join(".agents/skills/grilling")).unwrap();
         std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\n").unwrap();
-        std::fs::create_dir_all(repo.join(".vibetrace/workflows")).unwrap();
-        std::fs::write(repo.join(".vibetrace/workflows/deps.yaml"), DEPS_TEMPLATE).unwrap();
-        std::fs::create_dir_all(repo.join(".vibetrace/triggers")).unwrap();
+        std::fs::create_dir_all(repo.join(".encordia/workflows")).unwrap();
+        std::fs::write(repo.join(".encordia/workflows/deps.yaml"), DEPS_TEMPLATE).unwrap();
+        std::fs::create_dir_all(repo.join(".encordia/triggers")).unwrap();
         for (name, text) in triggers {
-            std::fs::write(repo.join(".vibetrace/triggers").join(name), text).unwrap();
+            std::fs::write(repo.join(".encordia/triggers").join(name), text).unwrap();
         }
         Connection::open(path)
             .unwrap()
@@ -9185,7 +9185,7 @@ mod tests {
             &[("nightly.yaml", NIGHTLY), ("broken.yaml", BROKEN)],
         )
         .await;
-        std::fs::write(repo.join(".vibetrace/triggers/draft.yml"), NIGHTLY).unwrap();
+        std::fs::write(repo.join(".encordia/triggers/draft.yml"), NIGHTLY).unwrap();
 
         let (status, body) = request(&router, &format!("/api/projects/{id}/triggers")).await;
 
@@ -9222,7 +9222,7 @@ mod tests {
     async fn a_project_without_triggers_lists_none() {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[]).await;
-        std::fs::remove_dir_all(repo.join(".vibetrace/triggers")).unwrap();
+        std::fs::remove_dir_all(repo.join(".encordia/triggers")).unwrap();
 
         let (status, body) = request(&router, &format!("/api/projects/{id}/triggers")).await;
 
@@ -9254,8 +9254,8 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("trigger", ".vibetrace/triggers/nightly.yaml"),
-                ("template", ".vibetrace/workflows/deps.yaml"),
+                ("trigger", ".encordia/triggers/nightly.yaml"),
+                ("template", ".encordia/workflows/deps.yaml"),
                 ("skill", ".agents/skills/grilling/SKILL.md"),
             ]
         );
@@ -9294,7 +9294,7 @@ mod tests {
     async fn the_trigger_routes_are_404_for_an_unknown_project_none_and_an_unlisted_name() {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
-        std::fs::write(repo.join(".vibetrace/secret.yaml"), NIGHTLY).unwrap();
+        std::fs::write(repo.join(".encordia/secret.yaml"), NIGHTLY).unwrap();
 
         for project in ["9999", "none", "abc"] {
             for uri in [
@@ -9519,8 +9519,8 @@ mod tests {
     async fn a_changed_trigger_file_template_or_skill_needs_review_until_it_is_armed_again() {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
-        let trigger = repo.join(".vibetrace/triggers/nightly.yaml");
-        let template = repo.join(".vibetrace/workflows/deps.yaml");
+        let trigger = repo.join(".encordia/triggers/nightly.yaml");
+        let template = repo.join(".encordia/workflows/deps.yaml");
         let skill = repo.join(".agents/skills/grilling/SKILL.md");
         let with_second_skill = DEPS_TEMPLATE.replace("[grilling]", "[grilling, tidy]");
         std::fs::create_dir_all(repo.join(".agents/skills/tidy")).unwrap();
@@ -9589,7 +9589,7 @@ mod tests {
         let (temp, path) = temp_archive();
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
         arm_at_root(&router, id, "nightly", &repo).await;
-        let file = repo.join(".vibetrace/triggers/nightly.yaml");
+        let file = repo.join(".encordia/triggers/nightly.yaml");
 
         std::fs::write(&file, BROKEN).unwrap();
         let broken = state_of(&router, id, "nightly").await;
@@ -9649,7 +9649,7 @@ mod tests {
         let (router, id, repo) = triggers_project(&temp, &path, &[("nightly.yaml", NIGHTLY)]).await;
         arm_at_root(&router, id, "nightly", &repo).await;
         seed_trigger_history(&path, id, "nightly");
-        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+        std::fs::remove_file(repo.join(".encordia/triggers/nightly.yaml")).unwrap();
 
         let (status, listed) = request(&router, &format!("/api/projects/{id}/triggers")).await;
 
@@ -9677,7 +9677,7 @@ mod tests {
         assert_eq!(disarm, StatusCode::NO_CONTENT);
         assert_eq!(state_of(&router, id, "nightly").await, "removed");
         // The same file written again is a new, unarmed trigger.
-        std::fs::write(repo.join(".vibetrace/triggers/nightly.yaml"), NIGHTLY).unwrap();
+        std::fs::write(repo.join(".encordia/triggers/nightly.yaml"), NIGHTLY).unwrap();
         assert_eq!(state_of(&router, id, "nightly").await, "unarmed");
     }
 
@@ -10016,7 +10016,7 @@ mod tests {
         assert_eq!(review["next_due"], Value::Null, "{review}");
 
         std::fs::write(repo.join(".agents/skills/grilling/SKILL.md"), "ask\n").unwrap();
-        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+        std::fs::remove_file(repo.join(".encordia/triggers/nightly.yaml")).unwrap();
         let (_, removed) = request(&router, &uri).await;
         assert_eq!(removed["state"], "removed");
         assert_eq!(removed["last_check"], Value::Null, "{removed}");
@@ -10138,7 +10138,7 @@ mod tests {
         let disarmed = next_event(&mut events).await.unwrap();
         arm_at_root(&router, id, "nightly", &repo).await;
         next_event(&mut events).await.unwrap();
-        std::fs::remove_file(repo.join(".vibetrace/triggers/nightly.yaml")).unwrap();
+        std::fs::remove_file(repo.join(".encordia/triggers/nightly.yaml")).unwrap();
         request(&router, &format!("/api/projects/{id}/triggers")).await;
         let removed = next_event(&mut events).await.unwrap();
 
@@ -11327,7 +11327,7 @@ mod tests {
                     "add",
                     "--quiet",
                     "-b",
-                    &format!("vibetrace/session/{slug}"),
+                    &format!("encordia/session/{slug}"),
                     dir.to_str().unwrap(),
                     "HEAD",
                 ],
@@ -11677,10 +11677,10 @@ mod tests {
         assert_eq!(
             git_in(
                 &setup.repo,
-                &["branch", "--list", "vibetrace/session/merged"]
+                &["branch", "--list", "encordia/session/merged"]
             )
             .trim(),
-            "vibetrace/session/merged"
+            "encordia/session/merged"
         );
         // The project's folder still holds the other worktree.
         assert!(other.exists());
@@ -11753,12 +11753,8 @@ mod tests {
         assert!(!dir.exists());
         assert!(!setup.registered().contains(dir.to_str().unwrap()));
         assert_eq!(
-            git_in(
-                &setup.repo,
-                &["branch", "--list", "vibetrace/session/dirty"]
-            )
-            .trim(),
-            "vibetrace/session/dirty"
+            git_in(&setup.repo, &["branch", "--list", "encordia/session/dirty"]).trim(),
+            "encordia/session/dirty"
         );
     }
 
@@ -11824,7 +11820,7 @@ mod tests {
         assert_eq!(
             git_in(
                 &setup.repo,
-                &["rev-list", "--count", "vibetrace/session/ahead"]
+                &["rev-list", "--count", "encordia/session/ahead"]
             )
             .trim(),
             "2"
@@ -12028,7 +12024,7 @@ mod tests {
         assert_eq!(git_in(&dir, &["rev-parse", "HEAD"]).trim(), setup.base);
         assert_eq!(
             git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
-            "vibetrace/session/feature-x"
+            "encordia/session/feature-x"
         );
         assert_eq!(
             std::fs::read_to_string(dir.join("README")).unwrap(),
@@ -12062,10 +12058,10 @@ mod tests {
             &[
                 "for-each-ref",
                 "--format=%(refname:short)",
-                "refs/heads/vibetrace/session",
+                "refs/heads/encordia/session",
             ],
         );
-        assert_eq!(branches.trim(), format!("vibetrace/session/{slug}"));
+        assert_eq!(branches.trim(), format!("encordia/session/{slug}"));
         // Part 1 lists it, named after its directory, and accepts it.
         let (_, project) = request(
             &setup.router,
@@ -12157,7 +12153,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{text}");
         git_in(
             &setup.repo,
-            &["branch", "vibetrace/session/branch-only", "HEAD"],
+            &["branch", "encordia/session/branch-only", "HEAD"],
         );
         std::fs::create_dir_all(setup.worktree_dir("directory-only")).unwrap();
         let before = setup.on_disk();
@@ -12169,7 +12165,7 @@ mod tests {
             .launch(serde_json::json!({ "name": "branch-only" }))
             .await;
         assert_eq!(status, StatusCode::CONFLICT, "{branch_taken}");
-        assert!(branch_taken.contains("vibetrace/session/branch-only"));
+        assert!(branch_taken.contains("encordia/session/branch-only"));
         let (status, directory_only) = setup
             .launch(serde_json::json!({ "name": "directory-only" }))
             .await;
@@ -12181,9 +12177,9 @@ mod tests {
     #[tokio::test]
     async fn a_git_failure_creating_a_session_worktree_answers_500_and_leaves_no_directory() {
         let setup = session_worktree_setup().await;
-        // A branch `vibetrace/session` makes every `vibetrace/session/<slug>`
+        // A branch `encordia/session` makes every `encordia/session/<slug>`
         // impossible to create, though none exists.
-        git_in(&setup.repo, &["branch", "vibetrace/session", "HEAD"]);
+        git_in(&setup.repo, &["branch", "encordia/session", "HEAD"]);
         let before = setup.on_disk();
 
         let (status, text) = setup.launch(serde_json::json!({ "name": "doomed" })).await;
@@ -12241,7 +12237,7 @@ mod tests {
                 "worktree",
                 "add",
                 "-b",
-                "vibetrace/session/mine",
+                "encordia/session/mine",
                 dir.to_str().unwrap(),
                 "HEAD",
             ],
@@ -12270,7 +12266,7 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED, "{text}");
         assert!(setup.worktree_dir("kept").is_dir());
         assert!(registered_worktrees(&setup.repo).contains("session-worktrees"));
-        assert!(git_in(&setup.repo, &["branch", "--list"]).contains("vibetrace/session/kept"));
+        assert!(git_in(&setup.repo, &["branch", "--list"]).contains("encordia/session/kept"));
     }
 
     #[tokio::test]
@@ -12365,7 +12361,7 @@ mod tests {
     #[tokio::test]
     async fn launching_a_program_that_is_not_on_the_path_answers_422_naming_it() {
         let setup = launch_setup().await;
-        let router = terminal_router(&setup.path, "vibetrace-no-such-claude", "/bin/cat");
+        let router = terminal_router(&setup.path, "encordia-no-such-claude", "/bin/cat");
 
         let (status, text) = json_request(
             &router,
@@ -12376,7 +12372,7 @@ mod tests {
         .await;
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-        assert!(text.contains("vibetrace-no-such-claude"), "{text}");
+        assert!(text.contains("encordia-no-such-claude"), "{text}");
         assert!(text.contains("PATH"), "{text}");
         let (status, _) = json_request(
             &router,
@@ -12392,7 +12388,7 @@ mod tests {
         );
     }
 
-    // --- OpenCode: launched and resumed from vibetrace (milestone 9b).
+    // --- OpenCode: launched and resumed from encordia (milestone 9b).
 
     #[tokio::test]
     async fn launching_an_opencode_session_answers_201_and_starts_a_terminal_on_it() {
@@ -12443,7 +12439,7 @@ mod tests {
         let router = terminal_router_with(
             &setup.path,
             TerminalConfig {
-                opencode_program: "vibetrace-no-such-opencode".to_string(),
+                opencode_program: "encordia-no-such-opencode".to_string(),
                 ..terminal_config()
             },
         );
@@ -12457,7 +12453,7 @@ mod tests {
         .await;
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-        assert!(text.contains("vibetrace-no-such-opencode"), "{text}");
+        assert!(text.contains("encordia-no-such-opencode"), "{text}");
         assert!(text.contains("PATH"), "{text}");
     }
 
@@ -12522,7 +12518,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resuming_a_session_of_a_source_vibetrace_does_not_know_still_answers_404() {
+    async fn resuming_a_session_of_a_source_encordia_does_not_know_still_answers_404() {
         let setup = launch_setup().await;
 
         let (status, _) = json_request(
@@ -12537,7 +12533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launching_a_source_vibetrace_does_not_know_answers_400_naming_the_three_sources() {
+    async fn launching_a_source_encordia_does_not_know_answers_400_naming_the_three_sources() {
         let setup = launch_setup().await;
 
         let (status, text) = setup
@@ -13151,7 +13147,7 @@ mod tests {
         let program = fixture_root("terminal/args-and-cat.sh");
         let router = terminal_router(
             &setup.path,
-            "vibetrace-no-such-claude",
+            "encordia-no-such-claude",
             program.to_str().unwrap(),
         );
         let resume = |source: &str, session_id: &str| {
@@ -13166,7 +13162,7 @@ mod tests {
         let (status, text) = resume("claude-code", CLAUDE_SESSION).await;
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
-        assert!(text.contains("vibetrace-no-such-claude"), "{text}");
+        assert!(text.contains("encordia-no-such-claude"), "{text}");
         assert!(text.contains("PATH"), "{text}");
         let (status, text) = resume("omp", &omp_session).await;
         assert_eq!(status, StatusCode::CREATED, "{text}");
@@ -14286,7 +14282,7 @@ mod tests {
         assert_eq!(usage[0].headers["anthropic-beta"], "oauth-2025-04-20");
         assert_eq!(
             usage[0].headers["user-agent"],
-            format!("vibetrace/{}", env!("CARGO_PKG_VERSION"))
+            format!("encordia/{}", env!("CARGO_PKG_VERSION"))
         );
         for text in [put, listed.to_string()] {
             assert!(!text.contains(FAKE_ACCESS_TOKEN), "{text}");
@@ -14763,13 +14759,13 @@ mod tests {
             );
             assert_eq!(row["limits"], serde_json::json!([]));
             assert_no_token_in_the_api(&router).await;
-            // One call, as vibetrace says it is, and nothing else tried.
+            // One call, as encordia says it is, and nothing else tried.
             let seen = anthropic.seen.lock().unwrap().clone();
             assert_eq!(seen.len(), 1, "{status}: {seen:?}");
             assert_eq!(seen[0].path, "/api/oauth/usage");
             assert_eq!(
                 seen[0].headers["user-agent"],
-                format!("vibetrace/{}", env!("CARGO_PKG_VERSION"))
+                format!("encordia/{}", env!("CARGO_PKG_VERSION"))
             );
         }
     }
@@ -15174,8 +15170,8 @@ mod tests {
 
         for (method, uri) in API_ROUTES {
             for credential in [
-                cookie(&format!("vibetrace_token={TEST_TOKEN}")),
-                cookie(&format!("a=b; vibetrace_token={TEST_TOKEN}; c=d")),
+                cookie(&format!("encordia_token={TEST_TOKEN}")),
+                cookie(&format!("a=b; encordia_token={TEST_TOKEN}; c=d")),
                 bearer(TEST_TOKEN),
             ] {
                 let response =
@@ -15198,9 +15194,9 @@ mod tests {
 
         for (method, uri) in API_ROUTES {
             for credential in [
-                cookie(&format!("vibetrace_token={wrong}")),
+                cookie(&format!("encordia_token={wrong}")),
                 cookie(&format!("other={TEST_TOKEN}")),
-                cookie(&format!("vibetrace_token={}", &TEST_TOKEN[..63])),
+                cookie(&format!("encordia_token={}", &TEST_TOKEN[..63])),
                 bearer(&wrong),
                 bearer(""),
                 ("authorization", format!("Basic {TEST_TOKEN}")),
@@ -15384,7 +15380,7 @@ mod tests {
             assert_eq!(
                 response.headers().get("set-cookie").unwrap(),
                 &format!(
-                    "vibetrace_token={TEST_TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"
+                    "encordia_token={TEST_TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"
                 ),
                 "{uri}"
             );
@@ -16240,7 +16236,7 @@ mod tests {
         let (temp, router, id) = template_series();
         // `flow` is a file of the repository; `other` is only in the Archive.
         let root = temp.path().join("repo");
-        let workflows = root.join(".vibetrace/workflows");
+        let workflows = root.join(".encordia/workflows");
         std::fs::create_dir_all(&workflows).unwrap();
         std::fs::write(workflows.join("flow.yaml"), PLAN_ONLY).unwrap();
         std::fs::write(workflows.join("fresh.yaml"), PLAN_ONLY).unwrap();
@@ -16726,7 +16722,7 @@ mod tests {
 
         // A template file with no Workflow is a known name with no series.
         let root = temp.path().join("repo");
-        let workflows = root.join(".vibetrace/workflows");
+        let workflows = root.join(".encordia/workflows");
         std::fs::create_dir_all(&workflows).unwrap();
         std::fs::write(workflows.join("fresh.yaml"), PLAN_ONLY).unwrap();
         let conn = Connection::open(temp.path().join("archive.db")).unwrap();

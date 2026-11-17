@@ -97,7 +97,7 @@ struct TriggerRow {
     /// The start of the `command` or `agent` check in progress; `None` for
     /// any other kind, when none runs, and while the trigger does not run.
     checking_since: Option<DateTime<Utc>>,
-    /// When vibetrace next checks the trigger on its own, computed now;
+    /// When encordia next checks the trigger on its own, computed now;
     /// `None` when there is none.
     next_due: Option<NextDue>,
     /// What "Check now" can do: `None` for a `workflow_end` trigger, which has
@@ -666,7 +666,7 @@ async fn read_view(state: &AppState, project_segment: &str) -> Result<View, Box<
 }
 
 /// `GET /api/projects/{project_id}/triggers`: the project's triggers in name
-/// order, `TriggerRow[]`: every `.vibetrace/triggers/*.yaml` (invalid ones
+/// order, `TriggerRow[]`: every `.encordia/triggers/*.yaml` (invalid ones
 /// with their errors) and every trigger that has an Arming but no file any
 /// more (state `removed`). Reads the files at each request. `404` for an
 /// unknown project and `none`. A trigger whose file vanished is disarmed (a

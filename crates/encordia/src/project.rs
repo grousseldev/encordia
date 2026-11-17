@@ -279,7 +279,7 @@ pub struct Worktree {
 /// only, named after their registry entry) that no session gave. Only
 /// directories that still exist, one entry per path, sorted by name (then
 /// path). An Item worktree, anything under `item_worktrees` (ADR 0013), is
-/// never one: vibetrace removes it once its item is merged. Paths come from
+/// never one: encordia removes it once its item is merged. Paths come from
 /// the repository and the Archive only. Reads the filesystem, so it runs in
 /// `spawn_blocking`.
 pub fn project_worktrees(
