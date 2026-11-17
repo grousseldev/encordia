@@ -170,7 +170,9 @@ repositories working, switch over by hand:
    directories and the `vibetrace/*` branches in place: Encordia does not
    know them. The Archive keeps their paths and branch names as history.
 5. In each repository, rename `.vibetrace/` to `.encordia/` (`git mv
-   .vibetrace .encordia`), and the skills that mention it.
+   .vibetrace .encordia`), and the skills that mention it. A Trigger armed
+   before the switch-over then needs review, since its Arming holds the old
+   `.vibetrace/` paths: arm it again.
 6. Open the `?token=` link `encordia serve` prints again: the cookie is now
    named `encordia_token`, so your browser has to receive it anew. A
    script that sets `VIBETRACE_TOKEN` must set `ENCORDIA_TOKEN`.
