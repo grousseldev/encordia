@@ -133,7 +133,7 @@ describe('HomeUpcomingTriggers', () => {
   it('tells in red that the pause could not be read, instead of the empty line', () => {
     const markup = render([], null, 0, true)
 
-    expect(markup).toMatch(/class="[^"]*text-red-600[^"]*"[^>]*>Could not read the Trigger pause\.</)
+    expect(markup).toMatch(/class="[^"]*text-error[^"]*"[^>]*>Could not read the Trigger pause\.</)
     expect(markup).not.toContain('No upcoming trigger.')
   })
 
@@ -150,7 +150,7 @@ describe('HomeUpcomingTriggers', () => {
     )
 
     expect(markup).toContain('nightly')
-    expect(markup).toMatch(/class="[^"]*text-red-600[^"]*"[^>]*>Could not read the triggers of 2 projects\.</)
+    expect(markup).toMatch(/class="[^"]*text-error[^"]*"[^>]*>Could not read the triggers of 2 projects\.</)
   })
 
   it('writes project in the singular for one failed read, and says nothing when none failed', () => {

@@ -32,18 +32,18 @@ export function AddProjectForm({ error, pending, onSubmit }: AddProjectFormProps
           placeholder="/absolute/path/to/a/directory"
           aria-label="Project directory"
           aria-invalid={error !== null}
-          className="min-w-0 flex-1 rounded border border-neutral-300 px-3 py-1 text-sm"
+          className="min-w-0 flex-1 rounded border border-border bg-surface-2 px-3 py-1 text-sm text-text placeholder:text-muted"
         />
         <button
           type="submit"
           disabled={pending || path.trim().length === 0}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
         >
           Add project
         </button>
       </div>
       {error !== null && (
-        <p role="alert" className="mt-1 text-sm text-red-600">
+        <p role="alert" className="mt-1 text-sm text-error">
           {error}
         </p>
       )}

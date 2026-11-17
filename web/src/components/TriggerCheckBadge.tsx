@@ -18,7 +18,7 @@ export function TriggerCheckBadge({ check }: TriggerCheckBadgeProps) {
       title={`Check of trigger ${check.name}`}
       // In a table row, which opens the session on click.
       onClick={(event) => event.stopPropagation()}
-      className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs text-sky-800 underline"
+      className="ml-2 rounded bg-info/15 px-1.5 py-0.5 text-xs text-info underline"
     >
       trigger check
     </Link>

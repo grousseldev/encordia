@@ -88,24 +88,24 @@ export function HomePage() {
 
   return (
     <main className="mx-auto max-w-5xl p-8">
-      <h1 className="text-2xl font-semibold">Home</h1>
+      <h1 className="font-display text-2xl font-semibold">Home</h1>
 
       <div className="mt-6">
-        {workflows.isPending && <p className="text-neutral-500">Loading workflows…</p>}
+        {workflows.isPending && <p className="text-muted">Loading workflows…</p>}
         {workflows.isError && (
-          <p className="text-red-600">Could not load the workflows in progress. Retrying…</p>
+          <p className="text-error">Could not load the workflows in progress. Retrying…</p>
         )}
         {workflows.data && <HomeWorkflows workflows={workflows.data} />}
       </div>
 
       {projects.data === undefined ? (
-        <p className={`mt-6 ${projects.isError ? 'text-red-600' : 'text-neutral-500'}`}>
+        <p className={`mt-6 ${projects.isError ? 'text-error' : 'text-muted'}`}>
           {projects.isError
             ? 'Could not load the projects, nor their upcoming triggers. Retrying…'
             : 'Loading upcoming triggers…'}
         </p>
       ) : awaitingFirstReads(triggerReads) ? (
-        <p className="mt-6 text-neutral-500">Loading upcoming triggers…</p>
+        <p className="mt-6 text-muted">Loading upcoming triggers…</p>
       ) : (
         <>
           <HomeReviewTriggers rows={needingReview} />

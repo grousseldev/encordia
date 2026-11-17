@@ -17,9 +17,9 @@ export function HomeReviewTriggers({ rows }: HomeReviewTriggersProps) {
   if (rows.length === 0) return null
   return (
     <section className="mt-6">
-      <h2 className="text-lg font-semibold">Triggers needing review</h2>
+      <h2 className="font-display text-lg font-semibold">Triggers needing review</h2>
       <ul
-        className={`mt-2 divide-y divide-amber-200 rounded border border-amber-200 ${triggerBadge('needs_review').style}`}
+        className={`mt-2 divide-y divide-warning/30 rounded-lg border border-warning/30 ${triggerBadge('needs_review').style}`}
       >
         {rows.map(({ project, trigger }) => (
           <li

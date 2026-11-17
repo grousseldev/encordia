@@ -17,7 +17,7 @@ export function WorkflowBadge({ workflow }: WorkflowBadgeProps) {
       to={workflowPath(workflow.id)}
       // In a table row, which opens the session on click.
       onClick={(event) => event.stopPropagation()}
-      className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 text-xs text-violet-800 underline"
+      className="ml-2 rounded bg-surface-2 px-1.5 py-0.5 text-xs text-text underline"
     >
       {workflowLabel(workflow)}
     </Link>

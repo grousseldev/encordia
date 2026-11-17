@@ -45,7 +45,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
         {rows.map((row) => {
           const worktree = row.project?.worktree ?? null
           const badge = worktree !== null && (
-            <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-xs text-sky-800">
+            <span className="ml-2 rounded bg-info/15 px-1.5 py-0.5 text-xs text-info">
               {`worktree ${worktree}`}
             </span>
           )
@@ -60,7 +60,7 @@ export function SessionTable({ rows, showProject }: SessionTableProps) {
                 {sourceLabel(row.source)}
                 {row.parse_issue_count > 0 && (
                   <span
-                    className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
+                    className="ml-2 rounded bg-warning/15 px-1.5 py-0.5 text-xs text-warning"
                     title={`${row.parse_issue_count} parse issue(s)`}
                   >
                     parse issues

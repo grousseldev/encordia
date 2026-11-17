@@ -23,11 +23,11 @@ export interface TriggerBadge {
 }
 
 const BADGES: Record<TriggerState, TriggerBadge> = {
-  unarmed: { label: 'not armed', style: 'bg-neutral-100 text-neutral-600' },
-  armed: { label: 'armed', style: 'bg-green-100 text-green-800' },
-  needs_review: { label: 'needs review', style: 'bg-amber-100 text-amber-800' },
-  invalid: { label: 'invalid', style: 'bg-red-100 text-red-800' },
-  removed: { label: 'removed', style: 'bg-neutral-200 text-neutral-700' },
+  unarmed: { label: 'not armed', style: 'bg-muted/15 text-muted' },
+  armed: { label: 'armed', style: 'bg-success/15 text-success' },
+  needs_review: { label: 'needs review', style: 'bg-warning/15 text-warning' },
+  invalid: { label: 'invalid', style: 'bg-error/15 text-error' },
+  removed: { label: 'removed', style: 'border border-muted text-muted' },
 }
 
 export function triggerBadge(state: TriggerState): TriggerBadge {

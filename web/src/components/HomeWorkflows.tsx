@@ -11,16 +11,17 @@ import type { InProgressWorkflowRow } from '../bindings/InProgressWorkflowRow'
 import { formatDurationMs, projectPath, workflowPath } from '../lib/format'
 import { workflowActivity } from '../lib/homeWorkflows'
 import { CostText } from './CostText'
+import { EmptyState } from './EmptyState'
 import { StatusBadge } from './StatusBadge'
 
 export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[] }) {
   return (
     <section>
-      <h2 className="text-lg font-semibold">{`Workflows in progress (${workflows.length})`}</h2>
+      <h2 className="font-display text-lg font-semibold">{`Workflows in progress (${workflows.length})`}</h2>
       {workflows.length === 0 ? (
-        <p className="mt-2 text-neutral-500">No workflow in progress</p>
+        <EmptyState className="mt-2">No workflow in progress</EmptyState>
       ) : (
-        <ul className="mt-2 divide-y divide-neutral-200 rounded border border-neutral-200">
+        <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
           {workflows.map((workflow) => (
             <li key={workflow.id} className="flex items-start justify-between gap-4 px-3 py-2">
               <div className="min-w-0">
@@ -32,11 +33,11 @@ export function HomeWorkflows({ workflows }: { workflows: InProgressWorkflowRow[
                   <Link to={projectPath(workflow.project.id)} className="text-sm underline">
                     {workflow.project.name}
                   </Link>
-                  <span className="text-sm text-neutral-500">{workflow.template_name}</span>
+                  <span className="text-sm text-muted">{workflow.template_name}</span>
                 </div>
-                <p className="mt-0.5 text-sm text-neutral-600">{workflowActivity(workflow)}</p>
+                <p className="mt-0.5 text-sm text-muted">{workflowActivity(workflow)}</p>
               </div>
-              <div className="shrink-0 text-right text-sm tabular-nums text-neutral-700">
+              <div className="shrink-0 text-right text-sm tabular-nums text-text">
                 <div>{formatDurationMs(workflow.elapsed_ms)}</div>
                 <div>
                   <CostText cost={workflow.cost} />

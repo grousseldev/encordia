@@ -9,15 +9,16 @@ import { Link } from 'react-router'
 import type { ProjectActivity } from '../bindings/ProjectActivity'
 import { formatPercent, formatTimestamp, plural, projectPath } from '../lib/format'
 import { CostText } from './CostText'
+import { EmptyState } from './EmptyState'
 
 export function HomeTopProjects({ projects }: { projects: ProjectActivity[] }) {
   return (
     <section className="mt-8">
-      <h2 className="text-lg font-semibold">Top projects by cost</h2>
+      <h2 className="font-display text-lg font-semibold">Top projects by cost</h2>
       {projects.length === 0 ? (
-        <p className="mt-2 text-neutral-500">No project has cost anything in this period</p>
+        <EmptyState className="mt-2">No project has cost anything in this period</EmptyState>
       ) : (
-        <ul className="mt-2 divide-y divide-neutral-200 rounded border border-neutral-200">
+        <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
           {projects.map((row) => (
             <li
               key={row.project?.id ?? 'none'}
@@ -34,12 +35,12 @@ export function HomeTopProjects({ projects }: { projects: ProjectActivity[] }) {
                 >
                   {row.project?.name ?? 'No project'}
                 </Link>
-                <p className="text-sm text-neutral-500">
+                <p className="text-sm text-muted">
                   {plural(row.sessions, 'session')} · last activity{' '}
                   {formatTimestamp(row.last_activity)}
                 </p>
               </div>
-              <div className="shrink-0 text-right text-sm tabular-nums text-neutral-700">
+              <div className="shrink-0 text-right text-sm tabular-nums text-text">
                 <div>
                   <CostText cost={row.cost} />
                 </div>
