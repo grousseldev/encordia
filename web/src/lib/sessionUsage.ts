@@ -16,7 +16,7 @@ export interface SessionUsage {
 }
 
 /** Earliest agent start / latest agent end, the same definition as the
- * session list row (`crates/vibetrace/src/archive.rs`'s `SessionSummary`,
+ * session list row (`crates/encordia/src/archive.rs`'s `SessionSummary`,
  * spec #39). */
 export function sessionTimeRange(agents: Agent[]): {
   startedAt: string | null

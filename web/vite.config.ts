@@ -3,24 +3,24 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
-// `vibetrace serve`'s address: the dev proxy's target, and the `Host` and
+// `encordia serve`'s address: the dev proxy's target, and the `Host` and
 // `Origin` its security layer expects (ADR 0004).
 const apiTarget = 'http://127.0.0.1:4317'
 
 // The access token, from the developer's environment: `serve` prints it in
-// its link (`?token=`), `vibetrace token rotate` replaces it. The proxy
+// its link (`?token=`), `encordia token rotate` replaces it. The proxy
 // sends it as `Authorization: Bearer`, since the browser has no cookie for
 // this dev server.
 const token = process.env.VIBETRACE_TOKEN
 if (!token) {
   console.warn(
     'VIBETRACE_TOKEN is not set: every /api call will answer 401. ' +
-      'Export the token from the link `vibetrace serve` printed.',
+      'Export the token from the link `encordia serve` printed.',
   )
 }
 
 // In dev, the UI runs on Vite's server and calls the Rust server
-// (`vibetrace serve`) through this proxy; in production, the front is
+// (`encordia serve`) through this proxy; in production, the front is
 // built (`npm run build`) and embedded in the Rust binary instead.
 export default defineConfig({
   plugins: [react(), tailwindcss()],

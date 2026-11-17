@@ -1,8 +1,0 @@
----
-source: crates/vibetrace-core/tests/execution.rs
-expression: "build_prompt(&step, &[], &[])"
----
-Implement the tickets.
-Keep the commits small.
-
-Give this session's deliverable in one reply, between a line `<deliverable>` and a line `</deliverable>`; the last reply holding one is handed to the steps that come next.

@@ -25,7 +25,7 @@ export function Layout() {
   return (
     <div className="flex h-screen flex-col">
       <nav className="flex shrink-0 items-center gap-4 border-b border-neutral-200 px-4 py-2">
-        <span className="text-sm font-semibold">vibetrace</span>
+        <span className="text-sm font-semibold">Encordia</span>
         <Link to="/" className={linkClass(inHome)}>
           Home
         </Link>

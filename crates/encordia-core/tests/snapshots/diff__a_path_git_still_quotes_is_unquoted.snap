@@ -1,0 +1,20 @@
+---
+source: crates/encordia-core/tests/diff.rs
+expression: parse(text)
+---
+- path: "tab\tname \"q\".txt"
+  old_path: ~
+  status: added
+  new_blob: e69de29
+  binary: false
+  additions: 1
+  deletions: 0
+  patch: "@@ -0,0 +1 @@\n+x\n"
+- path: "new\tname.txt"
+  old_path: "old\tname.txt"
+  status: renamed
+  new_blob: ~
+  binary: false
+  additions: 0
+  deletions: 0
+  patch: ""

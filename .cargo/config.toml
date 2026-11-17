@@ -1,4 +1,4 @@
-# ts-rs (crates/vibetrace-core and crates/vibetrace) writes its TypeScript
+# ts-rs (crates/encordia-core and crates/encordia) writes its TypeScript
 # bindings here on every `cargo test`, and types every `u64`/`u128` as
 # `number`: `serde_json` sends plain JSON numbers, which `JSON.parse` turns
 # into `number`, not `bigint` (ts-rs's default). Token counts stay far below

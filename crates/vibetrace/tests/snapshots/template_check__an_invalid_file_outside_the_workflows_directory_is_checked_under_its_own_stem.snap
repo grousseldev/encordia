@@ -1,7 +1,0 @@
----
-source: crates/vibetrace/tests/template_check.rs
-expression: stdout(&output)
----
-draft (draft.yaml)
-  line 1: unsupported version: found the number 3, only version 1 is supported
-1 template(s) checked, 1 invalid

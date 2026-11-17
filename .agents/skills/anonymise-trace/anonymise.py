@@ -12,18 +12,18 @@ header:
 - Claude Code: reads the main transcript given as argument plus its sibling
   ``<sessionId>/subagents/agent-*.jsonl`` and ``.meta.json`` files (Claude
   Code's on-disk layout, see
-  ``crates/vibetrace-core/src/claude_code/mod.rs``), and writes an
+  ``crates/encordia-core/src/claude_code/mod.rs``), and writes an
   anonymized copy under ``<output-root>/-Users-demo-code-real-session/``,
   same filenames. `<output-root>` is e.g. ``fixtures/claude-code/projects``.
 - oh-my-pi: reads the main transcript given as argument plus every
   ``*.jsonl`` file found recursively under ``<stem>/`` (oh-my-pi's on-disk
-  layout, see ``crates/vibetrace-core/src/omp/mod.rs``), and writes an
+  layout, see ``crates/encordia-core/src/omp/mod.rs``), and writes an
   anonymized copy under ``<output-root>/-Users-demo-code-real-omp-session/``,
   same relative paths. `<output-root>` is e.g. ``fixtures/omp/sessions``.
 - OpenCode: opens ``opencode.db`` read only (``mode=ro``), reads the root
   session ``--session`` and every descendant by ``parent_id`` from the v2
   tables ``session_v2`` and ``session_message`` (see
-  ``crates/vibetrace-core/src/opencode/``), and writes SQL text,
+  ``crates/encordia-core/src/opencode/``), and writes SQL text,
   ``<output-root>/real-session.sql``, that the tests load into a temporary
   database (no binary ``.db``). Run it on a copy of the database when it must
   stay byte-for-byte untouched (SQLite may update the ``-shm`` sidecar).
@@ -531,7 +531,7 @@ def build_omp_outputs(session_path: Path) -> dict[str, str]:
 # files: the input is its `opencode.db` plus the id of one root session, and
 # the output is SQL text (one file, no binary `.db`) that the tests load into
 # a temporary database. Only the two v2 tables vibetrace reads are written
-# (see `crates/vibetrace-core/src/opencode/`).
+# (see `crates/encordia-core/src/opencode/`).
 
 ANONYMOUS_OPENCODE_FILE = "real-session.sql"
 ANONYMOUS_OPENCODE_DIRECTORY = "/Users/demo/code/real-opencode-session"

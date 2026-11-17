@@ -50,7 +50,7 @@ describe('sessionToGraph', () => {
 
   it('adds one edge per parent link, nested subagents included, in depth-first order matching the core\'s children_of', () => {
     // Same scenario as `children_of_sorts_newest_first_ties_by_id_and_none_last`
-    // (crates/vibetrace-core/src/model.rs): main's children come back
+    // (crates/encordia-core/src/model.rs): main's children come back
     // newest-started first, no-start siblings last, ties broken by id, and
     // "b"'s own child ("grandchild") never leaks into main's siblings.
     const agents = [

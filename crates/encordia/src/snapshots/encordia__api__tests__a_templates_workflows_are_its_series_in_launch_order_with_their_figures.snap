@@ -1,0 +1,334 @@
+---
+source: crates/encordia/src/api.rs
+expression: body
+---
+- active_ms: 122200
+  by_model:
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.01586
+      llm_calls: 2
+      model: claude-opus-5-5
+      provider: anthropic
+      usage:
+        cache_read: 2010
+        cache_write: 2000
+        input: 22
+        output: 90
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.152847
+      llm_calls: 8
+      model: claude-sonnet-5
+      provider: anthropic
+      usage:
+        cache_read: 303700
+        cache_write: 14500
+        input: 79
+        output: 470
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.00253
+      llm_calls: 4
+      model: claude-haiku-5
+      provider: anthropic
+      usage:
+        cache_read: 0
+        cache_write: 0
+        input: 2120
+        output: 82
+  cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0.171237
+  cost_by_kind:
+    cache_read: 0.09211
+    cache_write: 0.06695
+    input: 0.002467
+    output: 0.00971
+    unsplit: 0
+  ended_at: ~
+  id: 1
+  name: Calls
+  rework_cost: ~
+  started_at: "2026-10-01T08:00:00Z"
+  status: running
+  steps:
+    - id: plan
+      items: ~
+      stats:
+        active_ms: 30200
+        by_model:
+          - cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.01586
+            llm_calls: 2
+            model: claude-opus-5-5
+            provider: anthropic
+            usage:
+              cache_read: 2010
+              cache_write: 2000
+              input: 22
+              output: 90
+          - cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.145977
+            llm_calls: 4
+            model: claude-sonnet-5
+            provider: anthropic
+            usage:
+              cache_read: 300100
+              cache_write: 13500
+              input: 49
+              output: 340
+        cache_hit_rate: 0.950985422
+        conflict_resolutions: 0
+        cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0.161837
+        cost_by_kind:
+          cache_read: 0.09103
+          cache_write: 0.0632
+          input: 0.000257
+          output: 0.00735
+          unsplit: 0
+        failures: 1
+        gate_refusals: ~
+        peak_context: 152008
+        retries: 1
+        rework_cost: ~
+        takeovers: 0
+      status: done
+    - id: build
+      items:
+        - id: t1
+          stats:
+            active_ms: 92000
+            by_model:
+              - cost:
+                  kind: recorded
+                  unknown_calls: 0
+                  usd: 0.00687
+                llm_calls: 4
+                model: claude-sonnet-5
+                provider: anthropic
+                usage:
+                  cache_read: 3600
+                  cache_write: 1000
+                  input: 30
+                  output: 130
+              - cost:
+                  kind: recorded
+                  unknown_calls: 0
+                  usd: 0.00253
+                llm_calls: 4
+                model: claude-haiku-5
+                provider: anthropic
+                usage:
+                  cache_read: 0
+                  cache_write: 0
+                  input: 2120
+                  output: 82
+            cache_hit_rate: 0.533333333
+            conflict_resolutions: 0
+            cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.0094
+            cost_by_kind:
+              cache_read: 0.00108
+              cache_write: 0.00375
+              input: 0.00221
+              output: 0.00236
+              unsplit: 0
+            failures: 0
+            gate_refusals: ~
+            peak_context: 1306
+            retries: 0
+            rework_cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0
+            takeovers: 0
+        - id: t2
+          stats: ~
+      stats:
+        active_ms: 92000
+        by_model:
+          - cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.00687
+            llm_calls: 4
+            model: claude-sonnet-5
+            provider: anthropic
+            usage:
+              cache_read: 3600
+              cache_write: 1000
+              input: 30
+              output: 130
+          - cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.00253
+            llm_calls: 4
+            model: claude-haiku-5
+            provider: anthropic
+            usage:
+              cache_read: 0
+              cache_write: 0
+              input: 2120
+              output: 82
+        cache_hit_rate: 0.533333333
+        conflict_resolutions: 0
+        cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0.0094
+        cost_by_kind:
+          cache_read: 0.00108
+          cache_write: 0.00375
+          input: 0.00221
+          output: 0.00236
+          unsplit: 0
+        failures: 0
+        gate_refusals: ~
+        peak_context: 1306
+        retries: 0
+        rework_cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0
+        takeovers: 0
+      status: running
+  template_changed: false
+- active_ms: 0
+  by_model:
+    - cost:
+        kind: recorded
+        unknown_calls: 0
+        usd: 0.142052
+      llm_calls: 3
+      model: claude-sonnet-5
+      provider: anthropic
+      usage:
+        cache_read: 298000
+        cache_write: 13000
+        input: 34
+        output: 250
+  cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0.142052
+  cost_by_kind:
+    cache_read: 0.0894
+    cache_write: 0.0488
+    input: 0.000102
+    output: 0.00375
+    unsplit: 0
+  ended_at: "2026-10-02T09:30:00Z"
+  id: 2
+  name: Series
+  rework_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0
+  started_at: "2026-10-02T08:00:00Z"
+  status: done
+  steps:
+    - id: plan
+      items: ~
+      stats:
+        active_ms: 0
+        by_model:
+          - cost:
+              kind: recorded
+              unknown_calls: 0
+              usd: 0.142052
+            llm_calls: 3
+            model: claude-sonnet-5
+            provider: anthropic
+            usage:
+              cache_read: 298000
+              cache_write: 13000
+              input: 34
+              output: 250
+        cache_hit_rate: 0.958094613
+        conflict_resolutions: 0
+        cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0.142052
+        cost_by_kind:
+          cache_read: 0.0894
+          cache_write: 0.0488
+          input: 0.000102
+          output: 0.00375
+          unsplit: 0
+        failures: 0
+        gate_refusals: ~
+        peak_context: 152008
+        retries: 0
+        rework_cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0
+        takeovers: 0
+      status: done
+  template_changed: true
+- active_ms: 0
+  by_model: []
+  cost:
+    kind: unknown
+    unknown_calls: 0
+    usd: ~
+  cost_by_kind:
+    cache_read: 0
+    cache_write: 0
+    input: 0
+    output: 0
+    unsplit: 0
+  ended_at: "2026-10-03T09:10:00Z"
+  id: 3
+  name: Series
+  rework_cost:
+    kind: recorded
+    unknown_calls: 0
+    usd: 0
+  started_at: "2026-10-03T08:00:00Z"
+  status: failed
+  steps:
+    - id: plan
+      items: ~
+      stats:
+        active_ms: 0
+        by_model: []
+        cache_hit_rate: ~
+        conflict_resolutions: 0
+        cost:
+          kind: unknown
+          unknown_calls: 0
+          usd: ~
+        cost_by_kind:
+          cache_read: 0
+          cache_write: 0
+          input: 0
+          output: 0
+          unsplit: 0
+        failures: 1
+        gate_refusals: ~
+        peak_context: ~
+        retries: 0
+        rework_cost:
+          kind: recorded
+          unknown_calls: 0
+          usd: 0
+        takeovers: 0
+      status: failed
+  template_changed: false

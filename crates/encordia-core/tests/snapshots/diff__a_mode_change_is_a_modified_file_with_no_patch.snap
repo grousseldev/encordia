@@ -1,0 +1,12 @@
+---
+source: crates/encordia-core/tests/diff.rs
+expression: parse(text)
+---
+- path: run.sh
+  old_path: ~
+  status: modified
+  new_blob: ~
+  binary: false
+  additions: 0
+  deletions: 0
+  patch: ""

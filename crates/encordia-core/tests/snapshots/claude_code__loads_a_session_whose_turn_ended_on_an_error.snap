@@ -1,0 +1,46 @@
+---
+source: crates/encordia-core/tests/claude_code.rs
+expression: session
+---
+id: 7e000500-0000-4000-8000-000000000005
+source: claude-code
+cwd: /Users/demo/code/turns-app
+agents:
+  - id: 7e000500-0000-4000-8000-000000000005
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: ~
+    provider: anthropic
+    started_at: "2026-10-05T09:00:00Z"
+    ended_at: "2026-10-05T09:00:02Z"
+    llm_calls: 1
+    usage:
+      input: 10
+      output: 20
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: ~
+    context: ~
+    turn: ended
+    calls:
+      - started_at: "2026-10-05T09:00:00Z"
+        ended_at: "2026-10-05T09:00:02Z"
+        model: "<synthetic>"
+        provider: anthropic
+        usage:
+          input: 10
+          output: 20
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
+    tool_calls: []
+    timeline:
+      - kind: prompt
+        timestamp: "2026-10-05T09:00:00Z"
+        text: Say hello
+      - kind: reply
+        timestamp: "2026-10-05T09:00:02Z"
+        text: "API Error: 529 overloaded"
+issues: []

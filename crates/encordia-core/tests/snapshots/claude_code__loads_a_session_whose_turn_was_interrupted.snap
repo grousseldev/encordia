@@ -1,0 +1,61 @@
+---
+source: crates/encordia-core/tests/claude_code.rs
+expression: session
+---
+id: 7e000400-0000-4000-8000-000000000004
+source: claude-code
+cwd: /Users/demo/code/turns-app
+agents:
+  - id: 7e000400-0000-4000-8000-000000000004
+    parent_id: ~
+    spawned_by_tool_call: ~
+    agent_type: ~
+    description: ~
+    model: claude-sonnet-4-5-20250929
+    provider: anthropic
+    started_at: "2026-10-05T09:00:00Z"
+    ended_at: "2026-10-05T09:00:04Z"
+    llm_calls: 1
+    usage:
+      input: 10
+      output: 20
+      cache_read: 0
+      cache_write: 0
+    recorded_cost: ~
+    context:
+      tokens: 10
+      model: claude-sonnet-4-5-20250929
+      provider: anthropic
+    turn: ended
+    calls:
+      - started_at: "2026-10-05T09:00:00Z"
+        ended_at: "2026-10-05T09:00:02Z"
+        model: claude-sonnet-4-5-20250929
+        provider: anthropic
+        usage:
+          input: 10
+          output: 20
+          cache_read: 0
+          cache_write: 0
+        recorded_cost: ~
+    tool_calls:
+      - id: toolu_r4
+        name: Read
+        is_error: false
+        started_at: "2026-10-05T09:00:02Z"
+        ended_at: ~
+    timeline:
+      - kind: prompt
+        timestamp: "2026-10-05T09:00:00Z"
+        text: Read the main file
+      - kind: tool_call
+        timestamp: "2026-10-05T09:00:02Z"
+        id: toolu_r4
+        name: Read
+        arguments:
+          file_path: src/main.rs
+        result: ~
+      - kind: prompt
+        timestamp: "2026-10-05T09:00:04Z"
+        text: "[Request interrupted by user for tool use]"
+issues: []

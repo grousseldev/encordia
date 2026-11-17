@@ -1,0 +1,480 @@
+---
+source: crates/encordia/src/api.rs
+expression: body
+---
+cost_points:
+  - at: "2026-10-01T09:00:00Z"
+    cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.000075
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.000075
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-opus-5-5
+    provider: anthropic
+  - at: "2026-10-01T09:00:00Z"
+    cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.000066
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.000066
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-sonnet-4-5-20250929
+    provider: anthropic
+  - at: "2026-10-01T09:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.01586
+    cost_by_kind:
+      cache_read: 0.001
+      cache_write: 0.0125
+      input: 0.00011
+      output: 0.00225
+      unsplit: 0
+    in_workflow: true
+    model: claude-opus-5-5
+    provider: anthropic
+  - at: "2026-10-01T09:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.003925
+    cost_by_kind:
+      cache_read: 0.00063
+      cache_write: 0.0019
+      input: 0.000045
+      output: 0.00135
+      unsplit: 0
+    in_workflow: true
+    model: claude-sonnet-5
+    provider: anthropic
+  - at: "2026-10-01T10:00:00Z"
+    cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.000102
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.000102
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-sonnet-4-5-20250929
+    provider: anthropic
+  - at: "2026-10-01T10:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.142052
+    cost_by_kind:
+      cache_read: 0.0894
+      cache_write: 0.0488
+      input: 0.000102
+      output: 0.00375
+      unsplit: 0
+    in_workflow: true
+    model: claude-sonnet-5
+    provider: anthropic
+  - at: "2026-10-01T11:00:00Z"
+    cost:
+      kind: unknown
+      unknown_calls: 2
+      usd: ~
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-haiku-4-5-20251001
+    provider: anthropic
+  - at: "2026-10-01T11:00:00Z"
+    cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.000048
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.000048
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-sonnet-4-5-20250929
+    provider: anthropic
+  - at: "2026-10-01T11:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.00122
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.00102
+      output: 0.0002
+      unsplit: 0
+    in_workflow: true
+    model: claude-haiku-5
+    provider: anthropic
+  - at: "2026-10-01T11:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.005178
+    cost_by_kind:
+      cache_read: 0.00033
+      cache_write: 0.00375
+      input: 0.000048
+      output: 0.00105
+      unsplit: 0
+    in_workflow: true
+    model: claude-sonnet-5
+    provider: anthropic
+  - at: "2026-10-01T14:00:00Z"
+    cost:
+      kind: unknown
+      unknown_calls: 2
+      usd: ~
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-haiku-4-5-20251001
+    provider: anthropic
+  - at: "2026-10-01T14:00:00Z"
+    cost:
+      kind: estimated
+      unknown_calls: 0
+      usd: 0.000042
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.000042
+      output: 0
+      unsplit: 0
+    in_workflow: false
+    model: claude-sonnet-4-5-20250929
+    provider: anthropic
+  - at: "2026-10-01T14:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.00131
+    cost_by_kind:
+      cache_read: 0
+      cache_write: 0
+      input: 0.0011
+      output: 0.00021
+      unsplit: 0
+    in_workflow: true
+    model: claude-haiku-5
+    provider: anthropic
+  - at: "2026-10-01T14:00:00Z"
+    cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.001692
+    cost_by_kind:
+      cache_read: 0.00075
+      cache_write: 0
+      input: 0.000042
+      output: 0.0009
+      unsplit: 0
+    in_workflow: true
+    model: claude-sonnet-5
+    provider: anthropic
+templates:
+  - in_repository: false
+    last_cost:
+      kind: recorded
+      unknown_calls: 0
+      usd: 0.171237
+    name: flow
+    workflow_count: 1
+time_points:
+  - active_ms: 0
+    at: "2026-10-01T08:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 900000
+      other_ms: 0
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T08:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 900000
+      other_ms: 0
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T08:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 900000
+      other_ms: 0
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T08:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 900000
+      other_ms: 0
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 5200
+    at: "2026-10-01T09:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 894800
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T09:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T09:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T09:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 25000
+    at: "2026-10-01T10:00:00Z"
+    waiting:
+      gate_ms: 300000
+      not_recorded_ms: 0
+      other_ms: 575000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T10:15:00Z"
+    waiting:
+      gate_ms: 900000
+      not_recorded_ms: 0
+      other_ms: 0
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T10:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T10:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 36000
+    at: "2026-10-01T11:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 864000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T11:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T11:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T11:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T12:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T12:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T12:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T12:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T13:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T13:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T13:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T13:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 56000
+    at: "2026-10-01T14:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 844000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T14:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T14:30:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T14:45:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T15:00:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0
+  - active_ms: 0
+    at: "2026-10-01T15:15:00Z"
+    waiting:
+      gate_ms: 0
+      not_recorded_ms: 0
+      other_ms: 900000
+      queue_ms: 0
+      stopped_ms: 0
+      user_ms: 0

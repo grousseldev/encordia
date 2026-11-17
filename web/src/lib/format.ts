@@ -1,5 +1,5 @@
 // Pure formatting rules, kept identical to the CLI's text renderer
-// (`crates/vibetrace/src/render.rs`, spec #46) so both views agree.
+// (`crates/encordia/src/render.rs`, spec #46) so both views agree.
 
 import type { Agent } from '../bindings/Agent'
 import type { Cost } from '../bindings/Cost'
@@ -76,7 +76,7 @@ export function formatCacheHitRate(rate: number | null): string {
 }
 
 /** Compact token count: plain below 1 000, `12.3k` below 1 000 000, `1.2M`
- * above (`crates/vibetrace/src/render.rs`'s `compact`). */
+ * above (`crates/encordia/src/render.rs`'s `compact`). */
 export function formatTokens(total: number): string {
   if (total < 1_000) return `${total}`
   if (total < 1_000_000) return `${toFixedHalfEven(total / 1_000, 1)}k`

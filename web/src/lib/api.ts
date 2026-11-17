@@ -1,4 +1,4 @@
-// Typed client for the HTTP API `vibetrace serve` exposes (spec #39, #46,
+// Typed client for the HTTP API `encordia serve` exposes (spec #39, #46,
 // #63, #72, #97). Both segments of a session URL are percent-encoded when built, on
 // the way in here and when a screen links to a session. Every call goes
 // through `apiFetch`, so a `401` (missing or stale access token, ADR 0004)
