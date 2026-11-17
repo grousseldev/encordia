@@ -4,9 +4,9 @@ _Document de relecture du jalon 10 (spec #387, ADR 0042 à 0046) : cas d'usage, 
 
 ## Rappel du modèle
 
-- Un **Trigger** est un fichier versionné `.vibetrace/triggers/<nom>.yaml` à la racine du projet. Comme pour les templates, seule l'extension `.yaml` est lue, jamais `.yml`. Il nomme le template à lancer, les Workflow inputs et le nom du Workflow.
+- Un **Trigger** est un fichier versionné `.encordia/triggers/<nom>.yaml` à la racine du projet. Comme pour les templates, seule l'extension `.yaml` est lue, jamais `.yml`. Il nomme le template à lancer, les Workflow inputs et le nom du Workflow.
 - Il ne fait rien sur une machine tant qu'il n'y est pas **armé**. L'**Arming** garde les textes acceptés (trigger, template, `SKILL.md` de ses étapes, script de commande) et les choix locaux (répertoire ou Workflow worktree et son Start point). Tout changement de ces textes le fait passer en **needs review**.
-- Chaque **Trigger check** rend des **Occurrences** `{key, subject?, values}`. vibetrace retire les clés déjà consommées, puis enregistre un **Firing** par occurrence restante :
+- Chaque **Trigger check** rend des **Occurrences** `{key, subject?, values}`. Encordia retire les clés déjà consommées, puis enregistre un **Firing** par occurrence restante :
   - `launched` : clé consommée ;
   - `deferred` : un Workflow du même trigger et du même Subject est `running` ou `waiting`, clé non consommée ;
   - `refused` : refus de la Run box, clé non consommée, enregistré une fois par raison.
@@ -32,7 +32,7 @@ stateDiagram-v2
 | `version` | oui | `1` |
 | `description` | non | texte |
 | `when` | oui | un objet avec **exactement une** clé, qui nomme le genre : `cron`, `workflow_end`, `command` ou `agent` (voir chaque exemple) |
-| `template` | oui | nom d'un template de `.vibetrace/workflows/` du même dépôt |
+| `template` | oui | nom d'un template de `.encordia/workflows/` du même dépôt |
 | `name` | non | nom du Workflow, avec les marqueurs de valeurs. Absent : `<trigger> <AAAA-MM-JJ HH:MM>` |
 | `inputs` | selon le template | id de chaque Workflow input du template → texte fixe ou marqueurs de valeurs. Une entrée oubliée ou un id inconnu est une erreur |
 
@@ -53,7 +53,7 @@ sequenceDiagram
     participant AR as Archive (thread écrivain)
     U->>W: page projet, section Triggers
     W->>API: GET /api/projects/ID/triggers
-    API->>FS: lit .vibetrace/triggers/*.yaml
+    API->>FS: lit .encordia/triggers/*.yaml
     API-->>W: triggers et leur état (unarmed, armed, needs review, invalid)
     U->>W: Arm sur un trigger
     W->>API: GET /api/projects/ID/triggers/NOM
@@ -79,7 +79,7 @@ sequenceDiagram
 
 **Cas.** Les nuits de semaine à 03:00, mettre à jour les dépendances Rust et npm dans un Workflow worktree neuf, faire passer les tests et préparer une branche. Le matin, l'utilisateur relit le livrable, approuve la gate et la PR part.
 
-### Fichier de trigger : `.vibetrace/triggers/nightly-deps.yaml`
+### Fichier de trigger : `.encordia/triggers/nightly-deps.yaml`
 
 ```yaml
 version: 1
@@ -96,7 +96,7 @@ inputs:
 
 Valeurs fournies par le genre `cron` : `{{key}}` (l'échéance), `{{scheduled-at}}` (`AAAA-MM-JJ HH:MM`, heure locale).
 
-### Template lancé (esquisse) : `.vibetrace/workflows/deps-update.yaml`
+### Template lancé (esquisse) : `.encordia/workflows/deps-update.yaml`
 
 ```yaml
 version: 1
@@ -188,7 +188,7 @@ sequenceDiagram
 
 **Cas.** Dès qu'un Workflow `feature-spec` est `done`, sa spec publiée et sa gate approuvée, lancer `feature-impl`. Le numéro de l'issue de spec vient du livrable de l'étape `spec`.
 
-### Fichier de trigger : `.vibetrace/triggers/spec-to-impl.yaml`
+### Fichier de trigger : `.encordia/triggers/spec-to-impl.yaml`
 
 ```yaml
 version: 1
@@ -247,7 +247,7 @@ sequenceDiagram
 - **Clé** : `pr-<n>@<sha de la base>`. Une PR qui reprend du retard plus tard, quand la base a bougé, redéclenche.
 - **Subject** : `pr-<n>`. Une seule rebase à la fois par PR.
 
-### Fichier de trigger : `.vibetrace/triggers/rebase-my-prs.yaml`
+### Fichier de trigger : `.encordia/triggers/rebase-my-prs.yaml`
 
 ```yaml
 version: 1
@@ -280,7 +280,7 @@ inputs:
   base: "{{base}}"
 ```
 
-Comme pour un bloc `items`, vibetrace ajoute lui-même au prompt la consigne du livrable et le format du bloc d'occurrences (un bloc `occurrences` de lignes JSON, comme le bloc `items`) et les `values` déclarées. La Réponse marquée attendue ressemble à ceci :
+Comme pour un bloc `items`, Encordia ajoute lui-même au prompt la consigne du livrable et le format du bloc d'occurrences (un bloc `occurrences` de lignes JSON, comme le bloc `items`) et les `values` déclarées. La Réponse marquée attendue ressemble à ceci :
 
 ````text
 <deliverable>
@@ -293,7 +293,7 @@ Comme pour un bloc `items`, vibetrace ajoute lui-même au prompt la consigne du 
 
 Un bloc vide signifie qu'il n'y a aucune occurrence. Pas de Réponse marquée, ou un bloc illisible, est un Trigger check failure.
 
-### Template lancé (esquisse) : `.vibetrace/workflows/rebase.yaml`
+### Template lancé (esquisse) : `.encordia/workflows/rebase.yaml`
 
 ```yaml
 version: 1
@@ -349,7 +349,7 @@ sequenceDiagram
     CL->>TM: every 30m : vérification de rebase-my-prs
     TM->>TM: la vérification précédente tourne encore ? alors sautée
     TM->>FS: relit le trigger, rebase.yaml, SKILL.md (empreinte)
-    TM->>S: opencode run --standalone, session choisie par vibetrace, haiku variante low, --auto, prompt sur stdin, racine du projet
+    TM->>S: opencode run --standalone, session choisie par Encordia, haiku variante low, --auto, prompt sur stdin, racine du projet
     S->>GH: gh pr list --author @me --state open --json ...
     GH-->>S: PR 42 BEHIND, PR 17 DIRTY, PR 9 CLEAN, PR 12 brouillon
     S->>GH: gh api (sha de main sur origin)
@@ -381,7 +381,7 @@ version: 1
 description: Rebaser mes PR ouvertes en retard (détection par script)
 when:
   command:
-    run: [scripts/prs-to-rebase.sh]   # un argument par valeur, jamais de shell lancé par vibetrace
+    run: [scripts/prs-to-rebase.sh]   # un argument par valeur, jamais de shell lancé par Encordia
     mode: structured                  # une ligne JSON {"key","subject","values"} par occurrence
     values: [pr, branch, base]
     every: 30m
@@ -402,9 +402,9 @@ En mode front, le bloc devient `run: [cargo, test]` et `mode: edge` avec `on: fa
 
 Les points que les diagrammes avaient fait apparaître sont tranchés dans la spec #387 et dans les ADR :
 
-- **Occurrence reportée ou perdue, plusieurs occurrences d'un même Subject** : une occurrence `deferred` reste en attente et est retentée quand le Workflow qui la bloque quitte `running` et `waiting`, sauf une échéance cron, qui s'éteint ; un lancement consomme toutes les clés en attente du Subject avec les valeurs de la plus récente ; une fin de Workflow pendant une pause ou un needs review est enregistrée comme manquée et ne s'enchaîne pas ; un refus garde sa clé, avec un Firing par raison. Voir [ADR 0043](adr/0043-a-trigger-launches-workflows-through-occurrences-whose-keys-vibetrace-consumes.md).
+- **Occurrence reportée ou perdue, plusieurs occurrences d'un même Subject** : une occurrence `deferred` reste en attente et est retentée quand le Workflow qui la bloque quitte `running` et `waiting`, sauf une échéance cron, qui s'éteint ; un lancement consomme toutes les clés en attente du Subject avec les valeurs de la plus récente ; une fin de Workflow pendant une pause ou un needs review est enregistrée comme manquée et ne s'enchaîne pas ; un refus garde sa clé, avec un Firing par raison. Voir [ADR 0043](adr/0043-a-trigger-launches-workflows-through-occurrences-whose-keys-encordia-consumes.md).
 - **Subject par défaut d'une fin de Workflow** : le Workflow terminé lui-même, donc deux specs donnent deux `feature-impl` en parallèle. Aucun champ `subject:` dans le fichier pour l'instant. Voir l'ADR 0043.
 - **Noms des valeurs** : une seule syntaxe de marqueur, `a-z`, `0-9` et `-`, et les genres à valeurs dynamiques les déclarent dans `values`. Voir [ADR 0044](adr/0044-trigger-kinds-are-an-internal-extension-point-declared-under-one-when-key.md).
 - **Nom de Workflow après substitution** : les caractères de contrôle deviennent des espaces et le nom est coupé à 100 caractères (règle de `validate_name`), jamais un refus.
-- **Bloc d'occurrences d'un agent** (10c) : un bloc `occurrences` de lignes JSON dans les balises du livrable, comme le bloc `items` ; vibetrace ajoute au prompt la consigne du livrable, le format du bloc et les `values` déclarées, et une ligne sans une valeur déclarée est un échec de vérification, les autres lignes passant. Voir l'ADR 0044 et la spec #387.
+- **Bloc d'occurrences d'un agent** (10c) : un bloc `occurrences` de lignes JSON dans les balises du livrable, comme le bloc `items` ; Encordia ajoute au prompt la consigne du livrable, le format du bloc et les `values` déclarées, et une ligne sans une valeur déclarée est un échec de vérification, les autres lignes passant. Voir l'ADR 0044 et la spec #387.
 - **Vérification manuelle et triggers manual only** (10d) : un bouton « Check now » sur un trigger armé `cron`, `command` ou `agent` fait la vérification tout de suite (clé `manual:<RFC 3339>` pour `cron`, prochaine échéance inchangée ; pour `command` et `agent`, les règles d'une vérification due, le début devient la base de `every`, et le Baseline check en attente est celui qu'on fait). Elle est refusée hors Arming, à revoir, invalide, supprimé, pendant la Trigger pause et pendant une vérification. `every` est optionnel pour `command` et `agent` : sans lui, le trigger n'est vérifié que par ce bouton (« Manual only », ni prochaine échéance ni Baseline check). Cas de référence : un script `gh` structuré qui imprime une Occurrence par commentaire de revue à traiter, la PR comme Subject, lancé quand l'utilisateur appuie. Voir [ADR 0049](adr/0049-a-manual-check-is-a-trigger-check-the-user-asks-for-a-command-or-agent-trigger-without-every-is-checked-only-by-hand.md).

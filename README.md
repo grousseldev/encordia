@@ -1,4 +1,6 @@
-# vibetrace
+# Encordia
+
+*Encordia — rope your AI agents into one team*
 
 **Local tool to observe and drive AI-assisted dev workflows.** See your coding
 agents and their subagents as a live graph, with tokens, duration and cost for
@@ -29,7 +31,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
 - **Sources**: Claude Code, oh-my-pi and OpenCode (v2). `index` and `serve`
   read all three by default and take `--source omp|claude-code|opencode`. OpenCode
   keeps its sessions in a SQLite database, `$XDG_DATA_HOME/opencode/opencode.db`
-  (else `~/.local/share/opencode/opencode.db`, on macOS too): vibetrace opens
+  (else `~/.local/share/opencode/opencode.db`, on macOS too): Encordia opens
   it read only and never writes it, though SQLite may create or update its
   `opencode.db-shm` sidecar, as for any reader of a WAL database. A session
   with its subagents is one session; a fork's copied messages are not counted
@@ -76,7 +78,7 @@ Contents: [Install](#install) · [Quick start](#quick-start) ·
   `provider/model`), in a terminal of the web UI (macOS and Linux), see Serve
   below. Resuming is offered for Claude Code, oh-my-pi and OpenCode.
 - **Workflow templates**: describe your team's agent workflow in a YAML file
-  versioned in the repository, validate it with `vibetrace template check`
+  versioned in the repository, validate it with `encordia template check`
   and see it as a graph, see Templates below.
 - **Run workflows**: run a template from its page in the web UI, one session
   per step, each step's marked deliverable handed to the next ones, with
@@ -112,11 +114,11 @@ hand from the root of the checkout:
 
 ```sh
 (cd web && npm ci && npm run build)
-cargo install --path crates/vibetrace --locked
+cargo install --path crates/encordia --locked
 ```
 
 `cargo install` alone refuses the build until `web/dist` exists, so the front
-always comes first. Check it with `vibetrace --version`.
+always comes first. Check it with `encordia --version`.
 
 **Update.** `git pull`, then run `scripts/install.sh` again. Your Archive and
 access token are kept.
@@ -124,35 +126,60 @@ access token are kept.
 **Uninstall.**
 
 ```sh
-cargo uninstall vibetrace          # add --root "$CARGO_INSTALL_ROOT" if you set it
+cargo uninstall Encordia          # add --root "$CARGO_INSTALL_ROOT" if you set it
 ```
 
-That removes the binary only. What vibetrace wrote stays until you delete it
+That removes the binary only. What Encordia wrote stays until you delete it
 by hand:
 
 | | macOS | Linux |
 | --- | --- | --- |
-| Data directory: the Archive `vibetrace.db`, the access token `token` | `~/Library/Application Support/vibetrace/` | `~/.local/share/vibetrace/` |
-| Cache directory: the LiteLLM price table | `~/Library/Caches/vibetrace/` | `~/.cache/vibetrace/` |
-| Item worktrees of parallel steps, `<data dir>/vibetrace/worktrees/` | `~/Library/Application Support/vibetrace/worktrees/` | `~/.local/share/vibetrace/worktrees/` |
-| Session worktrees ("New session" in a new worktree), `<data dir>/vibetrace/session-worktrees/<project id>/<name>` | `~/Library/Application Support/vibetrace/session-worktrees/` | `~/.local/share/vibetrace/session-worktrees/` |
-| Workflow worktrees ("New Workflow worktree" in the Run box), `<data dir>/vibetrace/workflow-worktrees/<project id>/<timestamp>-<hex>` | `~/Library/Application Support/vibetrace/workflow-worktrees/` | `~/.local/share/vibetrace/workflow-worktrees/` |
+| Data directory: the Archive `encordia.db`, the access token `token` | `~/Library/Application Support/encordia/` | `~/.local/share/encordia/` |
+| Cache directory: the LiteLLM price table | `~/Library/Caches/encordia/` | `~/.cache/encordia/` |
+| Item worktrees of parallel steps, `<data dir>/encordia/worktrees/` | `~/Library/Application Support/encordia/worktrees/` | `~/.local/share/encordia/worktrees/` |
+| Session worktrees ("New session" in a new worktree), `<data dir>/encordia/session-worktrees/<project id>/<name>` | `~/Library/Application Support/encordia/session-worktrees/` | `~/.local/share/encordia/session-worktrees/` |
+| Workflow worktrees ("New Workflow worktree" in the Run box), `<data dir>/encordia/workflow-worktrees/<project id>/<timestamp>-<hex>` | `~/Library/Application Support/encordia/workflow-worktrees/` | `~/.local/share/encordia/workflow-worktrees/` |
 
 The worktrees are inside the data directory, so deleting it removes them; the
-branches `vibetrace/<workflow id>/<item id>` and `vibetrace/session/<name>`
+branches `encordia/<workflow id>/<item id>` and `encordia/session/<name>`
 they used stay in your repositories until you delete them with git (and
 `git worktree prune` forgets the entries of the directories that are gone).
 Unlike an item's, a Session worktree and a Workflow worktree are yours:
-vibetrace never merges, prunes or removes them on its own, and what you did
+Encordia never merges, prunes or removes them on its own, and what you did
 not commit there is lost with the directory. Remove one with "Remove
 worktree" in the project page's Repository section, or with `git worktree
 remove <path>`, when its work is safe to drop. The
 Archive keeps sessions that
 Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 
+### Switching over from vibetrace
+
+The project was called vibetrace before Encordia. The rename is a clean
+break: Encordia reads nothing from the old names (no `.vibetrace/` fallback,
+no automatic migration of your data). To keep your Archive and your
+repositories working, switch over by hand:
+
+1. Finish or stop every Workflow in progress, then stop `vibetrace serve`.
+2. Install the `encordia` binary ([Install](#install)) and remove the old
+   one with `cargo uninstall vibetrace`.
+3. Move the Archive: `<data dir>/vibetrace/vibetrace.db` to
+   `<data dir>/encordia/encordia.db` (create the directory), or leave it
+   where it is and run `encordia serve --db <old path>`. Move the access
+   token `<data dir>/vibetrace/token` to `<data dir>/encordia/token` too.
+4. Leave the old `workflow-worktrees/`, `worktrees/` and `session-worktrees/`
+   directories and the `vibetrace/*` branches in place: Encordia does not
+   know them. The Archive keeps their paths and branch names as history.
+5. In each repository, rename `.vibetrace/` to `.encordia/` (`git mv
+   .vibetrace .encordia`), and the skills that mention it.
+6. Open the `?token=` link `encordia serve` prints again: the cookie is now
+   named `encordia_token`, so your browser has to receive it anew. A
+   script that sets `VIBETRACE_TOKEN` must set `ENCORDIA_TOKEN`.
+7. Do not rename the local clone folder of a project: the project's `root`
+   in the Archive is that path, and it would change.
+
 ## Quick start
 
-1. **Start the server.** Run `vibetrace serve`. It indexes your sessions, keeps
+1. **Start the server.** Run `encordia serve`. It indexes your sessions, keeps
    watching them, and prints the link to open, which carries the access token:
 
    ```text
@@ -188,7 +215,7 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 5. **Run a template.** A template is a YAML file of your repository,
    `.encordia/workflows/<name>.yaml`: the steps of a workflow, each its own
    session. Validate it, from inside the repository, with
-   `vibetrace template check` (every error with its line; `--project <dir>`
+   `encordia template check` (every error with its line; `--project <dir>`
    from elsewhere), and see its planned steps on the template's page:
 
    ![A template's planned step graph](docs/images/template.png)
@@ -215,10 +242,10 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 - *"Not authorized" or `401`:* open the link `serve` printed again (the token
   is kept across restarts). If you lost it, it is the content of the `token`
   file of the data directory (the table under Uninstall above), used as
-  `http://127.0.0.1:4317/?token=<token>`. `vibetrace token rotate` replaces it
+  `http://127.0.0.1:4317/?token=<token>`. `encordia token rotate` replaces it
   if it leaked: restart `serve` and open the new link.
 - *`cannot listen on 127.0.0.1:4317`:* the port is taken; start with another,
-  `vibetrace serve --port 4400`.
+  `encordia serve --port 4400`.
 - *Launching a session or a step answers `422`:* `claude`, `omp` or `opencode`
   is not on the `PATH` of the shell that started `serve`; fix it there and
   start `serve` again.
@@ -229,8 +256,8 @@ Claude Code, oh-my-pi or OpenCode have since deleted: deleting it loses them.
 ## Try it
 
 Requires a Rust toolchain ([rustup](https://rustup.rs)). From a checkout,
-`cargo run --` is the `vibetrace` binary of [Install](#install): every
-`cargo run -- <command>` below is `vibetrace <command>` once installed.
+`cargo run --` is the `encordia` binary of [Install](#install): every
+`cargo run -- <command>` below is `encordia <command>` once installed.
 
 ```sh
 # Index your sessions, then browse them (see Serve below)
@@ -247,13 +274,13 @@ not hours.
 
 **The price table.** The first time `serve` needs one, it downloads the LiteLLM
 `model_prices_and_context_window.json` and keeps it in your system cache directory
-(`~/Library/Caches/vibetrace/` on macOS, `~/.cache/vibetrace/` on Linux), with a
+(`~/Library/Caches/encordia/` on macOS, `~/.cache/encordia/` on Linux), with a
 one-line notice on stderr; it refreshes that copy automatically once it is more than
 7 days old. Offline, or if a refresh fails, `serve` warns on stderr and keeps
 the previous cached table, or shows `$?` if there never was one — it
 never fails because of the price table. Pass `--prices <file>` to use your own table
 instead: it overrides the cache, and `serve` then touches neither the cache nor the
-network. Run `vibetrace prices update` to force a fresh download right now, whatever
+network. Run `encordia prices update` to force a fresh download right now, whatever
 the cached file's age: it reports the model count and cache path on success, and
 exits with an error — leaving the previous cache untouched — on any failure.
 `serve` records the table it loads in the archive's **price history** (one
@@ -266,7 +293,7 @@ oldest version.
 
 ## Archive
 
-`vibetrace index` copies every session it finds into a local SQLite
+`encordia index` copies every session it finds into a local SQLite
 **Archive**, so your history survives the Sources' own cleanup (Claude Code
 drops transcripts after `cleanupPeriodDays`, 30 days by default):
 
@@ -279,7 +306,7 @@ cargo run -- index
 cargo run -- index --source opencode
 
 # Use another archive file, e.g. for a test run
-cargo run -- index --db /tmp/vibetrace-test.db
+cargo run -- index --db /tmp/encordia-test.db
 ```
 
 Each run prints one summary line per source (new/updated/unchanged/skipped
@@ -288,12 +315,12 @@ counts), then the archive path:
 ```text
 omp: 12 new, 1 updated, 230 unchanged, 0 skipped
 claude-code: 3 new, 0 updated, 50 unchanged, 1 skipped
-archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+archive: /Users/me/Library/Application Support/encordia/encordia.db
 ```
 
 By default the archive lives in your system's data directory
-(`~/Library/Application Support/vibetrace/vibetrace.db` on macOS,
-`~/.local/share/vibetrace/vibetrace.db` on Linux), created on first use;
+(`~/Library/Application Support/encordia/encordia.db` on macOS,
+`~/.local/share/encordia/encordia.db` on Linux), created on first use;
 pass `--db <path>` to use another file. A source whose default directory
 does not exist is reported with zero counts, not an error (no
 `opencode.db` is no OpenCode session and no warning at all). A database
@@ -306,7 +333,7 @@ other Sources. Re-running
 session's files stay archived even after the Source deletes them.
 The web interface reads from the archive.
 
-**Live indexing.** `vibetrace index --watch` keeps the Archive up to date
+**Live indexing.** `encordia index --watch` keeps the Archive up to date
 while your coding agents run: it starts with the same full index as above
 (same count lines and archive path), then watches every selected Source's
 session directory and re-indexes it about a second after it stops writing,
@@ -315,7 +342,7 @@ printing one line per session it just added or updated, e.g.:
 ```text
 omp: 12 new, 1 updated, 230 unchanged, 0 skipped
 claude-code: 3 new, 0 updated, 50 unchanged, 1 skipped
-archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+archive: /Users/me/Library/Application Support/encordia/encordia.db
 watching omp (/Users/me/.omp/agent/sessions), claude-code (/Users/me/.claude/projects); press Ctrl-C to stop
 omp 7f3a91c2d4e5: updated
 claude-code 0f6c2a4e-1111-4c2b-9d3e-5a6b7c8d9e0f: new
@@ -348,7 +375,7 @@ report to a PR).
 A template is written by the team that runs it, so it is validated strictly
 (ADR 0007): a typo, a missing key or a forbidden combination is an error
 reported with its line, never silently ignored. The complete format (every
-key, the cross-field rules, what vibetrace adds to each prompt by itself, and
+key, the cross-field rules, what Encordia adds to each prompt by itself, and
 the cases that pass the check but are refused at launch) is in
 [`.agents/skills/encordia-template/REFERENCE.md`](.agents/skills/encordia-template/REFERENCE.md),
 which the `encordia-template` skill (same directory) uses to write or review
@@ -372,7 +399,7 @@ each question, in this order, before the steps' own inputs, and every text is
 required. A `{{branch}}` in the `prompt` of any step (as many times as you
 like, `{{ branch }}` with spaces too) is replaced by the text the user gave,
 in all the steps that write it, and only in `prompt`: `deliverable`, the items'
-prompts and the skills are never substituted. vibetrace does not interpret a
+prompts and the skills are never substituted. Encordia does not interpret a
 text (a `branch` is text handed to the agents, never a checkout), a text that
 itself holds `{{branch}}` is inserted as typed, and the texts are frozen with
 the Workflow, so a Retry or a Resume after a restart reuses them. `template
@@ -384,7 +411,7 @@ line under the template, and its page shows an amber notice, without ever
 refusing anything; declare the question in `inputs` and write its `{{id}}` in
 the prompt instead.
 
-**`vibetrace template check [--project <dir>] [<file>]`** validates
+**`encordia template check [--project <dir>] [<file>]`** validates
 templates and lists every error in one run:
 
 ```sh
@@ -407,7 +434,7 @@ deprecated use, or its errors one per line, `line <n>:
 This repository's reference template:
 
 ```text
-feature-impl (/Users/me/code/vibetrace/.encordia/workflows/feature-impl.yaml)
+feature-impl (/Users/me/code/encordia/.encordia/workflows/feature-impl.yaml)
   ok (7 steps)
 1 template(s) checked, 0 invalid
 ```
@@ -558,7 +585,7 @@ when:
     on: failure                          # edge mode only: failure or success
 ```
 
-`run` is the program and its arguments, one per value: vibetrace never runs a
+`run` is the program and its arguments, one per value: Encordia never runs a
 shell (write `sh -c` yourself when you want one, and it is armed too). The
 program is looked up on `serve`'s `PATH`, or taken relative to the project root
 when it holds a `/`. It runs in the project root with `serve`'s environment,
@@ -641,11 +668,11 @@ step, errors included (OpenCode's `provider/model` and no `edits`, a skill that
 is in neither `.agents/skills/` nor `.claude/skills/`), and the session is
 always autonomous, in the project root. There is **no `timeout`**: a check
 runs until its process exits, and stopping `serve`, the pause and disarming
-kill it. The `SKILL.md` of its skills are armed with the trigger. vibetrace
+kill it. The `SKILL.md` of its skills are armed with the trigger. Encordia
 appends to your `prompt` the path of each skill, the deliverable instruction
 of a step, the format of an `occurrences` block (next to the `items` block of
 a step that others repeat over) and the declared `values`; the keys already
-consumed are never sent, deduplication stays vibetrace's. The agent gives its
+consumed are never sent, deduplication stays Encordia's. The agent gives its
 Occurrences in one fenced block inside its deliverable, one JSON line each,
 with the lines of a structured command:
 
@@ -655,7 +682,7 @@ with the lines of a structured command:
 ```
 ````
 
-When the process exits, vibetrace indexes the Source and reads the last
+When the process exits, Encordia indexes the Source and reads the last
 Marked reply of the session's main agent. An empty block means nothing was
 found. A non-zero exit, no Marked reply, no block, several blocks and a bad
 line are Trigger check failures (the good lines still count).
@@ -670,7 +697,7 @@ cost before Estimated, with a `+?` when calls of an unpriced model are missing
 from it) and their sessions, so you can decide whether a script would do. The
 Baseline check at arming is such a session too, and it is paid.
 
-Examples above pass `vibetrace template check` in a repository that has
+Examples above pass `encordia template check` in a repository that has
 `feature-spec`, `feature-impl` and the templates they launch (one Workflow
 input, `scope`, for `deps-update`). A trigger file is validated strictly like a
 template (ADR 0007, supplemented by ADR 0044): an unknown key, a `when` with
@@ -701,7 +728,7 @@ occurrences" box (see Baseline check below).
 
 What you accept is the trigger file, the launched template and the `SKILL.md`
 of each skill of its steps (and of its agent), as they are now. Before every check and every
-launch, vibetrace reads them again: **any difference**, a skill added or
+launch, Encordia reads them again: **any difference**, a skill added or
 removed included, makes the trigger **needs review**. No check runs and
 nothing launches until it is armed again, so a `git pull` never runs unread
 work. Only the current armed version is kept, and re-arming keeps the
@@ -721,7 +748,7 @@ files of a skill directory are not covered.
 
 Each **Trigger check** (a cron due time is reached, a Workflow ends) yields
 **Occurrences**: a key, an optional **Subject** (what it is about: here, the
-ended Workflow) and values. vibetrace, never a model, deduplicates them: a key
+ended Workflow) and values. Encordia, never a model, deduplicates them: a key
 that was **consumed** never launches again, and keys are kept forever. Each
 Occurrence gets one **Firing** with an outcome:
 
@@ -823,7 +850,7 @@ fenced ```` ```items ```` block, a YAML list of items. An item has an `id`
 (the step id rule), optional `needs` on other items of the block and a
 `prompt`, and no other key: a step key such as `model` or `permissions` is
 "not allowed in an item", since what a session may do comes from the
-repository, never from a model's output. vibetrace adds the format, with
+repository, never from a model's output. Encordia adds the format, with
 an example, to the prompt of every step another step repeats over, so the
 template only says what the items are (one per ticket, say):
 
@@ -885,17 +912,17 @@ worktree**, instead of one by one in the Workflow's directory. It needs
 `git` in the `PATH` of `serve`, a git repository and a Workflow directory
 that is a git working tree: a launch, a Retry or a Resume of a template
 with a parallel step answers `422` otherwise, with a message for each of
-these three, and vibetrace never falls back to running the items one at a
-time. When an item becomes ready, vibetrace creates, with your `git` (one
-value per argument, never a shell), the worktree `<data dir>/vibetrace/worktrees/<workflow id>/<item id>`
+these three, and Encordia never falls back to running the items one at a
+time. When an item becomes ready, Encordia creates, with your `git` (one
+value per argument, never a shell), the worktree `<data dir>/encordia/worktrees/<workflow id>/<item id>`
 (the data directory is the Archive's) on a new branch
-`vibetrace/<workflow id>/<item id>` started from the `HEAD` of the
+`encordia/<workflow id>/<item id>` started from the `HEAD` of the
 Workflow's directory (a detached one included), and the item's session runs
 there; a worktree or branch that cannot be created (a leftover directory,
 an existing branch) fails the item with git's message. The item's prompt
 gets, just before its `## Item <id>` section, an instruction: it works in
 its own worktree and branch, must commit all its work, must not switch
-branch nor push, and vibetrace merges the branch.
+branch nor push, and Encordia merges the branch.
 
 `serve --max-parallel-items <N>` (an integer, at least 1, default 3; a lower
 value or a non-integer is refused at startup) caps the items of parallel
@@ -910,9 +937,9 @@ Resume) are never queued nor refused: the place they take only delays the
 next automatic start.
 
 When an item becomes `done` (its process exits for a step without a gate,
-its gate is approved, or **Step done** ends it), vibetrace merges its branch
+its gate is approved, or **Step done** ends it), Encordia merges its branch
 into the Workflow's directory with `git merge --no-ff` (message `Merge item
-<item id> of step <step id> (vibetrace workflow <name>)`; nothing is merged
+<item id> of step <step id> (Encordia workflow <name>)`; nothing is merged
 for a branch with no new commit), removes the worktree and deletes the
 branch (a removal that fails is logged, the item stays `done`), then starts
 what needs the item. The git operations of a Workflow never overlap.
@@ -921,7 +948,7 @@ and the short sha of its merge commit, the full one in the tooltip, or
 "Nothing to merge (no commit)"), its Branch and Worktree marked
 `(removed)`, and its node on the graph carries a **merged** or **nothing
 to merge** badge.
-vibetrace never stashes, commits or forces anything for you, so an item that
+Encordia never stashes, commits or forces anything for you, so an item that
 cannot be merged cleanly **fails**, a conflict of an autonomous item aside
 (below): when its session ends with uncommitted
 changes in its worktree (anything `git status --porcelain` reports,
@@ -945,7 +972,7 @@ item leaves the items that need it `pending` and the independent ones go on.
 **Conflict resolution** (ADR 0028). Items that run at the same time often
 touch the same files, so when the merge of an autonomous item conflicts (at
 the end of its process for a step without a gate, or after you approved its
-gate, which still answers `204`) vibetrace resolves it once, in the
+gate, which still answers `204`) Encordia resolves it once, in the
 background, instead of failing the item. It resumes the item's own session,
 never a fork, in the item's kept worktree, with the step's own Source,
 model, effort and permissions, and sends it one fixed instruction: merge the
@@ -955,7 +982,7 @@ the conflicts in the listed files keeping the intent of both sides, commit
 the merge, do not switch branches and do not push; no deliverable is
 needed. The item stays `running`, keeps its place among the
 `--max-parallel-items` and is not asked for a second gate. When the session
-ends vibetrace checks, in this order, that it exited with code `0`, that
+ends Encordia checks, in this order, that it exited with code `0`, that
 its worktree has nothing uncommitted and that the sha is now an ancestor of
 the item's branch, then merges the item again with `--no-ff`: if that
 passes the item is `done` like any merged item, with nothing left for you
@@ -979,7 +1006,7 @@ of the Rework cost (its time without activity counts as other waiting
 time). The item's Step diff stays what it was before the failed merge. Only
 a conflict triggers it: uncommitted changes, any other git error, and the
 items you hold (interactive or taken over) are unchanged. There is no
-template field or option to turn it off, and vibetrace itself still never
+template field or option to turn it off, and Encordia itself still never
 commits anything: the commits are git's merge and the session's.
 
 The way out is the one of any failed item. **Refuse** resumes the item's
@@ -1033,7 +1060,7 @@ apply to it. If the Source's process ends (you quit it, it crashes), the
 step stays `waiting` and its Terminal reads `exited` until it is closed. A
 Terminal that cannot start (program not in the `PATH` of `serve`, directory
 gone) fails the step with that reason. Its session is the step's session,
-not a Session you launched. **Step done** ends the step: vibetrace reads the
+not a Session you launched. **Step done** ends the step: Encordia reads the
 last Marked reply of its session as of that click (it asks the writer to
 index the Source first, so the deliverable you just saw is the one handed
 on; it cannot know whether the agent is still answering, in which case the
@@ -1054,7 +1081,7 @@ Reopen resumes it) and the earlier sessions are no longer linked to the
 step. The Workflow page has the buttons for all this (see below).
 
 **Takeover.** You can take over an autonomous step that `failed` with a
-session, or that is `waiting` for its gate, to finish it by hand. vibetrace
+session, or that is `waiting` for its gate, to finish it by hand. Encordia
 resumes its session (never a fork: the conversation goes on) in a step
 Terminal, in the Workflow's directory, with the step's own flags (model,
 effort, permissions) and no prompt. Once the Terminal is open the step is
@@ -1097,7 +1124,7 @@ except the items of a parallel step, which each run in their own worktree
 **New Workflow worktree.** The working-directory choice "New Workflow
 worktree" runs the Workflow apart from the project's other directories, so the
 root's `HEAD` is never moved under your feet and two Workflows can run side by
-side. It shows a **Start from** select: the **Start points** vibetrace reads
+side. It shows a **Start from** select: the **Start points** Encordia reads
 from git when the form opens (and again when the repository changes), never
 fetching. The Default branch (`origin/HEAD`, else `origin/main`, else
 `origin/master`) comes first, selected, and always counts; then every local
@@ -1112,15 +1139,15 @@ the root is a bare repository. Submitting runs every check of a launch in an
 existing directory first, then checks the start point again (it must still
 exist and be clean: `400` or `409` otherwise, the server's check being the one
 that counts) and creates the worktree with `git worktree add --detach` at its
-commit, under `<data dir>/vibetrace/workflow-worktrees/<project id>/<UTC
+commit, under `<data dir>/encordia/workflow-worktrees/<project id>/<UTC
 timestamp>-<4 hex>`; a launch that fails right after that removes it. No
-branch is created by vibetrace: your template's first git step creates the dev
+branch is created by Encordia: your template's first git step creates the dev
 branch (`git switch -c …`), which you push for the PR from that worktree. The
 items of a parallel step keep their own worktrees, start from the Workflow
 worktree's `HEAD` and are merged back into it, so the root is never touched.
 The Workflow's page says "Workflow worktree from <ref> (<sha7>)", and the
 worktree is listed with the project's worktrees (Repository section, "New
-session", Run box). vibetrace never merges it and never removes it on its
+session", Run box). Encordia never merges it and never removes it on its
 own, whatever the Workflow becomes: you remove it from the Repository section
 ("Remove worktree", once the Workflow is no longer in progress: cancel a
 stopped one first) or with `git worktree remove`. If it is removed
@@ -1144,14 +1171,14 @@ argument, after `--`, and every value is its own argument (no shell):
 
 `<effort>` is the template's level as written (`low` to `max`). oh-my-pi
 has no flag to choose a session id: it prints `{"type":"session","id":…}`
-as its first output line, and vibetrace reads the id there (a process that
+as its first output line, and Encordia reads the id there (a process that
 exits without printing it fails the step).
 
 **OpenCode steps** (ADR 0026 and 0027). `opencode run` records a prompt
 given as an argument between literal quotes (and twice after `--`), so the
 prompt, or a refused gate's comment, is written on the process's standard
 input instead, then the input is closed: the session reads it as written.
-vibetrace chooses the session id before the launch, in OpenCode's format,
+Encordia chooses the session id before the launch, in OpenCode's format,
 so the step is linked to its session from the first second; a first run, a
 Retry, a Resume that runs a killed step again and each item get a new id,
 a refused gate continues the current one. `--standalone` gives the step
@@ -1166,7 +1193,7 @@ of its output, or the exit status when there is none.
 **Effort on OpenCode.** OpenCode has no reasoning-effort flag but Model
 variants: the step's `effort` is passed as `#<effort>` after the model.
 When OpenCode answers that the model has no such variant (`Variant
-unavailable for …`), vibetrace runs the step again at once, once, on the
+unavailable for …`), Encordia runs the step again at once, once, on the
 same session without a variant, and the step (or item) carries a **Step
 warning**, `effort "<effort>" is not a variant of <provider/model>: ran
 with OpenCode's default`, shown in its panel and as a "warning" badge on
@@ -1178,7 +1205,7 @@ no warning there.
 
 **Permissions per Source.** With nobody to answer a permission prompt, the
 step's `permissions` decide what it may do. They come from the repository,
-not from vibetrace: `permissions: all` lets a step run any command
+not from Encordia: `permissions: all` lets a step run any command
 unattended, so review templates like code.
 
 | `permissions` | Claude Code | oh-my-pi | OpenCode |
@@ -1214,14 +1241,14 @@ the step receives any, `## Deliverables of previous steps` with one
 `### <step id>` heading per step of `deliverables_from`, in that order,
 holding that step's deliverable; for an item of a parallel step, the
 worktree instruction (its own worktree and branch, commit all its work, no
-branch switch, no push, vibetrace merges it); for an item of a repeated step, a last
+branch switch, no push, Encordia merges it); for an item of a repeated step, a last
 `## Item <id>` section with the item's prompt. The frozen texts are in every
 prompt built for the step: its first run, each item, a Retry, a Resume that
 runs a killed step again and the Terminal an interactive step opens on its
 prompt (after a `serve` restart too).
 
 **Deliverables.** A step ends when its process exits. After a clean exit,
-vibetrace asks the writer thread to index the step's Source right away and
+Encordia asks the writer thread to index the step's Source right away and
 reads the session from the Archive (never from an earlier index): the step's
 **Deliverable** is the content of the last **Marked reply** of the session's
 main agent: a Reply that holds a line `<deliverable>`, the deliverable, then
@@ -1264,7 +1291,7 @@ step stay `pending`; branches that do not need it keep running.
 
 **Retry.** A `failed` step (autonomous, or interactive whose Terminal could
 not start) has a "Retry" button next to "Take over" in its panel
-(`POST /api/workflows/{id}/steps/{step}/retry`). vibetrace runs it again in
+(`POST /api/workflows/{id}/steps/{step}/retry`). Encordia runs it again in
 a **new session** built from its prompt, never a resume of the failed one
 (**Take over** stays the way to continue the failed session itself). The
 failed session stays linked to the step as an **earlier session**, listed in
@@ -1306,7 +1333,7 @@ running and waiting steps (and items) `stopped`, noting what each was doing
 (pending ones stay pending) and records
 the stop reason `user`. Stopping `serve` (Ctrl-C) does the same to every
 Workflow, with the reason `serve`, so no step runs unattended once
-vibetrace is gone. A Workflow still in progress when `serve` starts (a
+Encordia is gone. A Workflow still in progress when `serve` starts (a
 crash, a `kill -9`), one with a step waiting for you in its Terminal
 included, is marked stopped with the reason `serve` before any request is
 served: no step Terminal survives a restart, and **Resume** puts the
@@ -1362,7 +1389,7 @@ and its steps): run Workflows with the default (both Sources).
 
 ## Serve
 
-`vibetrace serve` replaces `index`/`index --watch` with one long-running
+`encordia serve` replaces `index`/`index --watch` with one long-running
 process: the same full index, then watching, while also serving the
 Archive over a local HTTP API (reads, plus small writes to declare and
 hide projects, to launch, resume and close Terminals and to launch, stop
@@ -1376,7 +1403,7 @@ processes are children of `serve`.
 cargo run -- serve
 
 # Same options as `index`: port, source, archive file, price table
-cargo run -- serve --port 4400 --source claude-code --db /tmp/vibetrace-test.db --prices prices.json
+cargo run -- serve --port 4400 --source claude-code --db /tmp/encordia-test.db --prices prices.json
 
 # Cap the items of parallel steps active at once, all Workflows together (default 3, at least 1)
 cargo run -- serve --max-parallel-items 2
@@ -1386,7 +1413,7 @@ It binds `127.0.0.1` only (never your network), then prints the archive
 path and the link to open, which carries the access token (see below):
 
 ```text
-archive: /Users/me/Library/Application Support/vibetrace/vibetrace.db
+archive: /Users/me/Library/Application Support/encordia/encordia.db
 listening on http://127.0.0.1:4317/?token=<64 hex characters>
 ```
 
@@ -1413,7 +1440,7 @@ the calendar days of your time zone, today included, in four cards, each
 saying in its subtitle what dates it: **Cost** (the LLM calls that started in
 the Period, split into those of workflow steps and the others) and
 **Sessions** (the sessions that made one, by Source and by kind: in a
-workflow, launched from vibetrace, or only observed) are dated by LLM call;
+workflow, launched from Encordia, or only observed) are dated by LLM call;
 **Workflows** (launched, done, failed, cancelled, in progress, with their
 Active time and Waiting time) and **Rework cost** (with its share of the Step
 cost of those workflows) are dated by the workflow's launch, so a workflow
@@ -1428,7 +1455,7 @@ Home refreshes live as sessions and workflows change.
 The **Subscriptions** button, at the right of the menu on every page, opens a
 modal (closing it leaves the page as it was) that shows, as an **indication
 only**, the state of the Subscription each Source consumes. It has one row per
-Source your `serve` indexes and whose Subscription vibetrace can read, Claude
+Source your `serve` indexes and whose Subscription Encordia can read, Claude
 Code and OpenCode (oh-my-pi has none), with the connected account (email,
 organization, account type), how the measurement was obtained (its channel,
 `cache` or `token`), "as of" the time it was measured, a gauge per
@@ -1442,7 +1469,7 @@ tracked is never read. Turning a Source on measures it at once; turning it off
 stops reading it and forgets its measurement; your choice survives a restart of
 `serve`. Claude Code is read from the cache Claude Code keeps itself
 (`~/.claude.json`), with no confirmation; OpenCode keeps no such state, so
-turning it on first asks you to confirm what vibetrace will do (it reads
+turning it on first asks you to confirm what Encordia will do (it reads
 OpenCode's Claude OAuth access token from `opencode.db` on each check and
 sends it to Anthropic, and never stores, refreshes or writes it). When there is
 no measurement, it is too old (a Claude Code cache that Claude Code has not
@@ -1484,7 +1511,7 @@ branch or `HEAD`: the tracked files first (the header counts these only),
 then a collapsed "Untracked (N)" section, with its own totals, that lists
 the untracked files that are not ignored, each marked `untracked` (with only
 untracked files changed, the tab says "No tracked changes against <base>").
-A session that ran in one of vibetrace's Terminals
+A session that ran in one of Encordia's Terminals
 (launched, resumed, or begun there after `/clear`) is marked "launched" in
 every session list and on its page, next to the Session name if you gave
 one; that mark and name are kept even if the Source deletes the session
@@ -1505,7 +1532,7 @@ default branch known"; one line when the upstream is the Default branch); the
 last commit (short sha and subject); and the list of the files, collapsed,
 grouped as staged, modified, untracked and conflicted (a file staged then
 modified again is under both; an untracked directory is one entry; ignored
-files never appear). The counts are as of your last fetch: vibetrace never
+files never appear). The counts are as of your last fetch: Encordia never
 fetches nor writes to your repository (it runs `git --no-optional-locks`, so
 not even an `index.lock` or an index refresh), so fetch in a Terminal when
 you want fresh ones. A directory that cannot be read (no git repository, a
@@ -1522,7 +1549,7 @@ window gets the focus back, and when you click "Refresh".
 section, never the project's root, has a "Remove worktree" button, also on an
 "unavailable" block (the Item worktrees are not in the section). It opens a
 confirmation naming the worktree and its path, and saying that its branch is
-kept with its commits: vibetrace runs `git worktree remove` from the project's
+kept with its commits: Encordia runs `git worktree remove` from the project's
 root and never deletes a branch. The focus starts on "Keep worktree", which
 removes nothing; Escape and a click outside do the same. The server decides
 when you confirm, so the page reads nothing ahead:
@@ -1587,7 +1614,7 @@ directory (a button next to it opens a popover with its `cd` command, the
 path in single quotes when it needs them, for example a Workflow worktree
 under `~/Library/Application Support` on macOS, and a "Copy" button: you
 paste the command in your own terminal, it has no trailing newline so it
-does not run, and vibetrace opens no terminal), the status (with the stop
+does not run, and Encordia opens no terminal), the status (with the stop
 reason when stopped), the dates, a "Stop" button while it runs or waits
 and a "Resume" button in its place once it is stopped (the server's `409`
 or `422` message shows next to it),
@@ -1682,7 +1709,7 @@ sees between the state of the directory when the step first started and its
 state now (or when it stopped): commits, uncommitted changes, untracked
 files that are not ignored, changes made through Bash and your own edits;
 what was already in the directory before the step started is left out, and
-vibetrace never touches your index, `HEAD`, refs or files to compute it. It
+Encordia never touches your index, `HEAD`, refs or files to compute it. It
 is frozen when the step's process exits (so at its gate you read exactly
 what the session left), at "Step done", at a Stop and, for an item of a
 parallel step, before its merge; a refused gate, a Take over or a Resume
@@ -1707,21 +1734,21 @@ included. Every view updates live, from the `workflow-change` event.
 token, and refuses a foreign `Origin` or `Host` header (`403`), so no other
 web page open in your browser can read your sessions (see Privacy). The
 token is 64 hex characters in a file only your user can read
-(`~/Library/Application Support/vibetrace/token` on macOS,
-`~/.local/share/vibetrace/token` on Linux, whatever `--db` says), created by
+(`~/Library/Application Support/encordia/token` on macOS,
+`~/.local/share/encordia/token` on Linux, whatever `--db` says), created by
 the first `serve` and kept across restarts. Opening the link `serve`
-printed once stores it in a `vibetrace_token` cookie (`HttpOnly;
+printed once stores it in a `encordia_token` cookie (`HttpOnly;
 SameSite=Strict`) and removes it from the address bar, so later visits to
 `http://127.0.0.1:4317/` just work. Without a valid token the UI shows a
 "Not authorized" screen and the API answers `401`. Scripts send
 `Authorization: Bearer <token>` instead of a cookie:
 
 ```sh
-curl -H "Authorization: Bearer $(cat ~/.local/share/vibetrace/token)" \
+curl -H "Authorization: Bearer $(cat ~/.local/share/encordia/token)" \
   http://127.0.0.1:4317/api/projects
 ```
 
-`vibetrace token rotate` replaces the token and prints the token file's path.
+`encordia token rotate` replaces the token and prints the token file's path.
 A running `serve` keeps the old token until it is restarted, then open the
 new link it prints.
 
@@ -1759,12 +1786,12 @@ like any other.
 
 **New Session worktree.** The working-directory choice "New Session worktree
 (from `origin/main`)" starts the session apart from your other directories:
-vibetrace runs `git worktree add` from the project's root (one argument per
-value, never a shell), on a new branch `vibetrace/session/<name>` that starts
+Encordia runs `git worktree add` from the project's root (one argument per
+value, never a shell), on a new branch `encordia/session/<name>` that starts
 at the project's Default branch (`origin/HEAD`, else `origin/main`, else
-`origin/master`, as of your last fetch: vibetrace never fetches, so fetch in
+`origin/master`, as of your last fetch: Encordia never fetches, so fetch in
 a Terminal first if you want it fresh), in
-`<data dir>/vibetrace/session-worktrees/<project id>/<name>`, then runs the
+`<data dir>/encordia/session-worktrees/<project id>/<name>`, then runs the
 Terminal there. The root's current `HEAD` and uncommitted changes play no
 part, and like an item's, the new worktree has none of the repository's
 untracked files (build outputs, dependencies, local settings). The "Worktree
@@ -1779,9 +1806,9 @@ git working tree), `git` is not on the `PATH`
 of `serve`, the repository has no Default branch, or the Repository status
 is not read yet; it is offered in "New session" only, not in the Run
 dialog. If the Terminal fails to start right after the worktree is made
-(the program is not on the `PATH`, say), vibetrace removes the worktree and
+(the program is not on the `PATH`, say), Encordia removes the worktree and
 the branch it just made, so a failed launch leaves nothing. Once the session
-runs, the worktree is yours: vibetrace never merges, removes or prunes it on
+runs, the worktree is yours: Encordia never merges, removes or prunes it on
 its own, and it stays, listed in "New session", the Run dialog and the
 Repository section, until you remove it with "Remove worktree" in the
 Repository section or with `git worktree remove`; the branch stays until you
@@ -1801,7 +1828,7 @@ between: the model, name and session id are passed as separate arguments
 (Claude Code gets `--session-id <uuid>` for a new session, `--model`, and
 `--name` with the Session name; oh-my-pi gets `--model` or `--resume=<id>`,
 and has no flag for a name or a session id, so its Session name is only
-kept and shown by vibetrace). A model is 1 to 200 characters from letters,
+kept and shown by Encordia). A model is 1 to 200 characters from letters,
 digits and `._-:/@[]`, not starting with `-`; a Session name is at most
 100 characters, without control characters. Launching needs a Unix
 pseudo-terminal: macOS and Linux only.
@@ -1810,10 +1837,10 @@ OpenCode (ADR 0025) runs through its minimal interface:
 `opencode mini --standalone --session <id> [--model <provider/model>]`
 (`mini` is the interface of OpenCode that takes a model; the model is
 written `provider/model`, and one OpenCode does not know is reported by
-`mini` inside the Terminal). vibetrace creates the session id itself, in
+`mini` inside the Terminal). Encordia creates the session id itself, in
 OpenCode's format, so the session is a launched session, with its model and
 Session name, from the moment the Terminal opens (it has no flag for a name,
-so, as for oh-my-pi, the name is only kept and shown by vibetrace).
+so, as for oh-my-pi, the name is only kept and shown by Encordia).
 `--standalone` gives each Terminal its own OpenCode server: closing the
 Terminal, or stopping `serve`, stops OpenCode with it, a turn in progress
 included, and your own shared OpenCode server is never used nor touched. The
@@ -1823,7 +1850,7 @@ observed session of the project. Resuming an OpenCode session from its page
 runs the same command on the session's own id (`--session <session id>`,
 never `-c`, which would take the directory's latest session without checking
 it is free), in the directory the session recorded, and `mini` shows its
-history again; the model can be changed, the Session name is vibetrace's.
+history again; the model can be changed, the Session name is Encordia's.
 
 **Control screen** (`/terminals/:terminalId`). The Terminal on the left (a
 real terminal emulator: colours, cursor, keyboard, paste, resized to its
@@ -1857,7 +1884,7 @@ enabled and ends the step: on success you land on the Workflow
 page with the step selected, otherwise the server's message (the step is
 not waiting for you, the session has no Marked reply yet…) shows under the
 button. The click is not guarded against the agent being mid-turn:
-vibetrace reads the last Marked reply at the moment of the click, so check
+Encordia reads the last Marked reply at the moment of the click, so check
 the deliverable first.
 
 The **Diff** tab of a step Terminal shows, by default, the **Step diff** of
@@ -1919,7 +1946,7 @@ An interactive OpenCode step opens `opencode mini --standalone --session <id>
 --model <provider/model>#<effort> --prompt=<prompt>` (`--prompt=` and the
 prompt are one argument, so a prompt that starts with `-` is never read as a
 flag; `mini` sends it and records it as written; checked by hand on OpenCode
-2.0.28). `<id>` is chosen by vibetrace and is the step's session from the
+2.0.28). `<id>` is chosen by Encordia and is the step's session from the
 Terminal's opening. A Takeover and a Reopen terminal run the same command on
 the step's session without `--prompt`, never a fork. `mini` has no `--auto`:
 in these Terminals you approve OpenCode's tool calls by hand. The Terminal
@@ -2481,7 +2508,7 @@ answers `403`, a missing or wrong token `401`):
   ```
 
 - `GET /api/subscriptions[?refresh=1]`: the Subscription of each Source your
-  `serve` indexes that vibetrace can read (Claude Code, then OpenCode;
+  `serve` indexes that Encordia can read (Claude Code, then OpenCode;
   oh-my-pi has none, so `serve --source omp` returns `[]`). `channel` is
   `cache` (Claude Code's `~/.claude.json`) or `token` (OpenCode's access token
   sent to Anthropic). A Source that is not tracked has `account` and
@@ -2544,7 +2571,7 @@ answers `403`, a missing or wrong token `401`):
   `{"tracked": false}`: tracks the Source's Subscription or stops tracking
   it, and answers its row (`200`, same shape). A newly tracked Source is
   measured at once; an untracked one is forgotten. `404` for an unknown Source
-  name, a Source your `serve` does not index or one vibetrace cannot read
+  name, a Source your `serve` does not index or one Encordia cannot read
   (`omp`), `400` for a body that is not a JSON object with a boolean `tracked`.
   Sending the same value again changes nothing. The choice is kept in the
   Archive; nothing else about a Subscription is.
@@ -2790,10 +2817,10 @@ answers `403`, a missing or wrong token `401`):
   worktree's name, not the Session `name`; it must be a slug (letters,
   digits, `-`, `_` and `.`, starting with a letter or a digit, no `..`, not
   ending with `.` or `.lock`, at most 60 characters), blank or absent it is
-  the UTC time (`20261027-101530`). vibetrace runs `git worktree add` from
-  the project's root, creating the branch `vibetrace/session/<name>` at the
+  the UTC time (`20261027-101530`). Encordia runs `git worktree add` from
+  the project's root, creating the branch `encordia/session/<name>` at the
   Default branch (`origin/HEAD`, else `origin/main`, else `origin/master`, as
-  of your last fetch; it never fetches) in `<data dir>/vibetrace/
+  of your last fetch; it never fetches) in `<data dir>/encordia/
   session-worktrees/<project id>/<name>`, a path it builds itself, and runs the
   Terminal there; the root's `HEAD` and uncommitted changes play no part. The
   answer is `201` `{"terminal_id": "...", "cwd": "<the new directory>"}`, and
@@ -2806,7 +2833,7 @@ answers `403`, a missing or wrong token `401`):
   name or source, a worktree name that is not a slug, or a `cwd` outside the
   project; `404` unknown project,
   or session not archived; `409` (new Session worktree) the directory or the
-  branch `vibetrace/session/<name>` already exists, named in the message,
+  branch `encordia/session/<name>` already exists, named in the message,
   nothing changed, never a suffixed name (resume: the session is a running
   or waiting step of a Workflow); `422` the program is not on `serve`'s
   `PATH`, the directory does not exist, (new Session worktree) `git` is not on
@@ -2818,7 +2845,7 @@ answers `403`, a missing or wrong token `401`):
   created, or `git worktree add` failed. A launch that created a Session
   worktree and whose Terminal then fails to start (`422` or `500`) removes the
   worktree and the branch it just made and answers its own error; once a
-  Terminal runs, the Session worktree and its branch stay: vibetrace never
+  Terminal runs, the Session worktree and its branch stay: Encordia never
   merges, removes or prunes one on its own. Error messages are plain text.
 - `GET /api/terminals[?project_id=3]`: the project's Terminals (every
   Terminal without `project_id`), most recently started first; `GET
@@ -2853,8 +2880,8 @@ answers `403`, a missing or wrong token `401`):
   to the Terminal (`404` for an unknown Terminal, before upgrading).
   Besides the token, `Host` and `Origin` checks, the request must carry an
   `Origin` header (`403` without): a WebSocket has no CORS, and a browser
-  always sends one, so only vibetrace's own page can attach. The browser
-  sends the `vibetrace_token` cookie itself; scripts use `Authorization:
+  always sends one, so only Encordia's own page can attach. The browser
+  sends the `encordia_token` cookie itself; scripts use `Authorization:
   Bearer`. Server to client: binary messages are terminal output (the
   buffered replay first, then live output); a text message
   `{"type": "exit", "exit_code": 3}` says the Source is gone
@@ -2872,7 +2899,7 @@ it print the error, shut down and exit non-zero, like `index --watch`.
 ## Roadmap
 
 1. Index all your history in SQLite.
-2. Live updates + local web server (`vibetrace serve`).
+2. Live updates + local web server (`encordia serve`).
 3. Web UI: sessions, agent graph, detail panel (prompts, tool calls; diffs postponed).
 3 bis. Projects and launched sessions: the project list and page, then
    launching and resuming sessions in a terminal shown in the browser, with a
@@ -2885,14 +2912,14 @@ it print the error, shut down and exit non-zero, like `index --watch`.
    indication: a "Subscriptions" button and modal, and a block on the Home
    (done); 4b the critical path of sessions comes later.
 5. Workflow templates: the YAML format, its strict validation
-   (`vibetrace template check`) and the planned workflow as a graph in the UI
+   (`encordia template check`) and the planned workflow as a graph in the UI
    (done).
 6. Running workflows and the repository, in nine features, all in this version: 6a autonomous
    steps, deliverables handed from step to step, approval gates, launch,
    stop and follow-up from the UI; 6b interactive steps and taking over a
    running step; 6c `for_each` (one session per item), retry of a failed
    step and resume of a stopped workflow; 6d items in parallel, each in its
-   own git worktree that vibetrace merges, and actions addressed to an item;
+   own git worktree that Encordia merges, and actions addressed to an item;
    6e the diff of each step and item, read from git, in a Diff tab; 6f the
    repository status of a project's directories on its page, read from git
    and never written; 6g cancelling a workflow for good: closed, nothing of
@@ -2932,15 +2959,15 @@ Front loop: run the server, then Vite's dev server against it (it proxies
 `/api`, and the Terminal WebSocket with it, there, see
 `web/vite.config.ts`), and run the front's own tests. The proxy adds the
 access token to what it forwards, from your environment: export the token
-`serve` printed in its link (or `vibetrace token rotate`'s file) as
-`VIBETRACE_TOKEN` before `npm run dev`, or every `/api` call answers `401`.
+`serve` printed in its link (or `encordia token rotate`'s file) as
+`ENCORDIA_TOKEN` before `npm run dev`, or every `/api` call answers `401`.
 It also rewrites `Host` and `Origin` to the server's own and refuses a
 request from a foreign `Origin`, WebSocket upgrades included.
 
 ```sh
 cargo run -- serve                     # prints http://127.0.0.1:4317/?token=<token>
 cd web && npm install
-VIBETRACE_TOKEN=<token> npm run dev    # http://127.0.0.1:5173
+ENCORDIA_TOKEN=<token> npm run dev    # http://127.0.0.1:5173
 cd web && npm test                     # Vitest
 ```
 
@@ -2948,15 +2975,15 @@ A release build needs a built front first: `npm ci && npm run build` in
 `web/`, before `cargo build --release` embeds `web/dist` into the binary
 (a debug build works without it, serving a placeholder page instead).
 
-Layout: `crates/vibetrace-core` (model + source adapters), `crates/vibetrace`
+Layout: `crates/encordia-core` (model + source adapters), `crates/encordia`
 (CLI, HTTP API, embedded front), `web/` (React UI), `fixtures/` (test
 sessions), `docs/` (design notes, in French).
 
 ## Privacy
 
-vibetrace reads your agent transcripts, which may contain code, prompts and
-secrets. It never sends them anywhere. `vibetrace index` copies that data
-verbatim into the local SQLite Archive (`vibetrace.db`, see above): treat it
+Encordia reads your agent transcripts, which may contain code, prompts and
+secrets. It never sends them anywhere. `encordia index` copies that data
+verbatim into the local SQLite Archive (`encordia.db`, see above): treat it
 like your session files, and be careful before sharing it, fixtures or
 exports.
 
@@ -2972,20 +2999,20 @@ Workflow's steps run `claude` or `omp` with the `permissions` their
 template grants (`all` lets a step run any command unattended), and
 a template comes from the repository, so review templates like code. Keep
 the token file, and any link `serve` printed,
-private; if it leaks, run `vibetrace token rotate` and restart `serve`.
+private; if it leaks, run `encordia token rotate` and restart `serve`.
 
 The one thing that leaves your machine is the access token of a Source whose
 Subscription you track, and only for OpenCode: if you turn on "Track
-subscription" for OpenCode, after you confirm, vibetrace reads OpenCode's
+subscription" for OpenCode, after you confirm, Encordia reads OpenCode's
 Claude OAuth access token from `opencode.db` (read only, the `access` and
 `expires` fields and nothing else) on each check and sends it to
 `api.anthropic.com/api/oauth/usage` and `api.anthropic.com/api/oauth/profile`,
-under a `User-Agent` that says `vibetrace`. It never stores, renews, logs or
+under a `User-Agent` that says `encordia`. It never stores, renews, logs or
 writes that token, never returns it from the API, and makes no call once it has
 expired. Those endpoints are not documented by Anthropic, who may change them or
 refuse the call, and the use of a subscription token there is your call to
 make. Claude Code's Subscription is read from the cache it keeps in
-`~/.claude.json`, with no network and no token (vibetrace never reads the macOS
+`~/.claude.json`, with no network and no token (Encordia never reads the macOS
 Keychain or `~/.claude/.credentials.json`). A Source you do not track is never
 read. Your transcripts are still sent nowhere.
 

@@ -1,4 +1,4 @@
-# vibetrace : jalons
+# Encordia : jalons
 
 Liste ordonnée des jalons du projet et de leur avancement. Les choix techniques
 sont dans `docs/architecture.md`, le besoin dans `docs/besoin-fonctionnel.md`.

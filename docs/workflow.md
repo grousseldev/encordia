@@ -1,6 +1,6 @@
 # Workflow de développement
 
-Une nouvelle feature se développe avec les templates vibetrace, lancés depuis
+Une nouvelle feature se développe avec les templates Encordia, lancés depuis
 `serve` :
 
 ```
@@ -31,7 +31,7 @@ Les petites améliorations et les bugs ont leurs propres templates
   sections `##` fixes ; une étape autonome ne pose jamais de question et
   liste ses choix dans `## Décisions prises seul`, relus au gate. Une étape
   autonome `BLOQUÉ` (preflight en échec, mauvaise base de branche…) répond
-  sans les balises `<deliverable>` : vibetrace la fait échouer
+  sans les balises `<deliverable>` : Encordia la fait échouer
   (`no deliverable`) et le Workflow s'arrête. Lire la réponse dans la session
   de l'étape, corriger, puis Retry.
 - `check.sh` relance seul, une fois, chaque test en échec (jusqu'à 5) : un
@@ -69,7 +69,7 @@ Les petites améliorations et les bugs ont leurs propres templates
 ## /feature (legacy)
 
 La skill `/feature` (`.agents/skills/feature/SKILL.md`) fait la même boucle
-hors de vibetrace, dans Claude Code ou omp. Elle est gardée mais n'est plus
+hors de Encordia, dans Claude Code ou omp. Elle est gardée mais n'est plus
 mise à jour : elle diffère déjà des templates (par exemple `Refs #ticket`
 au lieu de `Closes`). Ce qui suit la décrit.
 
@@ -143,10 +143,10 @@ Reprendre une feature en cours : `/feature resume #<n°spec>`.
 
 | Skill | Source | Rôle |
 |---|---|---|
-| `feature` | ce repo (`.agents/skills/`) | orchestrateur hors vibetrace (legacy) |
+| `feature` | ce repo (`.agents/skills/`) | orchestrateur hors Encordia (legacy) |
 | `anonymise-trace` | ce repo (`.agents/skills/`) | produit une fixture réelle anonymisée à partir d'une session Claude Code |
 | `roadmap-idea` | ce repo (`.agents/skills/`) | affine une idée floue en besoin (via `grill-me`), la reformule et propose sa place dans `docs/roadmap.md` |
-| `encordia-template` | ce repo (`.agents/skills/`) | écrit, relit ou audite (qualité des prompts, factorisation, scripts, coût en tokens) un template de workflow vibetrace |
+| `encordia-template` | ce repo (`.agents/skills/`) | écrit, relit ou audite (qualité des prompts, factorisation, scripts, coût en tokens) un template de workflow Encordia |
 | `workflow-step` | ce repo (`.agents/skills/`) | règles communes à toutes les étapes des templates : langue (livrables en français, GitHub en anglais), forme des livrables (`Statut :` puis sections fixes), étapes autonomes (jamais de question, `## Décisions prises seul`), étapes en lecture seule |
 | `preflight`, `project-checks`, `cleanup-after-merge` | ce repo (`.agents/skills/`) | étapes déterministes des templates, chacune avec son script (`preflight.sh`, `check.sh`, `cleanup.sh`) et la forme de son livrable |
 | `start-branch`, `implement-ticket`, `branch-review`, `open-pr`, `scope-verdict` | ce repo (`.agents/skills/`) | étapes partagées des templates (branche, implémentation, review, PR, verdict « trop gros »), avec la forme de leur livrable ; `implement-ticket` remplace `implement` dans les templates |
@@ -179,13 +179,13 @@ Pour la refaire (changer de tracker par exemple), réinstaller temporairement `s
 - Bug ou idée à trier : `/triage`.
 - Petite amélioration (nouveau template, retouche visuelle) : le template
   `improvement` (`.encordia/workflows/improvement.yaml`), lancé depuis
-  vibetrace. Preflight, grill rapide (deux tours de questions au plus, avec
+  encordia. Preflight, grill rapide (deux tours de questions au plus, avec
   un verdict : amélioration, ou feature à passer par `feature-spec`), spec
   courte en issue GitHub (validation), branche, implémentation en une seule
   étape (validation), review, PR, puis nettoyage après le merge (retour sur
   `main` à jour, branche supprimée).
 - Bug : le template `bugfix` (`.encordia/workflows/bugfix.yaml`), lancé
-  depuis vibetrace avec le bug (une description ou un numéro d'issue).
+  depuis Encordia avec le bug (une description ou un numéro d'issue).
   Preflight, diagnostic interactif (reproduction avec le mainteneur, cause
   racine, une courte série de questions au plus, avec un verdict : bugfix,
   ou trop gros, à passer par `feature-spec`), issue GitHub (validation :
