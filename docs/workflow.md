@@ -40,6 +40,10 @@ Les petites améliorations et les bugs ont leurs propres templates
   comprises) : relancé sur le même code, dans n'importe quel worktree, le
   script répond aussitôt (`reused`). Les étapes le relancent donc sans se
   poser de question, et les livrables donnent le SHA vérifié.
+- La review (Opus) juge et trie ; les corrections acceptées sont appliquées
+  par un sous-agent Sonnet, et la review relit son diff. Pilote 3 : 72 % des
+  4,97 $ de la review venaient de l'agent principal qui écrivait lui-même
+  ses 8 corrections.
 - `cleanup.sh`, dans un Workflow worktree, ne change jamais la branche de ton
   dépôt principal : s'il est sur une autre branche que `main`, il y reste et
   `main` est mis à jour sans checkout.
