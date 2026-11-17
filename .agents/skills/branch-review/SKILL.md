@@ -12,24 +12,31 @@ source (an issue) and the size of the manual checklist.
 ## Procedure
 
 1. **Review.** Read the issue once (`gh issue view <n> --comments`; for a
-   feature, its tickets too) and save the diff once
-   (`git diff origin/main...HEAD > "$TMPDIR/review.diff"`). Then follow the
+   feature, its tickets too) and save it once, with the diff:
+   `gh issue view <n> --comments > "$TMPDIR/review-issue.md"` and
+   `git diff origin/main...HEAD > "$TMPDIR/review.diff"`. Then follow the
    `code-review` skill with the fixed point `origin/main`, the issue as the
-   spec source, and give both sub-agents the issue text and the path of the
-   saved diff. Do not fetch the issue or the diff again: after a fix, read
-   only the hunk you changed.
+   spec source, and give both sub-agents the paths of these two files. Do not
+   fetch the issue or the diff again. You judge: leave the searching to the
+   sub-agents. The Standards sub-agent also lists the words `CLAUDE.md` and
+   `CONTEXT.md` forbid and greps the added lines of the diff for each one.
 2. **Findings.** Number them per axis: `S1, S2…` for Standards, `P1, P2…` for
    Spec. Show them to the maintainer in one message, as one table per axis:
    the finding in one line, the quoted rule or spec line, the fix you propose,
    and your recommendation (`appliquer`, `ignorer` or `issue de suivi`).
    Then wait for the answer.
 3. **Fixes.** Apply only the accepted findings, one commit each
-   (Conventional Commits, in English, the finding id in the body). Only
-   after the last commit, run the `project-checks` script with `--fix`
-   (it answers at once when no fix was applied); fix, commit and re-run
-   until it passes on a `clean` tree. The checks line of your deliverable
-   comes from that last run. A follow-up issue is created only when the
-   maintainer asks for it, in English, labelled `needs-triage`.
+   (Conventional Commits, in English, the finding id in the body). Do not
+   write them yourself: your context is large and costs the most. Give the
+   accepted findings, with their proposed fixes, to one `general` sub-agent on
+   a cheaper model (Sonnet 5.5), which applies them one commit each and runs
+   `cargo fmt` and the tests it touches. Then read the diff of its commits
+   (`git diff <before>..HEAD`) and send back what is wrong. Only after the
+   last commit, run the `project-checks` script with `--fix` (it answers at
+   once when no fix was applied); fix, commit and re-run until it passes on a
+   `clean` tree. The checks line of your deliverable comes from that last
+   run. A follow-up issue is created only when the maintainer asks for it, in
+   English, labelled `needs-triage`.
 4. **Manual checklist.** Give the number of steps the prompt says, a few
    minutes in total: the nominal path first, then at most two cheap edge
    cases. Each step is one copy-pastable action and its expected result:
