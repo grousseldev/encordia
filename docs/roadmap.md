@@ -106,7 +106,7 @@ Une nouvelle idée s'ajoute avec la skill `roadmap-idea`
 
 11. **Identité visuelle (Visual identity)** : un thème sombre unique, des jetons sémantiques, le logo et un menu latéral repliable (spec #465, ADR 0050). Deux features successives : 11a la maquette statique, validée à l'œil avant tout code React, puis 11b l'application au front réel, un domaine par ticket. Rien ne change côté Rust, API, Archive ni bindings.
    - [x] 11a maquette HTML et CSS statique (`docs/design/mockup/`, figée après validation) et logo optimisé (`docs/design/`)
-   - [ ] 11b interface web : jetons, polices auto-hébergées et favicon (ADR 0050), menu latéral, composants, pages, graphes, Terminal, Recharts, Markdown et diffs, captures du README
+   - [x] 11b interface web : jetons, polices auto-hébergées et favicon (ADR 0050), menu latéral, composants, pages, graphes, Terminal, Recharts, Markdown et diffs, captures du README
    - [ ] Questions ouvertes (11) : lisibilité du logo en favicon 16 et 32 px (sinon un pictogramme simplifié) ; thème clair
 
 V2 : alertes et budgets (dont les dérives de coût d'un workflow), contexte et skills par étape (hors remplissage du contexte, jalon 6 bis), vue d'équipe, autres Sources (Copilot, Codex CLI, Cursor…).
