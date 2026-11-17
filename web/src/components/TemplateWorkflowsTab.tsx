@@ -65,11 +65,11 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
   const [range, setRange] = useState<Range>(DEFAULT_RANGE)
   const [stacking, setStacking] = useState<CostStacking>('step')
   const [breakdown, setBreakdown] = useState<TimeBreakdown>('total')
-  if (error !== null) return <p className="mt-4 text-sm text-red-600">{error}</p>
-  if (rows === null) return <p className="mt-4 text-sm text-neutral-500">Reading workflows…</p>
+  if (error !== null) return <p className="mt-4 text-sm text-error">{error}</p>
+  if (rows === null) return <p className="mt-4 text-sm text-muted">Reading workflows…</p>
   if (rows.length === 0) {
     return (
-      <p className="mt-4 text-sm text-neutral-500">
+      <p className="mt-4 text-sm text-muted">
         No workflow of this template yet. Run it to start its series.
       </p>
     )
@@ -106,13 +106,13 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
         marks={marks}
         onOpen={onOpen}
       />
-      <p className="mt-2 text-xs text-neutral-500">
+      <p className="mt-2 text-xs text-muted">
         Point: filled when done, red when failed, orange when stopped, hollow while in progress. A
         dotted line marks a Workflow whose template differs from the previous one's. Click a bar or
         a point to open the Workflow.
       </p>
       {unknownCalls > 0 && (
-        <p className="mt-2 text-sm text-neutral-500">
+        <p className="mt-2 text-sm text-muted">
           {`${unknownCallsText(unknownCalls, 'these figures')}.`}
         </p>
       )}
@@ -136,7 +136,7 @@ export function TemplateWorkflowsTab({ rows, error, onOpen }: TemplateWorkflowsT
         onOpen={onOpen}
       />
       {notRecorded > 0 && (
-        <p className="mt-2 text-sm text-neutral-500">
+        <p className="mt-2 text-sm text-muted">
           {`The waiting of ${plural(notRecorded, 'workflow')} launched before waiting causes were recorded is shown as not recorded.`}
         </p>
       )}
@@ -186,7 +186,7 @@ function WorkflowChart<B extends ChartBar>({
   return (
     <>
       <div className="mt-6 flex flex-wrap items-baseline justify-between gap-4 first:mt-0">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <h2 className="font-display text-lg font-semibold">{title}</h2>
         <div className="flex gap-4 text-sm">{controls}</div>
       </div>
       <div className="mt-3" style={{ height: CHART_HEIGHT }}>
@@ -248,7 +248,7 @@ function WorkflowTooltip<B extends ChartBar>({
   const datum = payload?.[0]?.payload
   if (!active || datum === undefined) return null
   return (
-    <div className="rounded border border-neutral-300 bg-white p-2 text-xs shadow">
+    <div className="rounded border border-border bg-surface-2 p-2 text-xs shadow">
       {workflowTooltipHead(datum)}
       {payload
         ?.filter((entry) => entry.name !== 'Workflow' && typeof entry.value === 'number')

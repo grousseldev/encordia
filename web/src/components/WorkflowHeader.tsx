@@ -78,22 +78,22 @@ export function WorkflowHeader({
   if (stopped) error = resume.error
   else if (workflow.status !== 'cancelled') error = stop.error
   return (
-    <header className="shrink-0 border-b border-neutral-200 px-4 py-2">
+    <header className="shrink-0 border-b border-border bg-surface px-4 py-2">
       <div className="flex flex-wrap items-baseline gap-4">
         <Link to={projectPath(workflow.project_id)} className="text-sm underline">
           {`← ${projectLabel}`}
         </Link>
-        <h1 className="text-lg font-semibold">{workflow.name}</h1>
+        <h1 className="font-display text-lg font-semibold">{workflow.name}</h1>
         <StatusBadge status={workflow.status} />
         {workflow.stop_reason !== null && (
-          <span className="text-sm text-neutral-600">{STOP_REASONS[workflow.stop_reason]}</span>
+          <span className="text-sm text-muted">{STOP_REASONS[workflow.stop_reason]}</span>
         )}
         {stoppable && (
           <button
             type="button"
             onClick={stop.onStop}
             disabled={stop.pending}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+            className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
           >
             Stop
           </button>
@@ -103,7 +103,7 @@ export function WorkflowHeader({
             type="button"
             onClick={resume.onResume}
             disabled={resume.pending}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+            className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
           >
             Resume
           </button>
@@ -115,19 +115,19 @@ export function WorkflowHeader({
               cancel.onReset()
               setConfirming(true)
             }}
-            className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+            className="btn-secondary px-3 py-1 text-sm"
           >
             Cancel workflow
           </button>
         )}
         {workflow.cancelled_at !== null && (
-          <span className="text-sm text-neutral-600">{`cancelled ${formatTimestamp(workflow.cancelled_at)}`}</span>
+          <span className="text-sm text-muted">{`cancelled ${formatTimestamp(workflow.cancelled_at)}`}</span>
         )}
         {failedBefore.length > 0 && (
-          <span className="text-sm text-neutral-600">{`failed before: ${failedBefore.join(', ')}`}</span>
+          <span className="text-sm text-muted">{`failed before: ${failedBefore.join(', ')}`}</span>
         )}
         {error !== null && (
-          <span role="alert" className="text-sm text-red-600">
+          <span role="alert" className="text-sm text-error">
             {error}
           </span>
         )}
@@ -153,7 +153,7 @@ export function WorkflowHeader({
           />
         )}
       </div>
-      <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">
+      <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-muted">
         <span>
           {'Template '}
           <Link
@@ -178,7 +178,7 @@ export function WorkflowHeader({
         {workflow.ended_at !== null && <span>{`Ended ${formatTimestamp(workflow.ended_at)}`}</span>}
       </p>
       {workflow.trigger !== null && (
-        <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-neutral-600">
+        <p className="mt-1 flex flex-wrap gap-x-6 text-sm text-muted">
           <span>
             {'Launched by trigger '}
             <Link to={triggerPath(workflow.project_id, workflow.trigger.name)} className="underline">
@@ -220,7 +220,7 @@ function failedUnits(workflow: WorkflowDetail): string[] {
 function Figure({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex gap-1">
-      <dt className="text-neutral-500">{label}</dt>
+      <dt className="text-muted">{label}</dt>
       <dd>{value}</dd>
     </div>
   )

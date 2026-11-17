@@ -35,12 +35,12 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
   }, [running])
 
   if (sessionId === null || detail.data?.found === false) {
-    return <p className="mt-2 text-neutral-500">Waiting for session…</p>
+    return <p className="mt-2 text-muted">Waiting for session…</p>
   }
   if (detail.isError) {
     return <p className="mt-2 text-red-600">Could not load the session. Retrying…</p>
   }
-  if (detail.isPending) return <p className="mt-2 text-neutral-500">Loading…</p>
+  if (detail.isPending) return <p className="mt-2 text-muted">Loading…</p>
   const used = sessionUsage(detail.data.detail.session)
   const until = running ? now.toISOString() : used.endedAt
   return (
@@ -60,8 +60,8 @@ export function SessionUsage({ source, sessionId, running }: SessionUsageProps) 
 /** One `<dt>`/`<dd>` line of a Usage `<dl>`. */
 export function UsageField({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-2 border-b border-neutral-100 py-1">
-      <dt className="text-neutral-500">{label}</dt>
+    <div className="flex items-baseline justify-between gap-2 border-b border-border py-1">
+      <dt className="text-muted">{label}</dt>
       <dd>{value}</dd>
     </div>
   )

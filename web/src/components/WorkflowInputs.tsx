@@ -12,9 +12,9 @@ export function WorkflowInputs({ inputs }: { inputs: WorkflowInputText[] }) {
       <dl className="mt-1 flex flex-col gap-2">
         {inputs.map((input) => (
           <div key={input.id}>
-            <dt className="whitespace-pre-wrap text-neutral-700">{input.question}</dt>
+            <dt className="whitespace-pre-wrap text-text">{input.question}</dt>
             <dd>
-              <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-neutral-200 bg-neutral-50 p-2 font-mono text-xs">
+              <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border bg-surface-2 p-2 font-mono text-xs">
                 {input.text}
               </pre>
             </dd>

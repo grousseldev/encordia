@@ -12,8 +12,8 @@ export function TemplateErrors({ errors }: { errors: TemplateError[] }) {
       </h2>
       <ul className="mt-3 flex flex-col gap-2">
         {errors.map((error, index) => (
-          <li key={index} className="flex gap-3 rounded border border-red-200 bg-red-50 px-3 py-2">
-            <span className="w-16 shrink-0 font-mono text-xs text-red-700">
+          <li key={index} className="flex gap-3 rounded border border-error/40 bg-error/10 px-3 py-2">
+            <span className="w-16 shrink-0 font-mono text-xs text-error">
               {error.line === null ? '' : `line ${error.line}`}
             </span>
             <span className="whitespace-pre-wrap">{error.message}</span>

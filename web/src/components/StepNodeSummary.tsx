@@ -13,13 +13,13 @@ export function StepNodeSummary({
   const skills = data.skills.join(', ')
   return (
     <>
-      <div className="truncate text-neutral-500">
+      <div className="truncate text-muted">
         {sourceLabel(data.source)} · {data.effort}
       </div>
-      <div className="truncate text-neutral-500" title={data.model}>
+      <div className="truncate text-muted" title={data.model}>
         {data.model}
       </div>
-      <div className="truncate text-neutral-500" title={skills}>
+      <div className="truncate text-muted" title={skills}>
         {skills === '' ? 'no skill' : skills}
       </div>
     </>

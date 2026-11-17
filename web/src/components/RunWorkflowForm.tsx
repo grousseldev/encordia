@@ -48,7 +48,7 @@ export interface RunWorkflowFormProps {
   onCancel: () => void
 }
 
-const FIELD = 'rounded border border-neutral-300 px-2 py-1 text-sm'
+const FIELD = 'rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text'
 
 export function RunWorkflowForm({
   templateName,
@@ -83,7 +83,7 @@ export function RunWorkflowForm({
   }
 
   return (
-    <form onSubmit={submit} className="border-b border-neutral-200 px-4 py-3">
+    <form onSubmit={submit} className="border-b border-border px-4 py-3">
       <div className="flex flex-wrap items-end gap-4">
         <label className="flex flex-col gap-1 text-sm">
           Name
@@ -120,7 +120,7 @@ export function RunWorkflowForm({
         )}
       </div>
       {!choice.available && (
-        <p className="mt-2 text-xs text-neutral-500">{`New Workflow worktree: ${choice.reason}`}</p>
+        <p className="mt-2 text-xs text-muted">{`New Workflow worktree: ${choice.reason}`}</p>
       )}
       {inputs.map((input) => (
         <InputField
@@ -145,20 +145,20 @@ export function RunWorkflowForm({
         <button
           type="submit"
           disabled={pending}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50"
+          className="btn-secondary px-3 py-1 text-sm disabled:opacity-50"
         >
           Run
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50"
+          className="btn-secondary px-3 py-1 text-sm"
         >
           Cancel
         </button>
       </div>
       {error !== null && (
-        <pre role="alert" className="mt-2 whitespace-pre-wrap text-sm text-red-600">
+        <pre role="alert" className="mt-2 whitespace-pre-wrap text-sm text-error">
           {error}
         </pre>
       )}

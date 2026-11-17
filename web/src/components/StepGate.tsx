@@ -18,7 +18,7 @@ export interface StepGateProps {
 }
 
 const BUTTON =
-  'rounded border border-neutral-300 px-3 py-1 text-sm hover:bg-neutral-50 disabled:opacity-50'
+  'btn-secondary px-3 py-1 text-sm disabled:opacity-50'
 
 export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps) {
   const [comment, setComment] = useState('')
@@ -30,9 +30,9 @@ export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps)
   }
 
   return (
-    <section className="mt-4 border-t border-neutral-200 pt-3">
-      <h3 className="font-medium">Gate</h3>
-      <p className="mt-1 text-neutral-500">The steps that need this one wait for your decision.</p>
+    <section className="mt-4 border-t border-border pt-3">
+      <h3 className="font-display font-medium">Gate</h3>
+      <p className="mt-1 text-muted">The steps that need this one wait for your decision.</p>
       <button type="button" onClick={onApprove} disabled={pending} className={`mt-2 ${BUTTON}`}>
         Approve
       </button>
@@ -43,14 +43,14 @@ export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps)
           aria-label="Refusal comment"
           placeholder="What should the session change?"
           rows={4}
-          className="rounded border border-neutral-300 px-2 py-1 text-sm"
+          className="rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text"
         />
         <button type="submit" disabled={pending || !refusable} className={`self-start ${BUTTON}`}>
           Refuse with a comment
         </button>
       </form>
       {error !== null && (
-        <p role="alert" className="mt-2 break-words text-red-600">
+        <p role="alert" className="mt-2 break-words text-error">
           {error}
         </p>
       )}

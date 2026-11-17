@@ -9,7 +9,7 @@ function Badge({ children, title }: { children: string; title?: string }) {
   return (
     <span
       title={title}
-      className="rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] text-neutral-700"
+      className="rounded bg-surface-2 px-1.5 py-0.5 text-xs text-muted"
     >
       {children}
     </span>
