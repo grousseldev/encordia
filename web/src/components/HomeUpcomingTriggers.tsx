@@ -55,7 +55,7 @@ export function HomeUpcomingTriggers({
         <EmptyState className="mt-2">No upcoming trigger.</EmptyState>
       )}
       {rows.length > 0 && (
-        <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-surface">
+        <ul className="mt-2 divide-y divide-border card">
           {rows.map(({ project, trigger }) => {
             const next = nextDueLine(trigger, now)
             return (

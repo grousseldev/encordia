@@ -43,7 +43,7 @@ export function StepGate({ pending, error, onApprove, onRefuse }: StepGateProps)
           aria-label="Refusal comment"
           placeholder="What should the session change?"
           rows={4}
-          className="rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text"
+          className="field px-2 py-1 text-sm"
         />
         <button type="submit" disabled={pending || !refusable} className={`self-start ${BUTTON}`}>
           Refuse with a comment

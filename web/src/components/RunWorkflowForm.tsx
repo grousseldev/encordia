@@ -48,7 +48,7 @@ export interface RunWorkflowFormProps {
   onCancel: () => void
 }
 
-const FIELD = 'rounded border border-border bg-surface-2 px-2 py-1 text-sm text-text'
+const FIELD = 'field px-2 py-1 text-sm'
 
 export function RunWorkflowForm({
   templateName,

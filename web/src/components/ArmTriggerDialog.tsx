@@ -51,7 +51,7 @@ export interface ArmTriggerDialogProps {
   onClose: () => void
 }
 
-const FIELD = 'rounded border border-border px-2 py-1 text-sm'
+const FIELD = 'field px-2 py-1 text-sm'
 
 export function ArmTriggerDialog({ name, target, onClose, ...rest }: ArmTriggerDialogProps) {
   const rearm =

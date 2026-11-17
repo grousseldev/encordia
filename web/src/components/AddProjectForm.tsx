@@ -32,7 +32,7 @@ export function AddProjectForm({ error, pending, onSubmit }: AddProjectFormProps
           placeholder="/absolute/path/to/a/directory"
           aria-label="Project directory"
           aria-invalid={error !== null}
-          className="min-w-0 flex-1 rounded border border-border bg-surface-2 px-3 py-1 text-sm text-text placeholder:text-muted"
+          className="min-w-0 flex-1 field px-3 py-1 text-sm placeholder:text-muted"
         />
         <button
           type="submit"
