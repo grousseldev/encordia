@@ -12,6 +12,7 @@ import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
 import type { WorkflowStatus } from '../bindings/WorkflowStatus'
 import { KIND_SERIES, modelSeries, UNKNOWN_MODEL, type CostSeries } from './costSeries'
 import { formatCacheHitRate, formatCost, formatDurationMs, formatTokens } from './format'
+import { statusTone } from './statusTone'
 import { WAITING_CAUSES } from './waiting'
 
 /** How many Workflows the charts show: the last 20 or 50, or all. */
@@ -365,14 +366,11 @@ export interface PointStyle {
   hollow: boolean
 }
 
-/** A Workflow's point: plain when done, red when failed, orange when
- * stopped, solid grey when cancelled, hollow while it runs or waits. */
+/** A Workflow's point: the CSS variable of its status tone ([`statusTone`],
+ * the colour of its badge), drawn as a ring while it runs or waits. */
 export function pointStyle(status: WorkflowStatus): PointStyle {
-  if (status === 'failed') return { color: '#dc2626', hollow: false }
-  if (status === 'stopped') return { color: '#ea580c', hollow: false }
-  if (status === 'cancelled') return { color: '#9ca3af', hollow: false }
   return {
-    color: '#171717',
+    color: `var(--color-${statusTone(status).tone})`,
     hollow: status === 'running' || status === 'waiting',
   }
 }

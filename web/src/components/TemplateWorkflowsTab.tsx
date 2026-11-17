@@ -22,7 +22,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { TemplateWorkflowRow } from '../bindings/TemplateWorkflowRow'
-import { PALETTE } from '../lib/chartPalette'
+import { AXIS_PROPS, CHART_CHROME, PALETTE } from '../lib/chartPalette'
 import {
   formatCost,
   formatCostPart,
@@ -196,9 +196,9 @@ function WorkflowChart<B extends ChartBar>({
           initialDimension={{ width: 640, height: CHART_HEIGHT }}
         >
           <ComposedChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#e5e5e5" />
-            <XAxis dataKey="label" fontSize={11} />
-            <YAxis width={56} tickFormatter={tick} fontSize={11} />
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART_CHROME.grid} />
+            <XAxis dataKey="label" {...AXIS_PROPS} />
+            <YAxis width={56} tickFormatter={tick} {...AXIS_PROPS} />
             <Tooltip content={<WorkflowTooltip figure={figure} totalText={totalText} />} />
             <Legend />
             {series.map((entry, index) => (

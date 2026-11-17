@@ -452,23 +452,23 @@ describe('the template-change marks', () => {
 })
 
 describe('the point style by status', () => {
-  it('is plain for a done Workflow, red for a failed one and orange for a stopped one', () => {
-    expect(pointStyle('done')).toMatchObject({ hollow: false })
-    expect(pointStyle('failed')).toEqual({ color: '#dc2626', hollow: false })
-    expect(pointStyle('stopped')).toEqual({ color: '#ea580c', hollow: false })
+  it('takes the colour of the status tone, as a CSS variable', () => {
+    expect(pointStyle('done').color).toBe('var(--color-success)')
+    expect(pointStyle('failed').color).toBe('var(--color-error)')
+    expect(pointStyle('running').color).toBe('var(--color-info)')
+    expect(pointStyle('waiting').color).toBe('var(--color-warning)')
   })
 
-  it('is hollow for a Workflow in progress, running or waiting', () => {
+  it('is light grey, never the accent, for a stopped or cancelled Workflow', () => {
+    expect(pointStyle('stopped').color).toBe('var(--color-muted)')
+    expect(pointStyle('cancelled').color).toBe('var(--color-muted)')
+  })
+
+  it('is hollow for a Workflow in progress, running or waiting, plain otherwise', () => {
     expect(pointStyle('running').hollow).toBe(true)
     expect(pointStyle('waiting').hollow).toBe(true)
-    expect(pointStyle('running').color).toBe(pointStyle('done').color)
-  })
-
-  it('is solid grey for a cancelled Workflow, unlike every other status', () => {
-    const cancelled = pointStyle('cancelled')
-    expect(cancelled).toEqual({ color: '#9ca3af', hollow: false })
-    for (const status of ['running', 'waiting', 'failed', 'stopped', 'done'] as const) {
-      expect(pointStyle(status)).not.toEqual(cancelled)
+    for (const status of ['done', 'failed', 'stopped', 'cancelled'] as const) {
+      expect(pointStyle(status).hollow).toBe(false)
     }
   })
 })

@@ -4,6 +4,7 @@
 // workflow", "Time per workflow" and each "Per step" row draw them alike.
 
 import { ReferenceLine, type DotItemDotProps } from 'recharts'
+import { CHART_CHROME } from '../lib/chartPalette'
 import { formatTimestamp } from '../lib/format'
 import { pointStyle, type WorkflowBar } from '../lib/templateSeries'
 
@@ -23,8 +24,10 @@ export function workflowDot(radius: number, onOpen: (workflowId: number) => void
         cx={cx}
         cy={cy}
         r={radius}
-        fill={style.hollow ? '#ffffff' : style.color}
-        stroke={style.color}
+        style={{
+          fill: style.hollow ? 'var(--color-surface)' : style.color,
+          stroke: style.color,
+        }}
         strokeWidth={2}
         cursor="pointer"
         onClick={() => onOpen(workflow.id)}
@@ -43,7 +46,7 @@ export function changeLines(data: ChartWorkflow[], marks: Set<number>) {
       <ReferenceLine
         key={workflow.id}
         x={workflow.label}
-        stroke="#737373"
+        stroke={CHART_CHROME.changeLine}
         strokeDasharray="2 3"
         ifOverflow="extendDomain"
       />
